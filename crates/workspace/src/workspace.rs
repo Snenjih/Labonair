@@ -1421,8 +1421,9 @@ impl Workspace {
         // after restore has re-registered the panes it could bring back.
         this.cleanup_scrollback(cx);
         this.save_session_soon(cx);
-        // Detached session host (ADR 0009): open sessions no pane claimed.
-        this.open_background_sessions(window, cx);
+        // Orphaned daemon sessions are opened by `apply_shared_bootstrap`, after
+        // the async restore has adopted its panes. Doing it here (nothing adopted
+        // yet) opened every live session as an extra tab on top of the restored one.
         cx.subscribe_in(
             &labonair_notifications::notification_center(cx),
             window,
