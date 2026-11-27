@@ -377,6 +377,8 @@ pub fn mouse_report(input: &MouseInput, mode: &ModeState) -> Option<Vec<u8>> {
     }
 
     let mut cb = match input.button {
+        // Button-less motion is reported as "no button" (3), not as a left drag.
+        _ if input.kind == MouseEventKind::Motion => 3,
         MouseButton::Left => 0,
         MouseButton::Middle => 1,
         MouseButton::Right => 2,
@@ -741,6 +743,27 @@ mod tests {
         assert_eq!(
             mouse_report(&drag, &with_drag),
             Some(b"\x1b[<32;2;2M".to_vec())
+        );
+    }
+
+    #[test]
+    fn buttonless_motion_reports_no_button() {
+        let mode = ModeState {
+            mouse_motion: true,
+            sgr_mouse: true,
+            ..ModeState::default()
+        };
+        let motion = MouseInput {
+            button: MouseButton::Left,
+            kind: MouseEventKind::Motion,
+            col: 1,
+            row: 1,
+            mods: Modifiers::default(),
+        };
+        // 35 = 3 (no button) + 32 (motion); 32 would read as a left drag.
+        assert_eq!(
+            mouse_report(&motion, &mode),
+            Some(b"\x1b[<35;2;2M".to_vec())
         );
     }
 
