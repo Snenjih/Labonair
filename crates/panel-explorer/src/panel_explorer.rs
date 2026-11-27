@@ -2211,6 +2211,7 @@ impl Render for ExplorerView {
         );
         let empty_search = data.is_empty() && searching;
         let view = cx.entity();
+        let theme = self.theme.clone();
         let edit_field = self.edit_field.clone();
 
         // Phase 3.5: service a queued active-file reveal now that `data` is
@@ -2233,7 +2234,17 @@ impl Render for ExplorerView {
             };
             sticky_ancestor_indices(&data, first_visible.min(data.len().saturating_sub(1)))
                 .into_iter()
-                .map(|ix| explorer_row_element(&data[ix], c, indent_guides, &view, &edit_field, cx))
+                .map(|ix| {
+                    explorer_row_element(
+                        &data[ix],
+                        c,
+                        indent_guides,
+                        &view,
+                        &theme,
+                        &edit_field,
+                        cx,
+                    )
+                })
                 .collect()
         } else {
             Vec::new()
@@ -2261,7 +2272,15 @@ impl Render for ExplorerView {
                 .entered();
                 range
                     .map(|i| {
-                        explorer_row_element(&data[i], c, indent_guides, &view, &edit_field, cx)
+                        explorer_row_element(
+                            &data[i],
+                            c,
+                            indent_guides,
+                            &view,
+                            &theme,
+                            &edit_field,
+                            cx,
+                        )
                     })
                     .collect::<Vec<_>>()
             })
@@ -2966,6 +2985,7 @@ fn explorer_row_element(
     c: Colors,
     indent_guides: bool,
     view: &Entity<ExplorerView>,
+    theme: &Entity<ThemeStore>,
     edit_field: &Option<Entity<InputState>>,
     cx: &mut App,
 ) -> gpui::AnyElement {
@@ -3009,7 +3029,8 @@ fn explorer_row_element(
             diag: _diag,
         } => {
             let (glyph, chevron, color_icons) = {
-                let store = view.read(cx).theme.read(cx);
+                // Not `view.read(..)`: sticky rows are built inside `render`, while the view is leased.
+                let store = theme.read(cx);
                 let it = store.icon_theme();
                 (
                     icon_for_path(it, name, *is_dir, *expanded),
