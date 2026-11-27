@@ -118,6 +118,9 @@ pub enum TerminalEvent {
     ChildExit(i32),
     /// The mouse cursor shape may need updating.
     MouseCursorDirty,
+    /// OSC 52: a program (tmux, zellij, vim over SSH, …) asked to put this
+    /// already-decoded text on the system clipboard.
+    ClipboardStore(String),
 }
 
 /// Send a terminal event without allowing a burst of repaint notifications to
@@ -167,9 +170,10 @@ impl EventListener for EventProxy {
                 return;
             }
             AlacEvent::MouseCursorDirty => TerminalEvent::MouseCursorDirty,
+            // macOS has a single clipboard, so the primary selection ('p'/'s') maps to it too.
+            AlacEvent::ClipboardStore(_, text) => TerminalEvent::ClipboardStore(text),
             // Not needed by the current renderer / backend logic.
             AlacEvent::CursorBlinkingChange
-            | AlacEvent::ClipboardStore(..)
             | AlacEvent::ClipboardLoad(..)
             | AlacEvent::ColorRequest(..)
             | AlacEvent::TextAreaSizeRequest(_) => return,
@@ -1303,6 +1307,17 @@ mod tests {
             term.history_len() <= 5,
             "history {} exceeded configured cap",
             term.history_len()
+        );
+    }
+
+    #[test]
+    fn osc52_store_surfaces_decoded_clipboard_text() {
+        let (mut term, rx) = emulator(20, 5);
+        term.feed(b"\x1b]52;c;aGVsbG8=\x07");
+        let got: Vec<_> = rx.try_iter().collect();
+        assert!(
+            got.contains(&TerminalEvent::ClipboardStore("hello".into())),
+            "events: {got:?}"
         );
     }
 

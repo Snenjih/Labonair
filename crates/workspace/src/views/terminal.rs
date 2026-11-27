@@ -99,6 +99,13 @@ pub struct TerminalView {
     cell_size: (f32, f32),
     /// Anchor cell of an in-progress drag selection, if the user is selecting.
     drag_anchor: Option<(usize, usize)>,
+    /// Text of the last finished native selection. The emulator drops the live
+    /// selection whenever output erases/redraws a selected row (constant over
+    /// SSH), so Copy falls back to this until the next click or keystroke.
+    last_selection: Option<String>,
+    /// A left press was reported to the program (mouse mode) and its release
+    /// has not been reported yet — lets us synthesize a lost release.
+    report_down: bool,
     /// Pixel size of this view's content area, captured each paint. Preferred
     /// over the whole window's viewport so a terminal hosted in a split pane
     /// sizes its grid to the pane, not the window (T04-002).
@@ -179,6 +186,14 @@ impl TerminalView {
                         .unwrap_or(false);
                     crate::bell::ring(bell);
                 }
+                // OSC 52: tmux/zellij/vim copy through the terminal. Last write wins.
+                let osc52 = events.iter().rev().find_map(|e| match e {
+                    TerminalEvent::ClipboardStore(text) => Some(text.clone()),
+                    _ => None,
+                });
+                if let Some(text) = osc52 {
+                    cx.write_to_clipboard(ClipboardItem::new_string(text));
+                }
                 // Fresh output — hold the cursor solid for one blink interval.
                 this.activity_at = Instant::now();
                 this.blink_on = true;
@@ -229,6 +244,8 @@ impl TerminalView {
             resized: false,
             cell_size: (8.0, 16.0),
             drag_anchor: None,
+            last_selection: None,
+            report_down: false,
             measured: None,
             content_origin: Point::default(),
             menu: None,
@@ -520,6 +537,23 @@ impl TerminalView {
         )
     }
 
+    /// Send the release for a press that was reported to the program.
+    fn release_reported(&mut self, cell: (usize, usize), mods: Modifiers) {
+        self.report_down = false;
+        if let Some(bytes) = mouse_report(
+            &MouseInput {
+                button: TermMouseButton::Left,
+                kind: MouseEventKind::Release,
+                col: cell.0,
+                row: cell.1,
+                mods,
+            },
+            &self.mode(),
+        ) {
+            self.send_input(&bytes);
+        }
+    }
+
     /// The current terminal selection text, if any ("Ask AI about Selection").
     pub fn selection_text(&self) -> Option<String> {
         self.handle
@@ -530,8 +564,18 @@ impl TerminalView {
     }
 
     pub fn copy_selection(&self, cx: &mut Context<Self>) {
-        if let Ok(Some(text)) = self.handle.with(|s| s.selection_text()) {
+        let live = self.selection_text();
+        if let Some(text) = live.or_else(|| self.last_selection.clone()) {
             cx.write_to_clipboard(ClipboardItem::new_string(text));
+        }
+    }
+
+    /// A native selection just ended (mouse up, inside or outside the view):
+    /// remember its text and honour copy-on-select.
+    fn finish_selection(&mut self, cx: &mut Context<Self>) {
+        self.last_selection = self.selection_text();
+        if self.last_selection.is_some() && copy_on_select(cx) {
+            self.copy_selection(cx);
         }
     }
 
@@ -591,6 +635,7 @@ impl TerminalView {
     fn after_input(&mut self, cx: &mut Context<Self>) {
         self.snap_to_bottom();
         let _ = self.handle.with(|s| s.clear_selection());
+        self.last_selection = None;
         self.activity_at = Instant::now();
         self.blink_on = true;
         cx.notify();
@@ -871,6 +916,7 @@ impl Render for TerminalView {
                         )
                     };
                     if let Some(bytes) = report {
+                        this.report_down = true;
                         this.send_input(&bytes);
                     } else if ev.click_count >= 2 {
                         // Double-click: select the word under the cursor using
@@ -880,12 +926,13 @@ impl Render for TerminalView {
                             .handle
                             .with(|s| s.select_word_at(cell))
                             .unwrap_or(false);
-                        if selected && copy_on_select(cx) {
-                            this.copy_selection(cx);
+                        if selected {
+                            this.finish_selection(cx);
                         }
                     } else {
                         // Native selection: anchor here, clear any old selection.
                         this.drag_anchor = Some(cell);
+                        this.last_selection = None;
                         let _ = this.handle.with(|s| s.clear_selection());
                     }
                     cx.notify();
@@ -898,6 +945,12 @@ impl Render for TerminalView {
                     if !ev.modifiers.shift {
                         let cell = this.cell_at(ev.position);
                         let pressed = ev.pressed_button == Some(MouseButton::Left);
+                        if this.report_down && !pressed {
+                            // Release happened outside the element and never
+                            // reached us: the program would stay in its drag.
+                            this.release_reported(cell, to_term_mods(&ev.modifiers));
+                            return;
+                        }
                         if let Some(bytes) = mouse_report(
                             &MouseInput {
                                 button: TermMouseButton::Left,
@@ -921,6 +974,7 @@ impl Render for TerminalView {
                     // The release was lost (outside the element / swallowed
                     // by an overlay): end the drag instead of selecting on.
                     this.drag_anchor = None;
+                    this.finish_selection(cx);
                     return;
                 }
                 let head = this.cell_at(ev.position);
@@ -949,11 +1003,26 @@ impl Render for TerminalView {
                     };
                     if let Some(bytes) = report {
                         this.send_input(&bytes);
-                    } else if this.drag_anchor.is_some() && copy_on_select(cx) {
+                    } else if this.drag_anchor.is_some() {
                         // Copy-on-select — gated by the terminal preference (T13-003).
-                        this.copy_selection(cx);
+                        this.finish_selection(cx);
                     }
                     this.drag_anchor = None;
+                    this.report_down = false;
+                    cx.notify();
+                }),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, ev: &MouseUpEvent, _window, cx| {
+                    if this.drag_anchor.take().is_some() {
+                        // Drag released outside the view: the selection still counts.
+                        this.finish_selection(cx);
+                    }
+                    if this.report_down {
+                        let cell = this.cell_at(ev.position);
+                        this.release_reported(cell, to_term_mods(&ev.modifiers));
+                    }
                     cx.notify();
                 }),
             )
