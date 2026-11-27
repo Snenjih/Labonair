@@ -12,8 +12,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use labonair_settings::Settings as _;
 use labonair_workspace_storage::{
-    ImportedSpace, SpaceSummary, StoredSpace, StoredTab, WorkspaceChange, WorkspaceInstanceId,
-    WorkspaceLease, WorkspaceStorage,
+    ImportedSpace, SpaceId, SpaceSummary, StoredSpace, StoredTab, TabId, WorkspaceChange,
+    WorkspaceInstanceId, WorkspaceLease, WorkspaceStorage,
 };
 
 use crate::shared_session::SharedTabPayload;
@@ -22,8 +22,30 @@ const LEASE_TTL: Duration = Duration::from_secs(15);
 const SYNC_INTERVAL: Duration = Duration::from_millis(200);
 const LEASE_RENEW_INTERVAL: Duration = Duration::from_secs(5);
 
+/// The tab that was active when the app last ran, per window rather than per
+/// shared Space, so it lives in a tiny local file: `"<space id> <tab id>"`.
+fn active_tab_file(data_dir: &std::path::Path) -> std::path::PathBuf {
+    data_dir.join("workspace").join("active-tab")
+}
+
+fn read_active_tab(data_dir: &std::path::Path, space: SpaceId) -> Option<TabId> {
+    let text = std::fs::read_to_string(active_tab_file(data_dir)).ok()?;
+    let (saved_space, tab) = text.trim().split_once(' ')?;
+    (saved_space.parse::<SpaceId>().ok()? == space)
+        .then(|| tab.parse().ok())
+        .flatten()
+}
+
+fn write_active_tab(data_dir: &std::path::Path, space: SpaceId, tab: TabId) {
+    if let Err(error) = std::fs::write(active_tab_file(data_dir), format!("{space} {tab}")) {
+        tracing::warn!(%error, "could not persist the active tab");
+    }
+}
+
 pub(crate) struct BootstrapState {
     pub storage: Arc<WorkspaceStorage>,
+    /// Active tab of the claimed Space at the last run, if it is known.
+    pub active_tab: Option<TabId>,
     pub lease: WorkspaceLease,
     pub space: StoredSpace,
     pub spaces: Vec<SpaceSummary>,
@@ -108,8 +130,10 @@ pub(crate) fn bootstrap(
     let spaces = storage
         .list_spaces(now)
         .map_err(|error| error.to_string())?;
+    let active_tab = read_active_tab(&data_dir, lease.space_id);
     Ok(BootstrapState {
         storage,
+        active_tab,
         lease,
         space,
         spaces,
@@ -150,7 +174,15 @@ impl crate::Workspace {
             .update(cx, |tabs, _| tabs.set_current_space(local_active));
 
         let restored = self.restore_shared_space_tabs(&state.space, window, cx);
-        if let Some(id) = restored.first().copied() {
+        // Reopen the tab that was active last time; fall back to the first.
+        let last_active = state.active_tab.and_then(|shared| {
+            let tabs = self.tabs.read(cx);
+            restored
+                .iter()
+                .copied()
+                .find(|id| tabs.get(*id).is_some_and(|tab| tab.shared_id == shared))
+        });
+        if let Some(id) = last_active.or_else(|| restored.first().copied()) {
             self.select_tab(id, window, cx);
         } else if labonair_settings::GeneralSettings::try_get(cx)
             .map(|settings| {
@@ -344,10 +376,34 @@ impl crate::Workspace {
         })
     }
 
+    /// `(shared Space, shared tab)` of the active tab, when it belongs to the
+    /// claimed Space.
+    fn active_shared_tab(&self, cx: &gpui::App) -> Option<(SpaceId, TabId)> {
+        let lease = self.shared_lease.as_ref()?;
+        let tab = self.tabs.read(cx).active()?;
+        let space = self.spaces.read(cx).get(tab.space_id)?;
+        (space.shared_id == lease.space_id).then_some((lease.space_id, tab.shared_id))
+    }
+
     fn start_shared_sync(&mut self, cx: &mut gpui::Context<Self>) {
         let mut last_lease_renew = Instant::now();
+        let mut persisted_active: Option<(SpaceId, TabId)> = None;
         cx.spawn(async move |this, cx| loop {
             cx.background_executor().timer(SYNC_INTERVAL).await;
+            if let Ok(Some(active)) = this.update(cx, |this, cx| this.active_shared_tab(cx)) {
+                if persisted_active != Some(active) {
+                    persisted_active = Some(active);
+                    cx.background_executor()
+                        .spawn(async move {
+                            write_active_tab(
+                                &labonair_filesystem::paths::data_dir(),
+                                active.0,
+                                active.1,
+                            )
+                        })
+                        .detach();
+                }
+            }
             let renew_lease = last_lease_renew.elapsed() >= LEASE_RENEW_INTERVAL;
             let packet = match this.update(cx, |this, cx| {
                 this.capture_shared_sync_packet(renew_lease, cx)
@@ -1232,5 +1288,18 @@ mod tests {
         assert!(!has_conflict(&base, &local, &remote));
         let merged = merge_local_changes(&base, &local, &remote);
         assert_eq!(merged.tabs, vec![local_edit, remote_add]);
+    }
+
+    #[test]
+    fn active_tab_round_trips_per_space() {
+        let dir = std::env::temp_dir().join(format!("labonair-active-tab-{}", TabId::new()));
+        std::fs::create_dir_all(dir.join("workspace")).unwrap();
+        let (space, tab) = (SpaceId::new(), TabId::new());
+        assert_eq!(read_active_tab(&dir, space), None);
+        write_active_tab(&dir, space, tab);
+        assert_eq!(read_active_tab(&dir, space), Some(tab));
+        // Another Space must not pick up this Space's tab.
+        assert_eq!(read_active_tab(&dir, SpaceId::new()), None);
+        std::fs::remove_dir_all(dir).ok();
     }
 }
