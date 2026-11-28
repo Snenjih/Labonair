@@ -281,7 +281,7 @@ impl Render for FileFinderView {
                     .child(
                         div()
                             .min_w_0()
-                            .text_sm()
+                            .text_size(labonair_ui_kit::ui_text(cx, 14.0))
                             .overflow_hidden()
                             .child(candidate.relative_path.clone()),
                     )
@@ -294,7 +294,7 @@ impl Render for FileFinderView {
                 .py_3()
                 .flex()
                 .justify_center()
-                .text_sm()
+                .text_size(labonair_ui_kit::ui_text(cx, 14.0))
                 .text_color(palette.muted)
                 .child("Loading files…")
                 .into_any_element(),
@@ -302,7 +302,7 @@ impl Render for FileFinderView {
                 .py_3()
                 .flex()
                 .justify_center()
-                .text_sm()
+                .text_size(labonair_ui_kit::ui_text(cx, 14.0))
                 .text_color(palette.muted)
                 .child(if has_query {
                     "No files match this query."
@@ -383,7 +383,7 @@ impl Render for FileFinderView {
             .when(snapshot.truncated, |d| {
                 d.child(
                     div()
-                        .text_xs()
+                        .text_size(labonair_ui_kit::ui_text(cx, 12.0))
                         .text_color(palette.muted)
                         .child("File list truncated; refine the query for more precise results."),
                 )

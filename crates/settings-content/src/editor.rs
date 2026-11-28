@@ -7,6 +7,7 @@
 //! migrator; `hlsearch`/`incsearch`/`smartcase` are retained during conversion)
 //! into one typed area, per T19-001's instructions.
 
+use crate::typography::FontWeight;
 use serde::{Deserialize, Serialize};
 
 /// Editor caret shape (independent of the terminal's `CursorStyle` — the two
@@ -318,10 +319,15 @@ impl crate::MergeFrom for EditorMinimapCurrentLineHighlight {
 )]
 #[serde(default, rename_all = "camelCase")]
 pub struct EditorContent {
+    /// Editor typeface: a family name or CSS-style stack.
     pub editor_font_family: Option<String>,
     pub editor_font_size: Option<u32>,
-    pub editor_font_weight: Option<u32>,
+    /// CSS weight, 100–900.
+    pub editor_font_weight: Option<FontWeight>,
+    /// Vertical line spacing as a multiple of the font size.
     pub editor_line_height: Option<f32>,
+    /// Programming ligatures (`calt`).
+    pub editor_font_ligatures: Option<bool>,
     pub editor_tab_size: Option<u32>,
     pub editor_word_wrap: Option<bool>,
     pub editor_line_numbers: Option<bool>,
@@ -460,12 +466,12 @@ pub struct EditorContent {
 
 impl EditorContent {
     pub fn defaults() -> Self {
-        let mono = "\"JetBrains Mono\", SFMono-Regular, Menlo, monospace".to_string();
         Self {
-            editor_font_family: Some(mono),
+            editor_font_family: Some("JetBrains Mono".to_string()),
             editor_font_size: Some(13),
-            editor_font_weight: Some(400),
+            editor_font_weight: Some(FontWeight::NORMAL),
             editor_line_height: Some(1.55),
+            editor_font_ligatures: Some(true),
             editor_tab_size: Some(2),
             editor_word_wrap: Some(false),
             editor_line_numbers: Some(true),

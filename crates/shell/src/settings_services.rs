@@ -16,11 +16,15 @@ use labonair_settings_ui::{
 
 use crate::app_shell::AppShell;
 
-struct ThemeSystemFontService;
+/// Lists the families of the shared [`labonair_theme::FontCatalog`] — the same
+/// source the typography resolver checks against, so the picker only offers
+/// families that will actually resolve.
+struct ThemeSystemFontService(Option<std::sync::Arc<labonair_theme::FontCatalog>>);
 
 impl SystemFontService for ThemeSystemFontService {
     fn list(&self) -> ServiceFuture<Vec<String>> {
-        Box::pin(labonair_theme::list_system_fonts())
+        let families = self.0.as_ref().map(|catalog| catalog.families());
+        Box::pin(async move { families.ok_or_else(|| "font catalog not initialised".to_string()) })
     }
 }
 
@@ -89,7 +93,7 @@ pub(crate) fn settings_services(
     let file_shell = shell.clone();
     let file_window = main_window;
     let services = SettingsServices::new(
-        Arc::new(ThemeSystemFontService),
+        Arc::new(ThemeSystemFontService(labonair_theme::font_catalog(cx))),
         move |target, _settings_window, cx| {
             let result = file_window.update(cx, |_, main_window, cx| {
                 file_shell.update(cx, |shell, cx| {

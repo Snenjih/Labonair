@@ -202,15 +202,19 @@ impl ForwardsStatusItem {
                             .flex_1()
                             .min_w_0()
                             .gap_0p5()
-                            .child(div().text_xs().text_color(palette.fg).truncate().child(
-                                SharedString::from(format!(
-                                    "{} {title}",
-                                    kind_glyph(info.spec.kind)
-                                )),
-                            ))
                             .child(
                                 div()
-                                    .text_size(px(11.0))
+                                    .text_size(labonair_ui_kit::ui_text(cx, 12.0))
+                                    .text_color(palette.fg)
+                                    .truncate()
+                                    .child(SharedString::from(format!(
+                                        "{} {title}",
+                                        kind_glyph(info.spec.kind)
+                                    ))),
+                            )
+                            .child(
+                                div()
+                                    .text_size(labonair_ui_kit::ui_text(cx, 11.0))
                                     .text_color(palette.muted)
                                     .truncate()
                                     .child(SharedString::from(detail)),
@@ -235,7 +239,7 @@ impl ForwardsStatusItem {
             .child(
                 div()
                     .flex_1()
-                    .text_xs()
+                    .text_size(labonair_ui_kit::ui_text(cx, 12.0))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(palette.fg)
                     .child("Port forwards"),
@@ -282,7 +286,7 @@ impl ForwardsStatusItem {
                 .pb_1()
                 .child(
                     div()
-                        .text_size(px(11.0))
+                        .text_size(labonair_ui_kit::ui_text(cx, 11.0))
                         .font_weight(gpui::FontWeight::SEMIBOLD)
                         .text_color(palette.fg)
                         .child(SharedString::from(group.label.clone())),
@@ -293,7 +297,7 @@ impl ForwardsStatusItem {
                         .px_1()
                         .rounded_sm()
                         .bg(palette.border)
-                        .text_size(px(10.0))
+                        .text_size(labonair_ui_kit::ui_text(cx, 10.0))
                         .text_color(palette.muted)
                         .child(SharedString::from(format!(
                             "via {}",
@@ -389,7 +393,7 @@ impl StatusItem for ForwardsStatusItem {
             .h_full()
             .rounded_sm()
             .cursor_pointer()
-            .text_size(px(11.0))
+            .text_size(labonair_ui_kit::ui_text(cx, 11.0))
             .text_color(palette.muted)
             .track_focus(&self.focus)
             .key_context("StatusPopover")

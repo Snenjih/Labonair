@@ -243,7 +243,7 @@ impl Render for HostsView {
             return body
                 .child(
                     div()
-                        .text_sm()
+                        .text_size(labonair_ui_kit::ui_text(cx, 14.0))
                         .text_color(c.muted)
                         .child("You can import hosts later in Settings \u{203a} Hosts."),
                 )
@@ -269,7 +269,7 @@ impl Render for HostsView {
                 .child(advanced)
                 .child(
                     div()
-                        .text_sm()
+                        .text_size(labonair_ui_kit::ui_text(cx, 14.0))
                         .text_color(c.muted)
                         .child(format!("{} of {total} selected", self.selected.len())),
                 ),
@@ -357,8 +357,18 @@ impl HostsView {
                             .min_w_0()
                             .flex()
                             .flex_col()
-                            .child(div().text_sm().text_color(c.fg).child(alias.clone()))
-                            .child(div().text_xs().text_color(c.muted).child(subtitle)),
+                            .child(
+                                div()
+                                    .text_size(labonair_ui_kit::ui_text(cx, 14.0))
+                                    .text_color(c.fg)
+                                    .child(alias.clone()),
+                            )
+                            .child(
+                                div()
+                                    .text_size(labonair_ui_kit::ui_text(cx, 12.0))
+                                    .text_color(c.muted)
+                                    .child(subtitle),
+                            ),
                     )
                     .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
                         this.toggle_selected(&alias, cx);

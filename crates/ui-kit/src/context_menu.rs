@@ -547,7 +547,7 @@ fn render_item(item: MenuItem, c: Palette, depth: usize, flyouts: &FlyoutBounds)
                             .truncate()
                             .ml_auto()
                             .pl(c.space(8.0))
-                            .text_size(px(12.0))
+                            .text_size(c.text(12.0))
                             .text_color(c.muted)
                             .child(text),
                     )

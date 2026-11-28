@@ -327,7 +327,7 @@ impl Workspace {
                         .items_center()
                         .justify_center()
                         .p_2()
-                        .text_xs()
+                        .text_size(labonair_ui_kit::ui_text(cx, 12.0))
                         .text_center()
                         .text_color(c.warning)
                         .child("No room: panes need at least 240 x 120 px")

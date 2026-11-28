@@ -2500,16 +2500,19 @@ impl HostManagerView {
                             .min_w_0()
                             .flex()
                             .flex_col()
-                            .child(div().text_sm().text_color(p.fg).child(SharedString::from(
-                                if exists {
-                                    format!("{alias}  (already exists)")
-                                } else {
-                                    alias.clone()
-                                },
-                            )))
                             .child(
                                 div()
-                                    .text_xs()
+                                    .text_size(labonair_ui_kit::ui_text(cx, 14.0))
+                                    .text_color(p.fg)
+                                    .child(SharedString::from(if exists {
+                                        format!("{alias}  (already exists)")
+                                    } else {
+                                        alias.clone()
+                                    })),
+                            )
+                            .child(
+                                div()
+                                    .text_size(labonair_ui_kit::ui_text(cx, 12.0))
                                     .text_color(p.muted)
                                     .child(SharedString::from(meta)),
                             ),
@@ -2535,19 +2538,19 @@ impl HostManagerView {
 
         let body = if state.loading {
             div()
-                .text_sm()
+                .text_size(labonair_ui_kit::ui_text(cx, 14.0))
                 .text_color(p.muted)
                 .child("Reading ~/.ssh/config\u{2026}")
                 .into_any_element()
         } else if state.error.is_some() {
             div()
-                .text_sm()
+                .text_size(labonair_ui_kit::ui_text(cx, 14.0))
                 .text_color(p.muted)
                 .child("No import entries available.")
                 .into_any_element()
         } else if list.is_empty() {
             div()
-                .text_sm()
+                .text_size(labonair_ui_kit::ui_text(cx, 14.0))
                 .text_color(p.muted)
                 .child("No hosts found in ~/.ssh/config.")
                 .into_any_element()
@@ -2574,7 +2577,7 @@ impl HostManagerView {
                 self.modal_shell(500.0, p)
                     .child(
                         div()
-                            .text_sm()
+                            .text_size(labonair_ui_kit::ui_text(cx, 14.0))
                             .text_color(p.fg)
                             .child("Import from ~/.ssh/config"),
                     )
@@ -2639,11 +2642,15 @@ impl HostManagerView {
                             .justify_end()
                             .pt_2()
                             .when(!state.loading && total > 0, |el| {
-                                el.child(div().flex_1().text_xs().text_color(p.muted).child(
-                                    SharedString::from(format!(
-                                        "{selected_count} of {total} selected"
-                                    )),
-                                ))
+                                el.child(
+                                    div()
+                                        .flex_1()
+                                        .text_size(labonair_ui_kit::ui_text(cx, 12.0))
+                                        .text_color(p.muted)
+                                        .child(SharedString::from(format!(
+                                            "{selected_count} of {total} selected"
+                                        ))),
+                                )
                             })
                             .child(self.btn("imp-cancel", "Cancel", p, false, cx).on_click(
                                 cx.listener(|this, _: &ClickEvent, _w, cx| {
@@ -2678,12 +2685,17 @@ impl HostManagerView {
                 ListItem::new(SharedString::from(format!("exp-{id}")), *p)
                     // T20-001: shared `Checkbox` primitive.
                     .child(checkbox("", *p, checked).box_only())
-                    .child(div().flex_1().min_w_0().text_sm().text_color(p.fg).child(
-                        SharedString::from(format!(
-                            "{}  \u{00b7}  {}@{}:{}",
-                            h.name, h.username, h.host_address, h.port
-                        )),
-                    ))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(labonair_ui_kit::ui_text(cx, 14.0))
+                            .text_color(p.fg)
+                            .child(SharedString::from(format!(
+                                "{}  \u{00b7}  {}@{}:{}",
+                                h.name, h.username, h.host_address, h.port
+                            ))),
+                    )
                     .on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
                         if let Some(s) = this.export.as_mut() {
                             if !s.selected.remove(&id) {
@@ -2714,7 +2726,7 @@ impl HostManagerView {
                 self.modal_shell(500.0, p)
                     .child(
                         div()
-                            .text_sm()
+                            .text_size(labonair_ui_kit::ui_text(cx, 14.0))
                             .text_color(p.fg)
                             .child("Export to ~/.ssh/config"),
                     )
@@ -2736,9 +2748,13 @@ impl HostManagerView {
                             .justify_end()
                             .pt_2()
                             .child(
-                                div().flex_1().text_xs().text_color(p.muted).child(
-                                    SharedString::from(format!("{selected_count} selected")),
-                                ),
+                                div()
+                                    .flex_1()
+                                    .text_size(labonair_ui_kit::ui_text(cx, 12.0))
+                                    .text_color(p.muted)
+                                    .child(SharedString::from(format!(
+                                        "{selected_count} selected"
+                                    ))),
                             )
                             .child(self.btn("exp-cancel", "Cancel", p, false, cx).on_click(
                                 cx.listener(|this, _: &ClickEvent, _w, cx| {
@@ -3024,7 +3040,7 @@ impl HostManagerView {
                         .border_color(p.border)
                         .child(
                             div()
-                                .text_size(px(12.0))
+                                .text_size(labonair_ui_kit::ui_text(cx, 12.0))
                                 .text_color(p.fg)
                                 .child("Rename group"),
                         )
@@ -3035,7 +3051,7 @@ impl HostManagerView {
                                 .rounded_sm()
                                 .border_1()
                                 .border_color(p.accent)
-                                .text_size(px(12.0))
+                                .text_size(labonair_ui_kit::ui_text(cx, 12.0))
                                 .text_color(p.fg)
                                 .flex()
                                 .items_center()

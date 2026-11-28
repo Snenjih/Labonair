@@ -32,7 +32,7 @@ pub fn register_palette_action_handlers(
                 true
             }
             PaletteAction::Submenu(SubmenuAction::SetAppTheme(id)) => {
-                crate::activate_app_theme(id, &theme, cx);
+                crate::activate_app_theme(id, cx);
                 true
             }
             PaletteAction::Submenu(SubmenuAction::SetIconTheme(id)) => {
@@ -66,7 +66,6 @@ pub fn register_palette_action_handlers(
                         .global_mut::<labonair_settings::SettingsStore>()
                         .update_user_settings(|c| c.general.theme = Some(value));
                 }
-                crate::apply_prefs_to_theme(&theme, cx);
                 true
             }
             PaletteAction::Submenu(SubmenuAction::SetEditorTheme(id)) => {
@@ -81,7 +80,6 @@ pub fn register_palette_action_handlers(
                             c.editor.editor_theme = Some(editor_slug);
                         });
                 }
-                crate::apply_prefs_to_theme(&theme, cx);
                 true
             }
             _ => false,

@@ -741,18 +741,21 @@ impl KeymapManagementView {
                             .min_w_0()
                             .child(
                                 div()
-                                    .text_size(px(13.0))
+                                    .text_size(labonair_ui_kit::ui_text(cx, 13.0))
                                     .child(SharedString::from(row.title.clone())),
                             )
                             .children(note.map(|(text, color)| {
-                                div().text_size(px(10.0)).text_color(color).child(text)
+                                div()
+                                    .text_size(labonair_ui_kit::ui_text(cx, 10.0))
+                                    .text_color(color)
+                                    .child(text)
                             })),
                     )
                     .child(div().flex().items_center().gap(px(6.0)).children(pills)),
             )
             .children(error.map(|error| {
                 div()
-                    .text_size(px(11.0))
+                    .text_size(labonair_ui_kit::ui_text(cx, 11.0))
                     .text_color(palette.error)
                     .child(SharedString::from(error))
             }))
@@ -833,11 +836,15 @@ impl Render for KeymapManagementView {
                 div()
                     .flex()
                     .flex_col()
-                    .child(div().text_size(px(16.0)).child("Keymap"))
+                    .child(
+                        div()
+                            .text_size(labonair_ui_kit::ui_text(cx, 16.0))
+                            .child("Keymap"),
+                    )
                     .child(
                         div()
                             .mt(px(3.0))
-                            .text_size(px(11.0))
+                            .text_size(labonair_ui_kit::ui_text(cx, 11.0))
                             .text_color(palette.muted)
                             .child("Click a shortcut to rebind it. Shift-click adds another."),
                     ),
@@ -985,7 +992,7 @@ impl Render for KeymapManagementView {
                     .flex_1()
                     .justify_center()
                     .py(px(42.0))
-                    .text_size(px(12.0))
+                    .text_size(labonair_ui_kit::ui_text(cx, 12.0))
                     .text_color(palette.muted)
                     .child(SharedString::from(empty_message(self.row_filter)))
                     .into_any_element()
@@ -1014,7 +1021,7 @@ impl Render for KeymapManagementView {
                             .child(
                                 div()
                                     .px(px(4.0))
-                                    .text_size(px(11.0))
+                                    .text_size(labonair_ui_kit::ui_text(cx, 11.0))
                                     .text_color(palette.muted)
                                     .child(SharedString::from(name)),
                             )
@@ -1046,7 +1053,7 @@ impl Render for KeymapManagementView {
                 .flex_1()
                 .justify_center()
                 .py(px(42.0))
-                .text_size(px(12.0))
+                .text_size(labonair_ui_kit::ui_text(cx, 12.0))
                 .text_color(palette.muted)
                 .child("Loading keymap…")
                 .into_any_element()

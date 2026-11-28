@@ -585,23 +585,10 @@ pub(crate) fn bootstrap(
     )
     .detach();
 
-    // Apply the persisted theme preference + font/registry state to the
-    // ThemeStore once at startup; further changes flow through the layered
-    // `SettingsStore` (`SettingsView`'s generated field grid writes straight
-    // to it) and the `SettingsStore` observer below.
-    labonair_theme_ui::apply_prefs_to_theme(&theme, cx);
-    // T20-007: re-derive the `ThemeMetrics` (font scales / UI density /
-    // corner-radius scale / reduce-motion) whenever the layered settings
-    // change. Generated `appearance` fields write straight to `SettingsStore`,
-    // bypassing `apply_prefs_to_theme`, so the observer is what keeps density
-    // & co. live. Idempotent — `set_metrics` no-ops on an unchanged value.
-    if cx.has_global::<labonair_settings::SettingsStore>() {
-        let theme_m = theme.clone();
-        cx.observe_global::<labonair_settings::SettingsStore>(move |_this, cx| {
-            labonair_theme_ui::apply_theme_metrics(&theme_m, cx);
-        })
-        .detach();
-    }
+    // The one settings -> theme bridge (ADR 0017): applies the persisted
+    // state now and re-derives colour mode, typography, metrics and themes on
+    // every `SettingsStore` change, whoever wrote it.
+    labonair_theme_ui::install_settings_bridge(&theme, cx);
     cx.observe(&host_manager, |_, _, cx| cx.notify()).detach();
     let main_window = window.window_handle();
     let forwards_for_manage = forwards_view.clone();
@@ -1107,10 +1094,6 @@ pub(crate) fn bootstrap(
             on_hosts_imported: {
                 let host_manager = host_manager.clone();
                 Rc::new(move |cx: &mut App| host_manager.update(cx, |hosts, cx| hosts.reload(cx)))
-            },
-            apply_appearance: {
-                let theme = theme.clone();
-                Rc::new(move |cx: &mut App| labonair_theme_ui::apply_prefs_to_theme(&theme, cx))
             },
         },
         labonair_filesystem::paths::data_dir().join("onboarding.json"),

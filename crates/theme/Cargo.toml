@@ -11,7 +11,6 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 tracing = { workspace = true }
 tokio = { workspace = true }
-fontdb = "0.24.0"
 labonair-command-palette-core = { path = "../command-palette-core" }
 labonair-theme-tokens = { path = "../theme-tokens" }
 

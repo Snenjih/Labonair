@@ -3,6 +3,7 @@
 
 //! `terminal` area.
 
+use crate::typography::FontWeight;
 use crate::MergeFrom;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -20,24 +21,6 @@ pub enum CursorStyle {
 }
 
 impl MergeFrom for CursorStyle {
-    fn merge_from(&mut self, other: &Self) {
-        *self = *other;
-    }
-}
-
-/// Terminal text weight (maps onto the theme typography's mono font weight).
-#[derive(
-    Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema,
-)]
-#[serde(rename_all = "lowercase")]
-pub enum TerminalFontWeight {
-    #[default]
-    Normal,
-    Medium,
-    Bold,
-}
-
-impl MergeFrom for TerminalFontWeight {
     fn merge_from(&mut self, other: &Self) {
         *self = *other;
     }
@@ -109,12 +92,15 @@ impl MergeFrom for ResumeOnRestore {
 #[serde(default, rename_all = "camelCase")]
 pub struct TerminalContent {
     pub terminal_shell: Option<String>,
+    /// Terminal typeface: a family name or CSS-style stack.
     pub terminal_font_family: Option<String>,
     pub terminal_font_size: Option<u32>,
+    /// CSS weight, 100–900 (legacy `normal | medium | bold` still read).
+    pub terminal_font_weight: Option<FontWeight>,
     /// Vertical line spacing as a multiple of the font size.
     pub terminal_line_height: Option<f32>,
-    /// Terminal text weight.
-    pub terminal_font_weight: Option<TerminalFontWeight>,
+    /// Programming ligatures (`calt`).
+    pub terminal_font_ligatures: Option<bool>,
     pub terminal_scrollback: Option<u32>,
     /// Rows of scrollback persisted per pane on quit and replayed on the next
     /// launch. `0` = persist everything the buffer holds.
@@ -208,13 +194,13 @@ pub const DEFAULT_WORD_SEPARATOR: &str = " ()[]{}',\"`";
 
 impl TerminalContent {
     pub fn defaults() -> Self {
-        let mono = "\"JetBrains Mono\", SFMono-Regular, Menlo, monospace".to_string();
         Self {
             terminal_shell: Some(String::new()),
-            terminal_font_family: Some(mono),
+            terminal_font_family: Some("JetBrains Mono".to_string()),
             terminal_font_size: Some(14),
+            terminal_font_weight: Some(FontWeight::NORMAL),
             terminal_line_height: Some(1.05),
-            terminal_font_weight: Some(TerminalFontWeight::Normal),
+            terminal_font_ligatures: Some(true),
             terminal_scrollback: Some(5_000),
             session_scrollback_lines: Some(1_000),
             scrollback_max_size_mb: Some(10),

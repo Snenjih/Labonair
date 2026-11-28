@@ -137,14 +137,14 @@ impl ActivityStatusItem {
                     .gap_0p5()
                     .child(
                         div()
-                            .text_xs()
+                            .text_size(labonair_ui_kit::ui_text(cx, 12.0))
                             .text_color(fg)
                             .truncate()
                             .child(SharedString::from(entry.draft.message.clone())),
                     )
                     .child(
                         div()
-                            .text_size(px(11.0))
+                            .text_size(labonair_ui_kit::ui_text(cx, 11.0))
                             .text_color(muted)
                             .child(SharedString::from(entry.draft.source.clone())),
                     );
@@ -267,7 +267,7 @@ impl StatusItem for ActivityStatusItem {
             .h_full()
             .rounded_sm()
             .cursor_pointer()
-            .text_size(px(11.0))
+            .text_size(labonair_ui_kit::ui_text(cx, 11.0))
             .text_color(palette.muted)
             .track_focus(&self.focus)
             .key_context("StatusPopover")
@@ -332,7 +332,7 @@ impl StatusItem for ActivityStatusItem {
                     .py_2()
                     .border_b_1()
                     .border_color(palette.border)
-                    .text_xs()
+                    .text_size(labonair_ui_kit::ui_text(cx, 12.0))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(palette.fg)
                     .child("Activity"),

@@ -81,7 +81,7 @@ use crate::preview_mode::{self, PreviewKind, ViewMode};
 use crate::syntax_theme::EditorPalette;
 use labonair_activity_ui::{try_activity_center, ActivityDraft, ActivityKind};
 use labonair_notifications::{notification_center, Notification};
-use labonair_theme::{modal_scrim, ThemeStore};
+use labonair_theme::{modal_scrim, FontRole, ThemeStore};
 use labonair_ui_kit::{
     banner, button, button_disabled, context_menu, icon_button_builder, popover_menu, text_field,
     text_field_surface, text_input, ButtonSize, ButtonVariant, IconButtonShape, IconName,
@@ -1225,7 +1225,7 @@ fn signature_help_message(palette: Palette, message: impl Into<SharedString>) ->
         .px_2()
         .pb_2()
         .whitespace_normal()
-        .text_xs()
+        .text_size(palette.text(12.0))
         .text_color(palette.muted)
         .child(message.into())
 }
@@ -1419,18 +1419,6 @@ fn current_prefs(cx: &App) -> EditorSettings {
     EditorSettings::try_get(cx).cloned().unwrap_or_else(|| {
         EditorSettings::from_settings(&labonair_settings::SettingsContent::default())
     })
-}
-
-fn primary_editor_font_family(font_family_stack: &str) -> Option<&str> {
-    let stack = font_family_stack.trim();
-    let first = stack.chars().next()?;
-    let family = if first == '"' || first == '\'' {
-        let end = stack[1..].find(first)?;
-        &stack[1..end + 1]
-    } else {
-        stack.split(',').next()?.trim()
-    };
-    (!family.is_empty()).then_some(family)
 }
 
 fn inlay_hint_tooltip_at_position<'a>(
@@ -4048,7 +4036,7 @@ impl EditorView {
         if p == self.prefs {
             return;
         }
-        if p.font_size() != self.prefs.font_size() {
+        if p.font().size != self.prefs.font().size {
             self.font_size_override = None;
             self.font_zoom_remainder = 0.0;
         }
@@ -4407,9 +4395,11 @@ impl EditorView {
         u64::from(self.prefs.max_file_size_mb()) * 1024 * 1024
     }
 
-    fn effective_font_size(&self) -> u32 {
+    /// The size the buffer renders at: this editor's session zoom, else the
+    /// resolved editor size from typography (ADR 0017).
+    fn effective_font_size(&self, cx: &App) -> u32 {
         self.font_size_override
-            .unwrap_or_else(|| self.prefs.font_size())
+            .unwrap_or_else(|| self.theme.read(cx).font_size(FontRole::Editor).round() as u32)
             .clamp(6, 96)
     }
 
@@ -4417,7 +4407,7 @@ impl EditorView {
         if steps == 0 {
             return;
         }
-        let current = self.effective_font_size() as i32;
+        let current = self.effective_font_size(cx) as i32;
         let next = (current + steps).clamp(6, 96) as u32;
         if next != current as u32 {
             self.font_size_override = Some(next);
@@ -8204,11 +8194,16 @@ impl EditorView {
                                 .p_2()
                                 .rounded_md()
                                 .bg(palette.input)
-                                .text_size(px(11.0))
-                                .font_family("monospace")
+                                .text_size(labonair_ui_kit::ui_text(cx, 11.0))
+                                .font(labonair_ui_kit::code_font(cx))
                                 .child(SharedString::from(patch_preview)),
                         )
-                        .child(div().text_size(px(12.0)).text_color(muted).child(impact))
+                        .child(
+                            div()
+                                .text_size(labonair_ui_kit::ui_text(cx, 12.0))
+                                .text_color(muted)
+                                .child(impact),
+                        )
                         .child(
                             div()
                                 .flex()
@@ -8616,7 +8611,7 @@ impl EditorView {
                 .border_1()
                 .border_color(border)
                 .bg(card)
-                .text_size(px(11.0))
+                .text_size(labonair_ui_kit::ui_text(cx, 11.0))
                 .text_color(fg)
                 .shadow(shadow)
                 .child(desc),
@@ -8638,12 +8633,9 @@ impl EditorView {
         let theme = self.theme.read(cx);
         let palette = Palette::from_theme(theme);
         let bg = theme.background();
-        let mut font = theme.buffer_font();
-        if let Some(family) = primary_editor_font_family(self.prefs.font_family()) {
-            font.family = family.to_owned().into();
-        }
-        let font_px = self.effective_font_size() as f32;
-        let line_h = (font_px * self.prefs.line_height()).ceil().max(1.0);
+        let font = theme.buffer_font();
+        let font_px = self.effective_font_size(cx) as f32;
+        let line_h = theme.line_height_px(FontRole::Editor, font_px);
         let snapshot = self.doc.snapshot();
         let line_count = snapshot.line_count();
         let first_line = self
@@ -9430,7 +9422,7 @@ impl EditorView {
                 .child(
                     div()
                         .min_w(px(64.0))
-                        .text_xs()
+                        .text_size(labonair_ui_kit::ui_text(cx, 12.0))
                         .text_color(count_color)
                         .child(count_text),
                 )
@@ -9548,7 +9540,7 @@ impl EditorView {
             .min_w_0()
             .h(px(40.0))
             .overflow_hidden()
-            .text_sm()
+            .text_size(labonair_ui_kit::ui_text(cx, 14.0))
             .text_color(palette.muted);
 
         match state {
@@ -9719,7 +9711,7 @@ impl EditorView {
                     .px_3()
                     .border_b_1()
                     .border_color(palette.border)
-                    .text_xs()
+                    .text_size(labonair_ui_kit::ui_text(cx, 12.0))
                     .text_color(palette.fg)
                     .child("Outline"),
             )
@@ -10123,7 +10115,7 @@ impl EditorView {
                                         .child(
                                             div()
                                                 .flex_shrink_0()
-                                                .text_xs()
+                                                .text_size(labonair_ui_kit::ui_text(cx, 12.0))
                                                 .text_color(palette.muted)
                                                 .child(SharedString::from(kind)),
                                         ),
@@ -10131,7 +10123,7 @@ impl EditorView {
                                 if !detail.is_empty() {
                                     content = content.child(
                                         div()
-                                            .text_xs()
+                                            .text_size(labonair_ui_kit::ui_text(cx, 12.0))
                                             .text_color(palette.muted)
                                             .overflow_hidden()
                                             .child(SharedString::from(detail)),
@@ -10171,7 +10163,7 @@ impl EditorView {
                                 .py_1()
                                 .border_t_1()
                                 .border_color(palette.border)
-                                .text_xs()
+                                .text_size(labonair_ui_kit::ui_text(cx, 12.0))
                                 .text_color(palette.muted)
                                 .child(SharedString::from(documentation)),
                         );
@@ -10181,7 +10173,7 @@ impl EditorView {
                             div()
                                 .px_2()
                                 .py_1()
-                                .text_xs()
+                                .text_size(labonair_ui_kit::ui_text(cx, 12.0))
                                 .text_color(palette.muted)
                                 .child(SharedString::from(format!(
                                     "Showing {visible_count} of {} completion items",
@@ -10286,7 +10278,7 @@ impl EditorView {
                     div()
                         .px_2()
                         .py_2()
-                        .text_sm()
+                        .text_size(labonair_ui_kit::ui_text(cx, 14.0))
                         .text_color(palette.muted)
                         .child(empty_message),
                 );
@@ -10297,7 +10289,7 @@ impl EditorView {
                 div()
                     .px_2()
                     .py_1()
-                    .text_xs()
+                    .text_size(labonair_ui_kit::ui_text(cx, 12.0))
                     .text_color(palette.muted)
                     .child("↑ ↓ to choose · Enter to open · Esc to close"),
             );
@@ -10360,7 +10352,7 @@ impl EditorView {
                     div()
                         .px_2()
                         .py_1()
-                        .text_xs()
+                        .text_size(labonair_ui_kit::ui_text(cx, 12.0))
                         .text_color(palette.muted)
                         .child("Loading call hierarchy…"),
                 );
@@ -10369,7 +10361,7 @@ impl EditorView {
                     div()
                         .px_2()
                         .py_1()
-                        .text_xs()
+                        .text_size(labonair_ui_kit::ui_text(cx, 12.0))
                         .text_color(palette.muted)
                         .child(match self.call_hierarchy_direction {
                             CallHierarchyDirection::Incoming => "No incoming calls.",
@@ -10441,7 +10433,7 @@ impl EditorView {
                         div()
                             .px_2()
                             .py_1()
-                            .text_xs()
+                            .text_size(labonair_ui_kit::ui_text(cx, 12.0))
                             .text_color(palette.muted)
                             .child("Code actions"),
                     )
@@ -10454,7 +10446,7 @@ impl EditorView {
                 overlay = overlay.child(
                     div()
                         .p_2()
-                        .text_xs()
+                        .text_size(labonair_ui_kit::ui_text(cx, 12.0))
                         .text_color(palette.fg)
                         .child(SharedString::from(hover.contents)),
                 );
@@ -10540,7 +10532,7 @@ impl EditorView {
                         .px_2()
                         .pb_1()
                         .whitespace_normal()
-                        .text_xs()
+                        .text_size(labonair_ui_kit::ui_text(cx, 12.0))
                         .text_color(palette.fg)
                         .child(SharedString::from(help.label)),
                 );
@@ -10550,7 +10542,7 @@ impl EditorView {
                             .px_2()
                             .pb_2()
                             .whitespace_normal()
-                            .text_xs()
+                            .text_size(labonair_ui_kit::ui_text(cx, 12.0))
                             .text_color(palette.muted)
                             .child(SharedString::from(documentation)),
                     );
@@ -10593,7 +10585,7 @@ impl EditorView {
             .shadow(palette.popover_shadow())
             .child(
                 div()
-                    .text_xs()
+                    .text_size(labonair_ui_kit::ui_text(cx, 12.0))
                     .text_color(palette.muted)
                     .child("Rename symbol"),
             )
@@ -10668,7 +10660,7 @@ impl EditorView {
             .shadow(palette.popover_shadow())
             .child(
                 div()
-                    .text_xs()
+                    .text_size(labonair_ui_kit::ui_text(cx, 12.0))
                     .text_color(palette.muted)
                     .child("Go to line or line:column"),
             )
@@ -10736,18 +10728,18 @@ impl EditorView {
                 .id("editor-emmet-preview-text")
                 .max_h(px(180.0))
                 .overflow_y_scroll()
-                .font_family("mono")
-                .text_xs()
+                .font(labonair_ui_kit::code_font(cx))
+                .text_size(labonair_ui_kit::ui_text(cx, 12.0))
                 .text_color(palette.fg)
                 .child(SharedString::from(expansion.clone()))
                 .into_any_element(),
             (None, Some(error)) => div()
-                .text_xs()
+                .text_size(labonair_ui_kit::ui_text(cx, 12.0))
                 .text_color(palette.error)
                 .child(SharedString::from(error.clone()))
                 .into_any_element(),
             (None, None) => div()
-                .text_xs()
+                .text_size(labonair_ui_kit::ui_text(cx, 12.0))
                 .text_color(palette.muted)
                 .child("Type an HTML or CSS abbreviation to preview its expansion.")
                 .into_any_element(),
@@ -10786,7 +10778,7 @@ impl EditorView {
             .shadow(palette.popover_shadow())
             .child(
                 div()
-                    .text_xs()
+                    .text_size(labonair_ui_kit::ui_text(cx, 12.0))
                     .text_color(palette.muted)
                     .child("Emmet abbreviation"),
             )
@@ -10815,7 +10807,7 @@ impl EditorView {
                     .mt_1()
                     .child(
                         div()
-                            .text_xs()
+                            .text_size(labonair_ui_kit::ui_text(cx, 12.0))
                             .text_color(palette.muted)
                             .child("Enter to expand · Esc to cancel"),
                     )
@@ -10869,7 +10861,7 @@ impl EditorView {
             .shadow(palette.popover_shadow())
             .child(
                 div()
-                    .text_xs()
+                    .text_size(labonair_ui_kit::ui_text(cx, 12.0))
                     .text_color(palette.muted)
                     .child("Go to workspace symbol"),
             )
@@ -10998,13 +10990,9 @@ impl Render for EditorView {
         let accent = theme.accent();
         let selection_bg = theme.theme().interaction.selection;
         let gutter_bg = theme.card();
-        let mut font = theme.buffer_font();
-        if let Some(family) = primary_editor_font_family(self.prefs.font_family()) {
-            font.family = family.to_owned().into();
-        }
-        font.weight = gpui::FontWeight(self.prefs.font_weight() as f32);
-        let font_px = self.effective_font_size() as f32;
-        let line_h = (font_px * self.prefs.line_height()).ceil().max(1.0);
+        let font = theme.buffer_font();
+        let font_px = self.effective_font_size(cx) as f32;
+        let line_h = theme.line_height_px(FontRole::Editor, font_px);
 
         let font_id = cx.text_system().resolve_font(&font);
         let char_w = cx
@@ -11920,7 +11908,7 @@ impl Render for EditorView {
                     .h(px(line_h))
                     .flex()
                     .items_center()
-                    .text_xs()
+                    .text_size(labonair_ui_kit::ui_text(cx, 12.0))
                     .text_color(ui_palette.muted)
                     .child("Empty file · start typing"),
             );
@@ -11952,7 +11940,7 @@ impl Render for EditorView {
                     .bg(ui_palette.card.opacity(0.96))
                     .border_b_1()
                     .border_color(ui_palette.border)
-                    .text_xs()
+                    .text_size(labonair_ui_kit::ui_text(cx, 12.0))
                     .text_color(ui_palette.muted)
                     .font(font.clone())
                     .child(SharedString::from(label)),
@@ -12540,21 +12528,6 @@ mod tests {
         assert_eq!(font_zoom_steps(&mut remainder, f32::NAN), 0);
         assert_eq!(font_zoom_steps(&mut remainder, 12.0), 8);
         assert_eq!(remainder, 0.0);
-    }
-
-    #[test]
-    fn editor_font_family_uses_one_family_from_a_css_stack() {
-        assert_eq!(
-            primary_editor_font_family("\"JetBrains Mono\", SFMono-Regular, monospace"),
-            Some("JetBrains Mono")
-        );
-        assert_eq!(
-            primary_editor_font_family("'Fira Code', monospace"),
-            Some("Fira Code")
-        );
-        assert_eq!(primary_editor_font_family("Fira Code"), Some("Fira Code"));
-        assert_eq!(primary_editor_font_family("  "), None);
-        assert_eq!(primary_editor_font_family("\"unterminated"), None);
     }
 
     #[test]

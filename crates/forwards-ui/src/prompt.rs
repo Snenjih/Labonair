@@ -143,18 +143,18 @@ impl Render for ForwardPromptDialog {
                     .gap(c.space(6.0))
                     .child(
                         div()
-                            .text_size(px(12.0))
+                            .text_size(labonair_ui_kit::ui_text(cx, 12.0))
                             .text_color(c.muted)
                             .child(format!("The authenticity of {host} cannot be established.")),
                     )
                     .child(
                         div()
-                            .font_family("monospace")
-                            .text_size(px(12.0))
+                            .font(labonair_ui_kit::code_font(cx))
+                            .text_size(labonair_ui_kit::ui_text(cx, 12.0))
                             .child(fingerprint.clone()),
                     );
                 if *is_mismatch {
-                    d = d.child(div().text_size(px(12.0)).text_color(c.error).child(
+                    d = d.child(div().text_size(labonair_ui_kit::ui_text(cx, 12.0)).text_color(c.error).child(
                         "WARNING: the host key has CHANGED. This could be a man-in-the-middle attack.",
                     ));
                 }
@@ -232,7 +232,11 @@ impl Render for ForwardPromptDialog {
                     cx.stop_propagation();
                 }
             }))
-            .child(div().text_size(px(15.0)).child(title(&self.pending)))
+            .child(
+                div()
+                    .text_size(labonair_ui_kit::ui_text(cx, 15.0))
+                    .child(title(&self.pending)),
+            )
             .child(body)
             .child(actions)
     }

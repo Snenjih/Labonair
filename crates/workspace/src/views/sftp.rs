@@ -2182,14 +2182,14 @@ impl SftpView {
             .h(px(22.0))
             .child(
                 div()
-                    .text_size(px(10.5))
+                    .text_size(labonair_ui_kit::ui_text(cx, 10.5))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(c.fg)
                     .child(label),
             )
             .child(
                 div()
-                    .text_size(px(10.5))
+                    .text_size(labonair_ui_kit::ui_text(cx, 10.5))
                     .text_color(c.muted)
                     .child(SharedString::from(count_label)),
             );
@@ -2292,7 +2292,7 @@ impl SftpView {
         // Body
         let body: gpui::AnyElement = if side == Side::Remote {
             match &self.conn {
-                Conn::Connecting => text_center("Connecting\u{2026}", c.muted),
+                Conn::Connecting => text_center("Connecting\u{2026}", c.muted, cx),
                 Conn::Error(e) => self.render_conn_error(e, c, cx),
                 Conn::Ready => self.render_list(side, pane, c, cx),
             }
@@ -2397,7 +2397,7 @@ impl SftpView {
                                         .child(icon.svg(c.palette.primary).size(px(20.0)))
                                         .child(
                                             div()
-                                                .text_size(px(11.0))
+                                                .text_size(labonair_ui_kit::ui_text(cx, 11.0))
                                                 .font_weight(gpui::FontWeight::MEDIUM)
                                                 .text_color(c.fg)
                                                 .child(label),
@@ -2432,8 +2432,8 @@ impl SftpView {
                 .flex()
                 .items_center()
                 .px_1()
-                .text_xs()
-                .font_family("monospace")
+                .text_size(labonair_ui_kit::ui_text(cx, 12.0))
+                .font(labonair_ui_kit::code_font(cx))
                 .rounded_sm()
                 .border_1()
                 .border_color(c.accent)
@@ -2472,7 +2472,7 @@ impl SftpView {
                                 ButtonVariant::Transparent,
                                 ButtonSize::Xxs,
                             )
-                            .font_family("monospace")
+                            .font(labonair_ui_kit::code_font(cx))
                             .when(is_last, |b| b.text_color(c.fg))
                             .child(SharedString::from(label))
                             .when(!is_last, |b| {
@@ -2553,7 +2553,7 @@ impl SftpView {
                 .flex()
                 .items_center()
                 .px_1()
-                .text_xs()
+                .text_size(labonair_ui_kit::ui_text(cx, 12.0))
                 .rounded_sm()
                 .border_1()
                 .border_color(c.accent)
@@ -2610,7 +2610,7 @@ impl SftpView {
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         if pane.loading && pane.entries.is_empty() {
-            return text_center("Loading\u{2026}", c.muted);
+            return text_center("Loading\u{2026}", c.muted, cx);
         }
 
         // Uniform row height (driven by `TreeRow`'s density tokens) so
@@ -2689,7 +2689,7 @@ impl SftpView {
                 .min_h_0()
                 .when(editing, |d| d.child(self.render_inline_input(side, c, cx)))
                 .child(self.render_col_header(side, &cols, c, cx))
-                .child(text_center("Empty directory", c.muted))
+                .child(text_center("Empty directory", c.muted, cx))
                 .into_any_element();
         }
 
@@ -2829,12 +2829,13 @@ impl SftpView {
                     .into_any_element(),
             )
         };
+        let head_size = labonair_ui_kit::ui_text(cx, 9.5);
         let head = move |text: &str, active: bool| {
             div()
                 .flex()
                 .items_center()
                 .gap_1()
-                .text_size(px(9.5))
+                .text_size(head_size)
                 .font_weight(gpui::FontWeight::SEMIBOLD)
                 .text_color(c.muted)
                 .child(SharedString::from(text.to_string()))
@@ -2957,7 +2958,7 @@ impl SftpView {
                     .flex()
                     .items_center()
                     .px_1()
-                    .text_sm()
+                    .text_size(labonair_ui_kit::ui_text(cx, 14.0))
                     .rounded_sm()
                     .border_1()
                     .border_color(c.accent)
@@ -2996,7 +2997,7 @@ impl SftpView {
             .child(
                 div()
                     .text_color(c.muted)
-                    .text_xs()
+                    .text_size(labonair_ui_kit::ui_text(cx, 12.0))
                     .child("Press Enter to reconnect"),
             )
             .into_any_element()
@@ -3232,7 +3233,7 @@ impl SftpView {
                 .child(
                     div()
                         .w(px(56.0))
-                        .text_xs()
+                        .text_size(labonair_ui_kit::ui_text(cx, 12.0))
                         .text_color(c.muted)
                         .child(SharedString::from(label.to_string())),
                 )
@@ -3242,8 +3243,8 @@ impl SftpView {
                         .flex()
                         .items_center()
                         .px_1()
-                        .text_sm()
-                        .font_family("monospace")
+                        .text_size(labonair_ui_kit::ui_text(cx, 14.0))
+                        .font(labonair_ui_kit::code_font(cx))
                         .rounded_sm()
                         .border_1()
                         .border_color(if active { c.accent } else { c.border })
@@ -3262,23 +3263,22 @@ impl SftpView {
                 .on_key_down(
                     cx.listener(|this, ev: &KeyDownEvent, _w, cx| this.on_perm_key(ev, cx)),
                 )
-                .child(div().text_sm().child(SharedString::from(format!(
-                    "Permissions \u{2014} {}",
-                    d.name
-                ))))
+                .child(div().text_size(labonair_ui_kit::ui_text(cx, 14.0)).child(
+                    SharedString::from(format!("Permissions \u{2014} {}", d.name)),
+                ))
                 .child(row("Octal", d.octal.clone(), d.field == PermField::Octal))
                 .child(row("Owner", d.owner.clone(), d.field == PermField::Owner))
                 .child(row("Group", d.group.clone(), d.field == PermField::Group))
                 .child(
                     div()
-                        .text_xs()
+                        .text_size(labonair_ui_kit::ui_text(cx, 12.0))
                         .text_color(c.muted)
                         .child("Tab switches field \u{00b7} Enter applies \u{00b7} Esc cancels"),
                 )
                 .when_some(d.error.clone(), |el, e| {
                     el.child(
                         div()
-                            .text_xs()
+                            .text_size(labonair_ui_kit::ui_text(cx, 12.0))
                             .text_color(c.err)
                             .child(SharedString::from(e)),
                     )
@@ -3321,37 +3321,38 @@ impl SftpView {
         } else {
             format_bytes(e.size)
         };
-        let info =
-            |label: &str, value: String| {
-                div()
-                    .flex()
-                    .flex_row()
-                    .gap_2()
-                    .child(
-                        div()
-                            .w(px(72.0))
-                            .text_xs()
-                            .text_color(c.muted)
-                            .child(SharedString::from(label.to_string())),
-                    )
-                    .child(div().flex_1().text_xs().child(SharedString::from(
-                        if value.is_empty() {
+        let info = |label: &str, value: String| {
+            div()
+                .flex()
+                .flex_row()
+                .gap_2()
+                .child(
+                    div()
+                        .w(px(72.0))
+                        .text_size(labonair_ui_kit::ui_text(cx, 12.0))
+                        .text_color(c.muted)
+                        .child(SharedString::from(label.to_string())),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .text_size(labonair_ui_kit::ui_text(cx, 12.0))
+                        .child(SharedString::from(if value.is_empty() {
                             "\u{2014}".to_string()
                         } else {
                             value
-                        },
-                    )))
-            };
+                        })),
+                )
+        };
         modal_overlay_with_exit(
             "sftp-props-overlay",
             c.palette,
             self.props_fade.is_closing(),
             dialog_surface("sftp-props-dialog", c.palette)
                 .w(px(360.0))
-                .child(div().text_sm().child(SharedString::from(format!(
-                    "Properties \u{2014} {}",
-                    e.name
-                ))))
+                .child(div().text_size(labonair_ui_kit::ui_text(cx, 14.0)).child(
+                    SharedString::from(format!("Properties \u{2014} {}", e.name)),
+                ))
                 .child(info("Name", e.name.clone()))
                 .child(info("Path", e.path.clone()))
                 .child(info("Type", kind))
@@ -3617,10 +3618,10 @@ fn sftp_row_element(
                 )))
                 .flex_shrink_0()
                 .w(*width)
-                .text_xs()
+                .text_size(labonair_ui_kit::ui_text(cx, 12.0))
                 .text_color(c.muted);
             if *col == SftpColumn::Permissions {
-                cell = cell.font_family("monospace");
+                cell = cell.font(labonair_ui_kit::code_font(cx));
             }
             // Relative time is a compact display value; the exact absolute
             // timestamp is a hover away rather than dropped entirely.
@@ -3690,13 +3691,13 @@ fn sftp_row_element(
         .into_any_element()
 }
 
-fn text_center(msg: &str, color: gpui::Hsla) -> gpui::AnyElement {
+fn text_center(msg: &str, color: gpui::Hsla, cx: &App) -> gpui::AnyElement {
     div()
         .flex_1()
         .flex()
         .items_center()
         .justify_center()
-        .text_xs()
+        .text_size(labonair_ui_kit::ui_text(cx, 12.0))
         .text_color(color)
         .child(SharedString::from(msg.to_string()))
         .into_any_element()

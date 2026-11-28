@@ -24,10 +24,13 @@ pub use labonair_theme_tokens::{
     to_rgb8, transparent, ActiveTheme, ActiveThemeExt, Animation, AnimationLevel, AnsiColors,
     BorderVariants, ChevronIcons, CoreColors, CubicBezier, DiffColors, DiffSideColors,
     DirectoryIcons, FloatColors, GlobalActiveTheme, IconDefinition, IconThemeContent,
-    InteractionColors, MonoFontWeight, PaneLayout, RadiusScale, ShadowLayer, ShadowStack, Shadows,
-    SidebarColors, StatusColors, SurfaceColors, TerminalPalette, Theme, ThemeMetrics, Typography,
-    UiDensity, UiTheme, VibrancyLayer, BUILTIN_ICON_THEME_ID, BUILTIN_ICON_THEME_NAME,
-    MONO_FONT_FALLBACKS, MONO_FONT_FAMILY, TAB_IN_FROM_SCALE, UI_FONT_FALLBACKS, UI_FONT_FAMILY,
+    InteractionColors, PaneLayout, RadiusScale, ShadowLayer, ShadowStack, Shadows, SidebarColors,
+    StatusColors, SurfaceColors, TerminalPalette, Theme, ThemeMetrics, UiDensity, UiTheme,
+    VibrancyLayer, BUILTIN_ICON_THEME_ID, BUILTIN_ICON_THEME_NAME, TAB_IN_FROM_SCALE,
+};
+pub use labonair_theme_tokens::{
+    parse_family_stack, FontInput, FontLimits, FontRole, FontSpec, Typography, TypographyInput,
+    MONO_FONT_FAMILY, UI_FONT_FAMILY, WEIGHT_RANGE,
 };
 
 /// The `contrast` module path is kept for callers that used
@@ -36,7 +39,9 @@ pub mod contrast {
     pub use labonair_theme_tokens::contrast::*;
 }
 
-pub use fonts::{embedded_fonts, list_system_fonts};
+pub use fonts::{
+    embedded_fonts, font_catalog, refresh_font_catalog, FontCatalog, GlobalFontCatalog,
+};
 pub use icon_theme::{
     IconThemeMeta, IconThemeNotFoundError, IconThemeRegistry, MATERIAL_ICON_THEME_ID,
 };
@@ -48,6 +53,5 @@ pub use registry::{
 };
 pub use store::{
     active_theme, init as init_theme, init_fonts, menu_metrics, modal_scrim, theme_store,
-    DiffHunkColors, DiffHunkSide, DiffSurface, FontOverrides, GlobalTheme, ThemeMode, ThemeStore,
-    SCROLLBAR_SIZE,
+    DiffHunkColors, DiffHunkSide, DiffSurface, GlobalTheme, ThemeMode, ThemeStore, SCROLLBAR_SIZE,
 };

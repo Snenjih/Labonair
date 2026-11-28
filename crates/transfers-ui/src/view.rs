@@ -670,7 +670,7 @@ impl TransfersView {
             .border_color(c.border)
             .child(
                 div()
-                    .text_sm()
+                    .text_size(labonair_ui_kit::ui_text(cx, 14.0))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .child("Transfers"),
             )
@@ -804,19 +804,23 @@ impl TransfersView {
             c.palette,
         )
         .child(indicator(IndicatorSize::Sm, tint))
-        .child(div().text_xs().child(arrow))
+        .child(
+            div()
+                .text_size(labonair_ui_kit::ui_text(cx, 12.0))
+                .child(arrow),
+        )
         .child(
             div()
                 .flex_1()
                 .min_w_0()
-                .text_sm()
+                .text_size(labonair_ui_kit::ui_text(cx, 14.0))
                 .child(SharedString::from(name)),
         )
         .child(
             div()
                 .px_1()
                 .rounded_sm()
-                .text_xs()
+                .text_size(labonair_ui_kit::ui_text(cx, 12.0))
                 .text_color(tint)
                 .child(SharedString::from(if job.skipped_count > 0 {
                     format!("{label} \u{00b7} {} skipped", job.skipped_count)
@@ -840,7 +844,7 @@ impl TransfersView {
             .flex_row()
             .items_center()
             .justify_between()
-            .text_xs()
+            .text_size(labonair_ui_kit::ui_text(cx, 12.0))
             .text_color(c.muted)
             .child(SharedString::from(format!(
                 "{} \u{2192} {}",
@@ -894,8 +898,8 @@ impl TransfersView {
             for s in &record.steps {
                 log = log.child(
                     div()
-                        .text_xs()
-                        .font_family("monospace")
+                        .text_size(labonair_ui_kit::ui_text(cx, 12.0))
+                        .font(labonair_ui_kit::code_font(cx))
                         .text_color(c.muted)
                         .child(SharedString::from(s.message.clone())),
                 );
@@ -972,13 +976,13 @@ impl TransfersView {
             .gap_3()
             .child(
                 div()
-                    .text_sm()
+                    .text_size(labonair_ui_kit::ui_text(cx, 14.0))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .child("Item already exists"),
             )
             .child(
                 div()
-                    .text_xs()
+                    .text_size(labonair_ui_kit::ui_text(cx, 12.0))
                     .text_color(c.muted)
                     .child(SharedString::from(format!(
                         "{name} already exists at {dest}"
@@ -998,7 +1002,7 @@ impl TransfersView {
                         .items_center()
                         .px_2()
                         .py_1()
-                        .text_sm()
+                        .text_size(labonair_ui_kit::ui_text(cx, 14.0))
                         .rounded_sm()
                         .border_1()
                         .border_color(c.accent)
@@ -1099,20 +1103,20 @@ impl TransfersView {
             .gap_3()
             .child(
                 div()
-                    .text_sm()
+                    .text_size(labonair_ui_kit::ui_text(cx, 14.0))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .child("File failed to transfer"),
             )
             .child(
                 div()
-                    .text_xs()
+                    .text_size(labonair_ui_kit::ui_text(cx, 12.0))
                     .text_color(c.muted)
                     .child(SharedString::from(format!("Couldn't transfer {path}"))),
             )
             .child(
                 div()
-                    .text_xs()
-                    .font_family("monospace")
+                    .text_size(labonair_ui_kit::ui_text(cx, 12.0))
+                    .font(labonair_ui_kit::code_font(cx))
                     .text_color(c.err)
                     .child(SharedString::from(error.to_string())),
             )

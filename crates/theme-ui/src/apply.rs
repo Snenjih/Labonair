@@ -1,57 +1,54 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Snenjih
 
-//! The `Settings` -> `ThemeStore` bridge: preference/font/metrics application,
-//! registry-theme activation and persistence, and the palette hover-preview.
-//! Moved out of `labonair-settings-ui` in R08-005 (mechanical move — no logic
-//! change).
+//! The `Settings` -> `ThemeStore` bridge (ADR 0017): colour mode, typography,
+//! metrics, registry-theme activation and the palette hover-preview.
+//! [`install_settings_bridge`] is the only thing that syncs them; every writer
+//! (Settings window, palette commands, file watcher, project settings,
+//! onboarding) just writes settings.
 
 use gpui::{transparent_black, App, Entity, Window, WindowBackgroundAppearance};
 
 use labonair_settings::content::appearance::{Animations, PaneLayout as PaneLayoutSetting};
 use labonair_settings::content::general::ThemePref;
+use labonair_settings::content::typography::FontConfig;
 use labonair_settings::{
     EditorSettings, GeneralSettings, Settings as _, SettingsStore, TerminalSettings, ThemeSettings,
 };
 use labonair_theme::ThemePreference;
 use labonair_theme::{
-    parse_color, AnimationLevel, PaneLayout, ThemeMetrics, ThemeStore, UiDensity, VibrancyLayer,
+    parse_color, AnimationLevel, FontInput, FontRole, PaneLayout, ThemeMetrics, ThemeStore,
+    Typography, TypographyInput, UiDensity, VibrancyLayer,
 };
 
-/// Build the [`labonair_theme::FontOverrides`] snapshot from the
-/// typography-relevant settings slices. A blank family / zero size means "keep
-/// the theme default".
-pub(crate) fn font_overrides_from_settings(cx: &App) -> labonair_theme::FontOverrides {
-    let appearance = ThemeSettings::try_get(cx);
-    let editor = EditorSettings::try_get(cx);
-    let terminal = TerminalSettings::try_get(cx);
-    labonair_theme::FontOverrides {
-        app_family: appearance
-            .map(|s| s.ui_font_family().to_string())
-            .unwrap_or_default(),
-        app_size: appearance.map(|s| s.ui_font_size()).unwrap_or(13.0),
-        editor_family: editor
-            .map(|s| s.font_family().to_string())
-            .unwrap_or_default(),
-        editor_size: editor.map(|s| s.font_size() as f32).unwrap_or(13.0),
-        terminal_family: terminal
-            .map(|s| s.font_family().to_string())
-            .unwrap_or_default(),
-        terminal_size: terminal.map(|s| s.font_size() as f32).unwrap_or(14.0),
-        terminal_line_height: terminal.map(|s| s.line_height()).unwrap_or(0.0),
-        terminal_weight: terminal.map(|s| mono_weight(s.font_weight())),
+fn font_input(config: FontConfig) -> FontInput {
+    FontInput {
+        family: config.family,
+        size: config.size as f32,
+        weight: config.weight,
+        line_height: config.line_height,
+        ligatures: config.ligatures,
     }
 }
 
-/// Map the `terminal` area's font-weight setting onto the theme typography enum.
-fn mono_weight(
-    w: labonair_settings::content::terminal::TerminalFontWeight,
-) -> labonair_theme::MonoFontWeight {
-    use labonair_settings::content::terminal::TerminalFontWeight as W;
-    match w {
-        W::Normal => labonair_theme::MonoFontWeight::Normal,
-        W::Medium => labonair_theme::MonoFontWeight::Medium,
-        W::Bold => labonair_theme::MonoFontWeight::Bold,
+/// The three roles' resolved typography from the layered settings. A role
+/// whose settings slice is not registered (headless harness) uses the role
+/// defaults; families are checked against the shared [`labonair_theme::FontCatalog`]
+/// (before it exists — tests — every name counts as installed).
+pub fn typography_from_settings(cx: &App) -> Typography {
+    let mut input = TypographyInput::default();
+    if let Some(s) = ThemeSettings::try_get(cx) {
+        input.ui = font_input(s.font());
+    }
+    if let Some(s) = EditorSettings::try_get(cx) {
+        input.editor = font_input(s.font());
+    }
+    if let Some(s) = TerminalSettings::try_get(cx) {
+        input.terminal = font_input(s.font());
+    }
+    match labonair_theme::font_catalog(cx) {
+        Some(catalog) => Typography::resolve(&input, &|name| catalog.installed(name)),
+        None => Typography::resolve(&input, &|name| Some(name.to_string())),
     }
 }
 
@@ -82,8 +79,7 @@ pub fn theme_metrics_from_settings(cx: &App) -> Option<ThemeMetrics> {
     let s = ThemeSettings::try_get(cx)?;
     let animations = resolve_animations(s.animations());
     Some(ThemeMetrics {
-        ui_font_family: s.ui_font_family().to_string(),
-        ui_font_size: s.ui_font_size(),
+        typography: std::sync::Arc::new(typography_from_settings(cx)),
         density: UiDensity::from_str_or_default(s.ui_density()),
         corner_radius_scale: s.corner_radius_scale(),
         reduce_motion: animations.is_reduced(),
@@ -217,10 +213,26 @@ fn apply_font_smoothing(cx: &App) {
     }
 }
 
-/// Push the font + editor-syntax-theme preferences into the [`ThemeStore`], and
-/// (re)load + activate the persisted registry theme (T20-005). Used at startup
-/// (`AppShell`) and on every settings change.
-pub fn apply_prefs_to_theme(theme: &Entity<ThemeStore>, cx: &mut App) {
+/// Install the one `Settings` -> `ThemeStore` bridge: apply the current
+/// settings now, then re-apply on every `SettingsStore` change, whoever wrote
+/// it (ADR 0017). Call once at startup after `init_fonts` and the settings
+/// init; the body ([`apply_prefs_to_theme`]) is crate-private so no writer
+/// can sync the theme on its own.
+pub fn install_settings_bridge(theme: &Entity<ThemeStore>, cx: &mut App) {
+    apply_prefs_to_theme(theme, cx);
+    if cx.has_global::<SettingsStore>() {
+        let theme = theme.clone();
+        cx.observe_global::<SettingsStore>(move |cx| apply_prefs_to_theme(&theme, cx))
+            .detach();
+    }
+}
+
+/// Derive the whole [`ThemeStore`] state from the layered settings: colour
+/// mode, typography + metrics, editor syntax theme, the persisted registry
+/// theme/variant and the icon theme (T20-005). Idempotent — every setter
+/// no-ops on an unchanged value, so it is cheap to run on each settings
+/// change.
+pub(crate) fn apply_prefs_to_theme(theme: &Entity<ThemeStore>, cx: &mut App) {
     // App color-mode preference (`general.theme`) — system / light / dark.
     if let Some(g) = GeneralSettings::try_get(cx) {
         let pref = match g.theme_pref() {
@@ -231,8 +243,6 @@ pub fn apply_prefs_to_theme(theme: &Entity<ThemeStore>, cx: &mut App) {
         theme.update(cx, |t, cx| t.set_preference(pref, cx));
     }
 
-    let overrides = font_overrides_from_settings(cx);
-    theme.update(cx, |t, cx| t.set_font_overrides(overrides, cx));
     apply_theme_metrics(theme, cx);
 
     let appearance = ThemeSettings::try_get(cx).cloned();
@@ -315,7 +325,17 @@ fn sync_gpui_component_theme(theme: &Entity<ThemeStore>, cx: &mut App) {
     let core = theme.read(cx).theme().core.clone();
     let translucent = theme.read(cx).translucent();
     let material = theme.read(cx).surface_material();
+    let ui_family = theme.read(cx).font_spec(FontRole::Ui).family.clone();
+    let editor = theme.read(cx).font_spec(FontRole::Editor).clone();
     let t = gpui_component::Theme::global_mut(cx);
+    // Fonts: `Root`, `Tooltip`, popovers and the input search/context menus
+    // read the family straight from this global (default `.SystemUIFont`,
+    // Menlo), so anything they render outside `themed_root` ignored the
+    // typography settings. `font_size` is deliberately left alone: `Root`
+    // feeds it into the window's rem size (ADR 0017 §7).
+    t.font_family = ui_family.into();
+    t.mono_font_family = editor.family.into();
+    t.mono_font_size = gpui::px(editor.size);
     t.primary = core.primary;
     t.primary_hover = core.primary;
     t.primary_active = core.primary;
@@ -381,22 +401,21 @@ pub fn preview_app_theme(id: Option<&str>, theme: &Entity<ThemeStore>, cx: &mut 
     }
 }
 
-/// Activate a built-in app theme by id (`"default"` = follows system), persist
-/// the selection, and re-apply its stored variant. Used by the palette.
-pub fn activate_app_theme(id: &str, theme: &Entity<ThemeStore>, cx: &mut App) {
+/// Activate a built-in app theme by id (`"default"` = follows system) by
+/// persisting the selection; the settings bridge applies it. Used by the palette.
+pub fn activate_app_theme(id: &str, cx: &mut App) {
     let id_owned = id.to_string();
     if cx.has_global::<SettingsStore>() {
         let _ = cx
             .global_mut::<SettingsStore>()
             .update_user_settings(move |c| c.appearance.app_theme = Some(id_owned));
     }
-    apply_prefs_to_theme(theme, cx);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::TestAppContext;
+    use gpui::{AppContext as _, TestAppContext};
     use labonair_settings::{SettingsContent, SettingsLayer, SettingsStore};
 
     #[test]
@@ -453,15 +472,78 @@ mod tests {
     }
 
     #[gpui::test]
-    fn font_overrides_snapshot_reads_settings(cx: &mut TestAppContext) {
+    fn typography_snapshot_reads_every_role_from_settings(cx: &mut TestAppContext) {
         let mut content = SettingsContent::default();
         content.terminal.terminal_font_size = Some(18);
-        content.editor.editor_font_family = Some("Iosevka".to_string());
+        content.editor.editor_font_family = Some("\"Fira Code\", monospace".to_string());
+        content.appearance.app_font_weight =
+            Some(labonair_settings::content::typography::FontWeight(500));
         cx.update(|cx| {
             install_store(cx, content);
-            let o = font_overrides_from_settings(cx);
-            assert_eq!(o.terminal_size, 18.0);
-            assert_eq!(o.editor_family, "Iosevka");
+            let t = typography_from_settings(cx);
+            assert_eq!(t.terminal.size, 18.0);
+            // No catalog in a headless harness: every name counts as installed.
+            assert_eq!(t.editor.family, "Fira Code");
+            assert_eq!(t.ui.weight, 500);
+            assert_eq!(t.ui.family, "Inter");
+        });
+    }
+
+    #[gpui::test]
+    fn bridge_mirrors_fonts_into_gpui_component_theme(cx: &mut TestAppContext) {
+        let mut content = SettingsContent::default();
+        content.appearance.app_font_family = Some("Georgia".to_string());
+        content.editor.editor_font_family = Some("Courier New".to_string());
+        cx.update(|cx| {
+            install_store(cx, content);
+            gpui_component::init(cx);
+            let theme = cx.new(|_| ThemeStore::new(gpui::WindowAppearance::Dark));
+            install_settings_bridge(&theme, cx);
+            let t = gpui_component::Theme::global(cx);
+            assert_eq!(t.font_family.as_ref(), "Georgia");
+            assert_eq!(t.mono_font_family.as_ref(), "Courier New");
+        });
+        // Live change reaches it too (observers activate after the first update).
+        cx.update(|cx| {
+            cx.global_mut::<SettingsStore>()
+                .update_user_settings(|c| c.appearance.app_font_family = Some("Menlo".into()))
+                .expect("write settings");
+        });
+        cx.run_until_parked();
+        cx.update(|cx| {
+            assert_eq!(
+                gpui_component::Theme::global(cx).font_family.as_ref(),
+                "Menlo"
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn bridge_re_derives_the_theme_on_any_settings_write(cx: &mut TestAppContext) {
+        let theme = cx.update(|cx| {
+            install_store(cx, SettingsContent::default());
+            let theme = cx.new(|_| ThemeStore::new(gpui::WindowAppearance::Dark));
+            install_settings_bridge(&theme, cx);
+            assert_eq!(theme.read(cx).terminal_font_size(), 14.0);
+            theme
+        });
+        // A writer that knows nothing about the theme (terminal zoom command,
+        // file watcher, project layer…) still reaches the store.
+        cx.update(|cx| {
+            cx.global_mut::<SettingsStore>()
+                .update_user_settings(|c| {
+                    c.terminal.terminal_font_size = Some(20);
+                    c.editor.editor_font_ligatures = Some(false);
+                    c.appearance.app_font_size = Some(15);
+                })
+                .expect("write settings");
+        });
+        cx.run_until_parked();
+        cx.update(|cx| {
+            let t = theme.read(cx);
+            assert_eq!(t.terminal_font_size(), 20.0);
+            assert_eq!(t.ui_font_size(), 15.0);
+            assert!(!t.font_spec(labonair_theme::FontRole::Editor).ligatures);
         });
     }
 }

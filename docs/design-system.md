@@ -39,10 +39,19 @@ Built-in themes are `Theme::light()` and `Theme::dark()`; the embedded `labonair
 
 ### Typography
 
-- UI chrome: `Inter Variable`, 13 px, line-height 1.5.
-- Terminal: `JetBrains Mono` with `SFMono-Regular`, `Menlo`, `monospace` fallbacks; 14 px, line-height 1.05, letter-spacing 0. Weight is a setting (Normal, Medium, Bold).
-- Editor: same monospace stack, 13 px, line-height 1.55.
-- Text smoothing is the `appearance.fontSmoothing` setting (`system | none | light | medium | strong`), applied app-wide by `labonair-theme-ui`.
+Typography is one pipeline for three roles (ADR 0017): **UI**, **editor**, **terminal**. Every role has the same five settings — family, size, weight (100–900), line height, ligatures — persisted as `appFont*`/`appLineHeight` (`appearance`), `editor*` (`editor`) and `terminal*` (`terminal`), shown in the same order in Settings › Appearance › Typography, Editor › Font and Terminal › Font. Only defaults and bounds differ:
+
+| Role | Default family | Size | Line height | Size bounds (resolver) |
+|---|---|---:|---:|---|
+| UI chrome | `Inter` (static Regular/Medium/SemiBold/Bold + italics) | 13 | 1.6 | 8–32 |
+| Editor | `JetBrains Mono` | 13 | 1.55 | 6–72 |
+| Terminal | `JetBrains Mono` | 14 | 1.05 | 6–72 |
+
+- A family is a name or a CSS-style list (`"Fira Code", Menlo, monospace`). `labonair-theme-tokens::typography::resolve` takes the first installed family (checked against `labonair-theme::FontCatalog`), appends the rest as glyph fallbacks, and falls back to the role's bundled family — never to GPUI's own fallback list. A configured family that is not installed is shown as "not installed" on its Settings row. `Inter Variable` is an alias of `Inter`.
+- The resolved `Typography` lives in `ThemeMetrics` (single copy). Views read `ThemeStore::font(role)`, `font_size(role)`, `line_height_px(role, size)`; they never read font settings or strip families themselves. Terminal bold cells use `terminal_bold_font()` (weight ≥ 700).
+- Every window root starts from `labonair_ui_kit::themed_root` (UI font, size, line height). Explicit text sizes use `labonair_ui_kit::ui_text(cx, px_at_13)` / `Palette::text`, scaled by `appFontSize / 13`; code-like text in chrome uses `labonair_ui_kit::code_font(cx)`. No `text_size(px(..))` literals, rem text utilities or `font_family("monospace")` outside the ui-kit (guard: `crates/shell/tests/typography_guard.rs`).
+- Text smoothing is the single global `appearance.fontSmoothing` setting (`system | none | light | medium | strong`) because the glyph atlas is shared; it is applied by `labonair-theme-ui` with the rest of the bridge.
+- Inter is shipped as static instances because GPUI's text system selects faces, not variable-font axes.
 
 ## Translucent material
 

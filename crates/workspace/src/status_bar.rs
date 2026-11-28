@@ -384,7 +384,7 @@ impl Render for StatusBar {
             .when(!floating, |bar| {
                 bar.bg(status_bar_bg).border_t_1().border_color(border)
             })
-            .text_size(px(11.0))
+            .text_size(labonair_ui_kit::ui_text(cx, 11.0))
             .text_color(muted)
             .child(
                 div()

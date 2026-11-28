@@ -19,8 +19,8 @@ pub mod command_provider;
 mod settings_views;
 
 pub use apply::{
-    activate_app_theme, apply_prefs_to_theme, apply_theme_metrics, apply_window_blur,
-    preview_app_theme, theme_metrics_from_settings, window_background,
+    activate_app_theme, apply_theme_metrics, apply_window_blur, install_settings_bridge,
+    preview_app_theme, theme_metrics_from_settings, typography_from_settings, window_background,
 };
 pub use settings_views::{ColorThemeSettings, IconThemeSettings};
 
@@ -41,7 +41,7 @@ pub fn reload_user_themes(
     cx: &mut App,
 ) -> Vec<RejectedTheme> {
     let rejected = theme.update(cx, |store, cx| store.reload_user_themes(dir, cx));
-    apply_prefs_to_theme(theme, cx);
+    apply::apply_prefs_to_theme(theme, cx);
     rejected
 }
 

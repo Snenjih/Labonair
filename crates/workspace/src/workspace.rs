@@ -6990,7 +6990,7 @@ impl Workspace {
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .text_size(px(10.0))
+                                .text_size(labonair_ui_kit::ui_text(cx, 10.0))
                                 .text_color(dot_fg)
                                 .child(if status == StageStatus::Done {
                                     "\u{2713}".to_string()
@@ -7000,7 +7000,7 @@ impl Workspace {
                         )
                         .child(
                             div()
-                                .text_xs()
+                                .text_size(labonair_ui_kit::ui_text(cx, 12.0))
                                 .text_color(txt)
                                 .child(SharedString::from(stage.label(entry.kind))),
                         )
@@ -7174,8 +7174,8 @@ impl Workspace {
                 .p_2()
                 .rounded_md()
                 .bg(c.error.opacity(0.08))
-                .font_family("monospace")
-                .text_size(px(11.0))
+                .font(labonair_ui_kit::code_font(cx))
+                .text_size(labonair_ui_kit::ui_text(cx, 11.0))
                 .text_color(fg)
                 .whitespace_normal()
                 .child(SharedString::from(e))
@@ -7210,14 +7210,14 @@ impl Workspace {
                     })
                     .child(
                         div()
-                            .text_sm()
+                            .text_size(labonair_ui_kit::ui_text(cx, 14.0))
                             .text_color(if failed { sev_color } else { fg })
                             .child(SharedString::from(card_title)),
                     ),
             )
             .child(
                 div()
-                    .text_xs()
+                    .text_size(labonair_ui_kit::ui_text(cx, 12.0))
                     .text_color(muted)
                     .whitespace_normal()
                     .child(SharedString::from(card_body)),
@@ -7237,7 +7237,12 @@ impl Workspace {
                 h_stack()
                     .gap_2()
                     .child(indicator(IndicatorSize::Xs, accent))
-                    .child(div().text_xs().text_color(muted).child("Connection Log")),
+                    .child(
+                        div()
+                            .text_size(labonair_ui_kit::ui_text(cx, 12.0))
+                            .text_color(muted)
+                            .child("Connection Log"),
+                    ),
             )
             .child(
                 div()
@@ -7253,8 +7258,8 @@ impl Workspace {
                     .bg(c.card)
                     .border_1()
                     .border_color(border)
-                    .font_family("monospace")
-                    .text_size(px(11.0))
+                    .font(labonair_ui_kit::code_font(cx))
+                    .text_size(labonair_ui_kit::ui_text(cx, 11.0))
                     .text_color(muted)
                     .children(if log_lines.is_empty() {
                         vec![div()
@@ -7280,7 +7285,7 @@ impl Workspace {
                 .rounded_md()
                 .border_1()
                 .border_color(border)
-                .text_xs()
+                .text_size(labonair_ui_kit::ui_text(cx, 12.0))
                 .text_color(muted)
                 .child(SharedString::from(format!("via {j}")))
         });
@@ -7291,7 +7296,7 @@ impl Workspace {
             .filter(|_| entry.state == ConnectionState::Connecting)
             .map(|(i, n, label)| {
                 div()
-                    .text_xs()
+                    .text_size(labonair_ui_kit::ui_text(cx, 12.0))
                     .text_color(muted)
                     .child(SharedString::from(format!("Hop {i}/{n}: {label}")))
             });
@@ -7318,7 +7323,7 @@ impl Workspace {
                             .child(
                                 div()
                                     .flex_1()
-                                    .text_sm()
+                                    .text_size(labonair_ui_kit::ui_text(cx, 14.0))
                                     .text_color(fg)
                                     .child(SharedString::from(entry.host_label.clone())),
                             )
@@ -7384,7 +7389,7 @@ impl Workspace {
             .justify_center()
             .bg(theme.background())
             .text_color(theme.muted_foreground())
-            .text_sm()
+            .text_size(labonair_ui_kit::ui_text(cx, 14.0))
             .child(SharedString::from(format!(
                 "{title} — coming in a later phase"
             )))

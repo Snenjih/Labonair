@@ -102,10 +102,15 @@ impl Render for SessionsView {
             .flex_col()
             .gap(c.space(16.0))
             .child(div().flex().flex_row().gap(c.space(12.0)).children(tiles))
-            .child(div().text_sm().text_color(c.muted).child(
-                "In the background, terminals, SSH and SFTP sessions and file transfers \
+            .child(
+                div()
+                    .text_size(labonair_ui_kit::ui_text(cx, 14.0))
+                    .text_color(c.muted)
+                    .child(
+                        "In the background, terminals, SSH and SFTP sessions and file transfers \
                      keep running after you quit and can be re-attached when you open \
                      Labonair again. You can change this later in Settings > Terminal.",
-            ))
+                    ),
+            )
     }
 }

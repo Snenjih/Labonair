@@ -21,11 +21,12 @@ pub mod font_families;
 pub mod icons;
 pub mod metrics;
 pub mod tokens;
+pub mod typography;
 pub mod ui_theme;
 
 pub use color::{oklch, oklch_a, parse_color, to_hex, to_rgb8, transparent};
 pub use contrast::{composite_over, contrast_ratio, relative_luminance};
-pub use font_families::{MONO_FONT_FALLBACKS, MONO_FONT_FAMILY, UI_FONT_FALLBACKS, UI_FONT_FAMILY};
+pub use font_families::{MONO_FONT_FAMILY, UI_FONT_FAMILY};
 pub use icons::{
     ChevronIcons, DirectoryIcons, Glyph, IconDefinition, IconThemeContent, BUILTIN_GLYPHS,
     BUILTIN_ICON_THEME_ID, BUILTIN_ICON_THEME_NAME,
@@ -36,8 +37,12 @@ pub use metrics::{
 };
 pub use tokens::{
     Animation, AnsiColors, BorderVariants, CoreColors, CubicBezier, DiffColors, DiffSideColors,
-    FloatColors, InteractionColors, MonoFontWeight, RadiusScale, ShadowLayer, ShadowStack, Shadows,
-    SidebarColors, StatusColors, SurfaceColors, SurfaceMaterial, TerminalPalette, Theme,
-    Typography, VibrancyLayer, GLASS_TRANSPARENCY_DEFAULT, TAB_IN_FROM_SCALE,
+    FloatColors, InteractionColors, RadiusScale, ShadowLayer, ShadowStack, Shadows, SidebarColors,
+    StatusColors, SurfaceColors, SurfaceMaterial, TerminalPalette, Theme, VibrancyLayer,
+    GLASS_TRANSPARENCY_DEFAULT, TAB_IN_FROM_SCALE,
+};
+pub use typography::{
+    parse_family_stack, FontInput, FontLimits, FontRole, FontSpec, Typography, TypographyInput,
+    WEIGHT_RANGE,
 };
 pub use ui_theme::{ActiveThemeExt, UiTheme};

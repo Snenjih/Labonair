@@ -24,8 +24,9 @@ use labonair_settings_content::{
     general::{GeneralContent, StartupTab, ThemePref},
     terminal::{
         CursorStyle, FastScrollModifier, ResumeOnRestore, SessionHostMode, TerminalContent,
-        TerminalFontWeight, DEFAULT_WORD_SEPARATOR,
+        DEFAULT_WORD_SEPARATOR,
     },
+    typography::FontConfig,
     workspace::{PaletteSearchMode, WorkspaceContent},
     MergeFrom, SettingsContent,
 };
@@ -182,22 +183,18 @@ impl ThemeSettings {
         self.0.zen_mode_show_statusbar.unwrap_or(true)
     }
 
-    /// UI-chrome font size, px (raw `u32` — [`Self::ui_font_size`] gives the `f32`).
-    pub fn app_font_size(&self) -> u32 {
-        self.0.app_font_size.unwrap_or(13)
+    /// UI-chrome typography (ADR 0017).
+    pub fn font(&self) -> FontConfig {
+        FontConfig {
+            family: self.0.app_font_family.clone().unwrap_or_default(),
+            size: self.0.app_font_size.unwrap_or(13),
+            weight: self.0.app_font_weight.unwrap_or_default().0,
+            line_height: self.0.app_line_height.unwrap_or(1.6),
+            ligatures: self.0.app_font_ligatures.unwrap_or(true),
+        }
     }
 
     // ── T20-007 `theme_settings` layer ───────────────────────────────────
-
-    /// UI-chrome font family (empty = the theme's own family).
-    pub fn ui_font_family(&self) -> &str {
-        self.0.app_font_family.as_deref().unwrap_or("")
-    }
-
-    /// UI-chrome font size, px.
-    pub fn ui_font_size(&self) -> f32 {
-        self.0.app_font_size.unwrap_or(13) as f32
-    }
 
     /// Font smoothing token (`"system"` | `"none"` | `"light"` | `"medium"` | `"strong"`).
     pub fn font_smoothing(&self) -> &str {
@@ -265,9 +262,15 @@ impl TerminalSettings {
         self.0.terminal_option_as_meta.unwrap_or(false)
     }
 
-    /// Terminal text size, px.
-    pub fn font_size(&self) -> u32 {
-        self.0.terminal_font_size.unwrap_or(14)
+    /// Terminal typography (ADR 0017).
+    pub fn font(&self) -> FontConfig {
+        FontConfig {
+            family: self.0.terminal_font_family.clone().unwrap_or_default(),
+            size: self.0.terminal_font_size.unwrap_or(14),
+            weight: self.0.terminal_font_weight.unwrap_or_default().0,
+            line_height: self.0.terminal_line_height.unwrap_or(1.05),
+            ligatures: self.0.terminal_font_ligatures.unwrap_or(true),
+        }
     }
 
     /// Total scrollback the emulator keeps in memory, in rows.
@@ -278,11 +281,6 @@ impl TerminalSettings {
     /// Login shell override (empty = the OS default shell).
     pub fn shell(&self) -> &str {
         self.0.terminal_shell.as_deref().unwrap_or("")
-    }
-
-    /// Terminal text font family (empty = the theme's own mono family).
-    pub fn font_family(&self) -> &str {
-        self.0.terminal_font_family.as_deref().unwrap_or("")
     }
 
     /// Cursor shape.
@@ -300,18 +298,6 @@ impl TerminalSettings {
             .terminal_cursor_blink_interval
             .unwrap_or(1_000)
             .clamp(100, 5_000) as u64
-    }
-
-    /// Vertical line spacing as a multiple of the font size.
-    pub fn line_height(&self) -> f32 {
-        self.0.terminal_line_height.unwrap_or(1.05).clamp(0.8, 2.5)
-    }
-
-    /// Terminal text weight.
-    pub fn font_weight(&self) -> TerminalFontWeight {
-        self.0
-            .terminal_font_weight
-            .unwrap_or(TerminalFontWeight::Normal)
     }
 
     /// Characters that terminate a double-click word selection.
@@ -564,19 +550,15 @@ impl EditorSettings {
         self.0.editor_theme.as_deref().unwrap_or("atomone")
     }
 
-    pub fn font_family(&self) -> &str {
-        self.0
-            .editor_font_family
-            .as_deref()
-            .unwrap_or("\"JetBrains Mono\", SFMono-Regular, Menlo, monospace")
-    }
-
-    pub fn font_size(&self) -> u32 {
-        self.0.editor_font_size.unwrap_or(13)
-    }
-
-    pub fn font_weight(&self) -> u32 {
-        self.0.editor_font_weight.unwrap_or(400).clamp(100, 900)
+    /// Editor typography (ADR 0017).
+    pub fn font(&self) -> FontConfig {
+        FontConfig {
+            family: self.0.editor_font_family.clone().unwrap_or_default(),
+            size: self.0.editor_font_size.unwrap_or(13),
+            weight: self.0.editor_font_weight.unwrap_or_default().0,
+            line_height: self.0.editor_line_height.unwrap_or(1.55),
+            ligatures: self.0.editor_font_ligatures.unwrap_or(true),
+        }
     }
 
     /// Tint the line the caret is on.
@@ -590,10 +572,6 @@ impl EditorSettings {
 
     pub fn rounded_selection(&self) -> bool {
         self.0.editor_rounded_selection.unwrap_or(true)
-    }
-
-    pub fn line_height(&self) -> f32 {
-        self.0.editor_line_height.unwrap_or(1.55).clamp(1.0, 2.5)
     }
 
     pub fn indentation_guides(&self) -> bool {
@@ -1266,7 +1244,7 @@ mod tests {
         let base = ThemeSettings::from_settings(&SettingsContent::default());
         assert_eq!(base.corner_radius_scale(), 1.0);
         assert_eq!(base.ui_density(), "default");
-        assert_eq!(base.ui_font_size(), 13.0);
+        assert_eq!(base.font().size, 13);
     }
 
     #[test]
@@ -1303,8 +1281,8 @@ mod tests {
     #[test]
     fn terminal_settings_new_field_accessors_and_clamping() {
         let base = TerminalSettings::from_settings(&SettingsContent::default());
-        assert_eq!(base.line_height(), 1.05);
-        assert_eq!(base.font_weight(), TerminalFontWeight::Normal);
+        assert_eq!(base.font().line_height, 1.05);
+        assert_eq!(base.font().weight, 400);
         assert_eq!(base.cursor_blink_interval_ms(), 1_000);
         assert_eq!(base.word_separator(), DEFAULT_WORD_SEPARATOR);
         assert_eq!(base.scroll_sensitivity(), 1);
@@ -1312,11 +1290,9 @@ mod tests {
         assert!(!base.confirm_close_terminal_tab());
 
         let mut content = SettingsContent::default();
-        content.terminal.terminal_line_height = Some(9.0);
         content.terminal.terminal_cursor_blink_interval = Some(1);
         content.terminal.terminal_scroll_sensitivity = Some(0);
         let s = TerminalSettings::from_settings(&content);
-        assert_eq!(s.line_height(), 2.5, "line height clamps to the range max");
         assert_eq!(s.cursor_blink_interval_ms(), 100, "interval clamps up");
         assert_eq!(s.scroll_sensitivity(), 1, "sensitivity floors at 1");
     }
@@ -1483,15 +1459,29 @@ mod tests {
     }
 
     #[test]
-    fn editor_font_weight_defaults_to_normal_and_is_bounded() {
-        let defaults = EditorSettings::from_settings(&SettingsContent::default());
-        assert_eq!(defaults.font_weight(), 400);
+    fn every_role_reads_the_same_typography_shape() {
+        let content = SettingsContent::default();
+        let ui = ThemeSettings::from_settings(&content).font();
+        let editor = EditorSettings::from_settings(&content).font();
+        let terminal = TerminalSettings::from_settings(&content).font();
+        assert_eq!((ui.size, editor.size, terminal.size), (13, 13, 14));
+        for font in [&ui, &editor, &terminal] {
+            assert_eq!(font.weight, 400);
+            assert!(font.ligatures);
+            assert!(!font.family.is_empty());
+        }
 
         let mut content = SettingsContent::default();
-        content.editor.editor_font_weight = Some(650);
-        assert_eq!(EditorSettings::from_settings(&content).font_weight(), 650);
-        content.editor.editor_font_weight = Some(1_000);
-        assert_eq!(EditorSettings::from_settings(&content).font_weight(), 900);
+        content.editor.editor_font_weight =
+            Some(labonair_settings_content::typography::FontWeight(650));
+        content.terminal.terminal_font_ligatures = Some(false);
+        content.appearance.app_line_height = Some(1.4);
+        assert_eq!(EditorSettings::from_settings(&content).font().weight, 650);
+        assert!(!TerminalSettings::from_settings(&content).font().ligatures);
+        assert_eq!(
+            ThemeSettings::from_settings(&content).font().line_height,
+            1.4
+        );
     }
 
     #[test]

@@ -814,7 +814,7 @@ fn git_list_element(
             .items_center()
             .h(row_h)
             .px(px(12.0))
-            .text_size(px(11.0))
+            .text_size(c.palette.text(11.0))
             .text_color(c.muted)
             .child(SharedString::from("No changes"))
             .into_any_element(),
@@ -852,7 +852,7 @@ fn git_list_element(
                         c.muted,
                     )
                     .flex_1()
-                    .text_size(px(11.0))
+                    .text_size(c.palette.text(11.0))
                     .on_click(move |_: &ClickEvent, _w, cx| {
                         v.update(cx, |this, cx| {
                             if this.collapsed.contains(&key) {
@@ -2726,18 +2726,21 @@ impl GitPanelView {
             .gap(px(4.0))
             .h(px(36.0))
             .px(px(8.0))
-            .text_size(px(11.0))
+            .text_size(c.palette.text(11.0))
             .child(branch_button)
             .child(div().flex_1());
         if self.repo_op.is_busy() {
-            row = row.child(div().text_size(px(10.0)).text_color(c.muted).child(
-                SharedString::from(match self.repo_op {
-                    RepoOperation::Fetching => "fetching\u{2026}",
-                    RepoOperation::Pulling => "pulling\u{2026}",
-                    RepoOperation::Pushing => "pushing\u{2026}",
-                    _ => "working\u{2026}",
-                }),
-            ));
+            row = row.child(
+                div()
+                    .text_size(c.palette.text(10.0))
+                    .text_color(c.muted)
+                    .child(SharedString::from(match self.repo_op {
+                        RepoOperation::Fetching => "fetching\u{2026}",
+                        RepoOperation::Pulling => "pulling\u{2026}",
+                        RepoOperation::Pushing => "pushing\u{2026}",
+                        _ => "working\u{2026}",
+                    })),
+            );
         }
         row = row.child(push_button).child(push_menu);
         bar = bar.child(row);
@@ -2758,7 +2761,7 @@ impl GitPanelView {
                     .px(px(8.0))
                     .py(px(4.0))
                     .bg(c.warning.opacity(0.12))
-                    .text_size(px(10.0))
+                    .text_size(c.palette.text(10.0))
                     .text_color(c.warning)
                     .child(SharedString::from(text))
                     .child(
@@ -2791,7 +2794,7 @@ impl GitPanelView {
                 .id("git-commit-input-seed")
                 .flex_1()
                 .p(px(10.0))
-                .text_size(px(12.0))
+                .text_size(c.palette.text(12.0))
                 .text_color(c.muted)
                 .child(SharedString::from("Enter commit message"))
                 .into_any_element(),
@@ -2861,7 +2864,7 @@ impl GitPanelView {
             .when(over_title, |d| {
                 d.child(
                     div()
-                        .text_size(px(10.0))
+                        .text_size(c.palette.text(10.0))
                         .text_color(c.warning)
                         .child(SharedString::from(format!(
                             "Title is {title_len} chars (recommended \u{2264} 72)"
@@ -2945,7 +2948,7 @@ impl GitPanelView {
             .px(px(8.0))
             .py(px(4.0))
             .bg(c.warning.opacity(0.10))
-            .text_size(px(10.0))
+            .text_size(c.palette.text(10.0))
             .text_color(c.warning)
             .child(div().flex_1().child(SharedString::from(text)));
         for (id, label, color) in actions {
@@ -3113,7 +3116,7 @@ impl GitPanelView {
                             c.muted,
                             c.fg,
                         )
-                        .text_size(px(10.0))
+                        .text_size(c.palette.text(10.0))
                         .on_click(cx.listener(
                             |this, _: &ClickEvent, _w, cx| {
                                 this.remotes_collapsed = !this.remotes_collapsed;
@@ -3311,7 +3314,7 @@ impl GitPanelView {
                 .w(px(10.0))
                 .flex_shrink_0()
                 .text_color(c.success)
-                .text_size(px(10.0))
+                .text_size(c.palette.text(10.0))
                 .child(SharedString::from(if is_current { "\u{2713}" } else { "" })),
         )
         .child(
@@ -3330,7 +3333,7 @@ impl GitPanelView {
                         .when(b.ahead > 0, |d| {
                             d.child(
                                 div()
-                                    .text_size(px(9.0))
+                                    .text_size(c.palette.text(9.0))
                                     .text_color(c.success)
                                     .child(SharedString::from(format!("\u{2191}{}", b.ahead))),
                             )
@@ -3338,7 +3341,7 @@ impl GitPanelView {
                         .when(b.behind > 0, |d| {
                             d.child(
                                 div()
-                                    .text_size(px(9.0))
+                                    .text_size(c.palette.text(9.0))
                                     .text_color(c.error)
                                     .child(SharedString::from(format!("\u{2193}{}", b.behind))),
                             )
@@ -3347,7 +3350,7 @@ impl GitPanelView {
                 .when(!meta.is_empty(), |d| {
                     d.child(
                         div()
-                            .text_size(px(10.0))
+                            .text_size(c.palette.text(10.0))
                             .text_color(c.muted)
                             .overflow_hidden()
                             .whitespace_nowrap()
@@ -3357,7 +3360,7 @@ impl GitPanelView {
         )
         .trailing(trailing)
         .extra(move |mut row| {
-            row = row.px(px(8.0)).py(px(3.0)).text_size(px(12.0));
+            row = row.px(px(8.0)).py(px(3.0)).text_size(c.palette.text(12.0));
             if is_current {
                 row = row.bg(c.accent);
             }
@@ -3388,7 +3391,7 @@ impl GitPanelView {
                         c.muted,
                         c.fg,
                     )
-                    .text_size(px(10.0))
+                    .text_size(c.palette.text(10.0))
                     .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
                         this.tags_collapsed = !this.tags_collapsed;
                         cx.notify();
@@ -3542,7 +3545,7 @@ impl GitPanelView {
                             .child(SharedString::from(tag.clone())),
                     )
                     .trailing(trailing)
-                    .extra(|row| row.h(px(20.0)).text_size(px(11.0))),
+                    .extra(move |row| row.h(px(20.0)).text_size(c.palette.text(11.0))),
             );
         }
 
@@ -3571,7 +3574,7 @@ impl GitPanelView {
                         c.muted,
                         c.fg,
                     )
-                    .text_size(px(10.0))
+                    .text_size(c.palette.text(10.0))
                     .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
                         this.stash_collapsed = !this.stash_collapsed;
                         cx.notify();
@@ -3727,7 +3730,7 @@ impl GitPanelView {
                 .child(
                     div()
                         .flex_shrink_0()
-                        .text_size(px(9.0))
+                        .text_size(c.palette.text(9.0))
                         .text_color(c.muted)
                         .child(SharedString::from(e.index.to_string())),
                 )
@@ -3742,13 +3745,13 @@ impl GitPanelView {
                     d.child(
                         div()
                             .flex_shrink_0()
-                            .text_size(px(9.0))
+                            .text_size(c.palette.text(9.0))
                             .text_color(c.muted)
                             .child(SharedString::from(e.branch.clone())),
                     )
                 })
                 .trailing(trailing)
-                .extra(|row| row.h(px(20.0)).text_size(px(11.0))),
+                .extra(move |row| row.h(px(20.0)).text_size(c.palette.text(11.0))),
             );
         }
 
@@ -3765,7 +3768,7 @@ impl GitPanelView {
             .gap(px(8.0))
             .p(px(12.0))
             .text_center()
-            .text_size(px(11.0))
+            .text_size(c.palette.text(11.0))
             .text_color(c.muted)
             .child("No Git repository at the current folder")
             .child(
@@ -3896,7 +3899,7 @@ impl GitPanelView {
                 .justify_center()
                 .gap(px(4.0))
                 .px(px(16.0))
-                .text_size(px(11.0))
+                .text_size(c.palette.text(11.0))
                 .text_color(c.error)
                 .child(SharedString::from("Could not load history"))
                 .child(
@@ -3912,7 +3915,7 @@ impl GitPanelView {
                 .flex()
                 .items_center()
                 .justify_center()
-                .text_size(px(11.0))
+                .text_size(c.palette.text(11.0))
                 .text_color(c.muted)
                 .child(SharedString::from(if self.history_loading {
                     "Loading history\u{2026}"
@@ -3944,7 +3947,7 @@ impl GitPanelView {
                                 .gap(px(6.0))
                                 .overflow_hidden()
                                 .whitespace_nowrap()
-                                .text_size(px(12.0));
+                                .text_size(c.palette.text(12.0));
                             for r in cm.refs.iter().take(2) {
                                 top = top.child(
                                     div()
@@ -3952,7 +3955,7 @@ impl GitPanelView {
                                         .px(px(5.0))
                                         .rounded_sm()
                                         .bg(c.accent.opacity(0.14))
-                                        .text_size(px(10.0))
+                                        .text_size(c.palette.text(10.0))
                                         .text_color(c.accent)
                                         .child(SharedString::from(r.clone())),
                                 );
@@ -3973,7 +3976,7 @@ impl GitPanelView {
                                     .gap(px(6.0))
                                     .overflow_hidden()
                                     .whitespace_nowrap()
-                                    .text_size(px(10.5))
+                                    .text_size(c.palette.text(10.5))
                                     .text_color(c.muted)
                                     .child(div().min_w_0().truncate().child(SharedString::from(
                                         format!(
@@ -4491,7 +4494,7 @@ fn section_label(text: &'static str, c: Colors) -> impl IntoElement {
         .px(px(8.0))
         .flex()
         .items_center()
-        .text_size(px(10.0))
+        .text_size(c.palette.text(10.0))
         .text_color(c.muted)
         .child(SharedString::from(text.to_uppercase()))
 }
@@ -4500,7 +4503,7 @@ fn picker_empty(text: &'static str, c: Colors) -> impl IntoElement {
     div()
         .px(px(12.0))
         .py(px(4.0))
-        .text_size(px(11.0))
+        .text_size(c.palette.text(11.0))
         .text_color(c.muted)
         .child(SharedString::from(text))
 }

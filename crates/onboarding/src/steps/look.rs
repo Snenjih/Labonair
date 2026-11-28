@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Snenjih
 
-//! Step 2 — colour scheme, interface material, pane layout. Applied live.
+//! Step 2 — colour scheme, interface material, pane layout. Applied live: each
+//! choice is only a settings write, the settings bridge (ADR 0017) does the rest.
 
 use gpui::{
     div, AnyView, App, AppContext, Context, Entity, IntoElement, ParentElement, Render,
@@ -16,19 +17,17 @@ use labonair_ui_kit::{
     PaneLayoutStyle, PreviewKind,
 };
 
-use crate::services::{write_user_setting, ApplyAppearance, OnboardingServices};
+use crate::services::{write_user_setting, OnboardingServices};
 use crate::step::{OnboardingStep, StepInstance};
 
 pub(super) struct LookStep {
     theme: Entity<ThemeStore>,
-    apply: ApplyAppearance,
 }
 
 impl LookStep {
     pub(super) fn new(services: &OnboardingServices) -> Self {
         Self {
             theme: services.theme.clone(),
-            apply: services.apply_appearance.clone(),
         }
     }
 }
@@ -53,7 +52,6 @@ impl OnboardingStep for LookStep {
     fn build(&self, _window: &mut Window, cx: &mut App) -> StepInstance {
         let view = cx.new(|_| LookView {
             theme: self.theme.clone(),
-            apply: self.apply.clone(),
         });
         StepInstance {
             view: AnyView::from(view),
@@ -64,7 +62,6 @@ impl OnboardingStep for LookStep {
 
 struct LookView {
     theme: Entity<ThemeStore>,
-    apply: ApplyAppearance,
 }
 
 impl Render for LookView {
@@ -77,7 +74,6 @@ impl Render for LookView {
             .map(|s| (s.translucent_surfaces(), s.pane_layout()))
             .unwrap_or_default();
 
-        let apply = self.apply.clone();
         let scheme_group = preview_tile_group(
             "onboarding-scheme",
             c,
@@ -109,10 +105,8 @@ impl Render for LookView {
                 _ => ThemePref::System,
             };
             write_user_setting(cx, move |s| s.general.theme = Some(pref));
-            apply(cx);
         });
 
-        let apply = self.apply.clone();
         let interface_group = preview_tile_group(
             "onboarding-interface",
             c,
@@ -133,10 +127,8 @@ impl Render for LookView {
             write_user_setting(cx, move |s| {
                 s.appearance.translucent_surfaces = Some(glassy)
             });
-            apply(cx);
         });
 
-        let apply = self.apply.clone();
         let layout_group = preview_tile_group(
             "onboarding-layout",
             c,
@@ -162,7 +154,6 @@ impl Render for LookView {
                 PaneLayout::Comfortable
             };
             write_user_setting(cx, move |s| s.appearance.pane_layout = Some(layout));
-            apply(cx);
         });
 
         let section = |label: &'static str, group: gpui::AnyElement| {
@@ -170,7 +161,12 @@ impl Render for LookView {
                 .flex()
                 .flex_col()
                 .gap(c.space(8.0))
-                .child(div().text_sm().text_color(c.muted).child(label))
+                .child(
+                    div()
+                        .text_size(labonair_ui_kit::ui_text(cx, 14.0))
+                        .text_color(c.muted)
+                        .child(label),
+                )
                 .child(group)
         };
         div()

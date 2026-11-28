@@ -873,7 +873,7 @@ impl GitGraphView {
                         div()
                             .flex()
                             .min_w_0()
-                            .text_size(px(11.0))
+                            .text_size(c.palette.text(11.0))
                             .child(div().text_color(c.muted).child(SharedString::from(parent)))
                             .child(div().text_color(c.fg).child(SharedString::from(name))),
                     )
@@ -885,7 +885,7 @@ impl GitGraphView {
                                 .border_1()
                                 .border_color(c.border)
                                 .px(px(4.0))
-                                .text_size(px(9.0))
+                                .text_size(c.palette.text(9.0))
                                 .text_color(c.muted)
                                 .child(SharedString::from("Remote")),
                         )
@@ -899,7 +899,7 @@ impl GitGraphView {
                 toolbar.child(
                     div()
                         .flex_shrink_0()
-                        .text_size(px(10.0))
+                        .text_size(c.palette.text(10.0))
                         .text_color(c.accent)
                         .child(SharedString::from(format!("File History · {name}"))),
                 )
@@ -913,7 +913,7 @@ impl GitGraphView {
                     .when_some(age, |d, a| {
                         d.child(
                             div()
-                                .text_size(px(10.0))
+                                .text_size(c.palette.text(10.0))
                                 .text_color(c.muted)
                                 .child(SharedString::from(a)),
                         )
@@ -927,7 +927,7 @@ impl GitGraphView {
                         )
                         .child(if self.loading {
                             div()
-                                .text_size(px(11.0))
+                                .text_size(c.palette.text(11.0))
                                 .text_color(c.muted)
                                 .child(SharedString::from("\u{2026}"))
                                 .into_any_element()
@@ -1033,19 +1033,19 @@ impl GitGraphView {
                     .justify_center()
                     .rounded(px(999.0))
                     .bg(avatar_color(&info.author_name))
-                    .text_size(px(18.0))
+                    .text_size(c.palette.text(18.0))
                     .text_color(c.bg)
                     .child(SharedString::from(initials(&info.author_name))),
             )
             .child(
                 div()
-                    .text_size(px(13.0))
+                    .text_size(c.palette.text(13.0))
                     .text_color(c.fg)
                     .child(SharedString::from(info.author_name.clone())),
             )
             .child(
                 div()
-                    .text_size(px(11.0))
+                    .text_size(c.palette.text(11.0))
                     .text_color(c.muted)
                     .child(SharedString::from(format_commit_date(info.timestamp))),
             );
@@ -1056,7 +1056,7 @@ impl GitGraphView {
             .gap(px(4.0))
             .px(px(16.0))
             .pb(px(12.0))
-            .text_size(px(11.0))
+            .text_size(c.palette.text(11.0))
             .text_color(c.muted)
             .child(
                 div()
@@ -1098,7 +1098,7 @@ impl GitGraphView {
             .py(px(10.0))
             .border_t_1()
             .border_color(c.border)
-            .text_size(px(12.0))
+            .text_size(c.palette.text(12.0))
             .text_color(c.fg)
             .child(SharedString::from(info.subject.clone()));
 
@@ -1108,7 +1108,7 @@ impl GitGraphView {
             .justify_between()
             .px(px(16.0))
             .py(px(8.0))
-            .text_size(px(11.0))
+            .text_size(c.palette.text(11.0))
             .child(div().text_color(c.muted).child(SharedString::from(format!(
                 "{} changed files",
                 info.files_changed
@@ -1141,7 +1141,7 @@ impl GitGraphView {
                     div()
                         .px(px(8.0))
                         .py(px(4.0))
-                        .text_size(px(11.0))
+                        .text_size(c.palette.text(11.0))
                         .text_color(c.muted)
                         .child(SharedString::from("Loading\u{2026}")),
                 );
@@ -1153,7 +1153,7 @@ impl GitGraphView {
                         .flex_shrink_0()
                         .gap(px(4.0))
                         .font(mono.clone())
-                        .text_size(px(9.5))
+                        .text_size(c.palette.text(9.5))
                         .when(f.added > 0, |d| {
                             d.child(
                                 div()
@@ -1603,7 +1603,7 @@ impl GitGraphView {
                         .border_color(c.border)
                         .child(
                             div()
-                                .text_size(px(12.0))
+                                .text_size(c.palette.text(12.0))
                                 .text_color(c.fg)
                                 .child("Create branch at this commit"),
                         )
@@ -1711,7 +1711,7 @@ fn center_message(title: &str, body: &str, c: Colors) -> Div {
         .p(px(16.0))
         .child(
             div()
-                .text_size(px(13.0))
+                .text_size(c.palette.text(13.0))
                 .text_color(c.fg)
                 .child(SharedString::from(title.to_string())),
         )
@@ -1719,7 +1719,7 @@ fn center_message(title: &str, body: &str, c: Colors) -> Div {
             d.child(
                 div()
                     .max_w(px(320.0))
-                    .text_size(px(11.0))
+                    .text_size(c.palette.text(11.0))
                     .text_color(c.muted)
                     .child(SharedString::from(body.to_string())),
             )
@@ -1848,7 +1848,7 @@ fn commit_row(
             .flex_shrink_0()
             .rounded(px(3.0))
             .px(px(5.0))
-            .text_size(px(10.0))
+            .text_size(c.palette.text(10.0))
             .bg(tint.opacity(0.14))
             .text_color(tint)
             .when(dim, |d| d.opacity(0.65))
@@ -1882,7 +1882,7 @@ fn commit_row(
                     div()
                         .min_w_0()
                         .truncate()
-                        .text_size(px(12.0))
+                        .text_size(c.palette.text(12.0))
                         .text_color(c.fg)
                         .when(selected, |d| d.font_weight(gpui::FontWeight::MEDIUM))
                         .child(SharedString::from(info.subject.clone())),
@@ -1893,7 +1893,7 @@ fn commit_row(
                 .flex_shrink_0()
                 .w(px(120.0))
                 .truncate()
-                .text_size(px(11.0))
+                .text_size(c.palette.text(11.0))
                 .text_color(c.muted)
                 .child(SharedString::from(info.author_name.clone())),
         )
@@ -1901,7 +1901,7 @@ fn commit_row(
             div()
                 .flex_shrink_0()
                 .w(px(84.0))
-                .text_size(px(11.0))
+                .text_size(c.palette.text(11.0))
                 .text_color(c.muted)
                 .child(SharedString::from(format_commit_date(info.timestamp))),
         )
@@ -1910,7 +1910,7 @@ fn commit_row(
                 .flex_shrink_0()
                 .w(px(56.0))
                 .font(mono.clone())
-                .text_size(px(10.5))
+                .text_size(c.palette.text(10.5))
                 .text_color(c.muted.opacity(0.7))
                 .child(SharedString::from(info.short_hash.clone())),
         )

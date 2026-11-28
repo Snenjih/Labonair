@@ -34,10 +34,10 @@ const RESIZE_DEBOUNCE: Duration = Duration::from_millis(120);
 use gpui::prelude::FluentBuilder;
 use gpui::{
     canvas, div, px, App, ClickEvent, ClipboardItem, Context, Entity, EventEmitter, FocusHandle,
-    Focusable, FontWeight, Hsla, InteractiveElement, IntoElement, KeyDownEvent, Keystroke,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point,
-    Render, ScrollDelta, ScrollWheelEvent, SharedString, Size, StatefulInteractiveElement, Styled,
-    Task, Window,
+    Focusable, Hsla, InteractiveElement, IntoElement, KeyDownEvent, Keystroke, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Render,
+    ScrollDelta, ScrollWheelEvent, SharedString, Size, StatefulInteractiveElement, Styled, Task,
+    Window,
 };
 use labonair_terminal::{
     batch_runs, grid_size, key_to_bytes, mouse_report, paste_payload, wheel_action, CursorShape,
@@ -51,6 +51,7 @@ use crate::theme::ThemeStore;
 use labonair_background_host::{BackgroundHost, LayerScope};
 use labonair_explorer_host::{quote_paths, DraggedPaths};
 use labonair_settings::Settings as _;
+use labonair_theme::FontRole;
 use labonair_ui_kit::{
     banner, button, context_menu, ButtonSize, ButtonVariant, IconName, MenuItem, Palette, Severity,
 };
@@ -671,7 +672,6 @@ impl Render for TerminalView {
         let colors = TerminalColors::from_theme(store.theme());
         let base_font = store.terminal_font();
         let font_px = store.terminal_font_size();
-        let line_height = store.terminal_line_height();
 
         let font_id = cx.text_system().resolve_font(&base_font);
         let cell_w = cx
@@ -680,7 +680,7 @@ impl Render for TerminalView {
             .map(f32::from)
             .unwrap_or(font_px * 0.6)
             .max(1.0);
-        let cell_h = (font_px * line_height).ceil().max(1.0);
+        let cell_h = store.line_height_px(FontRole::Terminal, font_px);
 
         // The terminal surface goes translucent while a background image shows
         // through (`ThemeStore::terminal_background` carries that alpha), on
@@ -775,11 +775,7 @@ impl Render for TerminalView {
         translucent |= background_layer.is_some();
 
         let runs = batch_runs(&screen);
-        let bold_font = {
-            let mut f = base_font.clone();
-            f.weight = FontWeight::BOLD;
-            f
-        };
+        let bold_font = self.theme.read(cx).terminal_bold_font();
 
         let cell = |x: usize, y: usize| (px(x as f32 * cell_w), px(y as f32 * cell_h));
 

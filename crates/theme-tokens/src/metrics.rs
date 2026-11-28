@@ -18,7 +18,8 @@
 
 use std::time::Duration;
 
-use crate::tokens::{Animation, RadiusScale, Theme, Typography};
+use crate::tokens::{Animation, RadiusScale, Theme};
+use crate::typography::Typography;
 
 /// UI density — a spacing and size multiplier applied around the layout contract.
 ///
@@ -110,10 +111,9 @@ pub const PANE_GAP_COMFORTABLE: f32 = 8.0;
 /// reference typography metrics.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ThemeMetrics {
-    /// UI-chrome font family (empty = the theme's own `app_font_family`).
-    pub ui_font_family: String,
-    /// UI-chrome font size, px.
-    pub ui_font_size: f32,
+    /// Resolved typography of the UI, editor and terminal roles (ADR 0017) —
+    /// the single copy every consumer reads.
+    pub typography: std::sync::Arc<Typography>,
     /// Spacing/size density.
     pub density: UiDensity,
     /// Multiplier applied to the theme's [`RadiusScale`] (1.0 = unchanged).
@@ -145,10 +145,8 @@ pub struct ThemeMetrics {
 
 impl Default for ThemeMetrics {
     fn default() -> Self {
-        let ty = Typography::default();
         Self {
-            ui_font_family: String::new(),
-            ui_font_size: ty.app_font_size,
+            typography: std::sync::Arc::new(Typography::default()),
             density: UiDensity::Default,
             corner_radius_scale: 1.0,
             reduce_motion: false,
@@ -255,7 +253,7 @@ impl ActiveTheme {
     }
 
     pub fn ui_font_size(&self) -> f32 {
-        self.metrics.ui_font_size
+        self.metrics.typography.ui.size
     }
 
     pub fn reduce_motion(&self) -> bool {
@@ -361,10 +359,9 @@ mod tests {
     }
 
     #[test]
-    fn default_metrics_match_the_historical_typography_defaults() {
+    fn default_metrics_carry_the_default_typography() {
         let m = ThemeMetrics::default();
-        let ty = Typography::default();
-        assert_eq!(m.ui_font_size, ty.app_font_size);
+        assert_eq!(*m.typography, Typography::default());
         assert_eq!(m.corner_radius_scale, 1.0);
         assert_eq!(m.density, UiDensity::Default);
         assert!(!m.reduce_motion);

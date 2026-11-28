@@ -282,7 +282,7 @@ pub struct Preferences {
 
 impl Default for Preferences {
     fn default() -> Self {
-        let mono = "\"JetBrains Mono\", SFMono-Regular, Menlo, monospace".to_string();
+        let mono = "JetBrains Mono".to_string();
         Self {
             theme: ThemePref::System,
             restore_window_state: true,
@@ -299,7 +299,7 @@ impl Default for Preferences {
             theme_variant_overrides: BTreeMap::new(),
             app_font_size: 13,
             app_line_height: 1.5,
-            app_font_family: "\"Inter Variable\", sans-serif".to_string(),
+            app_font_family: "Inter".to_string(),
             reduce_motion: false,
             app_corner_radius: 5,
             background_image: String::new(),

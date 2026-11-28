@@ -451,6 +451,9 @@ const APPEARANCE_GROUPS: &[Group] = &[
         paths!("appearance":
             "appFontFamily",
             "appFontSize",
+            "appFontWeight",
+            "appLineHeight",
+            "appFontLigatures",
             "fontSmoothing"
         ),
     ),
@@ -500,7 +503,8 @@ const EDITOR_GROUPS: &[Group] = &[
             "editorFontFamily",
             "editorFontSize",
             "editorFontWeight",
-            "editorLineHeight"
+            "editorLineHeight",
+            "editorFontLigatures"
         ),
     ),
     (
@@ -698,12 +702,13 @@ const TERMINAL_MAIN: &[Group] = &[
     ("Shell", paths!("terminal": "terminalShell")),
     (
         "Font",
-        &[
-            "terminal.terminalFontFamily",
-            "terminal.terminalFontSize",
-            "terminal.terminalLineHeight",
-            "terminal.terminalFontWeight",
-        ],
+        paths!("terminal":
+            "terminalFontFamily",
+            "terminalFontSize",
+            "terminalFontWeight",
+            "terminalLineHeight",
+            "terminalFontLigatures"
+        ),
     ),
     (
         "Cursor",
@@ -882,39 +887,34 @@ mod tests {
     }
 
     #[test]
-    fn typography_is_split_by_owner_and_smoothing_is_not_duplicated() {
+    fn every_role_has_the_same_typography_settings_in_the_same_order() {
         let pages = pages();
         let place = |path: &str| {
             section_label_for_field(&pages, path)
                 .map(|location| (pages[location.page_index].key, location.section))
         };
-        for path in [
-            "appearance.appFontFamily",
-            "appearance.appFontSize",
-            "appearance.fontSmoothing",
+        // (area, page section, json key prefix, appearance spells the UI role `app`)
+        for (area, section, prefix, line) in [
+            ("appearance", "Typography", "app", "appLineHeight"),
+            ("editor", "Font", "editor", "editorLineHeight"),
+            ("terminal", "Font", "terminal", "terminalLineHeight"),
         ] {
-            assert_eq!(
-                place(path),
-                Some(("appearance", Some("Typography"))),
-                "{path}"
-            );
+            let suffixes = ["FontFamily", "FontSize", "FontWeight", "", "FontLigatures"];
+            for suffix in suffixes {
+                let key = if suffix.is_empty() {
+                    line.to_string()
+                } else {
+                    format!("{prefix}{suffix}")
+                };
+                let path = format!("{area}.{key}");
+                assert_eq!(place(&path), Some((area, Some(section))), "{path}");
+            }
         }
-        for path in [
-            "editor.editorFontFamily",
-            "editor.editorFontSize",
-            "editor.editorFontWeight",
-            "editor.editorLineHeight",
-        ] {
-            assert_eq!(place(path), Some(("editor", Some("Font"))), "{path}");
-        }
-        for path in [
-            "terminal.terminalFontFamily",
-            "terminal.terminalFontSize",
-            "terminal.terminalFontWeight",
-            "terminal.terminalLineHeight",
-        ] {
-            assert_eq!(place(path), Some(("terminal", Some("Font"))), "{path}");
-        }
+        // Glyph smoothing is one global rasteriser setting, listed once.
+        assert_eq!(
+            place("appearance.fontSmoothing"),
+            Some(("appearance", Some("Typography")))
+        );
     }
 
     #[test]

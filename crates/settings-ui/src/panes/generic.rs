@@ -36,6 +36,17 @@ fn field_disabled_in_scope(scope: SettingsScope, json_path: &str) -> bool {
         && !labonair_settings::project::is_project_setting_allowed(json_path)
 }
 
+/// The typography role a `FontFamily` field configures.
+fn font_role_of(json_path: &str) -> Option<labonair_theme::FontRole> {
+    use labonair_theme::FontRole;
+    match json_path {
+        "appearance.appFontFamily" => Some(FontRole::Ui),
+        "editor.editorFontFamily" => Some(FontRole::Editor),
+        "terminal.terminalFontFamily" => Some(FontRole::Terminal),
+        _ => None,
+    }
+}
+
 impl SettingsView {
     /// Load system fonts off the UI thread for the shared `FontFamily` field
     /// renderer. Font selection is a Settings value; the picker itself is
@@ -461,6 +472,11 @@ impl SettingsView {
                     .and_then(|v| v.as_str().map(str::to_string))
                     .unwrap_or_default();
                 let is_open = self.dropdown.as_ref().is_some_and(|d| d.key == json_path);
+                // A configured family that is not installed is replaced by the
+                // role default (ADR 0017); say so instead of silently
+                // showing the typeface that is not in use.
+                let missing = font_role_of(json_path)
+                    .and_then(|role| self.theme.read(cx).font_spec(role).missing_family.clone());
                 let label = if self.font_loading {
                     "Loading fonts…".to_string()
                 } else if self.font_error.is_some() {
@@ -469,6 +485,8 @@ impl SettingsView {
                     "No system fonts found".to_string()
                 } else if cur.is_empty() {
                     "(default)".to_string()
+                } else if let Some(missing) = missing {
+                    format!("{missing} (not installed)")
                 } else {
                     cur.clone()
                 };
@@ -651,7 +669,12 @@ impl SettingsView {
                 .items_center()
                 .gap(c.space(8.0))
                 .child(control)
-                .child(div().text_size(px(12.0)).text_color(c.muted).child(unit))
+                .child(
+                    div()
+                        .text_size(labonair_ui_kit::ui_text(cx, 12.0))
+                        .text_color(c.muted)
+                        .child(unit),
+                )
                 .into_any_element()
         } else {
             control
@@ -975,9 +998,12 @@ impl SettingsView {
             .gap(px(4.0))
             .child(stack)
             .child(
-                div().text_size(px(10.5)).text_color(c.muted).child(
-                    "Order also adjusts by dragging the column headers in the SFTP browser.",
-                ),
+                div()
+                    .text_size(labonair_ui_kit::ui_text(cx, 10.5))
+                    .text_color(c.muted)
+                    .child(
+                        "Order also adjusts by dragging the column headers in the SFTP browser.",
+                    ),
             )
             .into_any_element()
     }

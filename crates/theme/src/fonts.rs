@@ -1,34 +1,26 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Snenjih
 
-//! Bundled font assets.
+//! Bundled font assets and the installed-family catalog (ADR 0017).
 //!
-//! The defaults mirror the frozen reference app (Inter Variable for the UI,
-//! JetBrains Mono for the editor/terminal). The former IBM Plex Sans/Lilex
-//! families stay bundled so existing user settings that name them keep
-//! resolving. There is no webview here, so every family is embedded directly
-//! in the binary via [`include_bytes!`] and handed to GPUI's text system with
-//! `cx.text_system().add_fonts(embedded_fonts())` at startup.
+//! Inter (UI) ships as *static* Regular/Medium/SemiBold/Bold + italic
+//! instances: GPUI's macOS text system selects faces, not variable-font
+//! axes, so the former variable file rendered every weight as Regular.
+//! JetBrains Mono is the editor/terminal default. The former IBM Plex
+//! Sans/Lilex families stay bundled because GPUI's built-in fallback aliases
+//! (`.ZedSans`, `.ZedMono`) resolve to them. There is no webview here, so
+//! every family is embedded in the binary via [`include_bytes!`] and handed
+//! to GPUI's text system by [`init_fonts`] at startup.
 //!
 //! All bundled files are SIL OFL 1.1 licensed — see `assets/fonts/`.
 
 use std::borrow::Cow;
-use std::collections::BTreeSet;
-use std::sync::OnceLock;
+use std::collections::BTreeMap;
+use std::sync::Arc;
 
-/// UI / sans-serif family name (matches the `name` table of the Inter Variable
-/// files).
-pub const UI_FONT_FAMILY: &str = "Inter Variable";
+use gpui::{App, Global};
 
-/// Monospace family name (matches the `name` table of the JetBrains Mono files),
-/// used for both the terminal and the code editor.
-pub const MONO_FONT_FAMILY: &str = "JetBrains Mono";
-
-/// Runtime fallbacks for the UI font when [`UI_FONT_FAMILY`] is unavailable.
-pub const UI_FONT_FALLBACKS: &[&str] = &[".SystemUIFont", "sans-serif"];
-
-/// Runtime fallbacks for the monospace font.
-pub const MONO_FONT_FALLBACKS: &[&str] = &["SFMono-Regular", "Menlo", "monospace"];
+pub use labonair_theme_tokens::{MONO_FONT_FAMILY, UI_FONT_FAMILY};
 
 macro_rules! font {
     ($path:literal) => {
@@ -39,7 +31,20 @@ macro_rules! font {
 /// Every bundled font file, ready to pass to `TextSystem::add_fonts`.
 pub fn embedded_fonts() -> Vec<Cow<'static, [u8]>> {
     [
-        // Reference defaults: Inter Variable for the UI, JetBrains Mono for mono.
+        // UI default.
+        font!("Inter-Regular.ttf"),
+        font!("Inter-Medium.ttf"),
+        font!("Inter-SemiBold.ttf"),
+        font!("Inter-Bold.ttf"),
+        font!("Inter-Italic.ttf"),
+        font!("Inter-BoldItalic.ttf"),
+        // Editor / terminal default.
+        font!("JetBrainsMono-Regular.ttf"),
+        font!("JetBrainsMono-Medium.ttf"),
+        font!("JetBrainsMono-Bold.ttf"),
+        font!("JetBrainsMono-Italic.ttf"),
+        font!("JetBrainsMono-BoldItalic.ttf"),
+        // GPUI's `.ZedSans` / `.ZedMono` fallback aliases.
         font!("IBMPlexSans-Regular.ttf"),
         font!("IBMPlexSans-Italic.ttf"),
         font!("IBMPlexSans-SemiBold.ttf"),
@@ -48,59 +53,81 @@ pub fn embedded_fonts() -> Vec<Cow<'static, [u8]>> {
         font!("Lilex-Italic.ttf"),
         font!("Lilex-Bold.ttf"),
         font!("Lilex-BoldItalic.ttf"),
-        // Reference web-app families, still selectable via settings.
-        font!("InterVariable.ttf"),
-        font!("InterVariable-Italic.ttf"),
-        font!("JetBrainsMono-Regular.ttf"),
-        font!("JetBrainsMono-Medium.ttf"),
-        font!("JetBrainsMono-Bold.ttf"),
-        font!("JetBrainsMono-Italic.ttf"),
-        font!("JetBrainsMono-BoldItalic.ttf"),
     ]
     .into_iter()
     .map(Cow::Borrowed)
     .collect()
 }
 
-static SYSTEM_FONTS_CACHE: OnceLock<Vec<String>> = OnceLock::new();
-
-/// Synchronously scan installed system font families once and return stable,
-/// user-selectable names. The scan is cached because it can inspect hundreds
-/// of font files; callers that run it from an async context should use
-/// `tokio::task::spawn_blocking`.
-fn scan_system_fonts_sync() -> Vec<String> {
-    let mut db = fontdb::Database::new();
-    db.load_system_fonts();
-
-    let mut names = BTreeSet::new();
-    for face in db.faces() {
-        let Some((family, _language)) = face.families.first() else {
-            continue;
-        };
-        let family = family.trim();
-        if family.is_empty() || family.starts_with('.') {
-            continue;
-        }
-        if matches!(
-            family.to_lowercase().as_str(),
-            "serif" | "sans-serif" | "monospace" | "cursive" | "fantasy" | "system-ui"
-        ) {
-            continue;
-        }
-        names.insert(family.to_string());
-    }
-    names.into_iter().collect()
+/// The font families the text system can resolve: installed system families
+/// plus the bundled ones. The single availability source for the typography
+/// resolver and the Settings font picker.
+#[derive(Clone, Debug, Default)]
+pub struct FontCatalog {
+    /// lowercase → canonical spelling.
+    by_lowercase: BTreeMap<String, String>,
 }
 
-/// List installed system font families for the Settings font picker.
-pub async fn list_system_fonts() -> Result<Vec<String>, String> {
-    tokio::task::spawn_blocking(|| {
-        SYSTEM_FONTS_CACHE
-            .get_or_init(scan_system_fonts_sync)
-            .clone()
-    })
-    .await
-    .map_err(|error| error.to_string())
+/// Names that are CSS generics or GPUI-internal aliases, never offered in the
+/// picker (they stay *resolvable*, e.g. `.SystemUIFont`).
+fn is_listable(name: &str) -> bool {
+    !name.starts_with('.')
+        && !matches!(
+            name.to_ascii_lowercase().as_str(),
+            "serif" | "sans-serif" | "monospace" | "cursive" | "fantasy" | "system-ui"
+        )
+}
+
+impl FontCatalog {
+    pub fn from_names(names: impl IntoIterator<Item = String>) -> Self {
+        let mut by_lowercase = BTreeMap::new();
+        for name in names {
+            let name = name.trim().to_string();
+            if !name.is_empty() {
+                by_lowercase.entry(name.to_lowercase()).or_insert(name);
+            }
+        }
+        Self { by_lowercase }
+    }
+
+    /// The canonical spelling of `name` if the text system can resolve it
+    /// (case-insensitive).
+    pub fn installed(&self, name: &str) -> Option<String> {
+        self.by_lowercase.get(&name.trim().to_lowercase()).cloned()
+    }
+
+    /// Families to offer in a picker, sorted case-insensitively.
+    pub fn families(&self) -> Vec<String> {
+        self.by_lowercase
+            .values()
+            .filter(|name| is_listable(name))
+            .cloned()
+            .collect()
+    }
+
+    /// Scan the platform text system (bundled fonts must already be added).
+    fn scan(cx: &App) -> Self {
+        Self::from_names(cx.text_system().all_font_names())
+    }
+}
+
+/// App-wide catalog, set by [`init_fonts`] / [`refresh_font_catalog`].
+pub struct GlobalFontCatalog(pub Arc<FontCatalog>);
+
+impl Global for GlobalFontCatalog {}
+
+/// The shared font catalog, or `None` before [`init_fonts`] ran (headless
+/// tests). Callers that resolve typography treat `None` as "everything
+/// installed".
+pub fn font_catalog(cx: &App) -> Option<Arc<FontCatalog>> {
+    cx.try_global::<GlobalFontCatalog>().map(|g| g.0.clone())
+}
+
+/// Rescan installed fonts (e.g. after the user installed one) and publish the
+/// new catalog.
+pub fn refresh_font_catalog(cx: &mut App) {
+    let catalog = Arc::new(FontCatalog::scan(cx));
+    cx.set_global(GlobalFontCatalog(catalog));
 }
 
 #[cfg(test)]
@@ -118,7 +145,7 @@ mod tests {
     #[test]
     fn all_embedded_fonts_are_valid_truetype() {
         let fonts = embedded_fonts();
-        assert_eq!(fonts.len(), 15);
+        assert_eq!(fonts.len(), 19);
         for font in &fonts {
             assert!(font.len() > 10_000, "font asset suspiciously small");
             assert!(is_truetype(font), "font asset is not a TrueType sfnt");
@@ -127,8 +154,30 @@ mod tests {
 
     #[test]
     fn family_names_are_stable() {
-        assert_eq!(UI_FONT_FAMILY, "Inter Variable");
+        assert_eq!(UI_FONT_FAMILY, "Inter");
         assert_eq!(MONO_FONT_FAMILY, "JetBrains Mono");
-        assert!(MONO_FONT_FALLBACKS.contains(&"Menlo"));
+    }
+
+    #[test]
+    fn catalog_matches_case_insensitively_and_hides_internal_names() {
+        let catalog = FontCatalog::from_names(
+            [
+                "Menlo",
+                "Inter",
+                ".SystemUIFont",
+                "monospace",
+                "fira code",
+                "Fira Code",
+            ]
+            .map(String::from),
+        );
+        assert_eq!(catalog.installed("MENLO").as_deref(), Some("Menlo"));
+        assert_eq!(
+            catalog.installed(".SystemUIFont").as_deref(),
+            Some(".SystemUIFont")
+        );
+        assert_eq!(catalog.installed("Nope"), None);
+        // First spelling wins; internal and generic names are not listed.
+        assert_eq!(catalog.families(), ["fira code", "Inter", "Menlo"]);
     }
 }

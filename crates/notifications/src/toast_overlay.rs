@@ -61,14 +61,14 @@ fn toast_card(
                 .gap(palette.space(2.0))
                 .child(
                     div()
-                        .text_size(px(12.0))
+                        .text_size(palette.text(12.0))
                         .font_weight(gpui::FontWeight::MEDIUM)
                         .text_color(palette.fg)
                         .child(snapshot.title),
                 )
                 .child(
                     div()
-                        .text_size(px(11.0))
+                        .text_size(palette.text(11.0))
                         .text_color(palette.muted)
                         .child(snapshot.body),
                 ),

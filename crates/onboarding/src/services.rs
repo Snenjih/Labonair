@@ -13,8 +13,6 @@ use labonair_theme::store::ThemeStore;
 
 /// Names of the hosts already in the app.
 pub type ExistingHostNames = Rc<dyn Fn(&App) -> Vec<String>>;
-/// Re-derives theme store and window material after a Look change.
-pub type ApplyAppearance = Rc<dyn Fn(&mut App)>;
 
 pub struct OnboardingServices {
     pub theme: Entity<ThemeStore>,
@@ -24,7 +22,6 @@ pub struct OnboardingServices {
     pub existing_host_names: ExistingHostNames,
     /// Called once after a successful import so the host manager can reload.
     pub on_hosts_imported: Rc<dyn Fn(&mut App)>,
-    pub apply_appearance: ApplyAppearance,
 }
 
 /// Commit one user-settings change in memory and write it off the GPUI thread,

@@ -871,10 +871,16 @@ impl Render for SearchOverlay {
                             .svg(palette.muted)
                             .size(px(14.0)),
                         )
-                        .child(div().flex_1().text_xs().text_color(palette.fg).child(path))
                         .child(
                             div()
-                                .text_xs()
+                                .flex_1()
+                                .text_size(labonair_ui_kit::ui_text(cx, 12.0))
+                                .text_color(palette.fg)
+                                .child(path),
+                        )
+                        .child(
+                            div()
+                                .text_size(labonair_ui_kit::ui_text(cx, 12.0))
                                 .text_color(palette.muted)
                                 .child(format!("{}", indices.len())),
                         )
@@ -909,7 +915,7 @@ impl Render for SearchOverlay {
                             .child(
                                 div().flex().flex_col().child(label).child(
                                     div()
-                                        .text_xs()
+                                        .text_size(labonair_ui_kit::ui_text(cx, 12.0))
                                         .text_color(palette.muted)
                                         .overflow_hidden()
                                         .child(detail),
@@ -1131,7 +1137,7 @@ impl Render for SearchOverlay {
             .when(unavailable, |d| {
                 d.child(
                     div()
-                        .text_xs()
+                        .text_size(labonair_ui_kit::ui_text(cx, 12.0))
                         .text_color(palette.muted)
                         .child("Search is not available for this tab"),
                 )
@@ -1392,7 +1398,7 @@ impl Render for SearchOverlay {
                         .child(
                             div()
                                 .min_w(px(76.0))
-                                .text_xs()
+                                .text_size(labonair_ui_kit::ui_text(cx, 12.0))
                                 .text_color(if error.is_some() {
                                     palette.error
                                 } else {
@@ -1485,7 +1491,7 @@ impl Render for SearchOverlay {
                         .when(project_loading, |d| {
                             d.child(
                                 div()
-                                    .text_xs()
+                                    .text_size(labonair_ui_kit::ui_text(cx, 12.0))
                                     .text_color(palette.muted)
                                     .child("Searching project…"),
                             )
@@ -1493,7 +1499,7 @@ impl Render for SearchOverlay {
                         .when(project_query_pending, |d| {
                             d.child(
                                 div()
-                                    .text_xs()
+                                    .text_size(labonair_ui_kit::ui_text(cx, 12.0))
                                     .text_color(palette.muted)
                                     .child("Press Enter to search"),
                             )
@@ -1506,7 +1512,7 @@ impl Render for SearchOverlay {
                             |d| {
                                 d.child(
                                     div()
-                                        .text_xs()
+                                        .text_size(labonair_ui_kit::ui_text(cx, 12.0))
                                         .text_color(palette.muted)
                                         .child("No project results"),
                                 )
@@ -1517,13 +1523,18 @@ impl Render for SearchOverlay {
                 .when(self.multi_buffer_loading, |d| {
                     d.child(
                         div()
-                            .text_xs()
+                            .text_size(labonair_ui_kit::ui_text(cx, 12.0))
                             .text_color(palette.muted)
                             .child("Loading source files into Multi-Buffer…"),
                     )
                 })
                 .when_some(self.multi_buffer_error.clone(), |d, error| {
-                    d.child(div().text_xs().text_color(palette.error).child(error))
+                    d.child(
+                        div()
+                            .text_size(labonair_ui_kit::ui_text(cx, 12.0))
+                            .text_color(palette.error)
+                            .child(error),
+                    )
                 })
                 .when(self.show_multi_buffer, |d| {
                     d.when_some(multi_buffer_view, |d, view| {
@@ -1533,7 +1544,7 @@ impl Render for SearchOverlay {
                 .when(project_truncated, |d| {
                     d.child(
                         div()
-                            .text_xs()
+                            .text_size(labonair_ui_kit::ui_text(cx, 12.0))
                             .text_color(palette.muted)
                             .child("Results truncated; refine the query."),
                     )
@@ -1541,7 +1552,7 @@ impl Render for SearchOverlay {
                 .when_some(project_replace_message, |d, message| {
                     d.child(
                         div()
-                            .text_xs()
+                            .text_size(labonair_ui_kit::ui_text(cx, 12.0))
                             .text_color(
                                 if matches!(
                                     project_snapshot
@@ -1561,7 +1572,7 @@ impl Render for SearchOverlay {
             .when(error.is_some(), |d| {
                 d.child(
                     div()
-                        .text_xs()
+                        .text_size(labonair_ui_kit::ui_text(cx, 12.0))
                         .text_color(palette.error)
                         .child(error.unwrap_or_default()),
                 )

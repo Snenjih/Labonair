@@ -120,7 +120,7 @@ fn section(title: &str, c: Palette, body: impl IntoElement) -> impl IntoElement 
         .w_full()
         .child(
             div()
-                .text_size(px(13.0))
+                .text_size(c.text(13.0))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(c.fg)
                 .child(title.to_string()),
@@ -149,7 +149,7 @@ fn row(label: &str, c: Palette, body: impl IntoElement) -> impl IntoElement {
             div()
                 .w(px(120.0))
                 .flex_shrink_0()
-                .text_size(px(11.0))
+                .text_size(c.text(11.0))
                 .text_color(c.muted)
                 .child(label.to_string()),
         )
@@ -174,7 +174,7 @@ impl Render for Gallery {
             }
         };
 
-        div()
+        labonair_ui_kit::themed_root(self.theme.read(cx))
             .id("gallery-root")
             .size_full()
             .bg(c.bg)
@@ -292,13 +292,13 @@ impl Gallery {
             .gap_1()
             .child(
                 div()
-                    .text_size(px(18.0))
+                    .text_size(labonair_ui_kit::ui_text(cx, 18.0))
                     .font_weight(FontWeight::BOLD)
                     .child("Component Gallery"),
             )
             .child(
                 div()
-                    .text_size(px(11.0))
+                    .text_size(labonair_ui_kit::ui_text(cx, 11.0))
                     .text_color(c.muted)
                     .child("Every labonair-ui-kit primitive. Hover/press states are live in the window, not pre-rendered here."),
             )
@@ -308,7 +308,7 @@ impl Gallery {
                     .pt_2()
                     .child(
                         div()
-                            .text_size(px(11.0))
+                            .text_size(labonair_ui_kit::ui_text(cx, 11.0))
                             .text_color(c.muted)
                             .child("Theme"),
                     )
@@ -501,7 +501,7 @@ impl Gallery {
                     el.child(
                         div()
                             .pl_4()
-                            .text_size(px(11.0))
+                            .text_size(labonair_ui_kit::ui_text(cx, 11.0))
                             .text_color(c.muted)
                             .child("…expanded content (state is caller-owned)"),
                     )
@@ -1117,7 +1117,7 @@ impl Gallery {
                     .description("Only the user settings layer can change this value.")
                     .extra(
                         div()
-                            .text_size(px(12.0))
+                            .text_size(labonair_ui_kit::ui_text(cx, 12.0))
                             .text_color(c.muted)
                             .child("Modified in User settings"),
                     )

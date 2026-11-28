@@ -212,10 +212,15 @@ impl ForwardEditor {
             .flex_col()
             .gap(c.space(4.0))
             .flex_1()
-            .child(div().text_size(px(12.0)).text_color(c.muted).child(label))
+            .child(
+                div()
+                    .text_size(c.text(12.0))
+                    .text_color(c.muted)
+                    .child(label),
+            )
             .child(text_field_surface(id, c, state, text_input(input, c)))
             .when_some(error.filter(|_| self.show_errors), |d, m| {
-                d.child(div().text_size(px(12.0)).text_color(c.error).child(m))
+                d.child(div().text_size(c.text(12.0)).text_color(c.error).child(m))
             })
             .into_any_element()
     }
@@ -308,12 +313,17 @@ impl Render for ForwardEditor {
                 .flex()
                 .flex_col()
                 .gap(c.space(4.0))
-                .child(div().text_size(px(12.0)).text_color(c.muted).child("Host"))
+                .child(
+                    div()
+                        .text_size(labonair_ui_kit::ui_text(cx, 12.0))
+                        .text_color(c.muted)
+                        .child("Host"),
+                )
                 .child(list)
                 .when(self.show_errors, |d| {
                     d.child(
                         div()
-                            .text_size(px(12.0))
+                            .text_size(labonair_ui_kit::ui_text(cx, 12.0))
                             .text_color(c.error)
                             .child("Choose a host"),
                     )
@@ -331,9 +341,18 @@ impl Render for ForwardEditor {
                     cx.stop_propagation();
                 }
             }))
-            .child(div().text_size(px(15.0)).child("New port forward"))
+            .child(
+                div()
+                    .text_size(labonair_ui_kit::ui_text(cx, 15.0))
+                    .child("New port forward"),
+            )
             .child(kinds)
-            .child(div().text_size(px(12.0)).text_color(c.muted).child(blurb))
+            .child(
+                div()
+                    .text_size(labonair_ui_kit::ui_text(cx, 12.0))
+                    .text_color(c.muted)
+                    .child(blurb),
+            )
             .children(host_picker)
             .child(self.field("fwd-name", "Name", &self.name.clone(), None, c))
             .child(
@@ -343,7 +362,7 @@ impl Render for ForwardEditor {
                     .gap(c.space(4.0))
                     .child(
                         div()
-                            .text_size(px(12.0))
+                            .text_size(labonair_ui_kit::ui_text(cx, 12.0))
                             .text_color(c.muted)
                             .child("Bind address"),
                     )
@@ -381,16 +400,28 @@ impl Render for ForwardEditor {
             .when_some(
                 self.error_for(&errors, DraftField::ListenHost)
                     .filter(|_| self.show_errors),
-                |d, m| d.child(div().text_size(px(12.0)).text_color(c.error).child(m)),
+                |d, m| {
+                    d.child(
+                        div()
+                            .text_size(labonair_ui_kit::ui_text(cx, 12.0))
+                            .text_color(c.error)
+                            .child(m),
+                    )
+                },
             )
             .children(self.conflicts().into_iter().map(|m| {
                 div()
-                    .text_size(px(12.0))
+                    .text_size(labonair_ui_kit::ui_text(cx, 12.0))
                     .text_color(c.muted)
                     .child(SharedString::from(m))
             }))
             .when_some(warning, |d, w| {
-                d.child(div().text_size(px(12.0)).text_color(c.warning).child(w))
+                d.child(
+                    div()
+                        .text_size(labonair_ui_kit::ui_text(cx, 12.0))
+                        .text_color(c.warning)
+                        .child(w),
+                )
             })
             .when(confirm, |d| {
                 d.child(
@@ -410,7 +441,7 @@ impl Render for ForwardEditor {
                 .when(self.show_errors && !self.confirmed_public, |d| {
                     d.child(
                         div()
-                            .text_size(px(12.0))
+                            .text_size(labonair_ui_kit::ui_text(cx, 12.0))
                             .text_color(c.error)
                             .child("Confirm the public bind to continue"),
                     )
@@ -418,8 +449,8 @@ impl Render for ForwardEditor {
             })
             .child(
                 div()
-                    .font_family("monospace")
-                    .text_size(px(13.0))
+                    .font(labonair_ui_kit::code_font(cx))
+                    .text_size(labonair_ui_kit::ui_text(cx, 13.0))
                     .text_color(c.fg)
                     .child(self.draft.diagram()),
             )

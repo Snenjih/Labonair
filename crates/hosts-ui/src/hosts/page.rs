@@ -664,7 +664,7 @@ impl HostManagerView {
                     .bg(p.field_bg)
                     .border_1()
                     .border_color(p.field_ring)
-                    .text_xs()
+                    .text_size(labonair_ui_kit::ui_text(cx, 12.0))
                     .text_color(p.fg)
                     .flex()
                     .items_center()
@@ -2202,7 +2202,7 @@ impl HostManagerView {
                                 .border_color(p.input)
                                 .text_size(p.control_space(11.0))
                                 .text_color(p.muted)
-                                .font_family("monospace")
+                                .font(labonair_ui_kit::code_font(cx))
                                 .child(SharedString::from(public_key)),
                         )
                         .control(

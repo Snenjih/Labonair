@@ -55,6 +55,7 @@ use labonair_ui_kit::{
 use tokio::runtime::Handle as TokioHandle;
 
 use crate::theme::ThemeStore;
+use labonair_theme::FontRole;
 
 type OpenFileHook = Rc<dyn Fn(String, &mut Window, &mut App)>;
 type CommitHook = Rc<dyn Fn(&mut Window, &mut App)>;
@@ -1251,7 +1252,7 @@ impl Render for ProjectDiffView {
         let word_diff = settings.is_none_or(|s| s.git_word_diff());
         let staged_hollow = settings.is_none_or(|s| s.diff_staged_hollow());
         let show_stage_restore = settings.is_none_or(|s| s.diff_show_stage_restore_buttons());
-        let line_h = (font_px * settings.map_or(1.55, |s| s.line_height())).ceil();
+        let line_h = theme.line_height_px(FontRole::Editor, font_px);
 
         let mut sticky: Option<gpui::AnyElement> = None;
         let body: gpui::AnyElement = if self.rows.is_empty() {
@@ -1410,7 +1411,7 @@ impl ProjectDiffView {
                         .gap(px(8.0))
                         .child(
                             div()
-                                .text_size(px(13.0))
+                                .text_size(palette.text(13.0))
                                 .child(SharedString::from(subject.to_string())),
                         )
                         .child(div().flex_1())
@@ -1432,7 +1433,7 @@ impl ProjectDiffView {
                 )
                 .child(
                     div()
-                        .text_size(px(11.0))
+                        .text_size(palette.text(11.0))
                         .text_color(c.muted)
                         .child(SharedString::from(format!(
                             "{} <{}> \u{b7} {when}",
@@ -1442,7 +1443,7 @@ impl ProjectDiffView {
                 .when(!body.is_empty(), |d| {
                     d.child(
                         div()
-                            .text_size(px(12.0))
+                            .text_size(palette.text(12.0))
                             .max_h(px(120.0))
                             .overflow_hidden()
                             .child(SharedString::from(body.to_string())),
@@ -1498,7 +1499,7 @@ impl ProjectDiffView {
             .items_center()
             .justify_center()
             .gap(px(8.0))
-            .text_size(px(13.0))
+            .text_size(labonair_ui_kit::ui_text(cx, 13.0))
             .text_color(c.muted)
             .when(self.loading, |d| {
                 d.child(
@@ -1587,7 +1588,7 @@ impl ProjectDiffView {
             .border_b_1()
             .border_color(c.border)
             .bg(c.card)
-            .text_size(px(12.0))
+            .text_size(labonair_ui_kit::ui_text(cx, 12.0))
             .child(
                 div()
                     .flex_1()
@@ -1646,7 +1647,7 @@ impl ProjectDiffView {
                 d.child(
                     div()
                         .px(px(6.0))
-                        .text_size(px(10.0))
+                        .text_size(labonair_ui_kit::ui_text(cx, 10.0))
                         .text_color(c.muted)
                         .child(SharedString::from("read-only")),
                 )
@@ -1833,7 +1834,7 @@ fn render_row(ctx: &Rc<RowCtx>, ix: usize, cx: &mut App) -> gpui::AnyElement {
                         .pr(px(8.0))
                         .flex()
                         .justify_end()
-                        .text_size(px(10.0))
+                        .text_size(labonair_ui_kit::ui_text(cx, 10.0))
                         .text_color(ctx.c.muted)
                         .child(SharedString::from(if *ours { "ours" } else { "theirs" })),
                 )
@@ -2416,7 +2417,7 @@ fn render_conflict_header(
         .h(px(HUNK_H))
         .w_full()
         .px(px(8.0))
-        .text_size(px(11.0))
+        .text_size(ctx.palette.text(11.0))
         .text_color(c.warning)
         .bg(c.warning.opacity(0.10))
         .child(

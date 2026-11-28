@@ -1618,7 +1618,7 @@ impl Render for PreviewView {
                     .flex_col()
                     .gap_2()
                     .text_color(fg)
-                    .text_size(px(13.0))
+                    .text_size(labonair_ui_kit::ui_text(cx, 13.0))
                     .children(
                         blocks
                             .iter()
@@ -1650,7 +1650,7 @@ impl Render for PreviewView {
                             .border_r_1()
                             .border_b_1()
                             .border_color(border)
-                            .text_size(px(12.0))
+                            .text_size(labonair_ui_kit::ui_text(cx, 12.0))
                             .when(row_index == 0, |cell| {
                                 cell.bg(accent)
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
@@ -1674,7 +1674,7 @@ impl Render for PreviewView {
                             .flex_shrink_0()
                             .px_3()
                             .py_1()
-                            .text_size(px(10.0))
+                            .text_size(labonair_ui_kit::ui_text(cx, 10.0))
                             .text_color(muted)
                             .child(SharedString::from(row_status)),
                     )
@@ -1732,7 +1732,7 @@ impl Render for PreviewView {
             .child(
                 div()
                     .flex_1()
-                    .text_size(px(11.0))
+                    .text_size(labonair_ui_kit::ui_text(cx, 11.0))
                     .text_color(muted)
                     .overflow_hidden()
                     .child(address),
@@ -1782,7 +1782,12 @@ impl Render for PreviewView {
                     .into_any_element()
                 };
                 element
-                    .child(div().text_size(px(10.0)).text_color(muted).child(metadata))
+                    .child(
+                        div()
+                            .text_size(labonair_ui_kit::ui_text(cx, 10.0))
+                            .text_color(muted)
+                            .child(metadata),
+                    )
                     .child(
                         icon_button_builder("preview-image-zoom-out", c, IconName::Minus)
                             .size(ButtonSize::IconXs)
@@ -1917,7 +1922,7 @@ fn render_inlines(
                     .child(SharedString::from(text.clone()))
                     .into_any_element(),
                 Inline::Code(text) => div()
-                    .font_family("mono")
+                    .font(labonair_ui_kit::code_font(cx))
                     .text_color(color)
                     .child(SharedString::from(text.clone()))
                     .into_any_element(),
@@ -2089,11 +2094,16 @@ fn render_block(
                 .border_color(border)
                 .child(
                     div()
-                        .text_size(px(10.0))
+                        .text_size(labonair_ui_kit::ui_text(cx, 10.0))
                         .text_color(muted)
                         .child(lang.as_deref().unwrap_or("text").to_string()),
                 )
-                .child(div().font_family("mono").text_size(px(12.0)).child(code))
+                .child(
+                    div()
+                        .font(labonair_ui_kit::code_font(cx))
+                        .text_size(labonair_ui_kit::ui_text(cx, 12.0))
+                        .child(code),
+                )
                 .into_any_element()
         }
     }
