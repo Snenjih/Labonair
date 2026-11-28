@@ -156,7 +156,7 @@ Persistence follows the same ownership: the owner writes its own file or store t
 
 Command and keymap plumbing (details in [`registries.md`](registries.md)):
 
-- Dynamic `SubmenuAction` values are wrapped in the UI-free `PaletteAction` and dispatched via `labonair-command-palette-runtime::PaletteActionHandlerRegistry`; owners register narrow matchers capturing only their own entities.
+- Dynamic row actions are UI-free `PaletteAction { owner, kind, args }` values routed by owner name through `labonair-command-palette-runtime::PaletteActionHandlerRegistry`; owners register one handler capturing only their own entities and expose typed constructors/decoders for their vocabulary ([ADR 0018](adr/0018-open-command-and-submenu-contracts.md)).
 - Persisted keymap action names cross into the runtime through one resolver (`keymap::runtime::command_for_action`). Platform adapters may map the resulting `CommandId` to GPUI actions but must not add a second string alias table; rich GPUI context predicates remain an adapter concern, portable resolution uses typed command contexts.
 - Command owners publish default bindings on the command descriptor; the keymap module turns them into the default layer and applies the user keymap as override. No feature-wide default-shortcut table exists.
 - The keymap editor keeps raw JSONC source separate from its parsed view so comments, unknown commands, and malformed edits are never lost in a round trip.

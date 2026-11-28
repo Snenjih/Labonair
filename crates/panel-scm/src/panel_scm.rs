@@ -39,7 +39,6 @@ use gpui::{
     MouseDownEvent, ParentElement, Pixels, Point, Render, SharedString, StatefulInteractiveElement,
     Styled, Window,
 };
-use labonair_command_palette_core::{PaletteAction, SubmenuAction};
 use labonair_command_palette_runtime::PaletteActionHandlerRegistry;
 use labonair_git::{Branch, CommitInfo, FileStatus, GitService, GitStatus, WorkspaceGitState};
 use labonair_panel::{DiffSource, ProjectDiffFile, ProjectDiffMode, ProjectDiffRequest};
@@ -83,13 +82,17 @@ pub fn register_palette_action_handlers(
 ) {
     let git_panel = git_panel.clone();
     registry
-        .register("source-control", move |action, _window, cx| {
-            let PaletteAction::Submenu(SubmenuAction::SwitchBranch(name)) = action else {
-                return false;
-            };
-            git_panel.update(cx, |panel, cx| panel.checkout(name.clone(), cx));
-            true
-        })
+        .register(
+            labonair_git::command_provider::PALETTE_OWNER,
+            move |action, _window, cx| {
+                let Some(name) = labonair_git::command_provider::decode_switch_branch(action)
+                else {
+                    return false;
+                };
+                git_panel.update(cx, |panel, cx| panel.checkout(name.to_string(), cx));
+                true
+            },
+        )
         .expect("source-control palette action handler must have a unique owner");
 }
 

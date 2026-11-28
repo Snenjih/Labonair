@@ -191,14 +191,18 @@ impl AppShell {
             }
             CommandId::NewSftpTab => {
                 self.show_command_palette(
-                    Some(labonair_command_palette::Page::SftpHosts),
+                    Some(labonair_command_palette::CommandSubmenu::SftpHosts),
                     window,
                     cx,
                 );
                 return;
             }
             CommandId::NewSshTab => {
-                self.show_command_palette(Some(labonair_command_palette::Page::Hosts), window, cx);
+                self.show_command_palette(
+                    Some(labonair_command_palette::CommandSubmenu::Hosts),
+                    window,
+                    cx,
+                );
                 return;
             }
             _ => {}

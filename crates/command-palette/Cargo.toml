@@ -11,7 +11,7 @@ path = "src/command_palette.rs"
 [dependencies]
 gpui = { workspace = true }
 serde_json = { workspace = true }
-labonair-theme = { path = "../theme" }
+tracing = { workspace = true }
 labonair-ui-kit = { path = "../ui-kit" }
 labonair-filesystem = { path = "../filesystem" }
 labonair-settings = { path = "../settings" }
@@ -20,5 +20,6 @@ labonair-command-palette-core = { path = "../command-palette-core" }
 labonair-command-palette-runtime = { path = "../command-palette-runtime" }
 
 [dev-dependencies]
+labonair-theme = { path = "../theme" }
 gpui = { workspace = true, features = ["test-support"] }
 gpui-component = { workspace = true }

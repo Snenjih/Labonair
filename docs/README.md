@@ -44,3 +44,4 @@ Authority order when sources disagree: the user's current decision → these doc
 | [0015](adr/0015-preview-merged-into-editor.md) | Preview merged into the Editor | Accepted |
 | [0016](adr/0016-multi-hop-jump-routes-and-port-forwards.md) | Multi-hop jump routes and first-class port forwards | Accepted |
 | [0017](adr/0017-unified-typography-pipeline.md) | Unified typography pipeline (UI/editor/terminal) | Accepted |
+| [0018](adr/0018-open-command-and-submenu-contracts.md) | Open command and submenu contracts | Accepted |

@@ -5,8 +5,33 @@
 
 use labonair_command_palette_core::{
     CommandContext, CommandDescriptor, CommandIcon, CommandId, CommandProvider, CommandSubmenu,
-    SubmenuAction, SubmenuDescriptor, SubmenuItem, SubmenuSnapshot,
+    PaletteAction, SubmenuAction, SubmenuDescriptor, SubmenuItem, SubmenuSnapshot,
 };
+
+/// Palette action owner name of the theme capability.
+pub const PALETTE_OWNER: &str = "themes";
+pub const SET_COLOR_MODE: &str = "set-color-mode";
+pub const SET_EDITOR_THEME: &str = "set-editor-theme";
+pub const SET_APP_THEME: &str = "set-app-theme";
+pub const SET_ICON_THEME: &str = "set-icon-theme";
+/// Live preview. No args reverts every preview; `[kind, id]` previews one
+/// theme where `kind` is [`PREVIEW_APP`] or [`PREVIEW_ICON`].
+pub const PREVIEW: &str = "preview";
+pub const PREVIEW_APP: &str = "app";
+pub const PREVIEW_ICON: &str = "icon";
+
+fn set_action(kind: &'static str, id: &str) -> SubmenuAction {
+    SubmenuAction::Owner(PaletteAction::new(PALETTE_OWNER, kind).with_arg(id))
+}
+
+/// The "revert all previews" action shared by both theme pages.
+fn preview_reset() -> PaletteAction {
+    PaletteAction::new(PALETTE_OWNER, PREVIEW)
+}
+
+fn preview_action(preview_kind: &str, id: &str) -> PaletteAction {
+    PaletteAction::new(PALETTE_OWNER, PREVIEW).with_args([preview_kind, id])
+}
 
 use crate::EditorThemeId;
 use crate::{IconThemeRegistry, ThemePreference, ThemeRegistry};
@@ -38,20 +63,17 @@ pub fn icon_theme_choices() -> Vec<(String, String)> {
 
 pub fn color_mode_submenu(active: ThemePreference) -> SubmenuSnapshot {
     SubmenuSnapshot {
-        descriptor: SubmenuDescriptor::new("color-mode", "Color Mode", CommandSubmenu::ColorMode),
+        descriptor: SubmenuDescriptor::new("color-mode", "Color Mode", CommandSubmenu::ColorMode)
+            .with_icon(CommandIcon::Refresh)
+            .with_empty_hint("No color modes available"),
         items: [
             (ThemePreference::Dark, "dark", "Dark Mode"),
             (ThemePreference::Light, "light", "Light Mode"),
             (ThemePreference::System, "system", "System (Auto)"),
         ]
         .into_iter()
-        .map(|(mode, id, title)| SubmenuItem {
-            id: id.to_string(),
-            title: title.to_string(),
-            subtitle: None,
-            active: mode == active,
-            action: SubmenuAction::SetColorMode(id.to_string()),
-            secondary: None,
+        .map(|(mode, id, title)| {
+            SubmenuItem::new(id, title, set_action(SET_COLOR_MODE, id)).active(mode == active)
         })
         .collect(),
     }
@@ -65,16 +87,18 @@ pub fn editor_themes_submenu(
             "editor-themes",
             "Editor Themes",
             CommandSubmenu::EditorTheme,
-        ),
+        )
+        .with_icon(CommandIcon::Sparkles)
+        .with_empty_hint("No editor themes installed yet"),
         items: rows
             .into_iter()
-            .map(|(id, active)| SubmenuItem {
-                id: id.slug().to_string(),
-                title: theme_label(id.slug()),
-                subtitle: None,
-                active,
-                action: SubmenuAction::SetEditorTheme(id.slug().to_string()),
-                secondary: None,
+            .map(|(id, active)| {
+                SubmenuItem::new(
+                    id.slug(),
+                    theme_label(id.slug()),
+                    set_action(SET_EDITOR_THEME, id.slug()),
+                )
+                .active(active)
             })
             .collect(),
     }
@@ -84,16 +108,16 @@ pub fn app_themes_submenu(
     rows: impl IntoIterator<Item = (String, String, bool)>,
 ) -> SubmenuSnapshot {
     SubmenuSnapshot {
-        descriptor: SubmenuDescriptor::new("app-themes", "App Themes", CommandSubmenu::Themes),
+        descriptor: SubmenuDescriptor::new("app-themes", "App Themes", CommandSubmenu::Themes)
+            .with_icon(CommandIcon::Sparkles)
+            .with_empty_hint("No themes installed yet")
+            .with_preview_reset(preview_reset()),
         items: rows
             .into_iter()
-            .map(|(id, title, active)| SubmenuItem {
-                action: SubmenuAction::SetAppTheme(id.clone()),
-                id,
-                title,
-                subtitle: None,
-                active,
-                secondary: None,
+            .map(|(id, title, active)| {
+                SubmenuItem::new(id.clone(), title, set_action(SET_APP_THEME, &id))
+                    .active(active)
+                    .with_preview(preview_action(PREVIEW_APP, &id))
             })
             .collect(),
     }
@@ -107,16 +131,17 @@ pub fn icon_themes_submenu(
             "icon-themes",
             "Icon Themes",
             CommandSubmenu::IconThemes,
-        ),
+        )
+        .with_icon(CommandIcon::Palette)
+        .with_empty_hint("No icon themes installed yet")
+        .with_preview_reset(preview_reset()),
         items: rows
             .into_iter()
-            .map(|(id, title, subtitle, active)| SubmenuItem {
-                action: SubmenuAction::SetIconTheme(id.clone()),
-                id,
-                title,
-                subtitle,
-                active,
-                secondary: None,
+            .map(|(id, title, subtitle, active)| {
+                SubmenuItem::new(id.clone(), title, set_action(SET_ICON_THEME, &id))
+                    .with_subtitle_opt(subtitle)
+                    .active(active)
+                    .with_preview(preview_action(PREVIEW_ICON, &id))
             })
             .collect(),
     }

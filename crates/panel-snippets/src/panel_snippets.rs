@@ -35,7 +35,6 @@ use gpui::{
     InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, ParentElement,
     Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window,
 };
-use labonair_command_palette_core::{PaletteAction, SubmenuAction};
 use labonair_command_palette_runtime::PaletteActionHandlerRegistry;
 use labonair_hosts::{store as host_store, Host};
 use labonair_persistence::Database;
@@ -84,13 +83,17 @@ pub fn register_palette_action_handlers(
 ) {
     let snippets = snippets.clone();
     registry
-        .register("snippets", move |action, window, cx| {
-            let PaletteAction::Submenu(SubmenuAction::RunSnippet(id)) = action else {
-                return false;
-            };
-            snippets.update(cx, |view, cx| view.run_by_id(id, window, cx));
-            true
-        })
+        .register(
+            labonair_snippets::command_provider::PALETTE_OWNER,
+            move |action, window, cx| {
+                let Some(id) = labonair_snippets::command_provider::decode_run_snippet(action)
+                else {
+                    return false;
+                };
+                snippets.update(cx, |view, cx| view.run_by_id(id, window, cx));
+                true
+            },
+        )
         .expect("snippets palette action handler must have a unique owner");
 }
 

@@ -6,8 +6,8 @@
 //! typed decoding of palette actions into [`ForwardsUiEvent`]s. GPUI-free.
 
 use labonair_command_palette_core::{
-    CommandDescriptor, CommandIcon, CommandId, CommandProvider, CommandSubmenu, SubmenuAction,
-    SubmenuDescriptor, SubmenuItem, SubmenuSnapshot,
+    CommandDescriptor, CommandIcon, CommandId, CommandProvider, CommandSubmenu, PaletteAction,
+    SubmenuAction, SubmenuDescriptor, SubmenuItem, SubmenuSnapshot,
 };
 use labonair_ssh::{ForwardId, ForwardInfo};
 
@@ -51,29 +51,41 @@ pub enum ForwardsIntent {
     },
 }
 
-/// Decodes a submenu action owned by this module; `None` = not ours.
-pub fn decode_action(action: &SubmenuAction) -> Option<ForwardsIntent> {
-    Some(match action {
-        SubmenuAction::OpenForwardEditor { host_id, quick } => {
-            ForwardsIntent::Ui(ForwardsUiEvent::New {
-                host_id: host_id.clone(),
-                quick: quick.as_deref().and_then(|q| parse_quick(q).ok()),
-            })
-        }
-        SubmenuAction::ToggleForward { forward_id } => {
-            ForwardsIntent::Ui(ForwardsUiEvent::Toggle(ForwardId(forward_id.clone())))
-        }
-        SubmenuAction::CloseForward { id } => {
-            ForwardsIntent::Ui(ForwardsUiEvent::Close(ForwardId(id.clone())))
-        }
-        SubmenuAction::EditJumpRoute { host_id } => {
-            ForwardsIntent::Ui(ForwardsUiEvent::EditRoute {
-                host_id: host_id.clone(),
-            })
-        }
-        SubmenuAction::OpenSshVia { host_id, route } => ForwardsIntent::OpenSshVia {
-            host_id: host_id.clone(),
-            route: route.clone(),
+/// Palette action owner name of the forwards / jump-route capability.
+pub const PALETTE_OWNER: &str = "forwards";
+const OPEN_EDITOR: &str = "open-editor";
+const TOGGLE: &str = "toggle";
+const CLOSE: &str = "close";
+const EDIT_ROUTE: &str = "edit-route";
+const OPEN_SSH_VIA: &str = "open-ssh-via";
+
+fn owner_action(kind: &'static str) -> PaletteAction {
+    PaletteAction::new(PALETTE_OWNER, kind)
+}
+
+/// Row action opening the forward editor, optionally for a host and with a
+/// raw ssh quick spec (`-L 8080:db:5432`) the owner parses.
+fn open_editor(host_id: &str, quick: Option<&str>) -> SubmenuAction {
+    SubmenuAction::Owner(owner_action(OPEN_EDITOR).with_args(std::iter::once(host_id).chain(quick)))
+}
+
+/// Decodes a palette action owned by this module; `None` = not ours.
+pub fn decode_action(action: &PaletteAction) -> Option<ForwardsIntent> {
+    if action.owner() != PALETTE_OWNER {
+        return None;
+    }
+    let first = || action.arg(0).map(str::to_string);
+    Some(match action.kind() {
+        OPEN_EDITOR => ForwardsIntent::Ui(ForwardsUiEvent::New {
+            host_id: first(),
+            quick: action.arg(1).and_then(|q| parse_quick(q).ok()),
+        }),
+        TOGGLE => ForwardsIntent::Ui(ForwardsUiEvent::Toggle(ForwardId(first()?))),
+        CLOSE => ForwardsIntent::Ui(ForwardsUiEvent::Close(ForwardId(first()?))),
+        EDIT_ROUTE => ForwardsIntent::Ui(ForwardsUiEvent::EditRoute { host_id: first()? }),
+        OPEN_SSH_VIA => ForwardsIntent::OpenSshVia {
+            host_id: first()?,
+            route: action.args()[1..].to_vec(),
         },
         _ => return None,
     })
@@ -147,18 +159,63 @@ fn host_picker(
     action: impl Fn(&HostChoice) -> SubmenuAction,
 ) -> SubmenuSnapshot {
     SubmenuSnapshot {
-        descriptor: SubmenuDescriptor::new(id, title, submenu),
+        descriptor: page(
+            id,
+            title,
+            submenu,
+            "Search hosts\u{2026}",
+            "No hosts configured yet",
+        ),
         items: hosts
             .iter()
-            .map(|h| SubmenuItem {
-                id: h.id.clone(),
-                title: h.name.clone(),
-                subtitle: Some(h.subtitle.clone()),
-                active: false,
-                action: action(h),
-                secondary: None,
+            .map(|h| {
+                SubmenuItem::new(h.id.clone(), h.name.clone(), action(h))
+                    .with_subtitle(h.subtitle.clone())
             })
             .collect(),
+    }
+}
+
+fn page(
+    id: &str,
+    title: &str,
+    submenu: CommandSubmenu,
+    placeholder: &str,
+    empty_hint: &str,
+) -> SubmenuDescriptor {
+    SubmenuDescriptor::new(id, title, submenu)
+        .with_icon(CommandIcon::Server)
+        .with_placeholder(placeholder)
+        .with_empty_hint(empty_hint)
+}
+
+/// Descriptor-only page of the second `Port Forwards: New…` step; its rows come
+/// from [`dynamic_rows`].
+pub fn forwards_quick_submenu() -> SubmenuSnapshot {
+    SubmenuSnapshot {
+        descriptor: page(
+            "forwards-quick",
+            "Forward",
+            CommandSubmenu::ForwardsQuick,
+            "Type -L, -R or -D spec, e.g. -L 8080:db:5432\u{2026}",
+            "Type a spec such as -L 8080:db:5432",
+        ),
+        items: Vec::new(),
+    }
+}
+
+/// Descriptor-only page of the second `Open SSH via…` step; its rows come from
+/// [`dynamic_rows`].
+pub fn via_jumps_submenu() -> SubmenuSnapshot {
+    SubmenuSnapshot {
+        descriptor: page(
+            "via-jumps",
+            "Via",
+            CommandSubmenu::ViaJumps,
+            "Search hosts\u{2026}",
+            "No other hosts to jump through",
+        ),
+        items: Vec::new(),
     }
 }
 
@@ -187,9 +244,7 @@ pub fn route_hosts_submenu(hosts: &[HostChoice]) -> SubmenuSnapshot {
         "Jump Route",
         CommandSubmenu::RouteHosts,
         hosts,
-        |h| SubmenuAction::EditJumpRoute {
-            host_id: h.id.clone(),
-        },
+        |h| SubmenuAction::Owner(owner_action(EDIT_ROUTE).with_arg(h.id.clone())),
     )
 }
 
@@ -206,27 +261,27 @@ pub fn via_targets_submenu(hosts: &[HostChoice]) -> SubmenuSnapshot {
 
 fn forward_item(row: &ForwardRow, action: SubmenuAction) -> SubmenuItem {
     let spec = &row.info.spec;
-    SubmenuItem {
-        id: spec.id.0.clone(),
-        title: spec
-            .name
+    SubmenuItem::new(
+        spec.id.0.clone(),
+        spec.name
             .clone()
             .filter(|n| !n.is_empty())
             .unwrap_or_else(|| route_label(spec)),
-        subtitle: Some(format!("{} · {}", row.host_name, route_label(spec))),
-        active: row.info.is_running(),
         action,
-        secondary: None,
-    }
+    )
+    .with_subtitle(format!("{} · {}", row.host_name, route_label(spec)))
+    .active(row.info.is_running())
 }
 
 /// `Port Forwards: Start Saved…` — saved forwards; `active` = running.
 pub fn saved_forwards_submenu(rows: &[ForwardRow]) -> SubmenuSnapshot {
     SubmenuSnapshot {
-        descriptor: SubmenuDescriptor::new(
+        descriptor: page(
             "forwards-saved",
             "Saved Port Forwards",
             CommandSubmenu::ForwardsSaved,
+            "Search port forwards\u{2026}",
+            "No saved port forwards",
         ),
         items: rows
             .iter()
@@ -234,9 +289,7 @@ pub fn saved_forwards_submenu(rows: &[ForwardRow]) -> SubmenuSnapshot {
             .map(|r| {
                 forward_item(
                     r,
-                    SubmenuAction::ToggleForward {
-                        forward_id: r.info.spec.id.0.clone(),
-                    },
+                    SubmenuAction::Owner(owner_action(TOGGLE).with_arg(r.info.spec.id.0.clone())),
                 )
             })
             .collect(),
@@ -246,10 +299,12 @@ pub fn saved_forwards_submenu(rows: &[ForwardRow]) -> SubmenuSnapshot {
 /// `Port Forwards: Stop…` — running forwards only.
 pub fn active_forwards_submenu(rows: &[ForwardRow]) -> SubmenuSnapshot {
     SubmenuSnapshot {
-        descriptor: SubmenuDescriptor::new(
+        descriptor: page(
             "forwards-active",
             "Active Port Forwards",
             CommandSubmenu::ForwardsActive,
+            "Search port forwards\u{2026}",
+            "No active port forwards",
         ),
         items: rows
             .iter()
@@ -257,9 +312,7 @@ pub fn active_forwards_submenu(rows: &[ForwardRow]) -> SubmenuSnapshot {
             .map(|r| {
                 forward_item(
                     r,
-                    SubmenuAction::CloseForward {
-                        id: r.info.spec.id.0.clone(),
-                    },
+                    SubmenuAction::Owner(owner_action(CLOSE).with_arg(r.info.spec.id.0.clone())),
                 )
             })
             .collect(),
@@ -291,44 +344,34 @@ pub fn dynamic_rows(
             let mut rows = Vec::new();
             let query = query.trim();
             if !query.is_empty() && parse_quick(query).is_ok() {
-                rows.push(SubmenuItem {
-                    id: "quick".into(),
-                    title: format!("Forward {query} on {host_name}"),
-                    subtitle: None,
-                    active: false,
-                    action: SubmenuAction::OpenForwardEditor {
-                        host_id: Some(carry.to_string()),
-                        quick: Some(query.to_string()),
-                    },
-                    secondary: None,
-                });
+                rows.push(SubmenuItem::new(
+                    "quick",
+                    format!("Forward {query} on {host_name}"),
+                    open_editor(carry, Some(query)),
+                ));
             }
-            rows.push(SubmenuItem {
-                id: "editor".into(),
-                title: format!("Custom forward on {host_name}…"),
-                subtitle: Some("Type -L, -R or -D to use the ssh quick syntax".into()),
-                active: false,
-                action: SubmenuAction::OpenForwardEditor {
-                    host_id: Some(carry.to_string()),
-                    quick: None,
-                },
-                secondary: None,
-            });
+            rows.push(
+                SubmenuItem::new(
+                    "editor",
+                    format!("Custom forward on {host_name}…"),
+                    open_editor(carry, None),
+                )
+                .with_subtitle("Type -L, -R or -D to use the ssh quick syntax"),
+            );
             rows
         }
         CommandSubmenu::ViaJumps => hosts
             .iter()
             .filter(|h| h.id != carry && matches_query(h, query))
-            .map(|h| SubmenuItem {
-                id: h.id.clone(),
-                title: format!("{host_name} via {}", h.name),
-                subtitle: Some(h.subtitle.clone()),
-                active: false,
-                action: SubmenuAction::OpenSshVia {
-                    host_id: carry.to_string(),
-                    route: vec![h.id.clone()],
-                },
-                secondary: None,
+            .map(|h| {
+                SubmenuItem::new(
+                    h.id.clone(),
+                    format!("{host_name} via {}", h.name),
+                    SubmenuAction::Owner(
+                        owner_action(OPEN_SSH_VIA).with_args([carry, h.id.as_str()]),
+                    ),
+                )
+                .with_subtitle(h.subtitle.clone())
             })
             .collect(),
         _ => Vec::new(),
@@ -338,6 +381,13 @@ pub fn dynamic_rows(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn decode(action: &SubmenuAction) -> Option<ForwardsIntent> {
+        match action {
+            SubmenuAction::Owner(action) => decode_action(action),
+            _ => None,
+        }
+    }
     use labonair_ssh::{ForwardKind, ForwardLifetime, ForwardOrigin, ForwardSpec, ForwardState};
 
     fn hosts() -> Vec<HostChoice> {
@@ -398,10 +448,10 @@ mod tests {
             }
         );
         assert_eq!(
-            route_hosts_submenu(&hosts()).items[0].action,
-            SubmenuAction::EditJumpRoute {
+            decode(&route_hosts_submenu(&hosts()).items[0].action),
+            Some(ForwardsIntent::Ui(ForwardsUiEvent::EditRoute {
                 host_id: "a".into()
-            }
+            }))
         );
     }
 
@@ -422,8 +472,10 @@ mod tests {
         let active = active_forwards_submenu(&rows);
         assert_eq!(active.items.len(), 2);
         assert_eq!(
-            active.items[1].action,
-            SubmenuAction::CloseForward { id: "p1".into() }
+            decode(&active.items[1].action),
+            Some(ForwardsIntent::Ui(ForwardsUiEvent::Close(ForwardId(
+                "p1".into()
+            ))))
         );
     }
 
@@ -436,7 +488,7 @@ mod tests {
             &hosts(),
         );
         assert_eq!(rows[0].title, "Forward -L 8080:db:5432 on A");
-        let decoded = decode_action(&rows[0].action).unwrap();
+        let decoded = decode(&rows[0].action).unwrap();
         let ForwardsIntent::Ui(ForwardsUiEvent::New { host_id, quick }) = decoded else {
             panic!("expected New");
         };
@@ -452,7 +504,7 @@ mod tests {
         let rows = dynamic_rows(CommandSubmenu::ViaJumps, "a", "", &hosts());
         assert_eq!(rows.len(), 1);
         assert_eq!(
-            decode_action(&rows[0].action),
+            decode(&rows[0].action),
             Some(ForwardsIntent::OpenSshVia {
                 host_id: "a".into(),
                 route: vec!["b".into()]
@@ -463,12 +515,20 @@ mod tests {
 
     #[test]
     fn decode_ignores_foreign_actions() {
-        assert_eq!(decode_action(&SubmenuAction::SwitchToTab(1)), None);
         assert_eq!(
-            decode_action(&SubmenuAction::CloseForward { id: "f".into() }),
+            decode_action(&PaletteAction::new("tabs", "close").with_arg("f")),
+            None
+        );
+        assert_eq!(
+            decode_action(&PaletteAction::new(PALETTE_OWNER, CLOSE).with_arg("f")),
             Some(ForwardsIntent::Ui(ForwardsUiEvent::Close(ForwardId(
                 "f".into()
             ))))
+        );
+        // A malformed payload (missing id) is rejected, not guessed.
+        assert_eq!(
+            decode_action(&PaletteAction::new(PALETTE_OWNER, CLOSE)),
+            None
         );
     }
 }
