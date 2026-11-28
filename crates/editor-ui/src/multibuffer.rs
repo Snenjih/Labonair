@@ -263,8 +263,8 @@ impl Render for MultiBufferView {
                             .p_1()
                             .rounded(px(palette.radius.sm))
                             .bg(palette.bg)
-                            .font_family("monospace")
-                            .text_size(px(11.0))
+                            .font(labonair_ui_kit::code_font(cx))
+                            .text_size(labonair_ui_kit::ui_text(cx, 11.0))
                             .text_color(palette.fg)
                             .children(
                                 content
@@ -288,7 +288,7 @@ impl Render for MultiBufferView {
                                 .flex()
                                 .items_center()
                                 .justify_between()
-                                .text_xs()
+                                .text_size(labonair_ui_kit::ui_text(cx, 12.0))
                                 .text_color(palette.muted)
                                 .child(format!("{}:{}", excerpt.path.display(), position.line + 1))
                                 .child(if file.is_dirty { "Modified" } else { "Saved" }),
@@ -374,7 +374,7 @@ impl Render for MultiBufferView {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .text_xs()
+                    .text_size(labonair_ui_kit::ui_text(cx, 12.0))
                     .text_color(palette.muted)
                     .child(format!(
                         "{} modified files · edits stay here until saved",
@@ -392,7 +392,12 @@ impl Render for MultiBufferView {
             )
             .children(rows)
             .when_some(self.error.clone(), |d, error| {
-                d.child(div().text_xs().text_color(palette.error).child(error))
+                d.child(
+                    div()
+                        .text_size(labonair_ui_kit::ui_text(cx, 12.0))
+                        .text_color(palette.error)
+                        .child(error),
+                )
             })
     }
 }

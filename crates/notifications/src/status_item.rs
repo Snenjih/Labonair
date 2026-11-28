@@ -101,7 +101,7 @@ fn notification_row(
         .gap_0p5()
         .child(
             div()
-                .text_size(px(12.0))
+                .text_size(palette.text(12.0))
                 .text_color(palette.fg)
                 .when(!snapshot.read, |d| {
                     d.font_weight(gpui::FontWeight::SEMIBOLD)
@@ -110,7 +110,7 @@ fn notification_row(
         )
         .child(
             div()
-                .text_size(px(11.0))
+                .text_size(palette.text(11.0))
                 .text_color(palette.muted)
                 .child(snapshot.body),
         );
@@ -119,7 +119,7 @@ fn notification_row(
             message = message.child(
                 div()
                     .pt_1()
-                    .text_size(px(11.0))
+                    .text_size(palette.text(11.0))
                     .text_color(palette.muted)
                     .child(details),
             );
@@ -286,7 +286,7 @@ impl StatusItem for NotificationsStatusItem {
                         .rounded_full()
                         .bg(accent)
                         .text_color(palette.primary_fg)
-                        .text_size(px(8.0))
+                        .text_size(labonair_ui_kit::ui_text(cx, 8.0))
                         .child(SharedString::from(count.to_string())),
                 )
             })
@@ -366,7 +366,7 @@ impl StatusItem for NotificationsStatusItem {
                 .child(
                     div().flex().items_center().gap_2().child(
                         div()
-                            .text_size(px(15.0))
+                            .text_size(labonair_ui_kit::ui_text(cx, 15.0))
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(palette.fg)
                             .child("Notifications"),

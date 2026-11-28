@@ -8,8 +8,7 @@ use gpui::{
     div, px, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render, SharedString,
     Styled, Window,
 };
-use labonair_settings::{EditorSettings, Settings as _};
-use labonair_theme::ThemeStore;
+use labonair_theme::{FontRole, ThemeStore};
 
 const SAMPLE: &[&str] = &[
     "fn fibonacci(n: u32) -> u64 {",
@@ -35,8 +34,7 @@ impl Render for EditorPreview {
         let store = self.theme.read(cx);
         let core = &store.theme().core;
         let font_px = store.buffer_font_size();
-        let line_height = EditorSettings::try_get(cx).map_or(1.55, |s| s.line_height());
-        let line_px = (font_px * line_height).ceil().max(1.0);
+        let line_px = store.line_height_px(FontRole::Editor, font_px);
         div()
             .id("editor-settings-preview")
             .w_full()

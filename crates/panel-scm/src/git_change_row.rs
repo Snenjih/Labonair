@@ -271,7 +271,7 @@ impl IntoElement for GitChangeRow {
             .pl(px(inset))
             .pr(px(BASE_INSET))
             .gap(d.row_inner_gap())
-            .text_size(px(13.0))
+            .text_size(c.text(13.0))
             .text_color(c.fg)
             .cursor_pointer();
 
@@ -299,7 +299,7 @@ impl IntoElement for GitChangeRow {
                     .whitespace_nowrap()
                     .child(self.label)
                     .when_some(self.secondary, |x, sec| {
-                        x.child(div().text_size(px(11.0)).text_color(c.muted).child(sec))
+                        x.child(div().text_size(c.text(11.0)).text_color(c.muted).child(sec))
                     }),
             )
             .children(actions)
@@ -308,7 +308,7 @@ impl IntoElement for GitChangeRow {
                     div()
                         .w(px(10.0))
                         .flex_none()
-                        .text_size(px(11.0))
+                        .text_size(c.text(11.0))
                         .text_color(self.status_color)
                         .child(self.status_glyph),
                 )

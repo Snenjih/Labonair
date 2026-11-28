@@ -108,7 +108,7 @@ impl AgentAccessStatusItem {
                     .rounded_full()
                     .bg(accent)
                     .text_color(fg)
-                    .text_size(px(8.0))
+                    .text_size(labonair_ui_kit::ui_text(cx, 8.0))
                     .child(SharedString::from(count.to_string())),
             )
             .on_click(cx.listener(|this, ev: &ClickEvent, w, cx| {
@@ -160,7 +160,7 @@ impl AgentAccessStatusItem {
                     .py_2()
                     .border_b_1()
                     .border_color(border)
-                    .text_xs()
+                    .text_size(labonair_ui_kit::ui_text(cx, 12.0))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(fg)
                     .child("AI Agent Access"),
@@ -173,7 +173,7 @@ impl AgentAccessStatusItem {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .text_xs()
+                            .text_size(labonair_ui_kit::ui_text(cx, 12.0))
                             .truncate()
                             .child(SharedString::from(entry.label.clone())),
                     )

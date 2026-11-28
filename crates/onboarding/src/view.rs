@@ -118,35 +118,38 @@ impl Render for OnboardingView {
             .child("Skip")
             .on_click(cx.listener(|this, _, _window, cx| this.close(false, cx)));
 
-        let header =
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(c.space(16.0))
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(c.space(4.0))
-                        .child(
-                            div()
-                                .text_size(px(22.0))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child("Welcome to Labonair"),
-                        )
-                        .child(div().text_sm().text_color(c.muted).child(
-                            "Set up the basics. You can change all of this later in Settings.",
-                        )),
-                )
-                .child(skip);
+        let header = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(c.space(16.0))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(c.space(4.0))
+                    .child(
+                        div()
+                            .text_size(labonair_ui_kit::ui_text(cx, 22.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("Welcome to Labonair"),
+                    )
+                    .child(
+                        div()
+                            .text_size(labonair_ui_kit::ui_text(cx, 14.0))
+                            .text_color(c.muted)
+                            .child(
+                                "Set up the basics. You can change all of this later in Settings.",
+                            ),
+                    ),
+            )
+            .child(skip);
 
         let mut footer = div().flex().items_center().justify_between().child(
-            div().text_sm().text_color(c.muted).child(format!(
-                "Step {} of {}",
-                self.page + 1,
-                self.steps.len()
-            )),
+            div()
+                .text_size(labonair_ui_kit::ui_text(cx, 14.0))
+                .text_color(c.muted)
+                .child(format!("Step {} of {}", self.page + 1, self.steps.len())),
         );
         let mut nav = div().flex().gap(c.space(8.0));
         if self.page > 0 {
@@ -202,12 +205,15 @@ impl Render for OnboardingView {
                                 .gap(c.space(2.0))
                                 .child(
                                     div()
-                                        .text_base()
+                                        .text_size(labonair_ui_kit::ui_text(cx, 16.0))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .child(step.title.clone()),
                                 )
                                 .child(
-                                    div().text_sm().text_color(c.muted).child(step.hint.clone()),
+                                    div()
+                                        .text_size(labonair_ui_kit::ui_text(cx, 14.0))
+                                        .text_color(c.muted)
+                                        .child(step.hint.clone()),
                                 ),
                         )
                         .child(step.view.clone()),

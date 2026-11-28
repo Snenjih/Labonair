@@ -277,7 +277,7 @@ impl IntoElement for TreeRow {
             .pl(px(inset))
             .pr(px(TREE_BASE_INSET))
             .gap(d.row_inner_gap())
-            .text_size(px(13.0))
+            .text_size(c.text(13.0))
             .text_color(text_color)
             .cursor_pointer();
 

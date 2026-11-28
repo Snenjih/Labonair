@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::typography::FontWeight;
 use crate::MergeFrom;
 
 /// How panes are laid out inside a tab (`appearance.paneLayout`).
@@ -64,9 +65,15 @@ pub struct AppearanceContent {
     pub icon_theme: Option<String>,
     /// Per-theme light/dark variant overrides (`{ id: { light?, dark? } }`).
     pub theme_variant_overrides: Option<BTreeMap<String, Value>>,
-    pub app_font_size: Option<u32>,
-    /// UI font family (full CSS stack; empty = system default).
+    /// UI typeface: a family name or CSS-style stack (empty = bundled default).
     pub app_font_family: Option<String>,
+    pub app_font_size: Option<u32>,
+    /// CSS weight, 100–900.
+    pub app_font_weight: Option<FontWeight>,
+    /// Vertical line spacing as a multiple of the font size.
+    pub app_line_height: Option<f32>,
+    /// OpenType contextual alternates (`calt`) in UI text.
+    pub app_font_ligatures: Option<bool>,
     /// Legacy boolean superseded by [`Self::animations`]. Still read: `true`
     /// without an explicit `animations` resolves to `Animations::Off`
     /// (`ThemeSettings`) and the legacy preferences migrator writes
@@ -126,8 +133,11 @@ impl AppearanceContent {
             app_theme: Some("default".to_string()),
             icon_theme: Some("default".to_string()),
             theme_variant_overrides: Some(BTreeMap::new()),
+            app_font_family: Some("Inter".to_string()),
             app_font_size: Some(13),
-            app_font_family: Some("\"Inter Variable\", sans-serif".to_string()),
+            app_font_weight: Some(FontWeight::NORMAL),
+            app_line_height: Some(1.6),
+            app_font_ligatures: Some(true),
             reduce_motion: None,
             animations: Some(Animations::System),
             pane_layout: Some(PaneLayout::Comfortable),

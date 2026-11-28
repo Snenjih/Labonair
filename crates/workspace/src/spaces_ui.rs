@@ -135,7 +135,7 @@ impl Workspace {
                 d.child(
                     div()
                         .flex_none()
-                        .text_size(px(10.0))
+                        .text_size(labonair_ui_kit::ui_text(cx, 10.0))
                         .text_color(c.accent)
                         .child("Join"),
                 )
@@ -144,7 +144,7 @@ impl Workspace {
                 d.child(
                     div()
                         .flex_none()
-                        .text_size(px(10.0))
+                        .text_size(labonair_ui_kit::ui_text(cx, 10.0))
                         .text_color(c.muted)
                         .child(format!("{} open", space.participants)),
                 )
@@ -152,7 +152,7 @@ impl Workspace {
             .child(
                 div()
                     .flex_none()
-                    .text_size(px(11.0))
+                    .text_size(labonair_ui_kit::ui_text(cx, 11.0))
                     .text_color(c.muted)
                     .child(visible_tab_count.to_string()),
             )
@@ -333,7 +333,7 @@ impl Workspace {
                 .bg(c.input)
                 .flex()
                 .items_center()
-                .text_size(px(13.0))
+                .text_size(labonair_ui_kit::ui_text(cx, 13.0))
                 .when(query.is_empty(), |d| {
                     d.text_color(c.muted).child("Search projects\u{2026}")
                 })
@@ -351,7 +351,7 @@ impl Workspace {
                 div()
                     .px_2()
                     .py_1()
-                    .text_size(px(13.0))
+                    .text_size(labonair_ui_kit::ui_text(cx, 13.0))
                     .text_color(c.muted)
                     .child(if self.recent_projects.entries().is_empty() {
                         "No recent projects"

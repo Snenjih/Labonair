@@ -118,9 +118,8 @@ impl Render for ColorThemeSettings {
                 });
             }
         }
-        let theme = self.theme.clone();
         let group = group.on_select(move |family, _window, app| {
-            crate::activate_app_theme(family, &theme, app);
+            crate::activate_app_theme(family, app);
         });
 
         let themes_dir = self.themes_dir.clone();

@@ -153,7 +153,9 @@ pub use text_field::{
     text_field_surface_sized, text_input, BlinkCursor, InputEvent, InputState, TextFieldSize,
     TextFieldState,
 };
-pub use theme::{ActiveThemeExt, UiTheme};
+pub use theme::{
+    code_font, themed_root, ui_text, ui_text_scale, ActiveThemeExt, UiTheme, UI_TEXT_REFERENCE_SIZE,
+};
 pub use tree_row::{tree_row, TreeRow, TreeRowState, TREE_INDENT_STEP};
 
 // gpui-component primitives re-exported where their behaviour (not their

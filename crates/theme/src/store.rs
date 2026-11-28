@@ -17,15 +17,13 @@ use std::path::Path;
 
 use crate::registry::Appearance;
 use crate::{
-    Animation, IconThemeContent, IconThemeMeta, IconThemeRegistry, MonoFontWeight, RadiusScale,
-    Shadows, Theme, ThemeFile, ThemeMeta, ThemeRegistry,
+    Animation, IconThemeContent, IconThemeMeta, IconThemeRegistry, RadiusScale, Shadows, Theme,
+    ThemeFile, ThemeMeta, ThemeRegistry,
 };
-use gpui::{
-    font, App, AppContext, Context, Entity, Font, FontFallbacks, FontFeatures, FontWeight, Global,
-    Hsla, WindowAppearance,
-};
+use gpui::{App, AppContext, Context, Entity, Font, Global, Hsla, WindowAppearance};
 use labonair_theme_tokens::{
-    ActiveTheme, GlobalActiveTheme, SurfaceMaterial, ThemeMetrics, VibrancyLayer,
+    ActiveTheme, FontRole, FontSpec, GlobalActiveTheme, SurfaceMaterial, ThemeMetrics,
+    VibrancyLayer,
 };
 
 pub use crate::import::ThemeFileConversion;
@@ -54,64 +52,6 @@ impl ThemeMode {
         match appearance {
             WindowAppearance::Light | WindowAppearance::VibrantLight => ThemeMode::Light,
             WindowAppearance::Dark | WindowAppearance::VibrantDark => ThemeMode::Dark,
-        }
-    }
-}
-
-/// Runtime typography overrides driven by the Terminal / Editor / Appearance
-/// settings (T13-003). An empty family or a non-positive size means "keep the
-/// theme's value". Applied on top of the built-in and imported themes so every
-/// `ThemeStore` typography accessor reflects the user's choice live.
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct FontOverrides {
-    pub app_family: String,
-    pub app_size: f32,
-    pub editor_family: String,
-    pub editor_size: f32,
-    pub terminal_family: String,
-    pub terminal_size: f32,
-    pub terminal_line_height: f32,
-    /// `None` = keep the theme's own terminal font weight.
-    pub terminal_weight: Option<MonoFontWeight>,
-}
-
-/// First family of a CSS-style stack (`"JetBrains Mono", Menlo, monospace`):
-/// GPUI resolves one family name, and the whole stack matches no font.
-fn primary_family(stack: &str) -> &str {
-    let stack = stack.trim();
-    let first = stack.chars().next();
-    match first {
-        Some(q @ ('"' | '\'')) => stack[1..].find(q).map_or(stack, |end| &stack[1..=end]),
-        _ => stack.split(',').next().unwrap_or(stack).trim(),
-    }
-}
-
-impl FontOverrides {
-    fn apply(&self, theme: &mut Theme) {
-        let ty = &mut theme.typography;
-        if !self.app_family.is_empty() {
-            ty.app_font_family = self.app_family.clone();
-        }
-        if self.app_size > 0.0 {
-            ty.app_font_size = self.app_size;
-        }
-        if !self.editor_family.is_empty() {
-            ty.buffer_font_family = primary_family(&self.editor_family).to_string();
-        }
-        if self.editor_size > 0.0 {
-            ty.buffer_font_size = self.editor_size;
-        }
-        if !self.terminal_family.is_empty() {
-            ty.terminal_font_family = self.terminal_family.clone();
-        }
-        if self.terminal_size > 0.0 {
-            ty.terminal_font_size = self.terminal_size;
-        }
-        if self.terminal_line_height > 0.0 {
-            ty.terminal_line_height = self.terminal_line_height;
-        }
-        if let Some(weight) = self.terminal_weight {
-            ty.terminal_font_weight = weight;
         }
     }
 }
@@ -185,8 +125,6 @@ pub struct ThemeStore {
     custom_variant: Option<String>,
     /// The editor syntax-highlighting colour scheme (T06-002).
     editor_theme: EditorThemeId,
-    /// Runtime typography overrides from settings (T13-003).
-    font_overrides: FontOverrides,
     /// The theme family/variant registry (T20-005): the embedded built-in
     /// catalog. File loading remains an extension adapter and is not invoked
     /// by the current product workflow.
@@ -196,6 +134,9 @@ pub struct ThemeStore {
     /// `custom` on every mode / appearance / registry change — the same slot the
     /// legacy [`Self::import_theme_file`] path uses.
     active_family: Option<String>,
+    /// The id last passed to [`Self::set_active_theme`] (`"default"` = built-in),
+    /// so an unchanged re-selection is a no-op.
+    selected_theme_id: String,
     /// Per-mode variant override for `active_family` (e.g. Catppuccin "Mocha").
     registry_variant: Option<String>,
     /// User theme files skipped by the last [`Self::reload_user_themes`], kept
@@ -236,9 +177,9 @@ impl ThemeStore {
             preview: None,
             custom_variant: None,
             editor_theme: EditorThemeId::default(),
-            font_overrides: FontOverrides::default(),
             registry: ThemeRegistry::builtin(),
             active_family: None,
+            selected_theme_id: "default".to_string(),
             registry_variant: None,
             rejected_themes: Vec::new(),
             icon_registry: IconThemeRegistry::builtin(),
@@ -431,7 +372,19 @@ impl ThemeStore {
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
         let id = id.into();
-        if id.is_empty() || id == "default" {
+        let id = if id.is_empty() {
+            "default".to_string()
+        } else {
+            id
+        };
+        // The settings bridge re-applies on every settings write; an unchanged
+        // selection must not re-resolve the theme, drop a live preview or
+        // re-render.
+        if id == self.selected_theme_id && self.custom_file.is_none() {
+            return Ok(());
+        }
+        if id == "default" {
+            self.selected_theme_id = id;
             self.active_family = None;
             self.registry_variant = None;
             self.custom_file = None;
@@ -450,6 +403,7 @@ impl ThemeStore {
             .split_once('/')
             .map(|(_, v)| v.to_string())
             .filter(|v| !v.is_empty());
+        self.selected_theme_id = id;
         self.active_family = Some(family);
         self.registry_variant = variant;
         self.custom_file = None;
@@ -506,27 +460,6 @@ impl ThemeStore {
         &self.rejected_themes
     }
 
-    /// The active runtime typography overrides.
-    pub fn font_overrides(&self) -> &FontOverrides {
-        &self.font_overrides
-    }
-
-    /// Replace the runtime typography overrides (settings → live). Rebuilds the
-    /// built-in themes and re-resolves any imported theme so every typography
-    /// accessor reflects the new values. Re-renders only on a real change.
-    pub fn set_font_overrides(&mut self, overrides: FontOverrides, cx: &mut Context<Self>) {
-        if self.font_overrides == overrides {
-            return;
-        }
-        self.font_overrides = overrides;
-        self.light = Theme::light();
-        self.dark = Theme::dark();
-        self.font_overrides.apply(&mut self.light);
-        self.font_overrides.apply(&mut self.dark);
-        self.reresolve_custom();
-        cx.notify();
-    }
-
     /// The active editor syntax colour scheme.
     pub fn editor_theme(&self) -> EditorThemeId {
         self.editor_theme
@@ -541,8 +474,7 @@ impl ThemeStore {
         cx.notify();
     }
 
-    /// Re-resolves the imported theme (if any) against the current mode, then
-    /// re-applies the runtime font overrides.
+    /// Re-resolves the imported theme (if any) against the current mode.
     fn reresolve_custom(&mut self) {
         self.preview = None;
         if let Some(file) = self.custom_file.clone() {
@@ -570,12 +502,9 @@ impl ThemeStore {
         self.rebuild_custom();
     }
 
-    /// Rebuilds `custom` from `custom_base` with the current font overrides.
+    /// Rebuilds `custom` from `custom_base`.
     fn rebuild_custom(&mut self) {
-        self.custom = self.custom_base.clone().map(|mut t| {
-            self.font_overrides.apply(&mut t);
-            t
-        });
+        self.custom = self.custom_base.clone();
         self.rebuild_active();
     }
 
@@ -704,7 +633,7 @@ impl ThemeStore {
         cx: &mut Context<Self>,
     ) {
         let dark = self.mode() == ThemeMode::Dark;
-        let mut theme = match file {
+        let theme = match file {
             Some(f) => match Theme::from_theme_file_variant(f, dark, variant_key) {
                 Ok((t, _)) => t,
                 Err(_) => return,
@@ -712,7 +641,6 @@ impl ThemeStore {
             None if dark => Theme::dark(),
             None => Theme::light(),
         };
-        self.font_overrides.apply(&mut theme);
         self.preview = Some(theme);
         self.rebuild_active();
         cx.notify();
@@ -727,8 +655,7 @@ impl ThemeStore {
             self.preview_theme_file(None, None, cx);
             return;
         }
-        if let Ok((mut theme, _)) = self.registry.resolve(id, self.appearance()) {
-            self.font_overrides.apply(&mut theme);
+        if let Ok((theme, _)) = self.registry.resolve(id, self.appearance()) {
             self.preview = Some(theme);
             self.rebuild_active();
             cx.notify();
@@ -997,76 +924,84 @@ impl ThemeStore {
         self.foreground().opacity(0.34)
     }
 
-    /// GPUI [`Font`] for UI text (Inter Variable + system fallbacks).
+    /// The resolved typography of `role` (ADR 0017).
+    pub fn font_spec(&self, role: FontRole) -> &FontSpec {
+        self.metrics.typography.get(role)
+    }
+
+    /// The GPUI [`Font`] for `role` (see [`FontSpec::to_font`]).
+    pub fn font(&self, role: FontRole) -> Font {
+        self.font_spec(role).to_font()
+    }
+
+    /// Font size of `role` in px.
+    pub fn font_size(&self, role: FontRole) -> f32 {
+        self.font_spec(role).size
+    }
+
+    /// Line-height multiple of `role`.
+    pub fn line_height(&self, role: FontRole) -> f32 {
+        self.font_spec(role).line_height
+    }
+
+    /// Line height of `role` in px for a font of `size` px.
+    pub fn line_height_px(&self, role: FontRole, size: f32) -> f32 {
+        self.font_spec(role).line_height_px(size)
+    }
+
+    /// GPUI [`Font`] for UI text.
     pub fn ui_font(&self) -> Font {
-        let t = &self.theme().typography;
-        Font {
-            fallbacks: Some(FontFallbacks::from_fonts(t.ui_font_fallback.clone())),
-            ..font(t.app_font_family.clone())
-        }
+        self.font(FontRole::Ui)
     }
 
-    /// GPUI [`Font`] for the code editor buffer (JetBrains Mono, ligatures per theme).
+    /// GPUI [`Font`] for the code editor buffer.
     pub fn buffer_font(&self) -> Font {
-        let t = &self.theme().typography;
-        self.mono_font(&t.buffer_font_family, MonoFontWeight::Normal)
+        self.font(FontRole::Editor)
     }
 
-    /// GPUI [`Font`] for the terminal, honoring the configured weight + ligatures.
+    /// GPUI [`Font`] for the terminal.
     pub fn terminal_font(&self) -> Font {
-        let t = &self.theme().typography;
-        self.mono_font(&t.terminal_font_family, t.terminal_font_weight)
+        self.font(FontRole::Terminal)
     }
 
-    fn mono_font(&self, family: &str, weight: MonoFontWeight) -> Font {
-        let t = &self.theme().typography;
-        let features = if t.font_ligatures {
-            FontFeatures::default()
-        } else {
-            FontFeatures::disable_ligatures()
-        };
-        Font {
-            features,
-            fallbacks: Some(FontFallbacks::from_fonts(t.mono_font_fallback.clone())),
-            weight: match weight {
-                MonoFontWeight::Normal => FontWeight::NORMAL,
-                MonoFontWeight::Medium => FontWeight::MEDIUM,
-                MonoFontWeight::Bold => FontWeight::BOLD,
-            },
-            ..font(family.to_string())
-        }
+    /// Terminal font for bold cells (see [`FontSpec::to_bold_font`]).
+    pub fn terminal_bold_font(&self) -> Font {
+        self.font_spec(FontRole::Terminal).to_bold_font()
     }
 
-    /// UI font size in pixels (`preferencesStore.appFontSize`).
+    /// UI font size in pixels.
     pub fn ui_font_size(&self) -> f32 {
-        self.theme().typography.app_font_size
+        self.font_size(FontRole::Ui)
     }
 
-    /// Code-editor font size in pixels (`preferencesStore.editorFontSize`).
+    /// Code-editor font size in pixels.
     pub fn buffer_font_size(&self) -> f32 {
-        self.theme().typography.buffer_font_size
+        self.font_size(FontRole::Editor)
     }
 
-    /// Terminal font size in pixels (`preferencesStore.terminalFontSize`).
+    /// Terminal font size in pixels.
     pub fn terminal_font_size(&self) -> f32 {
-        self.theme().typography.terminal_font_size
+        self.font_size(FontRole::Terminal)
     }
 
-    /// Terminal line-height multiple from the active theme typography tokens.
+    /// Terminal line-height multiple.
     pub fn terminal_line_height(&self) -> f32 {
-        self.theme().typography.terminal_line_height
+        self.line_height(FontRole::Terminal)
     }
 }
 
 /// Registers the bundled font assets ([`crate::embedded_fonts`]) with
-/// GPUI's text system so the UI / terminal / editor render with Inter Variable
-/// and JetBrains Mono regardless of what is installed on the system. Call once
-/// at startup, before opening the window.
-pub fn init_fonts(cx: &App) {
+/// GPUI's text system so the UI / terminal / editor render with Inter and
+/// JetBrains Mono regardless of what is installed on the system, then
+/// publishes the [`crate::FontCatalog`] the typography resolver checks
+/// against. Call once at startup, before the settings bridge runs and before
+/// opening the window.
+pub fn init_fonts(cx: &mut App) {
     if let Err(err) = cx.text_system().add_fonts(crate::embedded_fonts()) {
         // Non-fatal: GPUI falls back to system fonts.
         eprintln!("labonair-ui: failed to register bundled fonts: {err}");
     }
+    crate::refresh_font_catalog(cx);
 }
 
 /// App-wide handle to the [`ThemeStore`] entity.
@@ -1142,7 +1077,7 @@ pub mod menu_metrics {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::TestAppContext;
+    use gpui::{FontFeatures, FontWeight, TestAppContext};
 
     #[test]
     fn modal_scrim_matches_reference_dialog_overlay() {
@@ -1282,30 +1217,35 @@ mod tests {
     }
 
     #[gpui::test]
-    fn font_overrides_apply_live_and_revert(cx: &mut TestAppContext) {
+    fn typography_flows_through_metrics_and_survives_theme_changes(cx: &mut TestAppContext) {
+        use labonair_theme_tokens::{Typography, TypographyInput};
         cx.update(|cx| {
             let store = cx.new(|_| ThemeStore::new(WindowAppearance::Dark));
             store.update(cx, |s, cx| {
                 let base_term = s.terminal_font_size();
-                s.set_font_overrides(
-                    FontOverrides {
-                        terminal_size: base_term + 7.0,
-                        editor_size: 21.0,
-                        terminal_family: "Iosevka".to_string(),
-                        ..FontOverrides::default()
+                let mut input = TypographyInput::default();
+                input.terminal.size = base_term + 7.0;
+                input.editor.size = 21.0;
+                input.terminal.family = "Iosevka".to_string();
+                let typography = Typography::resolve(&input, &|name| Some(name.to_string()));
+                s.set_metrics(
+                    ThemeMetrics {
+                        typography: std::sync::Arc::new(typography),
+                        ..s.metrics().clone()
                     },
                     cx,
                 );
                 assert_eq!(s.terminal_font_size(), base_term + 7.0);
                 assert_eq!(s.buffer_font_size(), 21.0);
                 assert_eq!(s.terminal_font().family.as_ref(), "Iosevka");
+                assert_eq!(
+                    s.active_theme().metrics().typography.terminal.family,
+                    "Iosevka"
+                );
 
-                // An imported theme keeps the overrides on top.
+                // Switching the colour theme leaves typography alone.
                 s.set_custom_theme(Some(Theme::light()), cx);
                 assert_eq!(s.terminal_font_size(), base_term + 7.0);
-
-                s.set_font_overrides(FontOverrides::default(), cx);
-                assert_eq!(s.terminal_font_size(), base_term);
             });
         });
     }
@@ -1318,12 +1258,13 @@ mod tests {
 
             let ui = s.ui_font();
             assert_eq!(ui.family.as_ref(), crate::UI_FONT_FAMILY);
+            assert_eq!(ui.weight, FontWeight::NORMAL);
             assert!(ui
                 .fallbacks
                 .as_ref()
                 .unwrap()
                 .fallback_list()
-                .contains(&"sans-serif".to_string()));
+                .contains(&".SystemUIFont".to_string()));
 
             let term = s.terminal_font();
             assert_eq!(term.family.as_ref(), crate::MONO_FONT_FAMILY);
@@ -1341,18 +1282,6 @@ mod tests {
             assert_eq!(s.terminal_font_size(), 14.0);
             assert_eq!(s.terminal_line_height(), 1.05);
         });
-    }
-
-    #[test]
-    fn primary_family_takes_the_first_family_of_a_css_stack() {
-        use super::primary_family;
-        assert_eq!(
-            primary_family("\"JetBrains Mono\", SFMono-Regular, Menlo, monospace"),
-            "JetBrains Mono"
-        );
-        assert_eq!(primary_family("Menlo, monospace"), "Menlo");
-        assert_eq!(primary_family("Iosevka"), "Iosevka");
-        assert_eq!(primary_family("'Fira Code', monospace"), "Fira Code");
     }
 
     const SAMPLE_THEME: &str = r##"{

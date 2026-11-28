@@ -76,7 +76,7 @@ impl PaneDragChip {
 const CHIP_OFFSET: f32 = 12.0;
 
 impl Render for PaneDragChip {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = self.palette;
         div()
             .ml(self.grab.x + px(CHIP_OFFSET))
@@ -91,7 +91,7 @@ impl Render for PaneDragChip {
             .border_1()
             .border_color(c.line_strong)
             .text_color(c.popover_fg)
-            .text_xs()
+            .text_size(labonair_ui_kit::ui_text(cx, 12.0))
             .child(match self.tile {
                 Some(tile) => labonair_ui_kit::tab_tile(tile, &c).into_any_element(),
                 None => self.icon.svg(c.muted).into_any_element(),
@@ -581,7 +581,7 @@ impl Workspace {
             bar = bar.trailing(
                 div()
                     .truncate()
-                    .text_xs()
+                    .text_size(labonair_ui_kit::ui_text(cx, 12.0))
                     .text_color(c.muted)
                     .child(trailing),
             );

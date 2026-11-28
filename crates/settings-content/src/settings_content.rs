@@ -26,6 +26,7 @@ pub mod mcp;
 // Migration-only wire types; statusbar/panel layout belongs to Workspace.
 pub mod personalization;
 pub mod terminal;
+pub mod typography;
 pub mod workspace;
 
 pub use areas::{AreaKind, AreaMeta, AREAS};
@@ -116,30 +117,55 @@ mod tests {
     }
 
     #[test]
-    fn reference_typography_defaults_are_canonical() {
-        let defaults = SettingsContent::defaults();
+    fn typography_defaults_are_canonical_and_identical_in_shape() {
+        let d = SettingsContent::defaults();
 
+        assert_eq!(d.appearance.app_font_family.as_deref(), Some("Inter"));
         assert_eq!(
-            defaults.appearance.app_font_family.as_deref(),
-            Some("\"Inter Variable\", sans-serif")
+            d.terminal.terminal_font_family.as_deref(),
+            Some("JetBrains Mono")
         );
-        assert_eq!(defaults.appearance.app_font_size, Some(13));
         assert_eq!(
-            defaults.terminal.terminal_font_family.as_deref(),
-            Some("\"JetBrains Mono\", SFMono-Regular, Menlo, monospace")
+            d.editor.editor_font_family.as_deref(),
+            Some("JetBrains Mono")
         );
-        assert_eq!(defaults.terminal.terminal_font_size, Some(14));
         assert_eq!(
-            defaults.terminal.terminal_font_weight,
-            Some(terminal::TerminalFontWeight::Normal)
+            (
+                d.appearance.app_font_size,
+                d.editor.editor_font_size,
+                d.terminal.terminal_font_size
+            ),
+            (Some(13), Some(13), Some(14))
         );
-        assert_eq!(defaults.terminal.terminal_line_height, Some(1.05));
         assert_eq!(
-            defaults.editor.editor_font_family.as_deref(),
-            Some("\"JetBrains Mono\", SFMono-Regular, Menlo, monospace")
+            (
+                d.appearance.app_line_height,
+                d.editor.editor_line_height,
+                d.terminal.terminal_line_height
+            ),
+            (Some(1.6), Some(1.55), Some(1.05))
         );
-        assert_eq!(defaults.editor.editor_font_size, Some(13));
-        assert_eq!(defaults.editor.editor_line_height, Some(1.55));
+        // Every role has every typography setting, none left unset.
+        assert_eq!(
+            (
+                d.appearance.app_font_weight,
+                d.editor.editor_font_weight,
+                d.terminal.terminal_font_weight
+            ),
+            (
+                Some(typography::FontWeight::NORMAL),
+                Some(typography::FontWeight::NORMAL),
+                Some(typography::FontWeight::NORMAL)
+            )
+        );
+        assert_eq!(
+            (
+                d.appearance.app_font_ligatures,
+                d.editor.editor_font_ligatures,
+                d.terminal.terminal_font_ligatures
+            ),
+            (Some(true), Some(true), Some(true))
+        );
     }
 
     #[test]

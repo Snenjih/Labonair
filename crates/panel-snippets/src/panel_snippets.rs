@@ -1322,7 +1322,7 @@ impl SnippetsView {
                 .min_w_0()
                 .flex()
                 .items_center()
-                .text_size(px(11.0))
+                .text_size(labonair_ui_kit::ui_text(cx, 11.0))
                 .text_color(if empty { c.muted } else { c.fg })
                 .whitespace_normal()
                 .child(SharedString::from(if empty {
@@ -1432,7 +1432,7 @@ impl SnippetsView {
                     .flex_col()
                     .items_center()
                     .gap(px(6.0))
-                    .text_size(px(11.0))
+                    .text_size(labonair_ui_kit::ui_text(cx, 11.0))
                     .text_color(c.muted)
                     .child(SharedString::from(if has_query {
                         "No results"
@@ -1618,14 +1618,14 @@ impl SnippetsView {
                     .child(
                         div()
                             .flex_1()
-                            .text_size(px(12.0))
+                            .text_size(labonair_ui_kit::ui_text(cx, 12.0))
                             .text_color(c.fg)
                             .child(SharedString::from(s.name.clone())),
                     )
                     .when(is_ssh, |d| {
                         d.child(
                             div()
-                                .text_size(px(9.0))
+                                .text_size(labonair_ui_kit::ui_text(cx, 9.0))
                                 .text_color(c.muted)
                                 .child(SharedString::from(host_label.clone())),
                         )
@@ -1633,7 +1633,7 @@ impl SnippetsView {
             )
             .child(
                 div()
-                    .text_size(px(10.0))
+                    .text_size(labonair_ui_kit::ui_text(cx, 10.0))
                     .text_color(c.muted)
                     .whitespace_nowrap()
                     .overflow_hidden()
@@ -1778,7 +1778,7 @@ impl SnippetsView {
             .p(px(8.0))
             .child(
                 div()
-                    .text_size(px(12.0))
+                    .text_size(labonair_ui_kit::ui_text(cx, 12.0))
                     .text_color(c.fg)
                     .child(SharedString::from(if is_new {
                         "New Snippet"
@@ -1859,7 +1859,7 @@ impl SnippetsView {
                         .border_1()
                         .border_color(if selected { c.accent } else { c.border })
                         .when(selected, |d| d.bg(c.accent))
-                        .text_size(px(10.0))
+                        .text_size(labonair_ui_kit::ui_text(cx, 10.0))
                         .text_color(c.fg)
                         .child(SharedString::from(h.name.clone()))
                         .on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
@@ -1959,7 +1959,7 @@ impl SnippetsView {
             .border_1()
             .border_color(if selected { c.accent } else { c.border })
             .when(selected, |d| d.bg(c.accent))
-            .text_size(px(10.0))
+            .text_size(labonair_ui_kit::ui_text(cx, 10.0))
             .text_color(c.fg)
             .child(SharedString::from(text.to_string()))
             .on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
@@ -1986,7 +1986,7 @@ impl SnippetsView {
                     .gap(px(2.0))
                     .child(
                         div()
-                            .text_size(px(10.0))
+                            .text_size(labonair_ui_kit::ui_text(cx, 10.0))
                             .text_color(c.muted)
                             .child(SharedString::from(v.name.clone())),
                     )
@@ -2002,7 +2002,7 @@ impl SnippetsView {
                             .border_1()
                             .border_color(if active { c.accent } else { c.border })
                             .bg(c.bg)
-                            .text_size(px(11.0))
+                            .text_size(labonair_ui_kit::ui_text(cx, 11.0))
                             .text_color(if val.is_empty() { c.muted } else { c.fg })
                             .child(SharedString::from(if val.is_empty() {
                                 v.default_value.clone().unwrap_or_default()
@@ -2047,7 +2047,7 @@ impl SnippetsView {
         if self.hosts.is_empty() {
             rows = rows.child(
                 div()
-                    .text_size(px(10.0))
+                    .text_size(labonair_ui_kit::ui_text(cx, 10.0))
                     .text_color(c.muted)
                     .child("No hosts configured yet. Add one in the Host Manager first."),
             );
@@ -2124,13 +2124,13 @@ impl SnippetsView {
                     .w(px(280.0))
                     .child(
                         div()
-                            .text_size(px(12.0))
+                            .text_size(labonair_ui_kit::ui_text(cx, 12.0))
                             .text_color(c.fg)
                             .child(SharedString::from(title.to_string())),
                     )
                     .child(
                         div()
-                            .text_size(px(10.0))
+                            .text_size(labonair_ui_kit::ui_text(cx, 10.0))
                             .text_color(c.muted)
                             .child(SharedString::from(desc.to_string())),
                     )
@@ -2217,7 +2217,7 @@ impl SnippetsView {
                 .flex()
                 .items_center()
                 .justify_center()
-                .text_size(px(10.0))
+                .text_size(labonair_ui_kit::ui_text(cx, 10.0))
                 .text_color(c.muted)
                 .child("No runs yet")
                 .into_any_element(),
@@ -2229,7 +2229,7 @@ impl SnippetsView {
                     .flex_col()
                     .p(px(6.0))
                     .overflow_y_scroll()
-                    .text_size(px(10.0));
+                    .text_size(labonair_ui_kit::ui_text(cx, 10.0));
                 if l.lines.is_empty() && l.status == RunStatus::Running {
                     pre = pre.child(div().text_color(c.muted).child("Running\u{2026}"));
                 }
@@ -2277,7 +2277,7 @@ impl SnippetsView {
                     .border_color(c.border)
                     .child(
                         div()
-                            .text_size(px(10.0))
+                            .text_size(labonair_ui_kit::ui_text(cx, 10.0))
                             .text_color(c.muted)
                             .child("Snippet Logs"),
                     )
@@ -2327,7 +2327,7 @@ impl SnippetsView {
                     .when(self.run_logs.is_empty(), |d| {
                         d.items_center().justify_center().child(
                             div()
-                                .text_size(px(10.0))
+                                .text_size(labonair_ui_kit::ui_text(cx, 10.0))
                                 .text_color(c.muted)
                                 .child("No runs yet"),
                         )
@@ -2340,7 +2340,7 @@ impl SnippetsView {
 
 fn label(c: &Colors, text: &'static str) -> gpui::AnyElement {
     div()
-        .text_size(px(9.0))
+        .text_size(c.palette.text(9.0))
         .text_color(c.muted)
         .child(text)
         .into_any_element()
@@ -2380,7 +2380,7 @@ impl Render for SnippetsView {
             .child(
                 div()
                     .flex_1()
-                    .text_size(px(11.0))
+                    .text_size(labonair_ui_kit::ui_text(cx, 11.0))
                     .text_color(c.fg)
                     .child("Snippets"),
             )

@@ -158,6 +158,8 @@ pub struct Palette {
     pub density: f32,
     /// UI-font rem scale used by controls whose dimensions track text size.
     pub ui_font_scale: f32,
+    /// Text-size multiplier: UI font size / [`crate::UI_TEXT_REFERENCE_SIZE`].
+    pub ui_text_scale: f32,
     /// Motion tokens: the active [`crate::animation::MotionLevel`], the theme durations and
     /// easing curves (see [`crate::animation`]).
     pub motion: MotionPrefs,
@@ -168,6 +170,7 @@ impl Palette {
     /// bare `Theme` in tests).
     pub fn from_theme(theme: &impl UiTheme) -> Self {
         let t = theme.theme();
+        let metrics = theme.metrics();
         let core = &t.core;
         let status = &t.status;
         let translucent = theme.surface_material();
@@ -266,8 +269,9 @@ impl Palette {
             info: status.info,
             success: status.success,
             radius: theme.radius(),
-            density: theme.metrics().density.spacing_scale(),
-            ui_font_scale: theme.metrics().ui_font_size / 16.0,
+            density: metrics.density.spacing_scale(),
+            ui_font_scale: metrics.typography.ui.size / 16.0,
+            ui_text_scale: metrics.typography.ui.size / crate::UI_TEXT_REFERENCE_SIZE,
             motion: MotionPrefs::from_theme(theme),
         }
     }
@@ -300,10 +304,16 @@ impl Palette {
     /// A spacing/size literal (px) scaled by the active UI density (T20-007).
     /// Primitives use this for every padding / gap / height / fixed layout
     /// dimension instead of a bare `px(..)`. Hairlines (1px borders/dividers),
-    /// icon glyph sizes and `text_size` are *typographic*, not spacing, and
-    /// stay as literals (`docs/design-system.md`).
+    /// and icon glyph sizes are *typographic*, not spacing, and stay as
+    /// literals; text sizes go through [`Palette::text`].
     pub fn space(&self, value: f32) -> Pixels {
         px(value * self.density)
+    }
+
+    /// A text size, written as px at the reference UI size, scaled by the UI
+    /// font size setting (see [`crate::ui_text`]).
+    pub fn text(&self, px_at_reference: f32) -> Pixels {
+        px(px_at_reference * self.ui_text_scale)
     }
 
     /// A control dimension scaled by both the UI density and the active UI

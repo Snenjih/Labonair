@@ -118,14 +118,14 @@ pub struct DragPreview {
 }
 
 impl Render for DragPreview {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .px_2()
             .py(px(2.0))
             .rounded_sm()
             .bg(gpui::hsla(0.0, 0.0, 0.18, 0.94))
             .text_color(gpui::white())
-            .text_xs()
+            .text_size(labonair_ui_kit::ui_text(cx, 12.0))
             .child(self.label.clone())
     }
 }
@@ -2016,7 +2016,7 @@ impl Render for ExplorerView {
                 .items_center()
                 .justify_center()
                 .px_3()
-                .text_xs()
+                .text_size(labonair_ui_kit::ui_text(cx, 12.0))
                 .text_color(c.muted)
                 .child("No working directory")
                 .into_any_element();
@@ -2057,7 +2057,7 @@ impl Render for ExplorerView {
                     .flex()
                     .items_center()
                     .gap_1()
-                    .text_xs()
+                    .text_size(labonair_ui_kit::ui_text(cx, 12.0))
                     .text_color(c.fg)
                     .child(if color_icons {
                         gpui::img(root_icon)
@@ -2254,7 +2254,7 @@ impl Render for ExplorerView {
             div()
                 .px_3()
                 .py_2()
-                .text_xs()
+                .text_size(labonair_ui_kit::ui_text(cx, 12.0))
                 .text_color(c.muted)
                 .child("No matches")
                 .into_any_element()
@@ -2295,7 +2295,7 @@ impl Render for ExplorerView {
             div()
                 .px_3()
                 .py_1()
-                .text_xs()
+                .text_size(labonair_ui_kit::ui_text(cx, 12.0))
                 .text_color(c.muted)
                 .child("Searching project\u{2026}")
         });
@@ -2640,7 +2640,7 @@ impl ExplorerView {
                 .gap_2()
                 .px_2()
                 .py(px(2.0))
-                .text_xs()
+                .text_size(labonair_ui_kit::ui_text(cx, 12.0))
                 .bg(c.card)
                 .border_b_1()
                 .border_color(c.border)
@@ -2881,7 +2881,7 @@ impl ExplorerView {
                 .w(px(240.0))
                 .child(
                     div()
-                        .text_sm()
+                        .text_size(labonair_ui_kit::ui_text(cx, 14.0))
                         .text_color(c.fg)
                         .child(SharedString::from(format!(
                             "Delete \u{201C}{name}\u{201D}?"
@@ -2924,14 +2924,14 @@ impl ExplorerView {
     }
 }
 
-fn text_row(depth: usize, row_h: Pixels, text: &str, color: Hsla) -> gpui::AnyElement {
+fn text_row(depth: usize, row_h: Pixels, text: &str, color: Hsla, cx: &App) -> gpui::AnyElement {
     div()
         .flex()
         .items_center()
         .h(row_h)
         .pl(px(8.0 + depth as f32 * INDENT))
         .pr_2()
-        .text_xs()
+        .text_size(labonair_ui_kit::ui_text(cx, 12.0))
         .text_color(color)
         .child(SharedString::from(text.to_string()))
         .into_any_element()
@@ -2997,7 +2997,9 @@ fn explorer_row_element(
         ExplorerRowData::Rename { depth } => {
             inline_input_row(*depth, row_h, c.palette, view, edit_field)
         }
-        ExplorerRowData::Loading { depth } => text_row(*depth, row_h, "Loading\u{2026}", c.muted),
+        ExplorerRowData::Loading { depth } => {
+            text_row(*depth, row_h, "Loading\u{2026}", c.muted, cx)
+        }
         ExplorerRowData::LoadMore { parent, depth } => {
             let id: SharedString = format!("more:{}", parent.display()).into();
             let v = view.clone();
@@ -3109,7 +3111,7 @@ fn explorer_row_element(
                 let mark = if is_dir { "●" } else { &ch.to_string() };
                 tr = tr.trailing(
                     div()
-                        .text_xs()
+                        .text_size(labonair_ui_kit::ui_text(cx, 12.0))
                         .text_color(git_tint(*ch, &c))
                         .child(SharedString::from(mark.to_string())),
                 );

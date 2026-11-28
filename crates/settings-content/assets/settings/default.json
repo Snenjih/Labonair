@@ -24,8 +24,13 @@
     // "default" = the built-in "Labonair" file/folder glyph set.
     "iconTheme": "default",
     "themeVariantOverrides": {},
+    // Typography — the same five settings for every role (appearance = UI,
+    // editor, terminal). Family: a name or CSS-style stack; weight: 100-900.
+    "appFontFamily": "Inter",
     "appFontSize": 13,
-    "appFontFamily": "\"Inter Variable\", sans-serif",
+    "appFontWeight": 400,
+    "appLineHeight": 1.6,
+    "appFontLigatures": true,
     // "system" (meant to follow the OS Reduce motion preference; currently behaves like "full") | "full" | "reduced" | "off".
     "animations": "system",
     // "comfortable" (floating panes) | "compact".
@@ -33,8 +38,7 @@
     "paneHighlight": false,
     "paneHighlightColor": "#3b82f6",
     "paneHighlightOpacity": 100,
-    // Editor/terminal text (T20-007 theme_settings layer). Empty family = the
-    // theme's own mono font.
+    // Glyph rasterisation weight; one setting for UI, editor and terminal.
     // "system" | "none" | "light" | "medium" | "strong" — macOS text smoothing.
     "fontSmoothing": "system",
     // "compact" | "default" | "comfortable" — spacing/size density.
@@ -61,12 +65,12 @@
   "terminal": {
     // Empty = the user's login shell.
     "terminalShell": "",
-    "terminalFontFamily": "\"JetBrains Mono\", SFMono-Regular, Menlo, monospace",
+    "terminalFontFamily": "JetBrains Mono",
     "terminalFontSize": 14,
+    "terminalFontWeight": 400,
     // Vertical line spacing as a multiple of the font size.
     "terminalLineHeight": 1.05,
-    // "normal" | "medium" | "bold".
-    "terminalFontWeight": "normal",
+    "terminalFontLigatures": true,
     "terminalScrollback": 5000,
     // Rows of scrollback replayed on the next launch; 0 = persist all.
     "sessionScrollbackLines": 1000,
@@ -115,10 +119,11 @@
   },
 
   "editor": {
-    "editorFontFamily": "\"JetBrains Mono\", SFMono-Regular, Menlo, monospace",
+    "editorFontFamily": "JetBrains Mono",
     "editorFontSize": 13,
     "editorFontWeight": 400,
     "editorLineHeight": 1.55,
+    "editorFontLigatures": true,
     "editorTabSize": 2,
     "editorWordWrap": false,
     "editorLineNumbers": true,

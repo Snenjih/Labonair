@@ -30,7 +30,7 @@ use std::time::{Duration, Instant};
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    div, px, App, Bounds, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement,
+    div, App, Bounds, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement,
     ParentElement, Pixels, Render, Styled, Task, Window, WindowBounds,
 };
 use labonair_notifications::{notification_center, Notification, NotificationCenter};
@@ -216,10 +216,6 @@ impl Render for AppShell {
         // `&mut Window`).
         self.sync_updater_modal(window, cx);
 
-        let (ui_font, ui_font_size) = {
-            let t = self.theme.read(cx);
-            (t.ui_font(), t.ui_font_size())
-        };
         let background_layer = self.background.read(cx).layer(LayerScope::App);
         // The floating layer: in the comfortable pane layout the window has a
         // gradient canvas that the titlebar, the cards and the statusbar sit
@@ -239,15 +235,13 @@ impl Render for AppShell {
         // The shell root carries only the three genuine window actions; every
         // other menu / keybind action is bridged to a `CommandId` and run
         // through `self.command_registry` (T17-007).
-        let root = div()
+        let root = labonair_ui_kit::themed_root(self.theme.read(cx))
             .track_focus(&self.focus_handle)
             .key_context("AppShell")
             .relative()
             .flex()
             .flex_col()
             .size_full()
-            .font(ui_font)
-            .text_size(px(ui_font_size))
             .on_action(cx.listener(Self::act_toggle_fullscreen))
             .on_action(cx.listener(Self::act_minimize))
             .on_action(cx.listener(Self::act_zoom_window));

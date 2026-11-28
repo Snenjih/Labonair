@@ -32,7 +32,7 @@ pub fn kbd(label: impl Into<SharedString>, c: Palette) -> Div {
         .py(c.space(1.0))
         .rounded(px(c.radius.sm))
         .bg(c.muted_bg)
-        .text_size(px(10.0))
+        .text_size(c.text(10.0))
         .text_color(c.muted)
         .child(label.into())
 }
@@ -57,7 +57,7 @@ pub fn keybinding_hint<S: Into<SharedString>>(
         .flex()
         .items_center()
         .gap(c.space(4.0))
-        .text_size(px(10.0))
+        .text_size(c.text(10.0))
         .text_color(c.muted)
         .child(label.into())
         .child(kbd_row(keys, c))

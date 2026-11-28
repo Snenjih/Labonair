@@ -242,6 +242,89 @@ macro_rules! field {
     };
 }
 
+/// The five typography settings of one role (ADR 0017). Every role gets the
+/// same fields, in the same order, with the same controls; only the area, the
+/// copy and the numeric bounds differ. Keep new typography settings here so no
+/// role can gain one the others lack.
+macro_rules! typography_fields {
+    (
+        $area:ident,
+        family: ($family:ident, $family_key:literal),
+        size: ($size:ident, $size_key:literal, $size_min:expr, $size_max:expr),
+        weight: ($weight:ident, $weight_key:literal),
+        line_height: ($line:ident, $line_key:literal, $line_min_centi:expr),
+        ligatures: ($lig:ident, $lig_key:literal),
+        what: $what:literal $(,)?
+    ) => {
+        [
+            field!(
+                $area.$family,
+                $family_key,
+                FieldControl::FontFamily,
+                "Font family",
+                concat!(
+                    "Typeface for ",
+                    $what,
+                    ". A family name or a CSS-style list; ",
+                    "the first installed family is used."
+                )
+            ),
+            field_with_details!(
+                $area.$size,
+                $size_key,
+                FieldControl::Int {
+                    min: $size_min,
+                    max: $size_max,
+                    step: 1
+                },
+                "Font size",
+                concat!("Size of ", $what, "."),
+                "pt",
+                "Applies live."
+            ),
+            field_with_details!(
+                $area.$weight,
+                $weight_key,
+                FieldControl::Int {
+                    min: 100,
+                    max: 900,
+                    step: 50
+                },
+                "Font weight",
+                concat!("Weight of ", $what, ", from thin (100) to black (900)."),
+                "",
+                "Families without that exact weight use the nearest one they have."
+            ),
+            field!(
+                $area.$line,
+                $line_key,
+                FieldControl::Float {
+                    min_centi: $line_min_centi,
+                    max_centi: 250,
+                    step_centi: 5
+                },
+                "Line height",
+                concat!(
+                    "Vertical line spacing of ",
+                    $what,
+                    " as a multiple of the font size."
+                )
+            ),
+            field!(
+                $area.$lig,
+                $lig_key,
+                FieldControl::Switch,
+                "Ligatures",
+                concat!(
+                    "Contextual alternates and programming ligatures in ",
+                    $what,
+                    "."
+                )
+            ),
+        ]
+    };
+}
+
 /// Every `SettingsContent` value that is currently exposed as a Settings UI
 /// row. Compatibility-only data owned by another capability (for example
 /// saved hosts and keymap migration data) deliberately has no row here.
@@ -249,9 +332,9 @@ macro_rules! field {
 /// (`pages.rs`) decides on-screen placement, not this list.
 pub fn all_fields() -> Vec<AnyField> {
     use FieldControl::{
-        Color, Float, FontFamily, Int, Segmented, Select, SftpColumns, Slider, Switch, Text, Tiles,
+        Color, Float, Int, Segmented, Select, SftpColumns, Slider, Switch, Text, Tiles,
     };
-    let fields = vec![
+    let mut fields = vec![
         // ── general ─────────────────────────────────────────────────────
         field!(
             general.theme,
@@ -292,20 +375,6 @@ pub fn all_fields() -> Vec<AnyField> {
         // Active app-theme selection and variant overrides remain persisted
         // values for the Themes owner, but are intentionally not Settings UI
         // fields. The Themes palette is their only management surface.
-        field!(
-            appearance.app_font_size,
-            "appFontSize",
-            Slider { min: 9.0, max: 24.0, step: 1.0, int: true },
-            "App font size",
-            "Base UI font size in points."
-        ),
-        field!(
-            appearance.app_font_family,
-            "appFontFamily",
-            FontFamily,
-            "UI font family",
-            "Font used for all application UI text (empty = system default)."
-        ),
         field!(
             appearance.animations,
             "animations",
@@ -467,40 +536,6 @@ pub fn all_fields() -> Vec<AnyField> {
             Text,
             "Shell",
             "Program to launch (empty = system default)."
-        ),
-        field!(
-            terminal.terminal_font_family,
-            "terminalFontFamily",
-            FontFamily,
-            "Font family",
-            "Terminal typeface."
-        ),
-        field_with_details!(
-            terminal.terminal_font_size,
-            "terminalFontSize",
-            Int { min: 8, max: 32, step: 1 },
-            "Font size",
-            "Terminal font size.",
-            "pt",
-            "Affects new and existing terminal panes."
-        ),
-        field!(
-            terminal.terminal_line_height,
-            "terminalLineHeight",
-            Float { min_centi: 80, max_centi: 250, step_centi: 5 },
-            "Line height",
-            "Vertical line spacing as a multiple of the font size."
-        ),
-        field!(
-            terminal.terminal_font_weight,
-            "terminalFontWeight",
-            Select(&[
-                ("normal", "Normal"),
-                ("medium", "Medium"),
-                ("bold", "Bold")
-            ]),
-            "Font weight",
-            "Weight of the terminal text."
         ),
         field_with_details!(
             terminal.terminal_scrollback,
@@ -718,38 +753,6 @@ pub fn all_fields() -> Vec<AnyField> {
             "Only applies to sessions running in the background host."
         ),
         // ── editor ──────────────────────────────────────────────────────
-        field!(
-            editor.editor_font_family,
-            "editorFontFamily",
-            FontFamily,
-            "Font family",
-            "Editor typeface."
-        ),
-        field_with_details!(
-            editor.editor_font_size,
-            "editorFontSize",
-            Int { min: 8, max: 32, step: 1 },
-            "Font size",
-            "Editor font size.",
-            "pt",
-            "Applies to open and newly opened documents."
-        ),
-        field_with_details!(
-            editor.editor_font_weight,
-            "editorFontWeight",
-            Int { min: 100, max: 900, step: 50 },
-            "Font weight",
-            "Editor font weight from thin to black.",
-            "",
-            "Only applies to the buffer text and line-number gutter."
-        ),
-        field!(
-            editor.editor_line_height,
-            "editorLineHeight",
-            Float { min_centi: 100, max_centi: 250, step_centi: 5 },
-            "Line height",
-            "Editor line-height multiplier."
-        ),
         field!(
             editor.editor_tab_size,
             "editorTabSize",
@@ -1819,6 +1822,33 @@ pub fn all_fields() -> Vec<AnyField> {
             "Ask for confirmation before a forward listens on a non-loopback address."
         ),
     ];
+    fields.extend(typography_fields!(
+        appearance,
+        family: (app_font_family, "appFontFamily"),
+        size: (app_font_size, "appFontSize", 9, 24),
+        weight: (app_font_weight, "appFontWeight"),
+        line_height: (app_line_height, "appLineHeight", 100),
+        ligatures: (app_font_ligatures, "appFontLigatures"),
+        what: "interface text",
+    ));
+    fields.extend(typography_fields!(
+        editor,
+        family: (editor_font_family, "editorFontFamily"),
+        size: (editor_font_size, "editorFontSize", 8, 32),
+        weight: (editor_font_weight, "editorFontWeight"),
+        line_height: (editor_line_height, "editorLineHeight", 100),
+        ligatures: (editor_font_ligatures, "editorFontLigatures"),
+        what: "editor text",
+    ));
+    fields.extend(typography_fields!(
+        terminal,
+        family: (terminal_font_family, "terminalFontFamily"),
+        size: (terminal_font_size, "terminalFontSize", 8, 32),
+        weight: (terminal_font_weight, "terminalFontWeight"),
+        line_height: (terminal_line_height, "terminalLineHeight", 80),
+        ligatures: (terminal_font_ligatures, "terminalFontLigatures"),
+        what: "terminal text",
+    ));
     // The background session host is unix-only.
     #[cfg(not(unix))]
     let fields: Vec<AnyField> = fields
@@ -2278,10 +2308,7 @@ mod tests {
             .find(|field| field.json_path == "terminal.terminalFontSize")
             .expect("terminalFontSize must be registered");
         assert_eq!(font_size.meta.unit, Some("pt"));
-        assert_eq!(
-            font_size.meta.hint,
-            Some("Affects new and existing terminal panes.")
-        );
+        assert_eq!(font_size.meta.hint, Some("Applies live."));
 
         let timeout = fields
             .iter()

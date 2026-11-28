@@ -483,7 +483,7 @@ impl Render for UpdaterView {
                     .min_w_0()
                     .child(
                         div()
-                            .text_sm()
+                            .text_size(labonair_ui_kit::ui_text(cx, 14.0))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(fg)
                             .child(title),
@@ -491,7 +491,7 @@ impl Render for UpdaterView {
                     .child(
                         div()
                             .mt(px(2.0))
-                            .text_xs()
+                            .text_size(labonair_ui_kit::ui_text(cx, 12.0))
                             .text_color(muted)
                             .child(subtitle),
                     ),

@@ -109,7 +109,7 @@ impl SettingsView {
                         )
                         .child(
                             div()
-                                .font_family("monospace")
+                                .font(labonair_ui_kit::code_font(cx))
                                 .text_size(c.control_space(12.0))
                                 .text_color(c.muted)
                                 .child(SharedString::from(meta)),

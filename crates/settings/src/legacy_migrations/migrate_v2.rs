@@ -296,8 +296,11 @@ fn appearance_from(p: &Preferences) -> AppearanceContent {
         app_theme: Some(p.app_theme.clone()),
         icon_theme: Some(p.icon_theme.clone()),
         theme_variant_overrides: Some(p.theme_variant_overrides.clone()),
-        app_font_size: Some(p.app_font_size),
         app_font_family: Some(p.app_font_family.clone()),
+        app_font_size: Some(p.app_font_size),
+        app_font_weight: None,
+        app_line_height: None,
+        app_font_ligatures: None,
         // `reduceMotion: true` maps to `animations: "off"`; `false` leaves the
         // default (`system`). The boolean itself is no longer written.
         animations: p.reduce_motion.then_some(Animations::Off),
@@ -412,8 +415,9 @@ fn terminal_from(p: &Preferences) -> TerminalContent {
         terminal_shell: Some(p.terminal_shell.clone()),
         terminal_font_family: Some(p.terminal_font_family.clone()),
         terminal_font_size: Some(p.terminal_font_size),
-        terminal_line_height: Some(p.terminal_line_height),
         terminal_font_weight: Some(terminal_font_weight(&p.terminal_font_weight)),
+        terminal_line_height: Some(p.terminal_line_height),
+        terminal_font_ligatures: None,
         terminal_scrollback: Some(p.terminal_scrollback),
         session_scrollback_lines: Some(p.session_scrollback_lines),
         scrollback_max_size_mb: Some(p.scrollback_max_size_mb),
@@ -446,11 +450,12 @@ fn terminal_from(p: &Preferences) -> TerminalContent {
     }
 }
 
-fn terminal_font_weight(v: &str) -> terminal::TerminalFontWeight {
+fn terminal_font_weight(v: &str) -> labonair_settings_content::typography::FontWeight {
+    use labonair_settings_content::typography::FontWeight;
     match v {
-        "medium" => terminal::TerminalFontWeight::Medium,
-        "bold" => terminal::TerminalFontWeight::Bold,
-        _ => terminal::TerminalFontWeight::Normal,
+        "medium" => FontWeight(500),
+        "bold" => FontWeight(700),
+        _ => FontWeight::NORMAL,
     }
 }
 
@@ -486,6 +491,7 @@ fn editor_from(p: &Preferences, e: &EditorPrefs) -> EditorContent {
         editor_font_size: Some(p.editor_font_size),
         editor_font_weight: defaults.editor_font_weight,
         editor_line_height: Some(p.editor_line_height),
+        editor_font_ligatures: None,
         editor_tab_size: Some(p.editor_tab_size),
         editor_word_wrap: Some(p.editor_word_wrap),
         editor_line_numbers: Some(p.editor_line_numbers),

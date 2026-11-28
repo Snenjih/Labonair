@@ -13,12 +13,12 @@
 use std::time::Duration;
 
 use gpui::{
-    div, px, Context, Entity, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement,
-    Render, SharedString, Styled, Task, Window,
+    div, px, Context, Entity, Hsla, InteractiveElement, IntoElement, ParentElement, Render,
+    SharedString, Styled, Task, Window,
 };
 use labonair_settings::content::terminal::CursorStyle;
 use labonair_settings::{Settings as _, TerminalSettings};
-use labonair_theme::{AnsiColors, ThemeStore};
+use labonair_theme::{AnsiColors, FontRole, ThemeStore};
 
 /// Which ANSI slot (or the plain foreground) a sample run is painted with.
 #[derive(Clone, Copy)]
@@ -161,7 +161,6 @@ impl Render for TerminalPreview {
         let palette = store.theme().terminal.clone();
         let base_font = store.terminal_font();
         let font_px = store.terminal_font_size();
-        let line_height = store.terminal_line_height();
         let surface_alpha = store.terminal_background().a;
         let border = store.theme().core.border;
         let radius = store.theme().radius.lg;
@@ -178,14 +177,13 @@ impl Render for TerminalPreview {
             .map(f32::from)
             .unwrap_or(font_px * 0.6)
             .max(1.0);
-        let cell_h = (font_px * line_height).ceil().max(1.0);
+        let cell_h = store.line_height_px(FontRole::Terminal, font_px);
 
         let opacity = ((opacity_pct as f32 / 100.0) * surface_alpha).clamp(0.05, 1.0);
         let mut bg = palette.background;
         bg.a = opacity;
         let fg = opaque(palette.foreground);
-        let mut bold_font = base_font.clone();
-        bold_font.weight = FontWeight::BOLD;
+        let bold_font = store.terminal_bold_font();
 
         let mut runs = Vec::new();
         let mut cursor_at = (0usize, 0usize);

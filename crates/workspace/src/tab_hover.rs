@@ -285,7 +285,7 @@ impl Workspace {
                 div()
                     .px(px(8.0))
                     .py(px(4.0))
-                    .text_xs()
+                    .text_size(labonair_ui_kit::ui_text(cx, 12.0))
                     .text_color(c.muted)
                     .child(format!("Route: {text}"))
             }))
