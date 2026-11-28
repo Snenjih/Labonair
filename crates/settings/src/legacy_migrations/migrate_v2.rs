@@ -400,6 +400,8 @@ fn workspace_from(p: &Preferences) -> WorkspaceContent {
         command_palette_size: None,
         command_palette_history_size: Some(p.command_palette_history_size),
         command_palette_close_on_overlay_click: Some(p.command_palette_close_on_overlay_click),
+        command_palette_wrap_around: None,
+        command_palette_group_sections: None,
         show_nav_history_buttons: WorkspaceContent::defaults().show_nav_history_buttons,
         show_tab_bar_buttons: WorkspaceContent::defaults().show_tab_bar_buttons,
         show_editor_tab_git_status: WorkspaceContent::defaults().show_editor_tab_git_status,

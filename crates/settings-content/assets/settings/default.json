@@ -275,6 +275,8 @@
     "commandPaletteSize": 100,
     "commandPaletteHistorySize": 5,
     "commandPaletteCloseOnOverlayClick": true,
+    "commandPaletteWrapAround": true,
+    "commandPaletteGroupSections": false,
     "showNavHistoryButtons": false,
     "showTabBarButtons": true,
     "showEditorTabGitStatus": true,

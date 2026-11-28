@@ -64,9 +64,9 @@ use labonair_explorer_host::ExplorerHost;
 use labonair_notifications::{notification_center, Notification, NotificationActionEvent};
 use labonair_ui_kit::{
     button, chevron_icon_path, context_menu, dialog_surface, icon_button_builder, icon_for_path,
-    modal_overlay_with_exit, search_clear_button, search_field, search_input, svg_path,
-    text_field_surface, text_input, tree_row, ButtonSize, ButtonVariant, IconName, InputEvent,
-    InputState, MenuClick, MenuItem, Palette, PresenceSlot, TextFieldState, TreeRowState,
+    modal_overlay_with_exit, search_clear_button, search_field, search_input, svg_path, text_input,
+    tree_row, ButtonSize, ButtonVariant, IconName, InputEvent, InputState, MenuClick, MenuItem,
+    Palette, PresenceSlot, TreeRowState,
 };
 
 const OPEN_DESTINATION_ACTION: &str = "explorer.open-destination";
@@ -190,9 +190,12 @@ enum Row {
     },
     PendingCreate {
         depth: usize,
+        is_dir: bool,
     },
     Rename {
         depth: usize,
+        name: String,
+        is_dir: bool,
     },
     Loading {
         depth: usize,
@@ -331,7 +334,10 @@ impl TreeModel {
     fn walk(&self, parent: &Path, depth: usize, out: &mut Vec<Row>) {
         if let Some(pc) = &self.pending_create {
             if pc.parent == parent {
-                out.push(Row::PendingCreate { depth });
+                out.push(Row::PendingCreate {
+                    depth,
+                    is_dir: pc.is_dir,
+                });
             }
         }
         match self.nodes.get(parent) {
@@ -344,7 +350,11 @@ impl TreeModel {
                 for entry in entries {
                     let path = parent.join(&entry.name);
                     if matches!(&self.edit_mode, EditMode::Rename(p) if *p == path) {
-                        out.push(Row::Rename { depth });
+                        out.push(Row::Rename {
+                            depth,
+                            name: entry.name.clone(),
+                            is_dir: entry.is_dir,
+                        });
                     } else {
                         out.push(Row::Entry {
                             path: path.clone(),
@@ -406,9 +416,12 @@ pub(crate) enum ExplorerRowData {
     },
     PendingCreate {
         depth: usize,
+        is_dir: bool,
     },
     Rename {
         depth: usize,
+        name: String,
+        is_dir: bool,
     },
     Loading {
         depth: usize,
@@ -466,8 +479,18 @@ pub(crate) fn flatten_rows(
                     path,
                 }
             }
-            Row::PendingCreate { depth } => ExplorerRowData::PendingCreate { depth },
-            Row::Rename { depth } => ExplorerRowData::Rename { depth },
+            Row::PendingCreate { depth, is_dir } => {
+                ExplorerRowData::PendingCreate { depth, is_dir }
+            }
+            Row::Rename {
+                depth,
+                name,
+                is_dir,
+            } => ExplorerRowData::Rename {
+                depth,
+                name,
+                is_dir,
+            },
             Row::Loading { depth } => ExplorerRowData::Loading { depth },
             Row::LoadMore { parent, depth } => ExplorerRowData::LoadMore { parent, depth },
         })
@@ -478,8 +501,8 @@ pub(crate) fn flatten_rows(
 fn row_depth(r: &ExplorerRowData) -> usize {
     match r {
         ExplorerRowData::Entry { depth, .. }
-        | ExplorerRowData::PendingCreate { depth }
-        | ExplorerRowData::Rename { depth }
+        | ExplorerRowData::PendingCreate { depth, .. }
+        | ExplorerRowData::Rename { depth, .. }
         | ExplorerRowData::Loading { depth }
         | ExplorerRowData::LoadMore { depth, .. } => *depth,
     }
@@ -585,8 +608,8 @@ pub(crate) fn fold_chains(mut rows: Vec<Row>) -> Vec<Row> {
 fn row_depth_model(r: &Row) -> usize {
     match r {
         Row::Entry { depth, .. }
-        | Row::PendingCreate { depth }
-        | Row::Rename { depth }
+        | Row::PendingCreate { depth, .. }
+        | Row::Rename { depth, .. }
         | Row::Loading { depth }
         | Row::LoadMore { depth, .. } => *depth,
     }
@@ -595,8 +618,8 @@ fn row_depth_model(r: &Row) -> usize {
 fn decrement_depth(r: &mut Row) {
     let d = match r {
         Row::Entry { depth, .. }
-        | Row::PendingCreate { depth }
-        | Row::Rename { depth }
+        | Row::PendingCreate { depth, .. }
+        | Row::Rename { depth, .. }
         | Row::Loading { depth }
         | Row::LoadMore { depth, .. } => depth,
     };
@@ -919,6 +942,7 @@ impl ExplorerView {
         self.overflow_menu = None;
         self.confirm_delete = PresenceSlot::new();
         self.edit_buffer.clear();
+        self.edit_field = None;
         self.git_status.clear();
         self.search_hits.clear();
         if let Some(root) = self.model.root.clone() {
@@ -1602,12 +1626,17 @@ impl ExplorerView {
     fn open_edit_field(&mut self, initial: &str, window: &mut Window, cx: &mut Context<Self>) {
         let initial = initial.to_string();
         let field = cx.new(|cx| InputState::new(window, cx).default_value(initial));
-        cx.subscribe(&field, |this, _, ev: &InputEvent, cx| {
-            if matches!(ev, InputEvent::PressEnter { .. }) {
-                this.commit_edit(cx);
-            }
-        })
-        .detach();
+        let view = cx.entity();
+        window
+            .subscribe(&field, cx, move |_, ev: &InputEvent, window, cx| {
+                if matches!(ev, InputEvent::PressEnter { .. }) {
+                    view.update(cx, |this, cx| {
+                        this.commit_edit(cx);
+                        window.focus(&this.focus);
+                    });
+                }
+            })
+            .detach();
         field.update(cx, |state, cx| state.focus(window, cx));
         self.edit_field = Some(field);
     }
@@ -1642,11 +1671,12 @@ impl ExplorerView {
         cx.notify();
     }
 
-    fn cancel_edit(&mut self, cx: &mut Context<Self>) {
+    fn cancel_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.model.edit_mode = EditMode::None;
         self.model.pending_create = None;
         self.edit_buffer.clear();
         self.edit_field = None;
+        window.focus(&self.focus);
         cx.notify();
     }
 
@@ -1655,82 +1685,80 @@ impl ExplorerView {
             self.edit_buffer = field.read(cx).value().to_string();
         }
         let name = self.edit_buffer.trim().to_string();
-        match std::mem::replace(&mut self.model.edit_mode, EditMode::None) {
+        let edit_mode = std::mem::replace(&mut self.model.edit_mode, EditMode::None);
+        let pending_create = self.model.pending_create.take();
+        self.edit_buffer.clear();
+        self.edit_field = None;
+
+        match edit_mode {
             EditMode::None => {}
             EditMode::Create => {
-                let Some(pc) = self.model.pending_create.take() else {
-                    return;
-                };
-                if name.is_empty() {
-                    self.edit_buffer.clear();
-                    cx.notify();
-                    return;
-                }
-                let target = pc.parent.join(&name);
-                let is_dir = pc.is_dir;
-                if let Some(ssh_id) = self.model.remote_ssh_id.clone() {
-                    let remote = self.host.remote_service();
-                    let path = target.to_string_lossy().to_string();
-                    self.run_remote_op(
-                        pc.parent.clone(),
-                        "Create",
-                        async move { remote.create(ssh_id, path, is_dir).await },
-                        cx,
-                    );
-                } else {
-                    self.run_fs_op(
-                        pc.parent.clone(),
-                        move || {
-                            let p = target.to_string_lossy().to_string();
-                            if is_dir {
-                                mutate::create_dir_sync(&p)
-                            } else {
-                                mutate::create_file_sync(&p)
-                            }
-                        },
-                        cx,
-                    );
+                if !name.is_empty() {
+                    if let Some(pc) = pending_create {
+                        let target = pc.parent.join(&name);
+                        let is_dir = pc.is_dir;
+                        if let Some(ssh_id) = self.model.remote_ssh_id.clone() {
+                            let remote = self.host.remote_service();
+                            let path = target.to_string_lossy().to_string();
+                            self.run_remote_op(
+                                pc.parent.clone(),
+                                "Create",
+                                async move { remote.create(ssh_id, path, is_dir).await },
+                                cx,
+                            );
+                        } else {
+                            self.run_fs_op(
+                                pc.parent.clone(),
+                                move || {
+                                    let p = target.to_string_lossy().to_string();
+                                    if is_dir {
+                                        mutate::create_dir_sync(&p)
+                                    } else {
+                                        mutate::create_file_sync(&p)
+                                    }
+                                },
+                                cx,
+                            );
+                        }
+                    }
                 }
             }
             EditMode::Rename(from) => {
-                if name.is_empty()
-                    || Some(name.as_str()) == from.file_name().and_then(|n| n.to_str())
+                if !name.is_empty()
+                    && Some(name.as_str()) != from.file_name().and_then(|n| n.to_str())
                 {
-                    self.edit_buffer.clear();
-                    cx.notify();
-                    return;
-                }
-                let Some(parent) = from.parent().map(Path::to_path_buf) else {
-                    return;
-                };
-                let to = parent.join(&name);
-                let from_c = from.clone();
-                self.model.expanded.remove(&from);
-                if let Some(ssh_id) = self.model.remote_ssh_id.clone() {
-                    let remote = self.host.remote_service();
-                    let (f, t) = (
-                        from_c.to_string_lossy().to_string(),
-                        to.to_string_lossy().to_string(),
-                    );
-                    self.run_remote_op(
-                        parent,
-                        "Rename",
-                        async move { remote.rename(ssh_id, f, t).await },
-                        cx,
-                    );
-                } else {
-                    self.run_fs_op(
-                        parent,
-                        move || {
-                            mutate::rename_sync(&from_c.to_string_lossy(), &to.to_string_lossy())
-                        },
-                        cx,
-                    );
+                    if let Some(parent) = from.parent().map(Path::to_path_buf) {
+                        let to = parent.join(&name);
+                        let from_c = from.clone();
+                        self.model.expanded.remove(&from);
+                        if let Some(ssh_id) = self.model.remote_ssh_id.clone() {
+                            let remote = self.host.remote_service();
+                            let (f, t) = (
+                                from_c.to_string_lossy().to_string(),
+                                to.to_string_lossy().to_string(),
+                            );
+                            self.run_remote_op(
+                                parent,
+                                "Rename",
+                                async move { remote.rename(ssh_id, f, t).await },
+                                cx,
+                            );
+                        } else {
+                            self.run_fs_op(
+                                parent,
+                                move || {
+                                    mutate::rename_sync(
+                                        &from_c.to_string_lossy(),
+                                        &to.to_string_lossy(),
+                                    )
+                                },
+                                cx,
+                            );
+                        }
+                    }
                 }
             }
         }
-        self.edit_buffer.clear();
-        self.edit_field = None;
         cx.notify();
     }
 
@@ -2545,6 +2573,13 @@ impl ExplorerView {
     /// toggle on either key.
     fn on_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let ks = &ev.keystroke;
+        if !matches!(&self.model.edit_mode, EditMode::None) {
+            if ks.key == "escape" {
+                self.cancel_edit(window, cx);
+            }
+            cx.stop_propagation();
+            return;
+        }
         if ks.key == "escape" {
             if self.clipboard.is_some() {
                 self.clip_clear(cx);
@@ -2937,6 +2972,24 @@ fn text_row(depth: usize, row_h: Pixels, text: &str, color: Hsla, cx: &App) -> g
         .into_any_element()
 }
 
+/// Resolve the active theme's icon for the inline file or folder row.
+fn inline_row_icon(
+    name: &str,
+    is_dir: bool,
+    theme: &Entity<ThemeStore>,
+    cx: &App,
+) -> (SharedString, bool) {
+    let (glyph, color_icons) = {
+        let theme = theme.read(cx);
+        let icon_theme = theme.icon_theme();
+        (
+            icon_for_path(icon_theme, name, is_dir, false),
+            icon_theme.color_icons,
+        )
+    };
+    (glyph, color_icons)
+}
+
 /// The inline create/rename text-field row. Rendered inside the `uniform_list`
 /// closure, so it wires Escape through `view.update(..)` rather than a
 /// `cx.listener` (which needs `&mut Context`).
@@ -2944,6 +2997,8 @@ fn inline_input_row(
     depth: usize,
     row_h: Pixels,
     palette: Palette,
+    glyph: SharedString,
+    color_icons: bool,
     view: &Entity<ExplorerView>,
     field: &Option<Entity<InputState>>,
 ) -> gpui::AnyElement {
@@ -2952,26 +3007,42 @@ fn inline_input_row(
         .flex()
         .flex_row()
         .items_center()
+        .w_full()
         .h(row_h)
         .overflow_hidden()
         .pl(px(8.0 + depth as f32 * INDENT))
         .pr_2()
-        .on_key_down(move |ev: &KeyDownEvent, _w, cx| {
+        .gap(px(4.0))
+        .border_1()
+        .border_color(palette.ring)
+        .bg(palette.field_bg)
+        .on_key_down(move |ev: &KeyDownEvent, window, cx| {
             if ev.keystroke.key == "escape" {
-                v.update(cx, |this, cx| this.cancel_edit(cx));
+                v.update(cx, |this, cx| this.cancel_edit(window, cx));
                 cx.stop_propagation();
             }
         });
+    row = row.child(div().w(px(10.0)).flex_none());
+    row = row.child(if color_icons {
+        gpui::img(glyph)
+            .size(px(14.0))
+            .flex_none()
+            .into_any_element()
+    } else {
+        gpui::svg()
+            .path(glyph)
+            .size(px(14.0))
+            .flex_none()
+            .text_color(palette.muted)
+            .into_any_element()
+    });
     if let Some(field) = field {
         row = row.child(
-            text_field_surface(
-                "explorer-inline-input",
-                palette,
-                TextFieldState::Focused,
-                text_input(field, palette),
-            )
-            .flex_1()
-            .h(row_h),
+            div()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .child(text_input(field, palette)),
         );
     }
     row.into_any_element()
@@ -2991,11 +3062,34 @@ fn explorer_row_element(
 ) -> gpui::AnyElement {
     let row_h = c.palette.density_tokens().tree_row_height();
     match data {
-        ExplorerRowData::PendingCreate { depth } => {
-            inline_input_row(depth + 1, row_h, c.palette, view, edit_field)
+        ExplorerRowData::PendingCreate { depth, is_dir } => {
+            let (glyph, color_icons) = inline_row_icon("", *is_dir, theme, cx);
+            inline_input_row(
+                depth + 1,
+                row_h,
+                c.palette,
+                glyph,
+                color_icons,
+                view,
+                edit_field,
+            )
         }
-        ExplorerRowData::Rename { depth } => {
-            inline_input_row(*depth, row_h, c.palette, view, edit_field)
+        ExplorerRowData::Rename {
+            depth,
+            name,
+            is_dir,
+            ..
+        } => {
+            let (glyph, color_icons) = inline_row_icon(name, *is_dir, theme, cx);
+            inline_input_row(
+                *depth,
+                row_h,
+                c.palette,
+                glyph,
+                color_icons,
+                view,
+                edit_field,
+            )
         }
         ExplorerRowData::Loading { depth } => {
             text_row(*depth, row_h, "Loading\u{2026}", c.muted, cx)
@@ -3863,6 +3957,41 @@ mod tests {
                 "delete /srv/b"
             ]
         );
+    }
+
+    #[gpui::test]
+    fn empty_create_and_unchanged_rename_exit_inline_edit(cx: &mut gpui::TestAppContext) {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let remote = Arc::new(FakeRemote::default());
+        let view = remote_view(cx, remote.clone(), &rt);
+
+        cx.update(|cx| {
+            view.update(cx, |v, cx| {
+                v.model.pending_create = Some(PendingCreate {
+                    parent: PathBuf::from("/srv"),
+                    is_dir: false,
+                });
+                v.model.edit_mode = EditMode::Create;
+                v.edit_buffer.clear();
+                v.commit_edit(cx);
+
+                assert!(matches!(&v.model.edit_mode, EditMode::None));
+                assert!(v.model.pending_create.is_none());
+                assert!(v.edit_field.is_none());
+
+                v.model.edit_mode = EditMode::Rename(PathBuf::from("/srv/a"));
+                v.edit_buffer = "a".into();
+                v.commit_edit(cx);
+
+                assert!(matches!(&v.model.edit_mode, EditMode::None));
+                assert!(v.model.pending_create.is_none());
+                assert!(v.edit_field.is_none());
+                assert!(v.edit_buffer.is_empty());
+            });
+        });
+
+        settle(cx);
+        assert!(remote.ops.lock().unwrap().is_empty());
     }
 
     #[gpui::test]

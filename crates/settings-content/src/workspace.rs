@@ -40,6 +40,10 @@ pub struct WorkspaceContent {
     pub command_palette_size: Option<u32>,
     pub command_palette_history_size: Option<u32>,
     pub command_palette_close_on_overlay_click: Option<bool>,
+    /// Wrap selection from last to first row (and back) with the arrow keys.
+    pub command_palette_wrap_around: Option<bool>,
+    /// Show section headings in the palette list; off = one flat list.
+    pub command_palette_group_sections: Option<bool>,
 
     // ── Tab bar ────────────────────────────────────────────────────────
     pub show_nav_history_buttons: Option<bool>,
@@ -64,6 +68,8 @@ impl WorkspaceContent {
             command_palette_size: Some(100),
             command_palette_history_size: Some(5),
             command_palette_close_on_overlay_click: Some(true),
+            command_palette_wrap_around: Some(true),
+            command_palette_group_sections: Some(false),
             show_nav_history_buttons: Some(false),
             show_tab_bar_buttons: Some(true),
             show_editor_tab_git_status: Some(true),

@@ -22,9 +22,9 @@ use gpui::{
 
 use labonair_command_palette_core::{CommandContext, CommandId, CommandSubmenu, PaletteAction};
 use labonair_ui_kit::{
-    button, empty_state, kbd, keybinding_hint, list_header, list_separator, modal_overlay,
-    search_input, text_field, ButtonSize, ButtonVariant, IconName, InputEvent, InputState,
-    ListItem, MotionExt, Palette, UiTheme,
+    button, empty_state, list_header, list_separator, modal_overlay, search_input, text_field,
+    ButtonSize, ButtonVariant, IconName, InputEvent, InputState, ListItem, MotionExt, Palette,
+    UiTheme,
 };
 
 use crate::fuzzy::SearchMode;
@@ -59,6 +59,10 @@ fn overlay_top(position: Position, viewport_height: gpui::Pixels, k: f32) -> (gp
         Position::Top => (px(40.0 * k), false),
     }
 }
+
+/// Fixed card height (11 rows plus header and footer): the card never grows or
+/// shrinks with the number of results or the page.
+const CARD_HEIGHT: f32 = 640.0;
 
 /// The Cmd+P command palette overlay.
 pub struct CommandPalette<W, Th> {
@@ -451,7 +455,12 @@ where
     }
 
     fn move_selection(&mut self, delta: isize, len: usize, cx: &mut Context<Self>) {
-        self.selected = (self.selected as isize + delta).rem_euclid(len as isize) as usize;
+        let next = self.selected as isize + delta;
+        self.selected = if prefs::wrap_around(cx) {
+            next.rem_euclid(len as isize) as usize
+        } else {
+            next.clamp(0, len as isize - 1) as usize
+        };
         self.scroll_to_selected = true;
         cx.notify();
     }
@@ -494,12 +503,6 @@ where
             cx.stop_propagation();
         }
     }
-
-    fn cycle_search_mode(&mut self, cx: &mut Context<Self>) {
-        let next = prefs::search_mode(cx).next();
-        prefs::set_search_mode(next, cx);
-        cx.notify();
-    }
 }
 
 impl<W, Th> Focusable for CommandPalette<W, Th>
@@ -527,7 +530,6 @@ where
 
         let k = prefs::scale(cx);
         let close_on_overlay = prefs::close_on_overlay_click(cx);
-        let mode = prefs::search_mode(cx);
         let c = Palette::from_theme(self.theme.read(cx));
         // Popover layer (not Card): it stays ~0.94–0.97 opaque under Glassy,
         // so rows remain readable on any desktop; the user opacity scales it.
@@ -546,7 +548,7 @@ where
             self.list_scroll.scroll_to_item(selected_child);
         }
         let header = self.render_header(k, c, cx);
-        let footer = self.render_footer(rows.get(selected), rows.len(), mode, k, c, cx);
+        let footer = self.render_footer(rows.get(selected), k, c);
 
         let palette_focus = self.focus_handle(cx);
         let viewport = window.viewport_size();
@@ -572,18 +574,18 @@ where
                 div()
                     .id("palette-card")
                     .occlude()
-                    .w(px(620.0 * k).min(viewport.width - px(32.0)))
-                    .max_h(px(560.0 * k).min(viewport.height - px(64.0)))
+                    .w(px(780.0 * k).min(viewport.width - px(32.0)))
+                    .h(px(CARD_HEIGHT * k).min(viewport.height - px(64.0)))
                     .flex()
                     .flex_col()
                     .overflow_hidden()
-                    .rounded(px(c.radius.xl3 * k))
+                    .rounded(px(c.radius.lg * k))
                     .bg(card)
                     .border_1()
-                    .border_color(c.border.opacity(0.6))
+                    .border_color(c.border)
                     .when(!is_glass, |d| d.shadow(c.modal_shadow()))
                     .child(header)
-                    .child(div().flex().flex_col().min_h_0().child(list))
+                    .child(div().flex_1().min_h_0().child(list))
                     .child(footer)
                     .motion_fade_in("palette-fade", c),
             )
@@ -612,9 +614,8 @@ where
             .id("palette-list")
             .flex()
             .flex_col()
-            .gap(c.space(2.0 * k))
-            .p(c.space(6.0 * k))
-            .max_h(px(420.0 * k))
+            .size_full()
+            .p(c.space(8.0 * k))
             .overflow_y_scroll()
             .track_scroll(&self.list_scroll);
         if rows.is_empty() {
@@ -624,11 +625,12 @@ where
                     .text_size(c.text(12.0 * k)),
             );
         }
+        let grouped = prefs::group_sections(cx);
         let mut last_section: Option<&SharedString> = None;
         let mut child_index = 0usize;
         let mut selected_child = 0usize;
         for (i, row) in rows.iter().enumerate() {
-            if last_section != Some(&row.section) {
+            if grouped && last_section != Some(&row.section) {
                 // A hairline between sections (not before the first one).
                 if i > 0 {
                     list = list.child(list_separator(c.border.opacity(0.5)));
@@ -661,16 +663,19 @@ where
         c: Palette,
         cx: &mut Context<Self>,
     ) -> ListItem {
-        // Fixed icon slot (also when the row has no icon) so every title
-        // starts at the same x.
-        let icon_slot = div()
-            .w(px(16.0 * k))
-            .h(px(16.0 * k))
-            .flex_none()
-            .flex()
-            .items_center()
-            .justify_center()
-            .children(row.icon.map(|icon| icon.svg(c.muted).size(px(16.0 * k))));
+        // The root list is plain text like Zed's; sub-pages keep their icon
+        // because it tells the rows apart (terminal vs. SFTP tab, host, …).
+        // A fixed slot keeps every title on the same x.
+        let icon_slot = (!self.pages.is_empty()).then(|| {
+            div()
+                .w(px(16.0 * k))
+                .h(px(16.0 * k))
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .children(row.icon.map(|icon| icon.svg(c.muted).size(px(18.0 * k))))
+        });
 
         let mut text = div()
             .flex()
@@ -680,7 +685,7 @@ where
             .min_w_0()
             .child(
                 div()
-                    .text_size(c.text(13.0 * k))
+                    .text_size(c.text(16.0 * k))
                     .truncate()
                     .child(row.title.clone()),
             );
@@ -689,7 +694,7 @@ where
                 div()
                     .flex_1()
                     .min_w_0()
-                    .text_size(c.text(11.0 * k))
+                    .text_size(c.text(12.0 * k))
                     .text_color(c.muted)
                     .truncate()
                     .child(subtitle.clone()),
@@ -699,7 +704,7 @@ where
         let mut right = div()
             .flex()
             .items_center()
-            .gap(c.space(6.0 * k))
+            .gap(c.space(8.0 * k))
             .flex_none();
         if let Some(badge) = row.badge {
             // State badge: always a pill so ON / OFF / ACTIVE line up.
@@ -721,57 +726,61 @@ where
                     .child(badge.label()),
             );
         }
-        for key in &row.keys {
-            right = right.child(kbd(key.clone(), c));
+        if !row.keys.is_empty() {
+            right = right.child(key_glyphs(&row.keys, k, c));
         }
-        // Fixed chevron slot (empty for leaf rows) so keys/badges align across
-        // rows with and without a sub-page.
+        // Fixed trailing slot (history glyph for recent commands, chevron for
+        // sub-pages, empty otherwise) so keys align across all rows.
+        let trailing_icon = if row.recent {
+            Some(IconName::HistoryRerun)
+        } else if row.has_sub {
+            Some(IconName::ChevronRight)
+        } else {
+            None
+        };
         right = right.child(
             div()
-                .w(px(12.0 * k))
+                .w(px(16.0 * k))
                 .flex_none()
                 .flex()
                 .justify_center()
-                .when(row.has_sub, |d| {
-                    d.child(IconName::ChevronRight.svg(c.muted).size(px(12.0 * k)))
-                }),
+                .children(trailing_icon.map(|icon| icon.svg(c.muted).size(px(18.0 * k)))),
         );
 
         let on_click = cx.listener(move |this, _: &ClickEvent, window, cx| {
             this.selected = i;
             this.run_selected(window, cx);
         });
-        ListItem::new(("palette-row", i), c)
+        // The selection is a soft primary tint without a weight change (a
+        // weight change makes the title jitter).
+        let mut row_palette = c;
+        row_palette.selected_fill = c.primary.opacity(0.12);
+        ListItem::new(("palette-row", i), row_palette)
             .selected(is_selected)
-            .leading(icon_slot)
+            .when_some(icon_slot, |item, slot| item.leading(slot))
             .child(text)
             .trailing(right)
-            // Palette rows are larger than the shared default and keep a
-            // constant weight when selected (a weight change makes the title
-            // jitter), so the sizing is overridden here.
             .extra(move |row| {
-                row.h(px(36.0 * k))
-                    .gap(px(12.0 * k))
-                    .px(px(12.0 * k))
-                    .rounded(px(c.radius.lg * k))
+                row.h(c.control_space(46.0 * k))
+                    .gap(px(14.0 * k))
+                    .px(px(14.0 * k))
+                    .rounded(px(c.radius.md * k))
                     .font_weight(FontWeight::NORMAL)
                     .on_click(on_click)
             })
     }
 
-    /// Breadcrumb (or search icon) plus the query input.
+    /// The query input, preceded by a breadcrumb on sub-pages.
     fn render_header(&self, k: f32, c: Palette, cx: &mut Context<Self>) -> gpui::Div {
         let mut header = div()
-            .h(px(52.0 * k))
+            .h(c.control_space(54.0 * k))
             .flex()
             .items_center()
-            .gap(c.space(12.0 * k))
+            .gap(c.space(10.0 * k))
             .px(c.space(18.0 * k))
             .border_b_1()
             .border_color(c.border);
-        if self.pages.is_empty() {
-            header = header.child(IconName::Search.svg(c.muted).size(px(16.0 * k)).flex_none());
-        } else {
+        if !self.pages.is_empty() {
             let mut crumbs = div()
                 .flex()
                 .items_center()
@@ -818,7 +827,7 @@ where
             .as_ref()
             .map(|input| {
                 search_input(input, c)
-                    .text_size(c.text(15.0 * k))
+                    .text_size(c.text(16.0 * k))
                     .into_any_element()
             })
             .unwrap_or_else(|| div().into_any_element());
@@ -833,68 +842,44 @@ where
         )
     }
 
-    fn render_footer(
-        &self,
-        selected: Option<&PaletteRow>,
-        result_count: usize,
-        mode: SearchMode,
-        k: f32,
-        c: Palette,
-        cx: &mut Context<Self>,
-    ) -> gpui::Div {
-        let mut hints = div()
-            .flex()
-            .items_center()
-            .gap(c.space(12.0 * k))
-            .ml_auto()
-            .child(keybinding_hint("navigate", ["\u{2191}\u{2193}"], c))
-            .child(keybinding_hint("select", ["\u{21b5}"], c));
-        if let Some(secondary) = selected.and_then(|r| r.secondary.as_ref()) {
-            hints = hints.child(keybinding_hint(
-                secondary.label.clone(),
-                ["\u{21e7}\u{21b5}"],
-                c,
-            ));
-        }
-        if !self.pages.is_empty() {
-            hints = hints.child(keybinding_hint("back", ["\u{232b}"], c));
-        }
-        hints = hints.child(keybinding_hint("close", ["Esc"], c));
+    /// Right-aligned action hints: the row's `Shift+Enter` alternate (when it
+    /// has one), then the primary `Run`.
+    fn render_footer(&self, selected: Option<&PaletteRow>, k: f32, c: Palette) -> gpui::Div {
+        let hint = |label: SharedString, keys: &str| {
+            div()
+                .flex()
+                .items_center()
+                .gap(c.space(8.0 * k))
+                .child(div().text_color(c.fg).child(label))
+                .child(div().text_color(c.muted).child(keys.to_string()))
+        };
         div()
-            .h(px(40.0 * k))
+            .h(c.control_space(50.0 * k))
             .flex()
             .items_center()
-            .gap(c.space(10.0 * k))
-            .px(c.space(14.0 * k))
+            .justify_end()
+            .gap(c.space(16.0 * k))
+            .px(c.space(18.0 * k))
             .border_t_1()
             .border_color(c.border)
-            // Subtle tint so the footer reads as a separate bar.
-            .bg(c.muted_bg.opacity(0.35))
-            .child(
-                button(
-                    "palette-search-mode",
-                    c,
-                    ButtonVariant::OutlinedGhost,
-                    ButtonSize::Xxs,
-                )
-                .child(SharedString::from(mode.label()))
-                .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| this.cycle_search_mode(cx))),
+            .text_size(c.text(16.0 * k))
+            .when_some(
+                selected.and_then(|r| r.secondary.as_ref()),
+                |d, secondary| d.child(hint(secondary.label.clone(), "\u{21e7}\u{21b5}")),
             )
-            .child(
-                div()
-                    .text_size(c.text(11.0 * k))
-                    .text_color(c.muted)
-                    .child(format!(
-                        "{result_count} {}",
-                        if result_count == 1 {
-                            "result"
-                        } else {
-                            "results"
-                        }
-                    )),
-            )
-            .child(hints)
+            .child(hint("Run".into(), "\u{21b5}"))
     }
+}
+
+/// A row's key tokens as plain muted glyphs (`⌥⌘ ,`), not chips.
+fn key_glyphs(keys: &[String], k: f32, c: Palette) -> gpui::Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(c.space(4.0 * k))
+        .text_size(c.text(16.0 * k))
+        .text_color(c.muted)
+        .children(keys.iter().cloned())
 }
 
 #[cfg(test)]
