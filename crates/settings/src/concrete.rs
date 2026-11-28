@@ -1006,6 +1006,14 @@ impl WorkspaceSettings {
             .unwrap_or(true)
     }
 
+    pub fn command_palette_wrap_around(&self) -> bool {
+        self.0.command_palette_wrap_around.unwrap_or(true)
+    }
+
+    pub fn command_palette_group_sections(&self) -> bool {
+        self.0.command_palette_group_sections.unwrap_or(false)
+    }
+
     pub fn show_nav_history_buttons(&self) -> bool {
         self.0.show_nav_history_buttons.unwrap_or(false)
     }

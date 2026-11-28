@@ -89,6 +89,8 @@ pub(crate) struct PaletteRow {
     pub keys: Vec<String>,
     pub badge: Option<Badge>,
     pub has_sub: bool,
+    /// Listed because it was used recently (shows the history glyph).
+    pub recent: bool,
 }
 
 /// The rows of one page plus the message shown when there are none.
@@ -127,7 +129,7 @@ pub(crate) fn page_title(data: &PaletteData, page: Option<CommandSubmenu>) -> Sh
 /// Search-input placeholder of a page.
 pub(crate) fn page_placeholder(data: &PaletteData, page: Option<CommandSubmenu>) -> SharedString {
     let Some(submenu) = page else {
-        return "Search commands\u{2026}".into();
+        return "Execute a command...".into();
     };
     match data.submenus.get(submenu) {
         Some(snapshot) => match &snapshot.descriptor.placeholder {
@@ -149,7 +151,12 @@ pub(crate) fn build_page(page: Option<CommandSubmenu>, cx: &RowContext) -> PageR
     }
 }
 
-fn command_row(command: &Command, section: SharedString, cx: &RowContext) -> PaletteRow {
+fn command_row(
+    command: &Command,
+    section: SharedString,
+    recent: bool,
+    cx: &RowContext,
+) -> PaletteRow {
     PaletteRow {
         key: command
             .sub_page
@@ -168,6 +175,7 @@ fn command_row(command: &Command, section: SharedString, cx: &RowContext) -> Pal
             .keys_for(command.id, command.default_binding.as_deref()),
         badge: (cx.toggle_state)(command.id).map(|on| if on { Badge::On } else { Badge::Off }),
         has_sub: command.sub_page.is_some(),
+        recent,
     }
 }
 
@@ -190,16 +198,24 @@ fn root_rows(cx: &RowContext) -> PageRows {
                 .iter()
                 .find(|c| c.id == *id && c.is_available_in(cx.context))
             {
-                rows.push(command_row(command, "Recently Used".into(), cx));
+                rows.push(command_row(command, "Recently Used".into(), true, cx));
             }
         }
     }
 
+    // Already listed above: don't repeat it further down.
+    let listed: Vec<CommandId> = rows
+        .iter()
+        .filter_map(|r| match &r.key {
+            RowKey::Command(id) => Some(*id),
+            _ => None,
+        })
+        .collect();
     let mut matcher = Matcher::new(cx.mode, cx.query);
     let mut parts: Vec<&str> = Vec::new();
     let mut scored: Vec<(i64, usize, &Command)> = Vec::new();
     for (index, command) in cx.data.commands.iter().enumerate() {
-        if !command.is_available_in(cx.context) {
+        if !command.is_available_in(cx.context) || listed.contains(&command.id) {
             continue;
         }
         parts.clear();
@@ -214,7 +230,7 @@ fn root_rows(cx: &RowContext) -> PageRows {
     rows.extend(
         scored
             .into_iter()
-            .map(|(_, _, command)| command_row(command, command.section.clone().into(), cx)),
+            .map(|(_, _, command)| command_row(command, command.section.clone().into(), false, cx)),
     );
 
     // Recent hosts ride along as their own group when there are any.
@@ -254,6 +270,7 @@ fn item_row(item: &SubmenuItem, snapshot: Option<&SubmenuSnapshot>, fallback: &s
         keys: Vec::new(),
         badge: item.active.then_some(Badge::Active),
         has_sub: matches!(item.action, SubmenuAction::Drill { .. }),
+        recent: false,
     }
 }
 
@@ -487,7 +504,7 @@ mod tests {
         assert_eq!(page_title(&data, Some(CommandSubmenu::Tabs)), "Open Tabs");
         // Unregistered pages degrade to their id instead of panicking.
         assert_eq!(page_title(&data, Some(CommandSubmenu::new("x"))), "x");
-        assert_eq!(page_placeholder(&data, None), "Search commands\u{2026}");
+        assert_eq!(page_placeholder(&data, None), "Execute a command...");
         assert_eq!(
             page_placeholder(&data, Some(CommandSubmenu::Tabs)),
             "Search open tabs\u{2026}"

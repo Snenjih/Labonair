@@ -1740,6 +1740,20 @@ pub fn all_fields() -> Vec<AnyField> {
             "Dismiss the palette when clicking outside the card."
         ),
         field!(
+            workspace.command_palette_wrap_around,
+            "commandPaletteWrapAround",
+            Switch,
+            "Wrap around",
+            "Arrow keys wrap from the last row to the first and back."
+        ),
+        field!(
+            workspace.command_palette_group_sections,
+            "commandPaletteGroupSections",
+            Switch,
+            "Group by category",
+            "Show category headings; off shows one flat list."
+        ),
+        field!(
             workspace.show_nav_history_buttons,
             "showNavHistoryButtons",
             Switch,
