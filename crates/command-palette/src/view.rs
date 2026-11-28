@@ -633,11 +633,12 @@ where
             if grouped && last_section != Some(&row.section) {
                 // A hairline between sections (not before the first one).
                 if i > 0 {
-                    list = list.child(list_separator(c.border.opacity(0.5)));
+                    list = list.child(list_separator(c.border.opacity(0.5)).flex_none());
                     child_index += 1;
                 }
                 list = list.child(
                     list_header(row.section.to_uppercase(), c.muted.opacity(0.85))
+                        .flex_none()
                         .px(c.space(12.0 * k))
                         .text_size(c.text(10.0 * k))
                         .font_weight(FontWeight::MEDIUM),
@@ -761,7 +762,11 @@ where
             .child(text)
             .trailing(right)
             .extra(move |row| {
-                row.h(c.control_space(46.0 * k))
+                // `flex_none`: in the fixed-height scrolling list flex would
+                // otherwise squeeze rows down to the `ListItem` minimum.
+                row.flex_none()
+                    .debug_selector(|| format!("palette-row-{i}"))
+                    .h(px(46.0 * k))
                     .gap(px(14.0 * k))
                     .px(px(14.0 * k))
                     .rounded(px(c.radius.md * k))
@@ -773,7 +778,7 @@ where
     /// The query input, preceded by a breadcrumb on sub-pages.
     fn render_header(&self, k: f32, c: Palette, cx: &mut Context<Self>) -> gpui::Div {
         let mut header = div()
-            .h(c.control_space(54.0 * k))
+            .h(px(54.0 * k))
             .flex()
             .items_center()
             .gap(c.space(10.0 * k))
@@ -854,7 +859,7 @@ where
                 .child(div().text_color(c.muted).child(keys.to_string()))
         };
         div()
-            .h(c.control_space(50.0 * k))
+            .h(px(50.0 * k))
             .flex()
             .items_center()
             .justify_end()
@@ -1025,6 +1030,49 @@ mod tests {
         assert_eq!(events.borrow().len(), 2, "{:?}", events.borrow());
         palette.update(cx, |p, cx| p.close(cx));
         assert_eq!(events.borrow().len(), 2, "no second revert on close");
+    }
+
+    /// Rows keep their full height when the list overflows; flex must not
+    /// squeeze them down to the `ListItem` minimum.
+    #[gpui::test]
+    fn rows_keep_their_height_in_an_overflowing_list(cx: &mut gpui::TestAppContext) {
+        let (palette, _events, cx) = setup(cx);
+        let ids = [
+            CommandId::NewTerminalTab,
+            CommandId::SplitRight,
+            CommandId::GoToSymbol,
+            CommandId::SwitchTab,
+            CommandId::Find,
+            CommandId::MovePaneLeft,
+            CommandId::MovePaneRight,
+            CommandId::MovePaneUp,
+            CommandId::MovePaneDown,
+            CommandId::TogglePaneZoom,
+            CommandId::CloseOtherPanes,
+            CommandId::SelectTab1,
+            CommandId::SelectTab2,
+            CommandId::SelectTab3,
+            CommandId::SelectTab4,
+            CommandId::SelectTab5,
+            CommandId::SelectTab6,
+            CommandId::SelectTab7,
+        ];
+        let commands = ids
+            .iter()
+            .map(|id| Command::from_descriptor(CommandDescriptor::new(*id, "Row", "Test")))
+            .collect();
+        palette.update_in(cx, |p, w, cx| {
+            p.set_data(PaletteData {
+                commands,
+                ..PaletteData::default()
+            });
+            p.open(w, cx);
+        });
+        cx.run_until_parked();
+        let first = cx.debug_bounds("palette-row-0").expect("row 0 rendered");
+        let second = cx.debug_bounds("palette-row-1").expect("row 1 rendered");
+        assert!(first.size.height >= px(46.0), "row height {:?}", first.size);
+        assert!(second.origin.y - first.origin.y >= px(46.0));
     }
 
     #[gpui::test]
