@@ -15,7 +15,7 @@
 
 use gpui::{App, AppContext as _, Context, DismissEvent, Window};
 use labonair_command_palette::{
-    Command as PaletteCommand, Page as PalettePage, PaletteData, PaletteEvent, PaletteWorkspace,
+    Command as PaletteCommand, PaletteData, PaletteEvent, PaletteWorkspace,
 };
 use labonair_command_palette_core::{CommandSubmenu, SubmenuRegistry, SubmenuSnapshot};
 use labonair_settings::{
@@ -85,7 +85,7 @@ impl AppShell {
     /// Open the command palette as a modal, optionally navigated to `page`.
     pub(crate) fn show_command_palette(
         &mut self,
-        page: Option<PalettePage>,
+        page: Option<CommandSubmenu>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -100,7 +100,7 @@ impl AppShell {
         self.modal_layer.update(cx, |layer, cx| {
             layer.open_modal(window, cx, move |window, cx| {
                 palette.update(cx, |p, cx| match page {
-                    Some(page) => p.open_to_page(page, window, cx),
+                    Some(page) => p.open_to_submenu(page, window, cx),
                     None => p.open(window, cx),
                 });
                 CommandPaletteModal::new(palette.clone(), cx)
@@ -415,6 +415,9 @@ impl AppShell {
             &mut submenus,
             labonair_forwards::active_forwards_submenu(&forward_rows),
         );
+        // Descriptor-only pages: their rows come from the dynamic-row hook.
+        register_snapshot(&mut submenus, labonair_forwards::forwards_quick_submenu());
+        register_snapshot(&mut submenus, labonair_forwards::via_jumps_submenu());
 
         let app_theme = ThemeSettings::try_get(cx)
             .map(|s| s.app_theme().to_string())

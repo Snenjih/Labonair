@@ -7,6 +7,7 @@
 //! the small GPUI-facing bridge for executable contributions, without knowing
 //! the application shell or any product module.
 
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use gpui::{App, Window};
@@ -17,69 +18,75 @@ use labonair_command_palette_core::{CommandId, PaletteAction};
 pub type CommandHandler = Rc<dyn Fn(&mut Window, &mut App)>;
 
 #[derive(Clone)]
-struct Entry {
-    id: CommandId,
-    handler: CommandHandler,
+struct Entries<K: std::hash::Hash + Eq, H> {
+    order: Vec<K>,
+    handlers: HashMap<K, H>,
 }
 
-/// Registry for executable command contributions.
+impl<K: std::hash::Hash + Eq, H> Default for Entries<K, H> {
+    fn default() -> Self {
+        Self {
+            order: Vec::new(),
+            handlers: HashMap::new(),
+        }
+    }
+}
+
+impl<K: std::hash::Hash + Eq + Clone, H> Entries<K, H> {
+    /// Insert once; a duplicate key is returned to the caller untouched.
+    fn insert(&mut self, key: K, handler: H) -> Result<(), K> {
+        if self.handlers.contains_key(&key) {
+            return Err(key);
+        }
+        self.order.push(key.clone());
+        self.handlers.insert(key, handler);
+        Ok(())
+    }
+}
+
+/// Registry for executable command contributions (O(1) lookup by id).
 #[derive(Clone, Default)]
 pub struct CommandHandlerRegistry {
-    entries: Vec<Entry>,
+    entries: Entries<CommandId, CommandHandler>,
 }
 
 /// A callback supplied by one capability owner for its dynamic palette
-/// actions. Returning `true` claims the action; returning `false` lets the
-/// next owner inspect it.
+/// actions. Returning `true` claims the action.
 pub type PaletteActionHandler = Rc<dyn Fn(&PaletteAction, &mut Window, &mut App) -> bool>;
-
-#[derive(Clone)]
-struct PaletteActionEntry {
-    owner: String,
-    handler: PaletteActionHandler,
-}
 
 /// Registry for executable dynamic-palette contributions.
 ///
-/// The registry deliberately does not know about the shell or concrete
-/// feature entities. Each owner registers one narrow matcher and captures
-/// only its own entities/services. The composition root only assembles this
-/// registry and dispatches an opaque [`PaletteAction`].
+/// Actions are routed by [`PaletteAction::owner`], so exactly one owner is
+/// asked to handle an action (no try-everyone chain). The registry knows
+/// neither the shell nor any feature entity; each owner registers one handler
+/// and captures only its own entities/services.
 #[derive(Clone, Default)]
 pub struct PaletteActionHandlerRegistry {
-    entries: Vec<PaletteActionEntry>,
+    entries: Entries<&'static str, PaletteActionHandler>,
 }
 
 impl PaletteActionHandlerRegistry {
-    /// Register one owner contribution. One entry per owner keeps the
-    /// ownership boundary visible and rejects accidental duplicate assembly.
+    /// Register the handler of one owner. A second registration for the same
+    /// owner is rejected so ownership stays unambiguous.
     pub fn register(
         &mut self,
-        owner: impl Into<String>,
+        owner: &'static str,
         handler: impl Fn(&PaletteAction, &mut Window, &mut App) -> bool + 'static,
-    ) -> Result<(), String> {
-        let owner = owner.into();
-        if self.entries.iter().any(|entry| entry.owner == owner) {
-            return Err(owner);
-        }
-        self.entries.push(PaletteActionEntry {
-            owner,
-            handler: Rc::new(handler),
-        });
-        Ok(())
+    ) -> Result<(), &'static str> {
+        self.entries.insert(owner, Rc::new(handler))
     }
 
-    /// Dispatch an action through owner contributions, returning whether one
-    /// owner claimed it.
+    /// Route `action` to its owner, returning whether the owner claimed it.
     pub fn dispatch(&self, action: &PaletteAction, window: &mut Window, cx: &mut App) -> bool {
-        self.entries
-            .iter()
-            .any(|entry| (entry.handler)(action, window, cx))
+        match self.entries.handlers.get(action.owner()) {
+            Some(handler) => handler(action, window, cx),
+            None => false,
+        }
     }
 
-    /// Owner names are useful for composition diagnostics and tests.
+    /// Owner names in registration order (composition diagnostics and tests).
     pub fn owners(&self) -> impl Iterator<Item = &str> {
-        self.entries.iter().map(|entry| entry.owner.as_str())
+        self.entries.order.iter().copied()
     }
 }
 
@@ -91,26 +98,16 @@ impl CommandHandlerRegistry {
         id: CommandId,
         handler: impl Fn(&mut Window, &mut App) + 'static,
     ) -> Result<(), CommandId> {
-        if self.entries.iter().any(|entry| entry.id == id) {
-            return Err(id);
-        }
-        self.entries.push(Entry {
-            id,
-            handler: Rc::new(handler),
-        });
-        Ok(())
+        self.entries.insert(id, Rc::new(handler))
     }
 
     /// Find an executable handler by its stable command ID.
     pub fn handler(&self, id: CommandId) -> Option<CommandHandler> {
-        self.entries
-            .iter()
-            .find(|entry| entry.id == id)
-            .map(|entry| entry.handler.clone())
+        self.entries.handlers.get(&id).cloned()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.entries.is_empty()
+        self.entries.handlers.is_empty()
     }
 }
 
@@ -144,7 +141,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             registry.register("owner", |_action, _window, _cx| true),
-            Err("owner".to_string())
+            Err("owner")
         );
         assert_eq!(
             registry.owners().collect::<Vec<_>>(),

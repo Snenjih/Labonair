@@ -9,8 +9,48 @@ use gpui::App;
 
 use labonair_command_palette_core::{
     CommandContext, CommandDescriptor, CommandIcon, CommandId, CommandProvider, CommandSubmenu,
-    SubmenuAction, SubmenuDescriptor, SubmenuItem, SubmenuSecondary, SubmenuSnapshot,
+    PaletteAction, SubmenuAction, SubmenuDescriptor, SubmenuItem, SubmenuSecondary,
+    SubmenuSnapshot,
 };
+
+/// Palette action owner name of the terminal capability.
+pub const PALETTE_OWNER: &str = "terminal";
+
+/// Row actions of the terminals page. The workspace executes them (it owns
+/// tabs and the background-host handle); this crate owns the vocabulary.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TerminalPaletteAction {
+    /// Reveal the tab of this window that shows the session.
+    RevealTab(u64),
+    /// Attach a background-host terminal as a new tab.
+    OpenBackground(u64),
+    /// Close a background-host terminal (its pane, else the session).
+    KillBackground(u64),
+}
+
+impl TerminalPaletteAction {
+    pub fn into_submenu(self) -> SubmenuAction {
+        let (kind, id) = match self {
+            Self::RevealTab(id) => ("reveal-tab", id),
+            Self::OpenBackground(id) => ("open-background", id),
+            Self::KillBackground(id) => ("kill-background", id),
+        };
+        SubmenuAction::Owner(PaletteAction::new(PALETTE_OWNER, kind).with_arg(id.to_string()))
+    }
+
+    pub fn decode(action: &PaletteAction) -> Option<Self> {
+        if action.owner() != PALETTE_OWNER {
+            return None;
+        }
+        let id = action.arg(0)?.parse().ok()?;
+        Some(match action.kind() {
+            "reveal-tab" => Self::RevealTab(id),
+            "open-background" => Self::OpenBackground(id),
+            "kill-background" => Self::KillBackground(id),
+            _ => return None,
+        })
+    }
+}
 use labonair_command_palette_runtime::CommandHandlerRegistry;
 
 /// The narrow workspace operation required by the terminal command surface.
@@ -148,7 +188,9 @@ pub fn terminals_submenu(
     rows: impl IntoIterator<Item = (crate::BackgroundSession, Option<u64>)>,
 ) -> SubmenuSnapshot {
     SubmenuSnapshot {
-        descriptor: SubmenuDescriptor::new("terminals", "Terminals", CommandSubmenu::Terminals),
+        descriptor: SubmenuDescriptor::new("terminals", "Terminals", CommandSubmenu::Terminals)
+            .with_icon(CommandIcon::Terminal)
+            .with_empty_hint("No terminals in the background host"),
         items: rows
             .into_iter()
             .map(|(session, tab)| {
@@ -158,20 +200,15 @@ pub fn terminals_submenu(
                     .or_else(|| session.title.clone())
                     .unwrap_or_else(|| format!("Terminal {}", session.id));
                 let action = match tab {
-                    Some(tab) => SubmenuAction::SwitchToTab(tab),
-                    None => SubmenuAction::OpenBackgroundTerminal(session.id),
+                    Some(tab) => TerminalPaletteAction::RevealTab(tab),
+                    None => TerminalPaletteAction::OpenBackground(session.id),
                 };
-                SubmenuItem {
-                    id: session.id.to_string(),
-                    title,
-                    subtitle: Some(terminal_subtitle(&session, tab.is_some())),
-                    active: false,
-                    action,
-                    secondary: Some(SubmenuSecondary {
+                SubmenuItem::new(session.id.to_string(), title, action.into_submenu())
+                    .with_subtitle(terminal_subtitle(&session, tab.is_some()))
+                    .with_secondary(SubmenuSecondary {
                         label: "Close".to_string(),
-                        action: SubmenuAction::KillBackgroundTerminal(session.id),
-                    }),
-                }
+                        action: TerminalPaletteAction::KillBackground(session.id).into_submenu(),
+                    })
             })
             .collect(),
     }
@@ -291,18 +328,21 @@ mod terminals_submenu_tests {
             (session(1, true, false), Some(7)),
             (session(2, false, false), None),
         ]);
-        assert_eq!(snapshot.items[0].action, SubmenuAction::SwitchToTab(7));
+        assert_eq!(
+            snapshot.items[0].action,
+            TerminalPaletteAction::RevealTab(7).into_submenu()
+        );
         assert_eq!(
             snapshot.items[0].subtitle.as_deref(),
             Some("/work/Ciel \u{b7} sleep \u{b7} open in a tab")
         );
         assert_eq!(
             snapshot.items[1].action,
-            SubmenuAction::OpenBackgroundTerminal(2)
+            TerminalPaletteAction::OpenBackground(2).into_submenu()
         );
         assert_eq!(
             snapshot.items[1].secondary.as_ref().map(|s| &s.action),
-            Some(&SubmenuAction::KillBackgroundTerminal(2))
+            Some(&TerminalPaletteAction::KillBackground(2).into_submenu())
         );
     }
 

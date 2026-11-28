@@ -4,25 +4,41 @@
 //! Git-owned command metadata.
 
 use labonair_command_palette_core::{
-    CommandDescriptor, CommandIcon, CommandId, CommandProvider, CommandSubmenu, SubmenuAction,
-    SubmenuDescriptor, SubmenuItem, SubmenuSnapshot,
+    CommandDescriptor, CommandIcon, CommandId, CommandProvider, CommandSubmenu, PaletteAction,
+    SubmenuAction, SubmenuDescriptor, SubmenuItem, SubmenuSnapshot,
 };
+
+/// Palette action owner name of the source-control capability.
+pub const PALETTE_OWNER: &str = "source-control";
+const SWITCH_BRANCH: &str = "switch-branch";
+
+/// Row action checking out the branch `name`.
+pub fn switch_branch_action(name: &str) -> SubmenuAction {
+    SubmenuAction::Owner(PaletteAction::new(PALETTE_OWNER, SWITCH_BRANCH).with_arg(name))
+}
+
+/// Decode a [`switch_branch_action`] into the branch name.
+pub fn decode_switch_branch(action: &PaletteAction) -> Option<&str> {
+    action
+        .is(PALETTE_OWNER, SWITCH_BRANCH)
+        .then(|| action.arg(0))
+        .flatten()
+}
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct GitCommandProvider;
 
 pub fn branches_submenu(rows: impl IntoIterator<Item = (String, bool, bool)>) -> SubmenuSnapshot {
     SubmenuSnapshot {
-        descriptor: SubmenuDescriptor::new("git-branches", "Branches", CommandSubmenu::GitBranches),
+        descriptor: SubmenuDescriptor::new("git-branches", "Branches", CommandSubmenu::GitBranches)
+            .with_icon(CommandIcon::GitBranch)
+            .with_empty_hint("No repository detected"),
         items: rows
             .into_iter()
-            .map(|(name, current, remote)| SubmenuItem {
-                id: name.clone(),
-                title: name.clone(),
-                subtitle: remote.then(|| "remote".to_string()),
-                active: current,
-                action: SubmenuAction::SwitchBranch(name),
-                secondary: None,
+            .map(|(name, current, remote)| {
+                SubmenuItem::new(name.clone(), name.clone(), switch_branch_action(&name))
+                    .with_subtitle_opt(remote.then(|| "remote".to_string()))
+                    .active(current)
             })
             .collect(),
     }

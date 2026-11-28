@@ -284,7 +284,7 @@ fn flip_bool_toggle(toggle: &BoolToggle, cx: &mut App) {
 }
 
 /// The enumerated settings the palette can write through
-/// [`SubmenuAction::SetChoice`]. Returns `false` for an unknown key/value.
+/// `settings`/`set-choice` palette action. Returns `false` for an unknown key/value.
 pub fn set_choice(setting: &str, value: &str, cx: &mut App) -> bool {
     use labonair_settings_content::terminal::CursorStyle;
 
@@ -354,14 +354,22 @@ pub fn register_handlers(registry: &mut CommandHandlerRegistry) {
     }
 }
 
-/// Register the dynamic palette rows owned by Settings (`SetChoice`).
+/// Palette action owner name of this crate.
+const OWNER: &str = "settings";
+/// Kind of the action that writes one enumerated setting (`[setting, value]`).
+const SET_CHOICE: &str = "set-choice";
+
+/// Register the dynamic palette rows owned by Settings (`set-choice`).
 pub fn register_palette_action_handlers(registry: &mut PaletteActionHandlerRegistry) {
     registry
-        .register("settings", |action, _window, cx| match action {
-            PaletteAction::Submenu(SubmenuAction::SetChoice { setting, value }) => {
-                set_choice(setting, value, cx)
+        .register(OWNER, |action, _window, cx| {
+            if !action.is(OWNER, SET_CHOICE) {
+                return false;
             }
-            _ => false,
+            match (action.arg(0), action.arg(1)) {
+                (Some(setting), Some(value)) => set_choice(setting, value, cx),
+                _ => false,
+            }
         })
         .expect("settings palette action handler must have a unique owner");
 }
@@ -388,19 +396,24 @@ pub fn choice_submenu(
         _ => &[],
     };
     SubmenuSnapshot {
-        descriptor: SubmenuDescriptor::new(setting, title, submenu),
+        descriptor: SubmenuDescriptor::new(setting, title, submenu)
+            .with_icon(if setting == "uiDensity" {
+                CommandIcon::PanelTop
+            } else {
+                CommandIcon::Terminal
+            })
+            .with_empty_hint("No options available"),
         items: choices
             .iter()
-            .map(|(value, label)| SubmenuItem {
-                id: (*value).to_string(),
-                title: (*label).to_string(),
-                subtitle: None,
-                active: *value == current,
-                action: SubmenuAction::SetChoice {
-                    setting: setting.to_string(),
-                    value: (*value).to_string(),
-                },
-                secondary: None,
+            .map(|(value, label)| {
+                SubmenuItem::new(
+                    *value,
+                    *label,
+                    SubmenuAction::Owner(
+                        PaletteAction::new(OWNER, SET_CHOICE).with_args([setting, value]),
+                    ),
+                )
+                .active(*value == current)
             })
             .collect(),
     }

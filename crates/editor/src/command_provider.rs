@@ -9,8 +9,46 @@ use crate::language_services::{Diagnostic, DiagnosticSeverity};
 use crate::symbols::DocumentSymbol;
 use labonair_command_palette_core::{
     CommandContext, CommandDescriptor, CommandIcon, CommandId, CommandProvider, CommandSubmenu,
-    SubmenuAction, SubmenuDescriptor, SubmenuItem, SubmenuSnapshot,
+    PaletteAction, SubmenuAction, SubmenuDescriptor, SubmenuItem, SubmenuSnapshot,
 };
+
+/// Palette action owner name of the editor capability.
+pub const PALETTE_OWNER: &str = "editor";
+
+/// Row actions of the editor pages. The workspace executes them (it owns the
+/// tabs); this crate owns the vocabulary.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EditorPaletteAction {
+    /// Switch the active editor's language mode (`Language::id`, or
+    /// [`LANGUAGE_AUTO_DETECT`]).
+    SetLanguage(String),
+    /// Activate an editor tab and jump to a 0-based line.
+    GoToLine { tab_id: u64, line: usize },
+}
+
+impl EditorPaletteAction {
+    pub fn into_submenu(self) -> SubmenuAction {
+        SubmenuAction::Owner(match self {
+            Self::SetLanguage(id) => PaletteAction::new(PALETTE_OWNER, "set-language").with_arg(id),
+            Self::GoToLine { tab_id, line } => PaletteAction::new(PALETTE_OWNER, "go-to-line")
+                .with_args([tab_id.to_string(), line.to_string()]),
+        })
+    }
+
+    pub fn decode(action: &PaletteAction) -> Option<Self> {
+        if action.owner() != PALETTE_OWNER {
+            return None;
+        }
+        match action.kind() {
+            "set-language" => Some(Self::SetLanguage(action.arg(0)?.to_string())),
+            "go-to-line" => Some(Self::GoToLine {
+                tab_id: action.arg(0)?.parse().ok()?,
+                line: action.arg(1)?.parse().ok()?,
+            }),
+            _ => None,
+        }
+    }
+}
 
 /// Editor actions that require the language-service boundary rather than a
 /// direct text transaction. The GPUI adapter supplies the current position or
@@ -124,7 +162,7 @@ pub struct EditorLanguagePicker {
     pub server: Option<LanguageServerPickerRow>,
 }
 
-/// Wire value of [`SubmenuAction::SetEditorLanguage`] that resets the mode to
+/// Wire value of [`EditorPaletteAction::SetLanguage`] that resets the mode to
 /// the path-detected language.
 pub const LANGUAGE_AUTO_DETECT: &str = "auto";
 
@@ -136,51 +174,63 @@ pub fn language_submenu(picker: Option<EditorLanguagePicker>) -> SubmenuSnapshot
     if let Some(picker) = picker {
         if let Some(server) = &picker.server {
             let restart = if server.active { "Restart" } else { "Start" };
-            items.push(SubmenuItem {
-                id: "server-restart".to_string(),
-                title: format!("{restart} Language Server"),
-                subtitle: Some(format!("{} \u{b7} {}", server.name, server.status)),
-                active: false,
-                action: SubmenuAction::RunCommand(CommandId::EditorRestartLanguageServer),
-                secondary: None,
-            });
+            items.push(
+                SubmenuItem::new(
+                    "server-restart",
+                    format!("{restart} Language Server"),
+                    SubmenuAction::RunCommand(CommandId::EditorRestartLanguageServer),
+                )
+                .with_subtitle(format!("{} \u{b7} {}", server.name, server.status))
+                .with_section("Language Server")
+                .with_icon(CommandIcon::Server),
+            );
             if server.active {
-                items.push(SubmenuItem {
-                    id: "server-stop".to_string(),
-                    title: "Stop Language Server".to_string(),
-                    subtitle: Some(server.name.clone()),
-                    active: false,
-                    action: SubmenuAction::RunCommand(CommandId::EditorStopLanguageServer),
-                    secondary: None,
-                });
+                items.push(
+                    SubmenuItem::new(
+                        "server-stop",
+                        "Stop Language Server",
+                        SubmenuAction::RunCommand(CommandId::EditorStopLanguageServer),
+                    )
+                    .with_subtitle(server.name.clone())
+                    .with_section("Language Server")
+                    .with_icon(CommandIcon::Server),
+                );
             }
         }
-        items.push(SubmenuItem {
-            id: LANGUAGE_AUTO_DETECT.to_string(),
-            title: "Auto Detect".to_string(),
-            subtitle: Some(picker.detected.label().to_string()),
-            active: false,
-            action: SubmenuAction::SetEditorLanguage(LANGUAGE_AUTO_DETECT.to_string()),
-            secondary: None,
-        });
-        items.extend(Language::ALL.into_iter().map(|language| SubmenuItem {
-            id: language.id().to_string(),
-            title: language.label().to_string(),
-            subtitle: (language != Language::PlainText).then(|| {
+        items.push(
+            SubmenuItem::new(
+                LANGUAGE_AUTO_DETECT,
+                "Auto Detect",
+                EditorPaletteAction::SetLanguage(LANGUAGE_AUTO_DETECT.to_string()).into_submenu(),
+            )
+            .with_subtitle(picker.detected.label()),
+        );
+        items.extend(Language::ALL.into_iter().map(|language| {
+            SubmenuItem::new(
+                language.id(),
+                language.label(),
+                EditorPaletteAction::SetLanguage(language.id().to_string()).into_submenu(),
+            )
+            .with_subtitle_opt((language != Language::PlainText).then(|| {
                 if language.has_grammar() {
                     "Syntax highlighting"
                 } else {
                     "No highlighting"
                 }
                 .to_string()
-            }),
-            active: language == picker.current,
-            action: SubmenuAction::SetEditorLanguage(language.id().to_string()),
-            secondary: None,
+            }))
+            .active(language == picker.current)
         }));
     }
     SubmenuSnapshot {
-        descriptor: SubmenuDescriptor::new("language", "Language", CommandSubmenu::EditorLanguage),
+        descriptor: SubmenuDescriptor::new(
+            "language",
+            "Language Mode",
+            CommandSubmenu::EditorLanguage,
+        )
+        .with_icon(CommandIcon::FileCode)
+        .with_placeholder("Search languages\u{2026}")
+        .with_empty_hint("Open a file to change its language"),
         items,
     }
 }
@@ -453,25 +503,28 @@ pub const EXECUTABLE_EDITOR_COMMAND_IDS: &[CommandId] = &[
 
 pub fn outline_submenu(rows: impl IntoIterator<Item = EditorSymbolPickerRow>) -> SubmenuSnapshot {
     SubmenuSnapshot {
-        descriptor: SubmenuDescriptor::new("outline", "Symbols", CommandSubmenu::Outline),
+        descriptor: SubmenuDescriptor::new("outline", "Symbols", CommandSubmenu::Outline)
+            .with_icon(CommandIcon::FileCode)
+            .with_empty_hint("No symbols found"),
         items: rows
             .into_iter()
             .enumerate()
-            .map(|(index, row)| SubmenuItem {
-                id: format!("{}:{index}", row.tab_id),
-                title: row.symbol.name,
-                subtitle: Some(format!(
+            .map(|(index, row)| {
+                SubmenuItem::new(
+                    format!("{}:{index}", row.tab_id),
+                    row.symbol.name,
+                    EditorPaletteAction::GoToLine {
+                        tab_id: row.tab_id,
+                        line: row.symbol.line,
+                    }
+                    .into_submenu(),
+                )
+                .with_subtitle(format!(
                     "{}  ·  {}  ·  line {}",
                     row.file_label,
                     row.symbol.kind.label(),
                     row.symbol.line + 1
-                )),
-                active: false,
-                action: SubmenuAction::GoToEditorLine {
-                    tab_id: row.tab_id,
-                    line: row.symbol.line,
-                },
-                secondary: None,
+                ))
             })
             .collect(),
     }
@@ -487,7 +540,9 @@ pub fn diagnostics_submenu(
             "diagnostics",
             "Diagnostics",
             CommandSubmenu::Diagnostics,
-        ),
+        )
+        .with_icon(CommandIcon::FileCode)
+        .with_empty_hint("No diagnostics"),
         items: rows
             .into_iter()
             .enumerate()
@@ -499,22 +554,21 @@ pub fn diagnostics_submenu(
                     DiagnosticSeverity::Information => "information",
                     DiagnosticSeverity::Hint => "hint",
                 };
-                SubmenuItem {
-                    id: format!("{}:{index}", row.tab_id),
-                    title: row.diagnostic.message,
-                    subtitle: Some(format!(
-                        "{}  ·  {}  ·  line {}",
-                        row.file_label,
-                        severity,
-                        line + 1
-                    )),
-                    active: false,
-                    action: SubmenuAction::GoToEditorLine {
+                SubmenuItem::new(
+                    format!("{}:{index}", row.tab_id),
+                    row.diagnostic.message,
+                    EditorPaletteAction::GoToLine {
                         tab_id: row.tab_id,
                         line,
-                    },
-                    secondary: None,
-                }
+                    }
+                    .into_submenu(),
+                )
+                .with_subtitle(format!(
+                    "{}  ·  {}  ·  line {}",
+                    row.file_label,
+                    severity,
+                    line + 1
+                ))
             })
             .collect(),
     }
@@ -972,7 +1026,7 @@ mod tests {
         assert_eq!(active.len(), 1);
         assert_eq!(
             active[0].action,
-            SubmenuAction::SetEditorLanguage("rust".to_string())
+            EditorPaletteAction::SetLanguage("rust".to_string()).into_submenu()
         );
         assert!(language_submenu(None).items.is_empty());
     }
@@ -999,10 +1053,11 @@ mod tests {
         );
         assert_eq!(
             snapshot.items[0].action,
-            SubmenuAction::GoToEditorLine {
+            EditorPaletteAction::GoToLine {
                 tab_id: 17,
-                line: 8,
+                line: 8
             }
+            .into_submenu()
         );
     }
 
@@ -1038,10 +1093,11 @@ mod tests {
         );
         assert_eq!(
             snapshot.items[0].action,
-            SubmenuAction::GoToEditorLine {
+            EditorPaletteAction::GoToLine {
                 tab_id: 23,
-                line: 11,
+                line: 11
             }
+            .into_submenu()
         );
     }
 

@@ -20,8 +20,9 @@ pub use draft::{
 pub use label::{kind_glyph, kind_name, listen_label, route_label};
 pub use palette::{
     active_forwards_submenu, decode_action, dynamic_rows, forwards_hosts_submenu,
-    route_hosts_submenu, saved_forwards_submenu, via_targets_submenu, ForwardRow,
-    ForwardsCommandProvider, ForwardsIntent, ForwardsUiEvent, HostChoice,
+    forwards_quick_submenu, route_hosts_submenu, saved_forwards_submenu, via_jumps_submenu,
+    via_targets_submenu, ForwardRow, ForwardsCommandProvider, ForwardsIntent, ForwardsUiEvent,
+    HostChoice,
 };
 pub use plan::{forward_rows, listen_conflicts, plan_forward_changes, Change, HostForwards};
 pub use quick::{parse_quick, QuickSpec};

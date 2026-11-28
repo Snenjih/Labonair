@@ -4218,6 +4218,7 @@ dependencies = [
  "labonair-theme",
  "labonair-ui-kit",
  "serde_json",
+ "tracing",
 ]
 
 [[package]]

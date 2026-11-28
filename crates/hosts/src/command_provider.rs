@@ -6,9 +6,29 @@
 use crate::HostPickerRow;
 
 use labonair_command_palette_core::{
-    CommandDescriptor, CommandIcon, CommandId, CommandProvider, CommandSubmenu, SubmenuAction,
-    SubmenuDescriptor, SubmenuItem, SubmenuSecondary, SubmenuSnapshot,
+    CommandDescriptor, CommandIcon, CommandId, CommandProvider, CommandSubmenu, PaletteAction,
+    SubmenuAction, SubmenuDescriptor, SubmenuItem, SubmenuSecondary, SubmenuSnapshot,
 };
+
+/// Palette action owner name of the hosts capability.
+pub const PALETTE_OWNER: &str = "hosts";
+const CONNECT_HOST: &str = "connect-host";
+
+/// Row action opening `host_id` over SFTP (`sftp`) or SSH.
+pub fn connect_host_action(host_id: &str, sftp: bool) -> SubmenuAction {
+    SubmenuAction::Owner(
+        PaletteAction::new(PALETTE_OWNER, CONNECT_HOST)
+            .with_args([host_id, if sftp { "sftp" } else { "ssh" }]),
+    )
+}
+
+/// Decode a [`connect_host_action`] into `(host_id, sftp)`.
+pub fn decode_connect_host(action: &PaletteAction) -> Option<(&str, bool)> {
+    if !action.is(PALETTE_OWNER, CONNECT_HOST) {
+        return None;
+    }
+    Some((action.arg(0)?, action.arg(1)? == "sftp"))
+}
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct HostsCommandProvider;
@@ -23,30 +43,29 @@ pub fn host_submenu(
     rows: impl IntoIterator<Item = HostPickerRow>,
 ) -> SubmenuSnapshot {
     SubmenuSnapshot {
-        descriptor: SubmenuDescriptor::new(id, title, submenu),
+        descriptor: SubmenuDescriptor::new(id, title, submenu)
+            .with_icon(CommandIcon::Server)
+            .with_placeholder("Search hosts\u{2026}")
+            .with_empty_hint("No hosts configured yet"),
         items: rows
             .into_iter()
-            .map(|row| SubmenuItem {
-                id: row.id.clone(),
-                title: row.name,
-                subtitle: Some(row.subtitle),
-                active: false,
-                action: SubmenuAction::ConnectHost {
-                    host_id: row.id.clone(),
-                    sftp: sftp_primary,
-                },
-                secondary: Some(SubmenuSecondary {
+            .map(|row| {
+                let secondary = SubmenuSecondary {
                     label: if sftp_primary {
                         "Open SSH"
                     } else {
                         "Open SFTP"
                     }
                     .to_string(),
-                    action: SubmenuAction::ConnectHost {
-                        host_id: row.id,
-                        sftp: !sftp_primary,
-                    },
-                }),
+                    action: connect_host_action(&row.id, !sftp_primary),
+                };
+                SubmenuItem::new(
+                    row.id.clone(),
+                    row.name,
+                    connect_host_action(&row.id, sftp_primary),
+                )
+                .with_subtitle(row.subtitle)
+                .with_secondary(secondary)
             })
             .collect(),
     }
@@ -90,19 +109,10 @@ mod tests {
 
         assert_eq!(row.title, "Production");
         assert_eq!(row.subtitle.as_deref(), Some("deploy@prod.example.com:22"));
-        assert_eq!(
-            row.action,
-            SubmenuAction::ConnectHost {
-                host_id: "prod".to_string(),
-                sftp: false,
-            }
-        );
+        assert_eq!(row.action, connect_host_action("prod", false));
         assert_eq!(
             row.secondary.as_ref().map(|secondary| &secondary.action),
-            Some(&SubmenuAction::ConnectHost {
-                host_id: "prod".to_string(),
-                sftp: true,
-            })
+            Some(&connect_host_action("prod", true))
         );
     }
 
@@ -122,19 +132,10 @@ mod tests {
             [row],
         );
         let item = &snapshot.items[0];
-        assert_eq!(
-            item.action,
-            SubmenuAction::ConnectHost {
-                host_id: "h".into(),
-                sftp: true
-            }
-        );
+        assert_eq!(item.action, connect_host_action("h", true));
         assert_eq!(
             item.secondary.as_ref().map(|s| &s.action),
-            Some(&SubmenuAction::ConnectHost {
-                host_id: "h".into(),
-                sftp: false
-            })
+            Some(&connect_host_action("h", false))
         );
     }
 }

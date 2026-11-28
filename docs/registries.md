@@ -16,7 +16,7 @@ Registration rules:
 
 ## Command registry
 
-The command-palette module owns one command registry; `CommandId` in `labonair-command-palette-core` is the single command identity. The contract is UI-free: capability crates depend on `labonair-command-palette-core` to publish metadata, the palette UI renders its snapshots, and executable owner callbacks use the separate `labonair-command-palette-runtime` bridge (knows GPUI, not the shell or any product module). Keymap depends on the contract, never the reverse.
+The command-palette module owns one command registry; `CommandId` in `labonair-command-palette-core` is the single command identity — an open, string-backed value (its persisted action name) that any owner crate may define without editing core ([ADR 0018](adr/0018-open-command-and-submenu-contracts.md)). The contract is UI-free: capability crates depend on `labonair-command-palette-core` to publish metadata, the palette UI renders its snapshots, and executable owner callbacks use the separate `labonair-command-palette-runtime` bridge (knows GPUI, not the shell or any product module). Keymap depends on the contract, never the reverse.
 
 A command registers: stable namespaced action ID (opaque to the view); title and searchable aliases; category or submenu; applicable contexts; default keybinding metadata; execution callback or typed action payload. The palette owns search, filtering, navigation, preview, and selection, but no feature state or behavior, no giant dispatch table, and no static shell command table. Execution is resolved by the owner after selection.
 
@@ -24,7 +24,9 @@ Default bindings follow the same ownership: a provider attaches them with `Comma
 
 Submenus are registered providers. Dynamic entries (hosts, themes, tabs) are immutable snapshots with typed primary and secondary actions; the capability owns loading and action semantics, the palette only common filtering, focus, preview, and picker interaction. Snapshot builders live in the workspace, hosts, editor, theme, snippets, and Git providers; the root supplies live values. Hidden status-bar state and labels are owned by the workspace status registry using the same snapshot contract.
 
-`PaletteAction` values are dispatched by `labonair-command-palette-runtime::PaletteActionHandlerRegistry`. Each owner registers one narrow contribution; `labonair-shell::actions` only forwards the active window/application context and has no submenu dispatch table.
+Submenu pages describe themselves: `SubmenuDescriptor` carries title, icon, placeholder, empty hint, count noun and an optional preview-reset action; `SubmenuItem` may add a section, icon and a live-preview action. The palette keeps no per-page tables.
+
+Row actions are `SubmenuAction::{RunCommand, Drill, Owner(PaletteAction)}`. A `PaletteAction { owner, kind, args }` is routed by `labonair-command-palette-runtime::PaletteActionHandlerRegistry` to the single handler registered under `owner`; the producing crate owns the vocabulary and exposes typed constructors/decoders, and `labonair-shell::actions` only forwards the active window/application context.
 
 ## Keymap registry
 

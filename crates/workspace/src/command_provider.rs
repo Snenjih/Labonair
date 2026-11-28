@@ -147,23 +147,23 @@ pub fn register_forwards_palette_handlers(
 ) {
     let workspace = workspace.clone();
     registry
-        .register("forwards", move |action, window, cx| {
-            let PaletteAction::Submenu(action) = action else {
-                return false;
-            };
-            let Some(intent) = labonair_forwards::decode_action(action) else {
-                return false;
-            };
-            workspace.update(cx, |workspace, cx| match intent {
-                ForwardsIntent::Ui(event) => workspace.handle_forwards_event(event, cx),
-                ForwardsIntent::OpenSshVia { host_id, route } => workspace.open_host_request(
-                    labonair_hosts::HostOpenRequest::ssh_via(host_id, route),
-                    window,
-                    cx,
-                ),
-            });
-            true
-        })
+        .register(
+            labonair_forwards::palette::PALETTE_OWNER,
+            move |action, window, cx| {
+                let Some(intent) = labonair_forwards::decode_action(action) else {
+                    return false;
+                };
+                workspace.update(cx, |workspace, cx| match intent {
+                    ForwardsIntent::Ui(event) => workspace.handle_forwards_event(event, cx),
+                    ForwardsIntent::OpenSshVia { host_id, route } => workspace.open_host_request(
+                        labonair_hosts::HostOpenRequest::ssh_via(host_id, route),
+                        window,
+                        cx,
+                    ),
+                });
+                true
+            },
+        )
         .expect("forwards palette action handler must have a unique owner");
 }
 
@@ -679,74 +679,126 @@ pub fn register_editor_handlers(
     }
 }
 
-/// Register Workspace-owned dynamic palette actions. The palette only emits
-/// typed values; tab navigation, editor navigation, and status-item
-/// placement remain implemented by the Workspace owner.
+/// Palette action owner name of the workspace capability.
+pub const PALETTE_OWNER: &str = "workspace";
+
+/// Row actions the workspace owns itself (tab and status-bar placement).
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum WorkspacePaletteAction {
+    SwitchTab(u64),
+    ShowStatusItem(String),
+}
+
+impl WorkspacePaletteAction {
+    fn into_submenu(self) -> SubmenuAction {
+        SubmenuAction::Owner(match self {
+            Self::SwitchTab(id) => {
+                PaletteAction::new(PALETTE_OWNER, "switch-tab").with_arg(id.to_string())
+            }
+            Self::ShowStatusItem(id) => {
+                PaletteAction::new(PALETTE_OWNER, "show-status-item").with_arg(id)
+            }
+        })
+    }
+
+    fn decode(action: &PaletteAction) -> Option<Self> {
+        match action.kind() {
+            "switch-tab" => Some(Self::SwitchTab(action.arg(0)?.parse().ok()?)),
+            "show-status-item" => Some(Self::ShowStatusItem(action.arg(0)?.to_string())),
+            _ => None,
+        }
+    }
+}
+
+/// Register the dynamic palette actions the Workspace executes. The palette
+/// only emits opaque values; each producing crate (`workspace`, `terminal`,
+/// `editor`) owns its action vocabulary and the Workspace — which owns tabs,
+/// editors and the background-host handle — performs it.
 pub fn register_palette_action_handlers(
     registry: &mut labonair_command_palette_runtime::PaletteActionHandlerRegistry,
     workspace: &Entity<Workspace>,
 ) {
-    let workspace_handle = workspace.clone();
+    use labonair_editor::command_provider::EditorPaletteAction;
+    use labonair_terminal::command_provider::TerminalPaletteAction;
+
+    let handle = workspace.clone();
     registry
-        .register("workspace", move |action, window, cx| {
-            let PaletteAction::Submenu(action) = action else {
+        .register(PALETTE_OWNER, move |action, window, cx| {
+            let Some(action) = WorkspacePaletteAction::decode(action) else {
                 return false;
             };
-            match action {
-                SubmenuAction::SwitchToTab(id) => {
-                    workspace_handle
-                        .update(cx, |workspace, cx| workspace.reveal_tab(*id, window, cx));
-                    true
+            handle.update(cx, |workspace, cx| match action {
+                WorkspacePaletteAction::SwitchTab(id) => workspace.reveal_tab(id, window, cx),
+                WorkspacePaletteAction::ShowStatusItem(id) => {
+                    workspace.show_status_bar_item(&id, cx)
                 }
-                SubmenuAction::OpenBackgroundTerminal(id) => {
-                    workspace_handle.update(cx, |workspace, cx| {
-                        workspace.open_background_terminal(*id, window, cx)
-                    });
-                    true
-                }
-                SubmenuAction::KillBackgroundTerminal(id) => {
-                    workspace_handle.update(cx, |workspace, cx| {
-                        workspace.kill_background_terminal(*id, window, cx)
-                    });
-                    true
-                }
-                SubmenuAction::GoToEditorLine { tab_id, line } => {
-                    workspace_handle.update(cx, |workspace, cx| {
-                        workspace.goto_editor_line(*tab_id, *line, window, cx)
-                    });
-                    true
-                }
-                SubmenuAction::SetEditorLanguage(id) => {
-                    workspace_handle.update(cx, |workspace, cx| {
-                        workspace.set_active_editor_language(id, cx)
-                    });
-                    true
-                }
-                SubmenuAction::ShowStatusBarItem(id) => {
-                    workspace_handle
-                        .update(cx, |workspace, cx| workspace.show_status_bar_item(id, cx));
-                    true
-                }
-                _ => false,
-            }
+            });
+            true
         })
         .expect("workspace palette action handler must have a unique owner");
+
+    let handle = workspace.clone();
+    registry
+        .register(
+            labonair_terminal::command_provider::PALETTE_OWNER,
+            move |action, window, cx| {
+                let Some(action) = TerminalPaletteAction::decode(action) else {
+                    return false;
+                };
+                handle.update(cx, |workspace, cx| match action {
+                    TerminalPaletteAction::RevealTab(id) => workspace.reveal_tab(id, window, cx),
+                    TerminalPaletteAction::OpenBackground(id) => {
+                        workspace.open_background_terminal(id, window, cx)
+                    }
+                    TerminalPaletteAction::KillBackground(id) => {
+                        workspace.kill_background_terminal(id, window, cx)
+                    }
+                });
+                true
+            },
+        )
+        .expect("terminal palette action handler must have a unique owner");
+
+    let handle = workspace.clone();
+    registry
+        .register(
+            labonair_editor::command_provider::PALETTE_OWNER,
+            move |action, window, cx| {
+                let Some(action) = EditorPaletteAction::decode(action) else {
+                    return false;
+                };
+                handle.update(cx, |workspace, cx| match action {
+                    EditorPaletteAction::SetLanguage(id) => {
+                        workspace.set_active_editor_language(&id, cx)
+                    }
+                    EditorPaletteAction::GoToLine { tab_id, line } => {
+                        workspace.goto_editor_line(tab_id, line, window, cx)
+                    }
+                });
+                true
+            },
+        )
+        .expect("editor palette action handler must have a unique owner");
 }
 
 /// Build the workspace-owned open-tab snapshot without exposing workspace
 /// entities to the palette UI.
 pub fn tabs_submenu(rows: impl IntoIterator<Item = (u64, String, String)>) -> SubmenuSnapshot {
     SubmenuSnapshot {
-        descriptor: SubmenuDescriptor::new("tabs", "Open Tabs", CommandSubmenu::Tabs),
+        descriptor: SubmenuDescriptor::new("tabs", "Open Tabs", CommandSubmenu::Tabs)
+            .with_icon(CommandIcon::Terminal)
+            .with_placeholder("Search open tabs\u{2026}")
+            .with_empty_hint("No tabs open")
+            .with_count_label("open"),
         items: rows
             .into_iter()
-            .map(|(id, title, kind)| SubmenuItem {
-                id: id.to_string(),
-                title,
-                subtitle: Some(kind),
-                active: false,
-                action: SubmenuAction::SwitchToTab(id),
-                secondary: None,
+            .map(|(id, title, kind)| {
+                SubmenuItem::new(
+                    id.to_string(),
+                    title,
+                    WorkspacePaletteAction::SwitchTab(id).into_submenu(),
+                )
+                .with_subtitle(kind)
             })
             .collect(),
     }
@@ -760,16 +812,18 @@ pub fn hidden_status_items_submenu(
             "status-bar-hidden",
             "Hidden Status Bar Items",
             CommandSubmenu::StatusBarHidden,
-        ),
+        )
+        .with_icon(CommandIcon::Eye)
+        .with_placeholder("Search hidden items\u{2026}")
+        .with_empty_hint("No hidden status-bar items"),
         items: rows
             .into_iter()
-            .map(|(id, title)| SubmenuItem {
-                action: SubmenuAction::ShowStatusBarItem(id.clone()),
-                id,
-                title,
-                subtitle: None,
-                active: false,
-                secondary: None,
+            .map(|(id, title)| {
+                SubmenuItem::new(
+                    id.clone(),
+                    title,
+                    WorkspacePaletteAction::ShowStatusItem(id).into_submenu(),
+                )
             })
             .collect(),
     }

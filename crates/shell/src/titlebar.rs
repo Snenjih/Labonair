@@ -31,7 +31,7 @@ use gpui::{
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Render,
     StatefulInteractiveElement, Styled, Window, WindowControlArea,
 };
-use labonair_command_palette::Page as PalettePage;
+use labonair_command_palette::CommandSubmenu;
 use labonair_settings::{Settings as _, SettingsStore, ThemeSettings};
 use labonair_ui_kit::{icon_button_builder, popover_menu, ButtonSize, IconName, MenuItem, Palette};
 
@@ -48,7 +48,7 @@ pub(crate) enum TitlebarEvent {
     Settings,
     Keymap,
     Hosts,
-    Palette(PalettePage),
+    Palette(CommandSubmenu),
 }
 
 /// Window-space anchor for the global menu: the bottom-left of the `⋯`
@@ -162,7 +162,7 @@ impl Titlebar {
                         move |_, _w, cx| {
                             emit_titlebar_event(
                                 &view,
-                                TitlebarEvent::Palette(PalettePage::Themes),
+                                TitlebarEvent::Palette(CommandSubmenu::Themes),
                                 cx,
                             );
                         }
@@ -174,7 +174,7 @@ impl Titlebar {
                         move |_, _w, cx| {
                             emit_titlebar_event(
                                 &view,
-                                TitlebarEvent::Palette(PalettePage::IconThemes),
+                                TitlebarEvent::Palette(CommandSubmenu::IconThemes),
                                 cx,
                             );
                         }

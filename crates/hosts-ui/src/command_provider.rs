@@ -6,7 +6,7 @@
 use std::rc::Rc;
 
 use gpui::{App, Window};
-use labonair_command_palette_core::{CommandId, PaletteAction, SubmenuAction};
+use labonair_command_palette_core::CommandId;
 use labonair_command_palette_runtime::CommandHandlerRegistry;
 use labonair_command_palette_runtime::PaletteActionHandlerRegistry;
 use labonair_hosts::HostOpenRequest;
@@ -39,18 +39,22 @@ pub fn register_palette_action_handlers(
     open_host: HostOpenHandler,
 ) {
     registry
-        .register("hosts", move |action, window, cx| {
-            let PaletteAction::Submenu(SubmenuAction::ConnectHost { host_id, sftp }) = action
-            else {
-                return false;
-            };
-            let request = if *sftp {
-                HostOpenRequest::sftp(host_id.clone())
-            } else {
-                HostOpenRequest::ssh(host_id.clone())
-            };
-            open_host(request, window, cx);
-            true
-        })
+        .register(
+            labonair_hosts::command_provider::PALETTE_OWNER,
+            move |action, window, cx| {
+                let Some((host_id, sftp)) =
+                    labonair_hosts::command_provider::decode_connect_host(action)
+                else {
+                    return false;
+                };
+                let request = if sftp {
+                    HostOpenRequest::sftp(host_id.to_string())
+                } else {
+                    HostOpenRequest::ssh(host_id.to_string())
+                };
+                open_host(request, window, cx);
+                true
+            },
+        )
         .expect("hosts palette action handler must have a unique owner");
 }

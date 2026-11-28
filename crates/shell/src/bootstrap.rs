@@ -37,7 +37,7 @@ use labonair_transfers::{TransferEventSource, TransferService};
 use labonair_transfers_ui::{TransferUiEvent, TransfersView};
 use tokio::runtime::Handle as TokioHandle;
 
-use labonair_command_palette::{CommandPalette, Page as PalettePage, PaletteEvent};
+use labonair_command_palette::{CommandPalette, CommandSubmenu, PaletteEvent};
 use labonair_panel_explorer::{ExplorerEvent, ExplorerView};
 use labonair_panel_git_graph::GitGraphView;
 use labonair_panel_scm::{GitPanelView, ScmEvent};
@@ -449,7 +449,7 @@ pub(crate) fn bootstrap(
                 labonair_settings_ui::open_settings_window(Some("hosts"), cx)
             }
             WorkspaceEvent::OpenLanguagePicker => {
-                this.show_command_palette(Some(PalettePage::EditorLanguage), _window, cx)
+                this.show_command_palette(Some(CommandSubmenu::EditorLanguage), _window, cx)
             }
             WorkspaceEvent::OpenForwardEditor {
                 host_id,
@@ -677,7 +677,7 @@ pub(crate) fn bootstrap(
     let host_picker: labonair_hosts_ui::command_provider::HostPickerHandler =
         Rc::new(move |window: &mut Window, app: &mut App| {
             host_picker_shell.update(app, |shell, cx| {
-                shell.show_command_palette(Some(PalettePage::Hosts), window, cx);
+                shell.show_command_palette(Some(CommandSubmenu::Hosts), window, cx);
             });
         });
     let mut command_registry = crate::commands::register_builtin_commands_for(
