@@ -1686,19 +1686,27 @@ pub fn all_fields() -> Vec<AnyField> {
             workspace.command_palette_search_mode,
             "commandPaletteSearchMode",
             Select(&[
+                ("smart", "Smart"),
                 ("contains", "Contains"),
                 ("startsWith", "Starts with"),
                 ("fuzzy", "Fuzzy")
             ]),
             "Search mode",
-            "How the palette matches your query."
+            "Smart ranks titles, aliases, and common phrasing. Contains, Starts with, and Fuzzy keep their strict matching behavior."
+        ),
+        field!(
+            workspace.command_palette_personalize_search,
+            "commandPalettePersonalizeSearch",
+            Switch,
+            "Personalize search from usage",
+            "Use your local command choices to improve suggestions and break ties."
         ),
         field!(
             workspace.command_palette_show_recent,
             "commandPaletteShowRecent",
             Switch,
             "Show recent",
-            "Surface recently-run commands first."
+            "Show command suggestions when the search is empty."
         ),
         field!(
             workspace.command_palette_opacity,
@@ -1729,8 +1737,8 @@ pub fn all_fields() -> Vec<AnyField> {
             workspace.command_palette_history_size,
             "commandPaletteHistorySize",
             Int { min: 0, max: 20, step: 1 },
-            "Recent history size",
-            "How many recently-run commands to remember."
+            "Suggestion count",
+            "Maximum number of suggestions shown when the search is empty."
         ),
         field!(
             workspace.command_palette_close_on_overlay_click,
@@ -2406,5 +2414,32 @@ mod tests {
         let mut content = SettingsContent::defaults();
         assert!((field.set)(&mut content, Value::Bool(true)));
         assert_eq!((field.get)(&content), Some(Value::Bool(true)));
+    }
+
+    #[test]
+    fn command_palette_search_controls_are_exposed_and_typed() {
+        let fields = all_fields();
+        let mode = fields
+            .iter()
+            .find(|field| field.json_path == "workspace.commandPaletteSearchMode")
+            .expect("command palette search mode");
+        match mode.control {
+            FieldControl::Select(options) => {
+                assert_eq!(options.first().map(|option| option.0), Some("smart"));
+                assert!(options.iter().any(|option| option.0 == "contains"));
+                assert!(options.iter().any(|option| option.0 == "startsWith"));
+                assert!(options.iter().any(|option| option.0 == "fuzzy"));
+            }
+            _ => panic!("search mode should use a select control"),
+        }
+
+        let personalize = fields
+            .iter()
+            .find(|field| field.json_path == "workspace.commandPalettePersonalizeSearch")
+            .expect("command palette personalization setting");
+        assert!(matches!(personalize.control, FieldControl::Switch));
+        let mut content = SettingsContent::defaults();
+        assert!((personalize.set)(&mut content, Value::Bool(false)));
+        assert_eq!((personalize.get)(&content), Some(Value::Bool(false)));
     }
 }

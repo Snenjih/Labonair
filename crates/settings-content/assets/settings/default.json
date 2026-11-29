@@ -266,7 +266,8 @@
   },
 
   "workspace": {
-    "commandPaletteSearchMode": "contains",
+    "commandPaletteSearchMode": "smart",
+    "commandPalettePersonalizeSearch": true,
     "commandPaletteShowRecent": true,
     "commandPaletteOpacity": 95,
     // "top" | "high" | "center".

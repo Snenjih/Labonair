@@ -976,7 +976,11 @@ impl WorkspaceSettings {
     pub fn command_palette_search_mode(&self) -> PaletteSearchMode {
         self.0
             .command_palette_search_mode
-            .unwrap_or(PaletteSearchMode::Contains)
+            .unwrap_or(PaletteSearchMode::Smart)
+    }
+
+    pub fn command_palette_personalize_search(&self) -> bool {
+        self.0.command_palette_personalize_search.unwrap_or(true)
     }
 
     pub fn command_palette_history_size(&self) -> u32 {
@@ -1273,6 +1277,26 @@ mod tests {
         content.workspace.show_editor_tab_git_status = Some(false);
         let settings = WorkspaceSettings::from_settings(&content);
         assert!(!settings.show_editor_tab_git_status());
+    }
+
+    #[test]
+    fn workspace_palette_search_defaults_to_smart_and_can_be_personalized_off() {
+        let defaults = WorkspaceSettings::from_settings(&SettingsContent::default());
+        assert_eq!(
+            defaults.command_palette_search_mode(),
+            PaletteSearchMode::Smart
+        );
+        assert!(defaults.command_palette_personalize_search());
+
+        let mut content = SettingsContent::default();
+        content.workspace.command_palette_search_mode = Some(PaletteSearchMode::Fuzzy);
+        content.workspace.command_palette_personalize_search = Some(false);
+        let settings = WorkspaceSettings::from_settings(&content);
+        assert_eq!(
+            settings.command_palette_search_mode(),
+            PaletteSearchMode::Fuzzy
+        );
+        assert!(!settings.command_palette_personalize_search());
     }
 
     #[test]

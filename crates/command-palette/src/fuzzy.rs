@@ -1,11 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Snenjih
 
-//! Fuzzy / prefix / substring matcher (port of the reference `filter` in
-//! `CommandPalette.tsx`, which switches on `commandPaletteSearchMode`).
-//!
-//! Palette-only (the settings search has its own matcher); it lives in its own
-//! module with no view dependencies so it stays unit-testable.
+//! Legacy fuzzy / prefix / substring matcher (port of the reference `filter`
+//! in `CommandPalette.tsx`). Settings search also consumes `match_score`, so
+//! these semantics stay independent from the palette's Smart ranker.
 
 /// The three search modes the reference footer cycles through.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

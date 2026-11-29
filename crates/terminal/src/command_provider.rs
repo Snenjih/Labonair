@@ -95,7 +95,8 @@ impl CommandProvider for TerminalCommandProvider {
                 CommandId::ClearTerminal,
                 "Clear Terminal",
                 CommandIcon::Trash,
-            ),
+            )
+            .with_search_terms(&["clear screen", "cls"]),
             terminal_command(
                 CommandId::TerminalReset,
                 "Reset Terminal",
@@ -105,8 +106,10 @@ impl CommandProvider for TerminalCommandProvider {
                 CommandId::TerminalCopySelection,
                 "Copy Selection",
                 CommandIcon::Copy,
-            ),
-            terminal_command(CommandId::TerminalPaste, "Paste", CommandIcon::Download),
+            )
+            .with_search_terms(&["copy terminal output", "copy text"]),
+            terminal_command(CommandId::TerminalPaste, "Paste", CommandIcon::Download)
+                .with_search_terms(&["paste from clipboard"]),
             terminal_command(
                 CommandId::TerminalScrollToTop,
                 "Scroll to Top",
@@ -141,12 +144,14 @@ impl CommandProvider for TerminalCommandProvider {
                 CommandId::TerminalPasteText,
                 "Paste Without Bracketed Paste",
                 CommandIcon::Download,
-            ),
+            )
+            .with_search_terms(&["plain paste", "paste text"]),
             terminal_command(
                 CommandId::TerminalShowCharacterPalette,
                 "Show Character Palette",
                 CommandIcon::Terminal,
-            ),
+            )
+            .with_search_terms(&["emoji", "symbols"]),
             terminal_command(
                 CommandId::TerminalRename,
                 "Rename Terminal",
@@ -158,6 +163,7 @@ impl CommandProvider for TerminalCommandProvider {
                 "Recover Background Sessions",
                 "Terminal",
             )
+            .with_search_terms(&["reattach terminal sessions", "reopen terminals"])
             .with_icon(CommandIcon::Terminal),
             CommandDescriptor::new(
                 CommandId::TerminalQuitAndStopAllSessions,
@@ -170,12 +176,14 @@ impl CommandProvider for TerminalCommandProvider {
                 "Restart Host",
                 "Terminal",
             )
+            .with_search_terms(&["restart session host", "terminal daemon"])
             .with_icon(CommandIcon::Terminal),
             CommandDescriptor::new(
                 CommandId::TerminalManage,
                 "See / Manage Terminals",
                 "Terminal",
             )
+            .with_search_terms(&["background sessions", "terminal sessions"])
             .with_icon(CommandIcon::Terminal)
             .with_submenu(CommandSubmenu::Terminals),
         ]

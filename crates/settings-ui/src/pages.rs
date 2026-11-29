@@ -415,6 +415,7 @@ const GENERAL_PALETTE: &[Group] = &[(
         "commandPaletteShowRecent",
         "commandPaletteHistorySize",
         "commandPaletteSearchMode",
+        "commandPalettePersonalizeSearch",
         "commandPaletteCloseOnOverlayClick",
         "commandPaletteWrapAround",
         "commandPaletteGroupSections"

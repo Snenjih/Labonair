@@ -14,6 +14,7 @@ Performance is the motive of the port. The GPUI-native architecture (no WebView,
 | Terminal output | No visible hitch at 200k lines; bounded scrollback (`terminal.terminalScrollback`, default 5000) | Source guards exist; native workload pending. |
 | Large lists | 5k-row Explorer/SFTP/Git-Graph stay virtualized and scroll at display refresh rate; directory enumeration is measured separately | Source guards exist; native workload pending. |
 | Git status | One poll per interval (2 s local, scaled for remote), no overlap, skipped without a repo root | Source guard and tests; runtime measurement pending. |
+| Command-palette search | Smart rank of a synthetic 500-document catalog: p50 97 µs / p95 170 µs, 200 query samples, release profile; MacBook Air Apple M4 (Mac16,13), macOS 26.7.1, Rust 1.95.0, measured 2026-11-29 | Measured with `smart_search::tests::benchmark_500_documents`; fixed exact, multi-token, acronym, and typo queries; the 4 ms p95 target is met. |
 | UI foreground | No filesystem, process, network, or database blocking on the GPUI thread | Code review and async boundaries; profiler evidence pending. |
 
 For comparison, the old Tauri/React build had a multi-hundred-ms cold start and roughly 250-400 MB idle with one webview; any Rust number materially worse is a regression to investigate.

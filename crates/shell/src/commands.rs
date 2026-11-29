@@ -76,8 +76,13 @@ impl CommandDispatcher {
     ) {
         let id = descriptor.id;
         if let Some(registered) = self.metadata.command(id) {
+            // Owner search terms are palette-specific vocabulary that legacy
+            // shell adapters do not reproduce. The provider remains the
+            // single source; compare the other contract fields unchanged.
+            let mut adapter_descriptor = descriptor.clone();
+            adapter_descriptor.search_terms = registered.search_terms.clone();
             assert_eq!(
-                registered, &descriptor,
+                registered, &adapter_descriptor,
                 "command metadata differs between its owner provider and shell adapter"
             );
         } else if let Err(error) = self.metadata.register(descriptor) {
@@ -335,7 +340,7 @@ pub(crate) fn register_builtin_commands() -> CommandDispatcher {
 pub(crate) fn register_builtin_commands_for(
     workspace: &gpui::Entity<Workspace>,
     updater: &Entity<UpdaterView>,
-    palette_toggle: labonair_command_palette::command_provider::ToggleHandler,
+    palette_handlers: labonair_command_palette::command_provider::PaletteHandlers,
     search_toggle: labonair_workspace::command_provider::SearchToggleHandler,
     file_finder_toggle: labonair_workspace::command_provider::FileFinderToggleHandler,
     host_picker: labonair_hosts_ui::command_provider::HostPickerHandler,
@@ -344,7 +349,7 @@ pub(crate) fn register_builtin_commands_for(
     compose_builtin_commands(
         Some(workspace),
         Some(updater),
-        Some(palette_toggle),
+        Some(palette_handlers),
         Some(search_toggle),
         Some(file_finder_toggle),
         Some(host_picker),
@@ -355,7 +360,7 @@ pub(crate) fn register_builtin_commands_for(
 fn compose_builtin_commands(
     workspace: Option<&Entity<Workspace>>,
     updater: Option<&Entity<UpdaterView>>,
-    palette_toggle: Option<labonair_command_palette::command_provider::ToggleHandler>,
+    palette_handlers: Option<labonair_command_palette::command_provider::PaletteHandlers>,
     search_toggle: Option<labonair_workspace::command_provider::SearchToggleHandler>,
     file_finder_toggle: Option<labonair_workspace::command_provider::FileFinderToggleHandler>,
     host_picker: Option<labonair_hosts_ui::command_provider::HostPickerHandler>,
@@ -381,15 +386,16 @@ fn compose_builtin_commands(
     r.register_provider(
         &labonair_command_palette_core::command_provider::CommandPaletteCommandProvider,
     );
+    r.register_provider(&labonair_command_palette::command_provider::PaletteHistoryCommandProvider);
     r.register_provider(&ShellCommandProvider);
     r.register_provider(&labonair_updater_ui::command_provider::UpdaterCommandProvider);
     r.register_provider(&labonair_onboarding::command_provider::OnboardingCommandProvider);
     labonair_settings::command_provider::register_handlers(&mut r.owner_handlers);
     labonair_settings_ui::command_provider::register_handlers(&mut r.owner_handlers);
-    if let Some(palette_toggle) = palette_toggle {
+    if let Some(palette_handlers) = palette_handlers {
         labonair_command_palette::command_provider::register_handlers(
             &mut r.owner_handlers,
-            palette_toggle,
+            palette_handlers,
         );
     }
     if let Some(search_toggle) = search_toggle {

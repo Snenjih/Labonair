@@ -11,6 +11,7 @@ This is a backlog, not a gate: a direct user request always takes precedence. St
 | R12-001 jump routes and hop prompts | Code complete | Gate-tested; native visual check pending; no real multi-hop network check (only the in-process e2e) |
 | R12-002 forward engine and daemon | Code complete | Gate-tested incl. in-process russh e2e `forwards_e2e`; real-network and detached-daemon runtime check pending |
 | R12-003 forwards UI and integration | Code complete | Gate-tested; native visual check of popover, editor, route display and prompts pending |
+| R13-001 smart command-palette search | Code complete | Smart search implemented and gate-tested; native review covered all six specified states |
 | R08-010 actionable notifications | In progress | Focused action/toast lifecycle tests and native visual review of the dropdown and PR toast |
 | R09-003 editor E2 editing | Partial | Splits dropped (view groups, ADR 0005); verify command registration/keymap overrides, multi-select on folded views |
 | R09-006 editor E5 git gutter/review | Partial | Core + bridge done; verify alignment after reload, notification routing, settings records |

@@ -423,18 +423,21 @@ impl CommandProvider for SettingsCommandProvider {
     fn commands(&self) -> Vec<CommandDescriptor> {
         let commands = vec![
             CommandDescriptor::new(CommandId::OpenSettings, "Open Settings", "Application")
+                .with_search_terms(&["preferences", "configuration", "options"])
                 .with_icon(CommandIcon::Edit),
             CommandDescriptor::new(
                 CommandId::OpenProjectSettings,
                 "Open Project Settings (.labonair/settings.json)",
                 "Application",
             )
+            .with_search_terms(&["project configuration", "workspace settings"])
             .with_icon(CommandIcon::Edit),
             CommandDescriptor::new(
                 CommandId::OpenSettingsJson,
                 "Open Settings (JSON)",
                 "Application",
             )
+            .with_search_terms(&["settings file", "configuration file"])
             .with_icon(CommandIcon::Edit),
             CommandDescriptor::new(CommandId::ToggleZenMode, "Toggle: Zen Mode", "Settings")
                 .with_default_binding("cmd-shift-z", None)

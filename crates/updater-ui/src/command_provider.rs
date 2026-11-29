@@ -19,6 +19,7 @@ impl CommandProvider for UpdaterCommandProvider {
             "Check for Updates…",
             "Application",
         )
+        .with_search_terms(&["update app", "new version", "upgrade"])
         .with_icon(CommandIcon::Download)]
     }
 }

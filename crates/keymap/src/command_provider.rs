@@ -16,6 +16,7 @@ impl CommandProvider for KeymapCommandProvider {
     fn commands(&self) -> Vec<CommandDescriptor> {
         vec![
             CommandDescriptor::new(CommandId::OpenKeymapJson, "Open Keymap", "Keymap")
+                .with_search_terms(&["keyboard shortcuts", "key bindings", "edit shortcuts"])
                 .with_default_binding("cmd-shift-/", None)
                 .with_icon(CommandIcon::Edit),
         ]

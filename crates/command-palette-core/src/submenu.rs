@@ -219,6 +219,8 @@ pub struct SubmenuItem {
     pub section: Option<String>,
     /// Optional icon overriding the page icon for this row.
     pub icon: Option<CommandIcon>,
+    /// Owner-provided vocabulary used by Smart palette search.
+    pub search_terms: Vec<String>,
 }
 
 impl SubmenuItem {
@@ -233,6 +235,7 @@ impl SubmenuItem {
             preview: None,
             section: None,
             icon: None,
+            search_terms: Vec::new(),
         }
     }
 
@@ -268,6 +271,11 @@ impl SubmenuItem {
 
     pub fn with_icon(mut self, icon: CommandIcon) -> Self {
         self.icon = Some(icon);
+        self
+    }
+
+    pub fn with_search_terms(mut self, terms: &[&str]) -> Self {
+        self.search_terms = terms.iter().map(|term| (*term).to_string()).collect();
         self
     }
 }
@@ -323,6 +331,10 @@ impl SubmenuRegistry {
 
     pub fn snapshot(&self) -> Vec<SubmenuSnapshot> {
         self.snapshots.clone()
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = &SubmenuSnapshot> {
+        self.snapshots.iter()
     }
 
     pub fn get(&self, submenu: CommandSubmenu) -> Option<&SubmenuSnapshot> {

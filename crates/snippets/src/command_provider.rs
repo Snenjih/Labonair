@@ -38,7 +38,9 @@ pub fn snippets_submenu(
         items: rows
             .into_iter()
             .map(|(id, title, mode)| {
-                SubmenuItem::new(id.clone(), title, run_snippet_action(&id)).with_subtitle(mode)
+                SubmenuItem::new(id.clone(), title, run_snippet_action(&id))
+                    .with_subtitle(mode)
+                    .with_search_terms(&["snippet", "code snippet"])
             })
             .collect(),
     }
@@ -54,6 +56,7 @@ impl CommandProvider for SnippetsCommandProvider {
             )
             .with_icon(CommandIcon::Command),
             CommandDescriptor::new(CommandId::RunSnippet, "Run Snippet…", "Snippets")
+                .with_search_terms(&["insert snippet", "code snippet", "run code"])
                 .with_icon(CommandIcon::Command)
                 .with_submenu(CommandSubmenu::Snippets),
         ]

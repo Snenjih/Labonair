@@ -1195,6 +1195,28 @@ impl CommandProvider for WorkspaceCommandProvider {
             .with_icon(CommandIcon::Refresh),
         ]);
 
+        for command in &mut commands {
+            let terms = match command.id {
+                CommandId::OpenProject => Some(&["open folder", "project directory"][..]),
+                CommandId::ReturnToStandalone => Some(&["close project", "standalone window"][..]),
+                CommandId::GitViewUncommittedChanges => Some(&["git status", "working tree"][..]),
+                CommandId::GitViewUnstagedChanges => {
+                    Some(&["unstaged changes", "working tree"][..])
+                }
+                CommandId::GitViewStagedChanges => Some(&["staged changes", "git index"][..]),
+                CommandId::GitToggleDiffBase => Some(&["diff base", "compare target"][..]),
+                CommandId::GitDiffBranch => {
+                    Some(&["branch diff", "default branch", "changes from main"][..])
+                }
+                CommandId::ToggleSidebar => Some(&["explorer", "file tree", "sidebar"][..]),
+                CommandId::SwitchTab => Some(&["tab picker", "go to tab"][..]),
+                CommandId::ShowStatusBarItem => Some(&["status bar", "show status item"][..]),
+                _ => None,
+            };
+            if let Some(terms) = terms {
+                command.search_terms = terms.iter().map(|term| (*term).to_string()).collect();
+            }
+        }
         commands
     }
 }

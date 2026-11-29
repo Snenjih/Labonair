@@ -100,7 +100,7 @@ The workspace has the crates below (verify with `ls crates/` and `scripts/crate-
 |---|---|---|---|
 | Settings | `labonair-settings` | `-settings-content`, `-settings-json`, `-settings-macros`, `-settings-ui` | Typed values, layered persistence, the Settings surface registry contract, value-only settings UI. |
 | Keymap | `labonair-keymap` | `-keymap-ui` | Binding descriptors, file data, resolution, conflicts, presentation adapter; no feature behavior. |
-| Command palette | `labonair-command-palette-core` | `-command-palette`, `-command-palette-runtime` | UI-free command registry; UI sibling owns search/navigation/submenu presentation; runtime sibling carries owner GPUI handlers. |
+| Command palette | `labonair-command-palette-core` | `-command-palette`, `-command-palette-runtime` | UI-free owner-contributed command/search metadata; UI sibling owns Smart ranking, navigation, and bounded local usage personalization; runtime sibling carries owner GPUI handlers ([ADR 0019](adr/0019-smart-command-palette-search.md)). |
 | Notifications | `labonair-notifications-core` | `-notifications` | Notification registry/state, grouped statusbar dropdown, and opt-in toast presentation ([ADR 0011](adr/0011-actionable-notification-presentations.md)). |
 | Activity | `labonair-activity` | `-activity-ui` | Running-work registry and statusbar activity item. |
 | Themes | `labonair-theme` | `-theme-ui` | Built-in color and icon-theme registries, preview, selection. `-theme-ui` owns settings→`ThemeStore` policy, Settings-link registration, and the palette preview/activate handler, so `labonair-theme` has no `labonair-settings` dependency. |
@@ -159,6 +159,7 @@ Command and keymap plumbing (details in [`registries.md`](registries.md)):
 - Dynamic row actions are UI-free `PaletteAction { owner, kind, args }` values routed by owner name through `labonair-command-palette-runtime::PaletteActionHandlerRegistry`; owners register one handler capturing only their own entities and expose typed constructors/decoders for their vocabulary ([ADR 0018](adr/0018-open-command-and-submenu-contracts.md)).
 - Persisted keymap action names cross into the runtime through one resolver (`keymap::runtime::command_for_action`). Platform adapters may map the resulting `CommandId` to GPUI actions but must not add a second string alias table; rich GPUI context predicates remain an adapter concern, portable resolution uses typed command contexts.
 - Command owners publish default bindings on the command descriptor; the keymap module turns them into the default layer and applies the user keymap as override. No feature-wide default-shortcut table exists.
+- Command owners publish aliases and search terms on command/submenu contracts. The palette prepares searchable documents, applies Smart ranking, and stores bounded local root-command usage; Settings search continues to use the separate legacy `match_score` behavior ([ADR 0019](adr/0019-smart-command-palette-search.md)).
 - The keymap editor keeps raw JSONC source separate from its parsed view so comments, unknown commands, and malformed edits are never lost in a round trip.
 
 ## 6. UI ownership

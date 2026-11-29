@@ -15,9 +15,9 @@ use std::rc::Rc;
 use gpui::prelude::FluentBuilder;
 use gpui::{
     div, px, App, AppContext as _, ClickEvent, Context, DismissEvent, Entity, EventEmitter,
-    FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
-    MouseDownEvent, ParentElement, Render, ScrollHandle, SharedString, StatefulInteractiveElement,
-    Styled, Subscription, Window,
+    FocusHandle, Focusable, FontWeight, HighlightStyle, InteractiveElement, IntoElement,
+    KeyDownEvent, MouseButton, MouseDownEvent, ParentElement, Render, ScrollHandle, SharedString,
+    StatefulInteractiveElement, Styled, StyledText, Subscription, Window,
 };
 
 use labonair_command_palette_core::{CommandContext, CommandId, CommandSubmenu, PaletteAction};
@@ -27,13 +27,15 @@ use labonair_ui_kit::{
     UiTheme,
 };
 
-use crate::fuzzy::SearchMode;
+use crate::learning::{self, LearningProfile};
 use crate::model::{PaletteData, PaletteEvent, PaletteWorkspace};
+use crate::persistence::{self, PersistOperation, PersistOutput, PersistenceQueue};
 use crate::recent;
 use crate::rows::{
     build_page, page_placeholder, page_title, PageRows, PaletteRow, RowContext, RowKey,
 };
 use crate::settings_read::{self as prefs, Position};
+use crate::smart_search::{PaletteMode, SearchIndex};
 
 /// Inputs the cached rows depend on. When none changed, a render, key press or
 /// click reuses the previous build instead of re-ranking every command.
@@ -42,11 +44,22 @@ struct RowsKey {
     page: Option<CommandSubmenu>,
     query: String,
     carry: Option<String>,
-    mode: SearchMode,
+    mode: PaletteMode,
     context: Option<CommandContext>,
     show_recent: bool,
+    personalize: bool,
+    history_size: usize,
     data_rev: u64,
     recent_rev: u64,
+    learning_rev: u64,
+}
+
+#[derive(Clone)]
+struct PendingLearningEvent {
+    id: CommandId,
+    query: String,
+    context: Option<CommandContext>,
+    timestamp: i64,
 }
 
 /// Vertical placement of the palette card: top padding and whether it is
@@ -78,6 +91,7 @@ pub struct CommandPalette<W, Th> {
     _query_input_subscription: Option<Subscription>,
     selected: usize,
     data: PaletteData,
+    search_index: SearchIndex,
     data_rev: u64,
     recent: Vec<CommandId>,
     recent_rev: u64,
@@ -85,6 +99,12 @@ pub struct CommandPalette<W, Th> {
     /// Persisted names not yet resolved (the file loads off-thread and the
     /// command list arrives separately).
     pending_recent: Option<Vec<String>>,
+    learning: LearningProfile,
+    learning_loaded: bool,
+    pending_learning: Vec<PendingLearningEvent>,
+    history_load_generation: u64,
+    learning_rev: u64,
+    persistence: PersistenceQueue,
     rows_cache: RefCell<Option<(RowsKey, Rc<PageRows>)>>,
     /// Revert action of the page whose row preview is currently applied.
     preview_reset: Option<PaletteAction>,
@@ -106,17 +126,16 @@ where
     Th: UiTheme + 'static,
 {
     pub fn new(theme: Entity<Th>, workspace: Entity<W>, cx: &mut Context<Self>) -> Self {
-        // The recents file is read off the UI thread; until it lands the list
-        // is simply empty.
+        // Both history files are read off the UI thread; the palette is usable
+        // immediately while the local profile loads.
         cx.spawn(async move |this, cx| {
-            let names = cx
+            let generation = 0;
+            let (names, profile) = cx
                 .background_executor()
-                .spawn(async { recent::load_names(&recent::path()) })
+                .spawn(async { persistence::load() })
                 .await;
             this.update(cx, |this, cx| {
-                this.pending_recent = Some(names);
-                this.resolve_recent();
-                cx.notify();
+                this.apply_history_load(names, profile, generation, cx);
             })
             .ok();
         })
@@ -132,11 +151,18 @@ where
             _query_input_subscription: None,
             selected: 0,
             data: PaletteData::default(),
+            search_index: SearchIndex::default(),
             data_rev: 0,
             recent: Vec::new(),
             recent_rev: 0,
             recent_dirty: false,
             pending_recent: None,
+            learning: LearningProfile::default(),
+            learning_loaded: false,
+            pending_learning: Vec::new(),
+            history_load_generation: 0,
+            learning_rev: 0,
+            persistence: PersistenceQueue::default(),
             rows_cache: RefCell::new(None),
             preview_reset: None,
             last_preview: None,
@@ -152,10 +178,79 @@ where
 
     /// Refresh the live-state snapshot (on open and when background state
     /// changes).
-    pub fn set_data(&mut self, data: PaletteData) {
+    pub fn set_data(&mut self, data: PaletteData, cx: &mut Context<Self>) {
+        self.search_index = SearchIndex::from_data(&data);
         self.data = data;
         self.data_rev += 1;
         self.resolve_recent();
+        if self.learning_loaded && !self.data.commands.is_empty() {
+            let ids: Vec<_> = self
+                .data
+                .commands
+                .iter()
+                .map(|command| command.id)
+                .collect();
+            if self.learning.retain_ids(&ids) {
+                self.learning_rev += 1;
+                self.enqueue_persistence(PersistOperation::SaveLearning(self.learning.clone()), cx);
+            }
+        }
+    }
+
+    fn apply_history_load(
+        &mut self,
+        names: Vec<String>,
+        profile: LearningProfile,
+        generation: u64,
+        cx: &mut Context<Self>,
+    ) {
+        if generation != self.history_load_generation || self.learning_loaded {
+            return;
+        }
+        let selected_key = self
+            .open
+            .then(|| {
+                self.rows(cx)
+                    .rows
+                    .get(self.selected)
+                    .map(|row| row.key.clone())
+            })
+            .flatten();
+        self.pending_recent = Some(names);
+        self.resolve_recent();
+        self.learning = profile;
+        let ids: Vec<_> = self
+            .data
+            .commands
+            .iter()
+            .map(|command| command.id)
+            .collect();
+        let pruned = !ids.is_empty() && self.learning.retain_ids(&ids);
+        self.learning_loaded = true;
+        let pending = std::mem::take(&mut self.pending_learning);
+        for event in &pending {
+            self.learning
+                .record(event.id, &event.query, event.context, event.timestamp);
+        }
+        self.learning_rev += 1;
+        if !pending.is_empty() || pruned {
+            self.enqueue_persistence(PersistOperation::SaveLearning(self.learning.clone()), cx);
+        }
+        if self.open {
+            let rows = self.rows(cx);
+            if let Some(key) = selected_key {
+                if let Some(index) = rows.rows.iter().position(|row| row.key == key) {
+                    self.selected = index;
+                } else {
+                    self.selected = 0;
+                }
+            } else {
+                self.selected = 0;
+            }
+            self.scroll_to_selected = true;
+            self.sync_preview(cx);
+        }
+        cx.notify();
     }
 
     /// The submenu currently shown (`None` = root command list).
@@ -341,6 +436,8 @@ where
     /// The rows of the current page, rebuilt only when an input changed.
     fn rows(&self, cx: &App) -> Rc<PageRows> {
         let show_recent = prefs::show_recent(cx);
+        let personalize = prefs::personalize_search(cx);
+        let history_size = prefs::history_size(cx);
         let key = RowsKey {
             page: self.page(),
             query: self.query.clone(),
@@ -348,8 +445,11 @@ where
             mode: prefs::search_mode(cx),
             context: self.active_context(cx),
             show_recent,
+            personalize,
+            history_size,
             data_rev: self.data_rev,
             recent_rev: self.recent_rev,
+            learning_rev: self.learning_rev,
         };
         if let Some((cached_key, rows)) = &*self.rows_cache.borrow() {
             if *cached_key == key {
@@ -357,8 +457,7 @@ where
             }
         }
         let display = prefs::keybind_display(cx);
-        let history = prefs::history_size(cx);
-        let recent_slice = &self.recent[..self.recent.len().min(history)];
+        let recent_slice = &self.recent[..self.recent.len().min(history_size)];
         let toggle = |id| prefs::toggle_state(id, cx);
         let rows = Rc::new(build_page(
             key.page,
@@ -367,6 +466,11 @@ where
                 query: &self.query,
                 carry: self.carry.as_deref(),
                 mode: key.mode,
+                search_index: Some(&self.search_index),
+                learning: &self.learning,
+                personalize: key.personalize,
+                learning_now: learning::now_unix_ms(),
+                suggestion_limit: key.history_size,
                 context: key.context,
                 display: &display,
                 recent: show_recent.then_some(recent_slice),
@@ -389,13 +493,70 @@ where
             return;
         }
         let names: Vec<&'static str> = self.recent.iter().map(|id| id.action_name()).collect();
-        cx.background_executor()
-            .spawn(async move {
-                if let Err(error) = recent::save_names(&recent::path(), &names) {
-                    tracing::warn!(%error, "could not persist command palette recents");
+        self.enqueue_persistence(PersistOperation::SaveRecents(names), cx);
+    }
+
+    fn record_usage(
+        &mut self,
+        id: CommandId,
+        query: String,
+        context: Option<CommandContext>,
+        cx: &mut Context<Self>,
+    ) {
+        if !prefs::personalize_search(cx) || id == crate::command_provider::CLEAR_HISTORY_COMMAND_ID
+        {
+            return;
+        }
+        let timestamp = learning::now_unix_ms();
+        let event = PendingLearningEvent {
+            id,
+            query,
+            context,
+            timestamp,
+        };
+        self.learning.record(id, &event.query, context, timestamp);
+        if self.learning_loaded {
+            self.enqueue_persistence(PersistOperation::SaveLearning(self.learning.clone()), cx);
+        } else {
+            self.pending_learning.push(event);
+        }
+        self.learning_rev += 1;
+        self.rows_cache.borrow_mut().take();
+    }
+
+    pub fn clear_history(&mut self, cx: &mut Context<Self>) {
+        self.history_load_generation += 1;
+        self.pending_recent = None;
+        self.recent.clear();
+        self.recent_dirty = false;
+        self.recent_rev += 1;
+        self.learning = LearningProfile::default();
+        self.learning_loaded = true;
+        self.pending_learning.clear();
+        self.learning_rev += 1;
+        self.rows_cache.borrow_mut().take();
+        self.enqueue_persistence(PersistOperation::ClearHistory, cx);
+        cx.notify();
+    }
+
+    fn enqueue_persistence(&mut self, operation: PersistOperation, cx: &mut Context<Self>) {
+        if !self.persistence.enqueue(operation) {
+            return;
+        }
+        let queue = self.persistence.clone();
+        cx.spawn(async move |this, cx| {
+            while let Some(operation) = queue.take_next() {
+                let output = cx
+                    .background_executor()
+                    .spawn(async move { persistence::execute(operation) })
+                    .await;
+                if let PersistOutput::Cleared(result) = output {
+                    this.update(cx, |_, cx| cx.emit(PaletteEvent::HistoryCleared(result)))
+                        .ok();
                 }
-            })
-            .detach();
+            }
+        })
+        .detach();
     }
 
     // ── running ─────────────────────────────────────────────────────────────
@@ -432,12 +593,18 @@ where
                         .map(|c| c.id)
                     {
                         self.push_recent(id, cx);
+                        self.record_usage(id, self.query.clone(), self.active_context(cx), cx);
                     }
                 }
                 self.navigate(page, window, cx);
             }
             RowKey::Command(id) => {
-                self.push_recent(id, cx);
+                if id != crate::command_provider::CLEAR_HISTORY_COMMAND_ID {
+                    self.push_recent(id, cx);
+                }
+                if self.page().is_none() {
+                    self.record_usage(id, self.query.clone(), self.active_context(cx), cx);
+                }
                 self.close(cx);
                 cx.emit(PaletteEvent::Run(id));
             }
@@ -678,18 +845,34 @@ where
                 .children(row.icon.map(|icon| icon.svg(c.muted).size(px(18.0 * k))))
         });
 
+        let title: gpui::AnyElement = if row.title_ranges.is_empty() {
+            row.title.clone().into_any_element()
+        } else {
+            StyledText::new(row.title.clone())
+                .with_highlights(
+                    row.title_ranges
+                        .iter()
+                        .cloned()
+                        .map(|range| {
+                            (
+                                range,
+                                HighlightStyle {
+                                    background_color: Some(c.primary.opacity(0.18)),
+                                    ..Default::default()
+                                },
+                            )
+                        })
+                        .collect::<Vec<_>>(),
+                )
+                .into_any_element()
+        };
         let mut text = div()
             .flex()
             .items_center()
             .gap(c.space(8.0 * k))
             .flex_1()
             .min_w_0()
-            .child(
-                div()
-                    .text_size(c.text(16.0 * k))
-                    .truncate()
-                    .child(row.title.clone()),
-            );
+            .child(div().text_size(c.text(16.0 * k)).truncate().child(title));
         if let Some(subtitle) = &row.subtitle {
             text = text.child(
                 div()
@@ -972,7 +1155,7 @@ mod tests {
             .detach();
         });
         palette.update_in(cx, |p, w, cx| {
-            p.set_data(test_data());
+            p.set_data(test_data(), cx);
             p.open(w, cx);
         });
         cx.run_until_parked();
@@ -991,12 +1174,26 @@ mod tests {
     #[gpui::test]
     fn picking_a_submenu_row_only_navigates(cx: &mut gpui::TestAppContext) {
         let (palette, events, cx) = setup(cx);
+        palette.update(cx, |p, _| {
+            p.learning = LearningProfile::default();
+            p.learning_loaded = true;
+            p.pending_learning.clear();
+        });
+        let initial_count = palette.read_with(cx, |p, _| p.learning.to_json().unwrap());
+        assert!(initial_count.contains("\"commands\":[]"));
         events.borrow_mut().clear();
         cx.simulate_click(gpui::point(px(900.0), px(140.0)), gpui::Modifiers::none());
         cx.run_until_parked();
         let (open, pages) = palette.read_with(cx, |p, _| (p.open, p.pages.clone()));
         assert!(open && pages == [CommandSubmenu::ColorMode]);
         assert!(only_previews(&events), "{:?}", events.borrow());
+        let click_count = palette.read_with(cx, |p, _| {
+            serde_json::from_str::<serde_json::Value>(&p.learning.to_json().unwrap()).unwrap()
+                ["commands"][0]["selection_count"]
+                .as_u64()
+                .unwrap()
+        });
+        assert_eq!(click_count, 1);
 
         // Enter on the root row navigates too (and its key-up must not close).
         palette.update_in(cx, |p, w, cx| p.open(w, cx));
@@ -1010,6 +1207,13 @@ mod tests {
         let (open, pages) = palette.read_with(cx, |p, _| (p.open, p.pages.clone()));
         assert!(open && pages == [CommandSubmenu::ColorMode]);
         assert!(only_previews(&events), "{:?}", events.borrow());
+        let enter_count = palette.read_with(cx, |p, _| {
+            serde_json::from_str::<serde_json::Value>(&p.learning.to_json().unwrap()).unwrap()
+                ["commands"][0]["selection_count"]
+                .as_u64()
+                .unwrap()
+        });
+        assert_eq!(enter_count, 2);
     }
 
     #[gpui::test]
@@ -1062,10 +1266,13 @@ mod tests {
             .map(|id| Command::from_descriptor(CommandDescriptor::new(*id, "Row", "Test")))
             .collect();
         palette.update_in(cx, |p, w, cx| {
-            p.set_data(PaletteData {
-                commands,
-                ..PaletteData::default()
-            });
+            p.set_data(
+                PaletteData {
+                    commands,
+                    ..PaletteData::default()
+                },
+                cx,
+            );
             p.open(w, cx);
         });
         cx.run_until_parked();
@@ -1080,7 +1287,7 @@ mod tests {
         let (palette, _events, cx) = setup(cx);
         let (first, second) = palette.read_with(cx, |p, cx| (p.rows(cx), p.rows(cx)));
         assert!(Rc::ptr_eq(&first, &second));
-        palette.update(cx, |p, _| p.set_data(test_data()));
+        palette.update(cx, |p, cx| p.set_data(test_data(), cx));
         let third = palette.read_with(cx, |p, cx| p.rows(cx));
         assert!(!Rc::ptr_eq(&first, &third));
     }

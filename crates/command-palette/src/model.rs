@@ -65,6 +65,7 @@ pub struct Command {
     pub title: String,
     pub section: String,
     pub aliases: Vec<String>,
+    pub search_terms: Vec<String>,
     /// Empty = always available; otherwise only when the active context is
     /// listed (reference `filterByContext`).
     pub contexts: Vec<CommandContext>,
@@ -85,6 +86,7 @@ impl Command {
             title: descriptor.title,
             section: descriptor.section,
             aliases: descriptor.aliases,
+            search_terms: descriptor.search_terms,
             contexts: descriptor.contexts,
             default_binding: descriptor
                 .default_bindings
@@ -148,6 +150,8 @@ pub enum PaletteEvent {
     /// this value; the composition root routes it to the owner-registered
     /// handler by [`PaletteAction::owner`].
     Action(PaletteAction),
+    /// Result of clearing local palette history; routed through Notifications.
+    HistoryCleared(Result<(), String>),
 }
 
 /// Live application state the palette needs. The host builds this once when
