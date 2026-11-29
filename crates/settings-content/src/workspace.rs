@@ -14,6 +14,7 @@ use crate::MergeFrom;
 #[serde(rename_all = "camelCase")]
 pub enum PaletteSearchMode {
     #[default]
+    Smart,
     Contains,
     StartsWith,
     Fuzzy,
@@ -32,6 +33,7 @@ impl MergeFrom for PaletteSearchMode {
 pub struct WorkspaceContent {
     // ── Command palette ─────────────────────────────────────────────────
     pub command_palette_search_mode: Option<PaletteSearchMode>,
+    pub command_palette_personalize_search: Option<bool>,
     pub command_palette_show_recent: Option<bool>,
     pub command_palette_opacity: Option<u32>,
     /// `"top"` | `"high"` | `"center"`.
@@ -61,7 +63,8 @@ pub struct WorkspaceContent {
 impl WorkspaceContent {
     pub fn defaults() -> Self {
         Self {
-            command_palette_search_mode: Some(PaletteSearchMode::Contains),
+            command_palette_search_mode: Some(PaletteSearchMode::Smart),
+            command_palette_personalize_search: Some(true),
             command_palette_show_recent: Some(true),
             command_palette_opacity: Some(95),
             command_palette_position: Some("top".to_string()),
@@ -82,6 +85,24 @@ impl WorkspaceContent {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn smart_search_defaults_and_manual_modes_round_trip() {
+        let defaults = serde_json::to_value(WorkspaceContent::defaults()).expect("defaults");
+        assert_eq!(defaults["commandPaletteSearchMode"], "smart");
+        assert_eq!(defaults["commandPalettePersonalizeSearch"], true);
+
+        for mode in ["contains", "startsWith", "fuzzy", "smart"] {
+            let content: WorkspaceContent = serde_json::from_value(serde_json::json!({
+                "commandPaletteSearchMode": mode,
+                "commandPalettePersonalizeSearch": false
+            }))
+            .expect("palette search settings");
+            let value = serde_json::to_value(content).expect("serialize palette settings");
+            assert_eq!(value["commandPaletteSearchMode"], mode);
+            assert_eq!(value["commandPalettePersonalizeSearch"], false);
+        }
+    }
 
     #[test]
     fn tab_bar_controls_defaults_and_parse_from_settings() {

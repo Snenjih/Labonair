@@ -276,6 +276,9 @@ mod tests {
         assert!(is_project_setting_allowed("editor.vimCursorShapeVisual"));
         assert!(!is_project_setting_allowed("general.autostart"));
         assert!(!is_project_setting_allowed("mcp.bridgePort"));
+        assert!(!is_project_setting_allowed(
+            "workspace.commandPalettePersonalizeSearch"
+        ));
         assert!(!is_project_setting_allowed("general"));
     }
 

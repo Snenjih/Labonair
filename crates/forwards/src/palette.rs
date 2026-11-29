@@ -114,6 +114,30 @@ impl CommandProvider for ForwardsCommandProvider {
     fn commands(&self) -> Vec<CommandDescriptor> {
         let c = |id, title, submenu: Option<CommandSubmenu>| {
             let d = CommandDescriptor::new(id, title, "Connections").with_icon(CommandIcon::Server);
+            let d = match id {
+                CommandId::ForwardsNew => {
+                    d.with_search_terms(&["port forwarding", "ssh tunnel", "new tunnel"])
+                }
+                CommandId::ForwardsStartSaved => {
+                    d.with_search_terms(&["saved tunnel", "start forwarding"])
+                }
+                CommandId::ForwardsStop => {
+                    d.with_search_terms(&["active tunnel", "stop forwarding"])
+                }
+                CommandId::ForwardsStopAll => {
+                    d.with_search_terms(&["close all tunnels", "stop forwarding"])
+                }
+                CommandId::ForwardsManage => {
+                    d.with_search_terms(&["forwarding rules", "tunnel settings"])
+                }
+                CommandId::JumpEditRoute => {
+                    d.with_search_terms(&["jump host", "ssh route", "proxy jump"])
+                }
+                CommandId::OpenSshVia => {
+                    d.with_search_terms(&["proxy ssh", "connect through host"])
+                }
+                _ => d,
+            };
             match submenu {
                 Some(s) => d.with_submenu(s),
                 None => d,

@@ -94,6 +94,9 @@ pub struct CommandDescriptor {
     pub title: String,
     pub section: String,
     pub aliases: Vec<String>,
+    /// Owner-provided vocabulary used by Smart palette search. Unlike aliases,
+    /// these terms are not alternate display names.
+    pub search_terms: Vec<String>,
     pub contexts: Vec<CommandContext>,
     pub icon: CommandIcon,
     pub submenu: Option<CommandSubmenu>,
@@ -107,6 +110,7 @@ impl CommandDescriptor {
             title: title.into(),
             section: section.into(),
             aliases: Vec::new(),
+            search_terms: Vec::new(),
             contexts: Vec::new(),
             icon: CommandIcon::Command,
             submenu: None,
@@ -121,6 +125,11 @@ impl CommandDescriptor {
 
     pub fn with_aliases(mut self, aliases: &[&str]) -> Self {
         self.aliases = aliases.iter().map(|alias| (*alias).to_string()).collect();
+        self
+    }
+
+    pub fn with_search_terms(mut self, terms: &[&str]) -> Self {
+        self.search_terms = terms.iter().map(|term| (*term).to_string()).collect();
         self
     }
 
@@ -269,6 +278,23 @@ mod tests {
             registry.register(descriptor),
             Err(CommandRegistryError::DuplicateId(CommandId::Find))
         );
+    }
+
+    #[test]
+    fn command_search_terms_are_separate_from_alternate_names() {
+        let descriptor = CommandDescriptor::new(CommandId::Find, "Find", "Search")
+            .with_aliases(&["Locate"])
+            .with_search_terms(&["text query", "grep"]);
+        assert_eq!(descriptor.aliases, ["Locate"]);
+        assert_eq!(descriptor.search_terms, ["text query", "grep"]);
+
+        let item = SubmenuItem::new(
+            "file-1",
+            "Open File",
+            SubmenuAction::Owner(PaletteAction::new("editor", "open-file")),
+        )
+        .with_search_terms(&["file picker"]);
+        assert_eq!(item.search_terms, ["file picker"]);
     }
 
     #[test]

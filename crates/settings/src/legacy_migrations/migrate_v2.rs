@@ -391,9 +391,12 @@ fn move_background_values_to_owner(settings: &mut Map<String, Value>) -> usize {
     changed
 }
 
-fn workspace_from(p: &Preferences) -> WorkspaceContent {
+fn workspace_from(p: &Preferences, has_legacy_search_mode: bool) -> WorkspaceContent {
     WorkspaceContent {
-        command_palette_search_mode: Some(palette_search_mode(p.command_palette_search_mode)),
+        command_palette_search_mode: has_legacy_search_mode
+            .then(|| palette_search_mode(p.command_palette_search_mode)),
+        command_palette_personalize_search: WorkspaceContent::defaults()
+            .command_palette_personalize_search,
         command_palette_show_recent: Some(p.command_palette_show_recent),
         command_palette_opacity: Some(p.command_palette_opacity),
         command_palette_position: Some(p.command_palette_position.clone()),
@@ -967,6 +970,7 @@ pub fn migrate_settings_v1_to_v2(dir: &Path) -> Result<SettingsV2Outcome, String
         .and_then(|v| serde_json::from_value(v).ok())
         .unwrap_or_default();
 
+    let has_legacy_palette_search_mode = raw_preferences.get("commandPaletteSearchMode").is_some();
     let prefs: Preferences = serde_json::from_value(raw_preferences).unwrap_or_default();
     let editor_prefs: EditorPrefs = raw_editor
         .clone()
@@ -995,7 +999,8 @@ pub fn migrate_settings_v1_to_v2(dir: &Path) -> Result<SettingsV2Outcome, String
         ),
         (
             "workspace",
-            serde_json::to_value(workspace_from(&prefs)).map_err(|e| e.to_string())?,
+            serde_json::to_value(workspace_from(&prefs, has_legacy_palette_search_mode))
+                .map_err(|e| e.to_string())?,
         ),
     ];
     for (key, value) in areas {
@@ -1631,7 +1636,12 @@ mod tests {
     #[test]
     fn partial_file_with_only_preferences_still_migrates() {
         let dir = tmp("partial");
-        let doc = serde_json::json!({ "preferences": serde_json::to_value(Preferences::default()).unwrap() });
+        let mut preferences = serde_json::to_value(Preferences::default()).unwrap();
+        preferences
+            .as_object_mut()
+            .unwrap()
+            .remove("commandPaletteSearchMode");
+        let doc = serde_json::json!({ "preferences": preferences });
         std::fs::write(
             dir.join(CONFIG_FILE),
             serde_json::to_string_pretty(&doc).unwrap(),
@@ -1687,11 +1697,34 @@ mod tests {
     }
 
     #[test]
+    fn explicit_legacy_palette_mode_is_preserved() {
+        for mode in ["contains", "startsWith", "fuzzy"] {
+            let dir = tmp(&format!("explicit-palette-mode-{mode}"));
+            let mut prefs = serde_json::to_value(Preferences::default()).unwrap();
+            prefs["commandPaletteSearchMode"] = Value::from(mode);
+            std::fs::write(
+                dir.join(CONFIG_FILE),
+                serde_json::to_string_pretty(&serde_json::json!({ "preferences": prefs })).unwrap(),
+            )
+            .unwrap();
+
+            migrate_settings_v1_to_v2(&dir).unwrap();
+            let after = read_settings_from(&dir);
+            assert_eq!(after["workspace"]["commandPaletteSearchMode"], mode);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
     fn migrator_output_only_carries_real_overrides() {
         let dir = tmp("overrides-only");
         let mut prefs = serde_json::to_value(Preferences::default()).unwrap();
         prefs["terminalFontSize"] = Value::from(20);
         prefs["editorTabSize"] = Value::from(8);
+        prefs
+            .as_object_mut()
+            .unwrap()
+            .remove("commandPaletteSearchMode");
         std::fs::write(
             dir.join(CONFIG_FILE),
             serde_json::to_string_pretty(&serde_json::json!({ "preferences": prefs })).unwrap(),

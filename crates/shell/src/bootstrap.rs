@@ -644,6 +644,16 @@ pub(crate) fn bootstrap(
         updater.update(cx, |u, cx| u.run_check(false, cx));
     }
 
+    let command_palette = cx.new(|cx| CommandPalette::new(theme.clone(), workspace.clone(), cx));
+    cx.subscribe_in(
+        &command_palette,
+        window,
+        |this, _, event: &PaletteEvent, window, cx| {
+            this.handle_palette_event(event.clone(), window, cx);
+        },
+    )
+    .detach();
+
     // `keymap.json` (T19-008): load + merge + bind, publish the display
     // global, then live-watch the file so an edit takes effect with no
     // restart. Must run after the theme/prefs wiring above so a startup
@@ -674,6 +684,16 @@ pub(crate) fn bootstrap(
         Rc::new(move |window: &mut Window, app: &mut App| {
             palette_shell.update(app, |shell, cx| shell.toggle_command_palette(window, cx));
         });
+    let clear_palette_history: labonair_command_palette::command_provider::ClearHistoryHandler = {
+        let palette = command_palette.clone();
+        Rc::new(move |_window: &mut Window, app: &mut App| {
+            palette.update(app, |palette, cx| palette.clear_history(cx));
+        })
+    };
+    let palette_handlers = labonair_command_palette::command_provider::PaletteHandlers {
+        toggle: palette_toggle,
+        clear_history: clear_palette_history,
+    };
     let host_picker: labonair_hosts_ui::command_provider::HostPickerHandler =
         Rc::new(move |window: &mut Window, app: &mut App| {
             host_picker_shell.update(app, |shell, cx| {
@@ -683,7 +703,7 @@ pub(crate) fn bootstrap(
     let mut command_registry = crate::commands::register_builtin_commands_for(
         &workspace,
         &updater,
-        palette_toggle,
+        palette_handlers,
         search_toggle,
         file_finder_toggle,
         host_picker,
@@ -789,16 +809,6 @@ pub(crate) fn bootstrap(
     // drain below) even though the frontend AI panel is parked — the bridge is
     // the reusable seam for the AI-system rebuild.
     let live_bridge = WorkspaceLiveBridge::new();
-
-    let command_palette = cx.new(|cx| CommandPalette::new(theme.clone(), workspace.clone(), cx));
-    cx.subscribe_in(
-        &command_palette,
-        window,
-        |this, _, event: &PaletteEvent, window, cx| {
-            this.handle_palette_event(event.clone(), window, cx);
-        },
-    )
-    .detach();
 
     // Explorer no longer holds the workspace entity (R07-004): it opens files,
     // terminals and previews through this narrow host contract, and the

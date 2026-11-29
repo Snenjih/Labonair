@@ -7,6 +7,8 @@
 //! [`RowContext`] and caches the result, so row logic is unit-testable and
 //! recomputed only when an input changes.
 
+use std::ops::Range;
+
 use gpui::SharedString;
 use labonair_command_palette_core::{
     CommandContext, CommandId, CommandSubmenu, PaletteAction, SubmenuAction, SubmenuItem,
@@ -14,8 +16,10 @@ use labonair_command_palette_core::{
 };
 use labonair_ui_kit::IconName;
 
-use crate::fuzzy::{Matcher, SearchMode};
+use crate::fuzzy::Matcher;
+use crate::learning::LearningProfile;
 use crate::model::{icon_for, Command, PaletteData};
+use crate::smart_search::{self, PaletteMode, SearchIndex, SmartMatch, SmartQuery};
 use crate::KeybindDisplay;
 
 /// What activating a row does.
@@ -84,6 +88,7 @@ pub(crate) struct PaletteRow {
     pub preview: Option<PaletteAction>,
     pub icon: Option<IconName>,
     pub title: SharedString,
+    pub title_ranges: Vec<Range<usize>>,
     pub subtitle: Option<SharedString>,
     pub section: SharedString,
     pub keys: Vec<String>,
@@ -105,7 +110,12 @@ pub(crate) struct RowContext<'a> {
     pub data: &'a PaletteData,
     pub query: &'a str,
     pub carry: Option<&'a str>,
-    pub mode: SearchMode,
+    pub mode: PaletteMode,
+    pub search_index: Option<&'a SearchIndex>,
+    pub learning: &'a LearningProfile,
+    pub personalize: bool,
+    pub learning_now: i64,
+    pub suggestion_limit: usize,
     pub context: Option<CommandContext>,
     pub display: &'a KeybindDisplay,
     /// Recently used ids to list first on the root page (`None` = hidden).
@@ -113,7 +123,7 @@ pub(crate) struct RowContext<'a> {
     pub toggle_state: &'a dyn Fn(CommandId) -> Option<bool>,
 }
 
-const NO_RESULTS: &str = "No results found.";
+const NO_RESULTS: &str = "No results found. Press Escape to clear the search.";
 
 /// Breadcrumb label of a page.
 pub(crate) fn page_title(data: &PaletteData, page: Option<CommandSubmenu>) -> SharedString {
@@ -155,6 +165,7 @@ fn command_row(
     command: &Command,
     section: SharedString,
     recent: bool,
+    title_ranges: Vec<Range<usize>>,
     cx: &RowContext,
 ) -> PaletteRow {
     PaletteRow {
@@ -166,6 +177,7 @@ fn command_row(
         preview: None,
         icon: Some(command.icon),
         title: command.title.clone().into(),
+        title_ranges,
         subtitle: command
             .sub_page
             .and_then(|page| count_subtitle(cx.data, page)),
@@ -189,16 +201,28 @@ fn count_subtitle(data: &PaletteData, page: CommandSubmenu) -> Option<SharedStri
 fn root_rows(cx: &RowContext) -> PageRows {
     let mut rows = Vec::new();
 
-    // "Recently Used" first, only for an empty query.
-    if let Some(recent) = cx.recent.filter(|_| cx.query.is_empty()) {
-        for id in recent {
-            if let Some(command) = cx
-                .data
-                .commands
-                .iter()
-                .find(|c| c.id == *id && c.is_available_in(cx.context))
-            {
-                rows.push(command_row(command, "Recently Used".into(), true, cx));
+    if cx.query.trim().is_empty() {
+        match cx.mode {
+            PaletteMode::Smart => add_smart_suggestions(cx, &mut rows),
+            PaletteMode::Legacy(_) => {
+                if let Some(recent) = cx.recent {
+                    for id in recent {
+                        if let Some(command) = cx
+                            .data
+                            .commands
+                            .iter()
+                            .find(|c| c.id == *id && c.is_available_in(cx.context))
+                        {
+                            rows.push(command_row(
+                                command,
+                                "Recently Used".into(),
+                                true,
+                                Vec::new(),
+                                cx,
+                            ));
+                        }
+                    }
+                }
             }
         }
     }
@@ -206,32 +230,94 @@ fn root_rows(cx: &RowContext) -> PageRows {
     // Already listed above: don't repeat it further down.
     let listed: Vec<CommandId> = rows
         .iter()
-        .filter_map(|r| match &r.key {
+        .filter_map(|row| match &row.key {
             RowKey::Command(id) => Some(*id),
+            RowKey::Navigate(page) => cx
+                .data
+                .commands
+                .iter()
+                .find(|command| command.sub_page == Some(*page))
+                .map(|command| command.id),
             _ => None,
         })
         .collect();
-    let mut matcher = Matcher::new(cx.mode, cx.query);
-    let mut parts: Vec<&str> = Vec::new();
-    let mut scored: Vec<(i64, usize, &Command)> = Vec::new();
-    for (index, command) in cx.data.commands.iter().enumerate() {
-        if !command.is_available_in(cx.context) || listed.contains(&command.id) {
-            continue;
+    match cx.mode {
+        PaletteMode::Smart => {
+            let query = SmartQuery::new(cx.query);
+            let ids: Vec<_> = cx.data.commands.iter().map(|command| command.id).collect();
+            let query_tokens = query.token_strings();
+            let boosts = if cx.personalize {
+                cx.learning
+                    .boosts(&ids, &query_tokens, cx.context, cx.learning_now)
+            } else {
+                Default::default()
+            };
+            let mut scored: Vec<(SmartMatch, f64, usize, &Command)> = Vec::new();
+            let mut scratch = smart_search::SmartScratch::default();
+            for (index, command) in cx.data.commands.iter().enumerate() {
+                if !command.is_available_in(cx.context) || listed.contains(&command.id) {
+                    continue;
+                }
+                let Some(document) = cx
+                    .search_index
+                    .and_then(|search| search.commands.get(index))
+                else {
+                    continue;
+                };
+                if let Some(score) = smart_search::rank_with_scratch(document, &query, &mut scratch)
+                {
+                    scored.push((
+                        score,
+                        boosts.get(command.id.action_name()).copied().unwrap_or(0.0),
+                        index,
+                        command,
+                    ));
+                }
+            }
+            scored.sort_by(|a, b| {
+                a.0.compare_primary(&b.0)
+                    .then_with(|| b.1.total_cmp(&a.1))
+                    .then_with(|| a.0.compare_details(&b.0))
+                    .then_with(|| a.2.cmp(&b.2))
+            });
+            rows.extend(scored.into_iter().map(|(score, _, _, command)| {
+                command_row(
+                    command,
+                    command.section.clone().into(),
+                    false,
+                    score.title_ranges,
+                    cx,
+                )
+            }));
         }
-        parts.clear();
-        parts.push(&command.title);
-        parts.push(&command.section);
-        parts.extend(command.aliases.iter().map(String::as_str));
-        if let Some(score) = matcher.score(&parts) {
-            scored.push((score, index, command));
+        PaletteMode::Legacy(mode) => {
+            let mut matcher = Matcher::new(mode, cx.query);
+            let mut parts: Vec<&str> = Vec::new();
+            let mut scored: Vec<(i64, usize, &Command)> = Vec::new();
+            for (index, command) in cx.data.commands.iter().enumerate() {
+                if !command.is_available_in(cx.context) || listed.contains(&command.id) {
+                    continue;
+                }
+                parts.clear();
+                parts.push(&command.title);
+                parts.push(&command.section);
+                parts.extend(command.aliases.iter().map(String::as_str));
+                if let Some(score) = matcher.score(&parts) {
+                    scored.push((score, index, command));
+                }
+            }
+            scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+            rows.extend(scored.into_iter().map(|(_, _, command)| {
+                command_row(
+                    command,
+                    command.section.clone().into(),
+                    false,
+                    Vec::new(),
+                    cx,
+                )
+            }));
         }
     }
-    scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
-    rows.extend(
-        scored
-            .into_iter()
-            .map(|(_, _, command)| command_row(command, command.section.clone().into(), false, cx)),
-    );
 
     // Recent hosts ride along as their own group when there are any.
     if cx
@@ -248,6 +334,56 @@ fn root_rows(cx: &RowContext) -> PageRows {
     }
 }
 
+fn add_smart_suggestions(cx: &RowContext, rows: &mut Vec<PaletteRow>) {
+    let Some(recent) = cx.recent else {
+        return;
+    };
+    if cx.suggestion_limit == 0 {
+        return;
+    }
+    let ids: Vec<_> = cx.data.commands.iter().map(|command| command.id).collect();
+    let boosts = if cx.personalize {
+        cx.learning.boosts(&ids, &[], cx.context, cx.learning_now)
+    } else {
+        Default::default()
+    };
+    let recent_order: std::collections::HashMap<CommandId, usize> = recent
+        .iter()
+        .enumerate()
+        .map(|(index, id)| (*id, index))
+        .collect();
+    let mut suggestions: Vec<(f64, usize, usize, &Command)> = cx
+        .data
+        .commands
+        .iter()
+        .enumerate()
+        .filter(|(_, command)| command.is_available_in(cx.context))
+        .filter_map(|(index, command)| {
+            let learned = boosts.get(command.id.action_name()).copied().unwrap_or(0.0);
+            let recent_position = recent_order.get(&command.id).copied();
+            (learned > 0.0 || recent_position.is_some()).then_some((
+                learned,
+                recent_position.unwrap_or(usize::MAX),
+                index,
+                command,
+            ))
+        })
+        .collect();
+    suggestions.sort_by(|a, b| {
+        b.0.total_cmp(&a.0)
+            .then_with(|| a.1.cmp(&b.1))
+            .then_with(|| a.2.cmp(&b.2))
+    });
+    rows.extend(
+        suggestions
+            .into_iter()
+            .take(cx.suggestion_limit)
+            .map(|(_, _, _, command)| {
+                command_row(command, "Suggested".into(), true, Vec::new(), cx)
+            }),
+    );
+}
+
 fn item_row(item: &SubmenuItem, snapshot: Option<&SubmenuSnapshot>, fallback: &str) -> PaletteRow {
     let descriptor = snapshot.map(|s| &s.descriptor);
     let page_icon = descriptor.map(|d| icon_for(d.icon));
@@ -260,6 +396,7 @@ fn item_row(item: &SubmenuItem, snapshot: Option<&SubmenuSnapshot>, fallback: &s
         preview: item.preview.clone(),
         icon: item.icon.map(icon_for).or(page_icon),
         title: item.title.clone().into(),
+        title_ranges: Vec::new(),
         subtitle: item.subtitle.clone().map(Into::into),
         section: item
             .section
@@ -294,26 +431,67 @@ fn submenu_rows(submenu: CommandSubmenu, cx: &RowContext) -> PageRows {
         NO_RESULTS.into()
     };
 
-    let mut matcher = Matcher::new(cx.mode, cx.query);
-    let mut scored: Vec<(i64, usize, &SubmenuItem)> = items
+    let mut matcher = match cx.mode {
+        PaletteMode::Legacy(mode) => Some(Matcher::new(mode, cx.query)),
+        PaletteMode::Smart => None,
+    };
+    let query = SmartQuery::new(cx.query);
+    let mut scratch = smart_search::SmartScratch::default();
+    let mut scored: Vec<(Option<SmartMatch>, i64, usize, &SubmenuItem)> = items
         .iter()
         .enumerate()
-        .filter_map(|(index, item)| {
-            let score = matcher.score(&[&item.title, item.subtitle.as_deref().unwrap_or("")])?;
-            Some((score, index, item))
+        .filter_map(|(index, item)| match cx.mode {
+            PaletteMode::Smart => {
+                let document = cx
+                    .search_index
+                    .and_then(|search| search.submenus.get(&submenu))?
+                    .get(index)?;
+                Some((
+                    Some(smart_search::rank_with_scratch(
+                        document,
+                        &query,
+                        &mut scratch,
+                    )?),
+                    0,
+                    index,
+                    item,
+                ))
+            }
+            PaletteMode::Legacy(_) => {
+                let score = matcher
+                    .as_mut()?
+                    .score(&[&item.title, item.subtitle.as_deref().unwrap_or("")])?;
+                Some((None, score, index, item))
+            }
         })
         .collect();
-    scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
-    // Rows with an owner-chosen section (e.g. "Language Server") stay grouped
-    // ahead of the rest; the stable sort keeps match order inside each group.
-    scored.sort_by_key(|(_, _, item)| item.section.is_none());
+    match cx.mode {
+        PaletteMode::Smart => scored.sort_by(|a, b| {
+            a.0.as_ref()
+                .zip(b.0.as_ref())
+                .map(|(left, right)| left.compare_text(right))
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| a.2.cmp(&b.2))
+        }),
+        PaletteMode::Legacy(_) => {
+            scored.sort_by(|a, b| b.1.cmp(&a.1).then(a.2.cmp(&b.2)));
+            // Legacy mode retains its established owner-section grouping.
+            scored.sort_by_key(|(_, _, _, item)| item.section.is_none());
+        }
+    }
 
     let fallback = submenu.id();
-    let rows = dynamic
+    let mut rows: Vec<PaletteRow> = dynamic
         .iter()
-        .chain(scored.into_iter().map(|(_, _, item)| item))
         .map(|item| item_row(item, snapshot, fallback))
         .collect();
+    rows.extend(scored.into_iter().map(|(score, _, _, item)| {
+        let mut row = item_row(item, snapshot, fallback);
+        if let Some(score) = score {
+            row.title_ranges = score.title_ranges;
+        }
+        row
+    }));
     PageRows { rows, empty }
 }
 
@@ -385,11 +563,17 @@ mod tests {
         query: &'a str,
         context: Option<CommandContext>,
     ) -> RowContext<'a> {
+        static LEARNING: std::sync::OnceLock<LearningProfile> = std::sync::OnceLock::new();
         RowContext {
             data,
             query,
             carry: None,
-            mode: SearchMode::Contains,
+            mode: PaletteMode::Legacy(crate::fuzzy::SearchMode::Contains),
+            search_index: None,
+            learning: LEARNING.get_or_init(LearningProfile::default),
+            personalize: false,
+            learning_now: 0,
+            suggestion_limit: 5,
             context,
             display,
             recent: None,
@@ -551,5 +735,99 @@ mod tests {
                 carry: "a".into()
             }
         );
+    }
+
+    #[test]
+    fn smart_rows_use_search_terms_and_keep_global_section_order() {
+        let display = KeybindDisplay::default();
+        let mut data = data();
+        data.commands.push(Command::from_descriptor(
+            CommandDescriptor::new(CommandId::Find, "Search", "Search")
+                .with_search_terms(&["find in files", "grep"]),
+        ));
+        let search = SearchIndex::from_data(&data);
+        let mut c = ctx(&data, &display, "grep", None);
+        c.mode = PaletteMode::Smart;
+        c.search_index = Some(&search);
+        let rows = build_page(None, &c);
+        assert_eq!(titles(&rows)[0], "Search");
+
+        let mut c = ctx(&data, &display, "", None);
+        c.mode = PaletteMode::Smart;
+        c.search_index = Some(&search);
+        let rows = build_page(Some(CommandSubmenu::Tabs), &c);
+        assert_eq!(titles(&rows), ["alpha", "beta"]);
+    }
+
+    #[test]
+    fn learning_breaks_text_ties_but_never_beats_a_stronger_match() {
+        let display = KeybindDisplay::default();
+        let data = PaletteData {
+            commands: vec![
+                Command::from_descriptor(
+                    CommandDescriptor::new(CommandId::NewTerminalTab, "New Terminal", "Terminal")
+                        .with_search_terms(&["shell"]),
+                ),
+                Command::from_descriptor(
+                    CommandDescriptor::new(CommandId::SplitRight, "Split Pane", "Layout")
+                        .with_search_terms(&["shell"]),
+                ),
+                Command::from_descriptor(CommandDescriptor::new(
+                    CommandId::GoToSymbol,
+                    "Shell",
+                    "Terminal",
+                )),
+            ],
+            ..PaletteData::default()
+        };
+        let search = SearchIndex::from_data(&data);
+        let mut profile = LearningProfile::default();
+        profile.record(CommandId::SplitRight, "shell", None, 1_000);
+        let mut c = ctx(&data, &display, "shell", None);
+        c.mode = PaletteMode::Smart;
+        c.search_index = Some(&search);
+        c.learning = &profile;
+        c.personalize = true;
+        c.learning_now = 1_000;
+
+        assert_eq!(
+            titles(&build_page(None, &c)),
+            ["Shell", "Split Pane", "New Terminal"]
+        );
+    }
+
+    #[test]
+    fn smart_suggestions_respect_visibility_limit_and_deduplicate_subpages() {
+        let (data, display) = (data(), KeybindDisplay::default());
+        let recent = [CommandId::SwitchTab, CommandId::NewTerminalTab];
+        let search = SearchIndex::from_data(&data);
+        let mut c = ctx(&data, &display, "", None);
+        c.mode = PaletteMode::Smart;
+        c.search_index = Some(&search);
+        c.recent = Some(&recent);
+        c.suggestion_limit = 1;
+        let rows = build_page(None, &c);
+        assert_eq!(rows.rows[0].section, "Suggested");
+        assert_eq!(rows.rows[0].key, RowKey::Navigate(CommandSubmenu::Tabs));
+        assert_eq!(
+            rows.rows
+                .iter()
+                .filter(|row| row.section == "Suggested")
+                .count(),
+            1
+        );
+        assert_eq!(
+            rows.rows
+                .iter()
+                .filter(|row| row.key == RowKey::Navigate(CommandSubmenu::Tabs))
+                .count(),
+            1
+        );
+
+        c.recent = None;
+        assert!(build_page(None, &c)
+            .rows
+            .iter()
+            .all(|row| row.section != "Suggested"));
     }
 }

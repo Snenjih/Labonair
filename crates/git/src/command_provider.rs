@@ -37,6 +37,7 @@ pub fn branches_submenu(rows: impl IntoIterator<Item = (String, bool, bool)>) ->
             .into_iter()
             .map(|(name, current, remote)| {
                 SubmenuItem::new(name.clone(), name.clone(), switch_branch_action(&name))
+                    .with_search_terms(&["branch", "checkout", "git branch"])
                     .with_subtitle_opt(remote.then(|| "remote".to_string()))
                     .active(current)
             })
@@ -48,18 +49,21 @@ impl CommandProvider for GitCommandProvider {
     fn commands(&self) -> Vec<CommandDescriptor> {
         vec![
             CommandDescriptor::new(CommandId::OpenGitGraph, "Open Git Graph", "Source Control")
+                .with_search_terms(&["commit graph", "repository history"])
                 .with_icon(CommandIcon::GitBranch),
             CommandDescriptor::new(
                 CommandId::FocusSourceControl,
                 "Focus Source Control",
                 "Source Control",
             )
+            .with_search_terms(&["git panel", "version control", "git status"])
             .with_icon(CommandIcon::GitBranch),
             CommandDescriptor::new(
                 CommandId::GitSwitchBranch,
                 "Git: Switch Branch…",
                 "Source Control",
             )
+            .with_search_terms(&["checkout branch", "switch git branch"])
             .with_icon(CommandIcon::GitBranch)
             .with_submenu(CommandSubmenu::GitBranches),
         ]

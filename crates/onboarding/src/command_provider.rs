@@ -17,11 +17,10 @@ pub struct OnboardingCommandProvider;
 
 impl CommandProvider for OnboardingCommandProvider {
     fn commands(&self) -> Vec<CommandDescriptor> {
-        vec![CommandDescriptor::new(
-            CommandId::OpenOnboarding,
-            "Onboarding: Open",
-            "Application",
-        )]
+        vec![
+            CommandDescriptor::new(CommandId::OpenOnboarding, "Onboarding: Open", "Application")
+                .with_search_terms(&["getting started", "welcome", "setup guide"]),
+        ]
     }
 }
 

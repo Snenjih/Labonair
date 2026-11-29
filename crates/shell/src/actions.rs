@@ -18,6 +18,7 @@ use labonair_command_palette::{
     Command as PaletteCommand, PaletteData, PaletteEvent, PaletteWorkspace,
 };
 use labonair_command_palette_core::{CommandSubmenu, SubmenuRegistry, SubmenuSnapshot};
+use labonair_notifications::{notification_center, Notification};
 use labonair_settings::{
     EditorSettings, GeneralSettings, Settings as _, TerminalSettings, ThemeSettings,
 };
@@ -95,7 +96,7 @@ impl AppShell {
         // through `PalettePrefs` (T17-007 — no per-frame `build_palette_data`).
         let data = self.build_palette_data(cx);
         let palette = self.panels.command_palette.clone();
-        palette.update(cx, |p, _| p.set_data(data));
+        palette.update(cx, |p, cx| p.set_data(data, cx));
         self.refresh_background_sessions(cx);
         self.modal_layer.update(cx, |layer, cx| {
             layer.open_modal(window, cx, move |window, cx| {
@@ -127,7 +128,7 @@ impl AppShell {
                 this.background_sessions = sessions;
                 let data = this.build_palette_data(cx);
                 this.panels.command_palette.update(cx, |p, cx| {
-                    p.set_data(data);
+                    p.set_data(data, cx);
                     cx.notify();
                 });
             })
@@ -569,6 +570,24 @@ impl AppShell {
                 {
                     tracing::warn!(?action, "unhandled dynamic command-palette action");
                 }
+            }
+            PaletteEvent::HistoryCleared(result) => {
+                notification_center(cx).update(cx, |center, cx| match result {
+                    Ok(()) => center.push(
+                        Notification::success(
+                            "Command Palette History",
+                            "Local command history was cleared.",
+                        ),
+                        cx,
+                    ),
+                    Err(error) => center.push(
+                        Notification::error(
+                            "Clear Command Palette History",
+                            format!("Could not clear local history: {error}"),
+                        ),
+                        cx,
+                    ),
+                });
             }
         }
     }

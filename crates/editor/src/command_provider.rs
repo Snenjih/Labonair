@@ -578,9 +578,11 @@ impl CommandProvider for EditorCommandProvider {
     fn commands(&self) -> Vec<CommandDescriptor> {
         vec![
             CommandDescriptor::new(CommandId::OpenFile, "Open File…", "Editor")
+                .with_search_terms(&["browse files", "file picker", "find file"])
                 .with_default_binding("cmd-shift-o", None)
                 .with_icon(CommandIcon::File),
             CommandDescriptor::new(CommandId::Find, "Find in Current Pane", "Search")
+                .with_search_terms(&["search text", "find text", "search in file"])
                 .with_default_binding("cmd-f", None)
                 .with_icon(CommandIcon::Search),
             CommandDescriptor::new(
@@ -603,6 +605,7 @@ impl CommandProvider for EditorCommandProvider {
             )
             .with_contexts(&[CommandContext::Editor])
             .with_aliases(&["preview", "markdown", "svg", "image"])
+            .with_search_terms(&["render preview", "document preview"])
             .with_default_binding("cmd-shift-v", Some(CommandContext::Editor)),
             CommandDescriptor::new(
                 CommandId::EditorChangeLanguage,
@@ -615,6 +618,7 @@ impl CommandProvider for EditorCommandProvider {
             .with_submenu(CommandSubmenu::EditorLanguage),
             CommandDescriptor::new(CommandId::GoToSymbol, "Go to Symbol…", "Editor")
                 .with_contexts(&[CommandContext::Editor])
+                .with_search_terms(&["symbol search", "function", "method", "outline"])
                 .with_icon(CommandIcon::FileCode)
                 .with_submenu(CommandSubmenu::Outline),
             CommandDescriptor::new(CommandId::EditorAddCursor, "Add Cursor Below", "Editor")
@@ -882,6 +886,7 @@ impl CommandProvider for EditorCommandProvider {
                 .with_contexts(&[CommandContext::Editor])
                 .with_default_binding("cmd-.", Some(CommandContext::Editor)),
             CommandDescriptor::new(CommandId::EditorFormatDocument, "Format Document", "Editor")
+                .with_search_terms(&["format code", "formatter"])
                 .with_contexts(&[CommandContext::Editor])
                 .with_default_binding("shift-alt-f", Some(CommandContext::Editor)),
             CommandDescriptor::new(

@@ -311,4 +311,17 @@ mod tests {
         let rows = search(&idx, "e", 5);
         assert!(rows.len() <= 5);
     }
+
+    #[test]
+    fn settings_search_keeps_the_legacy_fuzzy_matcher() {
+        let idx = index();
+        let fields = all_fields();
+        let terminal_font_size = fields
+            .iter()
+            .position(|field| field.json_path == "terminal.terminalFontSize")
+            .expect("terminal font-size field");
+        assert!(search(&idx, "fnt", 1_000)
+            .iter()
+            .any(|row| row.target == SearchTarget::Field(terminal_font_size)));
+    }
 }

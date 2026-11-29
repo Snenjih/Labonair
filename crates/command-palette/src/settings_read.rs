@@ -10,28 +10,35 @@ use labonair_settings::content::workspace::PaletteSearchMode as ContentSearchMod
 use labonair_settings::{Settings as _, WorkspaceSettings};
 
 use crate::fuzzy::SearchMode;
+use crate::smart_search::PaletteMode;
 use crate::KeybindDisplay;
 
 /// Persisted → matcher mapping.
-fn from_content(mode: ContentSearchMode) -> SearchMode {
+fn from_content(mode: ContentSearchMode) -> PaletteMode {
     match mode {
-        ContentSearchMode::StartsWith => SearchMode::StartsWith,
-        ContentSearchMode::Fuzzy => SearchMode::Fuzzy,
-        _ => SearchMode::Contains,
+        ContentSearchMode::Smart => PaletteMode::Smart,
+        ContentSearchMode::StartsWith => PaletteMode::Legacy(SearchMode::StartsWith),
+        ContentSearchMode::Fuzzy => PaletteMode::Legacy(SearchMode::Fuzzy),
+        ContentSearchMode::Contains => PaletteMode::Legacy(SearchMode::Contains),
     }
 }
 
-pub(crate) fn search_mode(cx: &App) -> SearchMode {
+pub(crate) fn search_mode(cx: &App) -> PaletteMode {
     WorkspaceSettings::try_get(cx)
         .map(|s| from_content(s.command_palette_search_mode()))
-        .unwrap_or(SearchMode::Contains)
+        .unwrap_or(PaletteMode::Smart)
 }
 
 pub(crate) fn history_size(cx: &App) -> usize {
     WorkspaceSettings::try_get(cx)
         .map(|s| s.command_palette_history_size())
-        .unwrap_or(5)
-        .max(1) as usize
+        .unwrap_or(5) as usize
+}
+
+pub(crate) fn personalize_search(cx: &App) -> bool {
+    WorkspaceSettings::try_get(cx)
+        .map(|s| s.command_palette_personalize_search())
+        .unwrap_or(true)
 }
 
 /// Card opacity, `0.35..=1.0`.

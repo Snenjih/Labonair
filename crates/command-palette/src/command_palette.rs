@@ -21,10 +21,13 @@
 //! * `view` — the modal overlay: navigation, keyboard, presentation.
 
 mod fuzzy;
+mod learning;
 mod model;
+mod persistence;
 mod recent;
 mod rows;
 mod settings_read;
+mod smart_search;
 mod view;
 
 pub mod command_provider;
