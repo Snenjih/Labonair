@@ -160,6 +160,10 @@ pub struct TerminalContent {
     pub agent_integration_open_code: Option<bool>,
     /// Send a native OS notification when an agent finishes its work.
     pub agent_integration_notify: Option<bool>,
+    /// Prevent idle system sleep while an agent is unfinished.
+    pub agent_integration_keep_awake: Option<bool>,
+    /// Minutes to keep the system awake after the last agent finishes.
+    pub agent_integration_keep_awake_cooldown_minutes: Option<u32>,
 }
 
 /// Parse [`TerminalContent::terminal_environment_variables`]'s `KEY=value,
@@ -229,6 +233,8 @@ impl TerminalContent {
             agent_integration_pi: Some(true),
             agent_integration_open_code: Some(true),
             agent_integration_notify: Some(true),
+            agent_integration_keep_awake: Some(false),
+            agent_integration_keep_awake_cooldown_minutes: Some(10),
         }
     }
 }

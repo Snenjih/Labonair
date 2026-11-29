@@ -46,3 +46,4 @@ Authority order when sources disagree: the user's current decision → these doc
 | [0017](adr/0017-unified-typography-pipeline.md) | Unified typography pipeline (UI/editor/terminal) | Accepted |
 | [0018](adr/0018-open-command-and-submenu-contracts.md) | Open command and submenu contracts | Accepted |
 | [0019](adr/0019-smart-command-palette-search.md) | Smart, personalized command-palette search | Accepted |
+| [0020](adr/0020-agent-driven-keep-awake.md) | Agent-driven keep-awake | Accepted |

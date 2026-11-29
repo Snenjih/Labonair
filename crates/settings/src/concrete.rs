@@ -404,6 +404,19 @@ impl TerminalSettings {
         self.0.agent_integration_notify.unwrap_or(true)
     }
 
+    /// Whether unfinished detected agents prevent idle system sleep.
+    pub fn agent_integration_keep_awake(&self) -> bool {
+        self.agent_integrations() && self.0.agent_integration_keep_awake.unwrap_or(false)
+    }
+
+    /// Minutes to keep the system awake after the last agent finishes.
+    pub fn agent_integration_keep_awake_cooldown_minutes(&self) -> u32 {
+        self.0
+            .agent_integration_keep_awake_cooldown_minutes
+            .unwrap_or(10)
+            .min(120)
+    }
+
     /// Scrollback rows the detached session host keeps per session.
     pub fn detached_scrollback_lines(&self) -> u32 {
         self.0.detached_scrollback_lines.unwrap_or(5_000)

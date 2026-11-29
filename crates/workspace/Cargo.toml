@@ -36,6 +36,7 @@ labonair-hosts = { path = "../hosts" }
 labonair-hosts-host = { path = "../hosts-host" }
 labonair-hosts-ui = { path = "../hosts-ui" }
 labonair-terminal = { path = "../terminal" }
+labonair-power = { path = "../power" }
 labonair-editor = { path = "../editor" }
 labonair-editor-ui = { path = "../editor-ui" }
 labonair-git = { path = "../git" }

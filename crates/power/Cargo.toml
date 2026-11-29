@@ -1,0 +1,12 @@
+[package]
+name = "labonair-power"
+version.workspace = true
+edition = "2021"
+license = "GPL-3.0-or-later"
+
+[lib]
+name = "labonair_power"
+path = "src/lib.rs"
+
+[dependencies]
+tracing.workspace = true

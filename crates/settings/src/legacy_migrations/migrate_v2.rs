@@ -452,6 +452,8 @@ fn terminal_from(p: &Preferences) -> TerminalContent {
         agent_integration_pi: None,
         agent_integration_open_code: None,
         agent_integration_notify: None,
+        agent_integration_keep_awake: None,
+        agent_integration_keep_awake_cooldown_minutes: None,
     }
 }
 

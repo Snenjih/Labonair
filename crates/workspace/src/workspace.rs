@@ -110,7 +110,7 @@ gpui::actions!(
 use std::collections::{HashMap, VecDeque};
 use std::path::Path;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::agent_access::AgentAccessStore;
 use crate::mcp_event_bridge::McpEventBridge;
@@ -843,6 +843,8 @@ pub struct Workspace {
     pub(crate) panes: HashMap<PaneId, PaneEntry>,
     /// Coding agent currently in the foreground of a terminal pane.
     pub(crate) agents: HashMap<PaneId, agent_integration::AgentPane>,
+    pub(crate) agent_keep_awake: labonair_power::KeepAwakeController,
+    pub(crate) agent_keep_awake_until: Option<Instant>,
     pub(crate) agent_notification_targets: HashMap<u64, PaneId>,
     /// Foreground-program tile per terminal pane (no entry = idle shell).
     pub(crate) programs: HashMap<PaneId, labonair_ui_kit::TabTileSpec>,
@@ -1266,6 +1268,8 @@ impl Workspace {
             layouts: HashMap::new(),
             panes: HashMap::new(),
             agents: HashMap::new(),
+            agent_keep_awake: labonair_power::KeepAwakeController::new(),
+            agent_keep_awake_until: None,
             agent_notification_targets: HashMap::new(),
             programs: HashMap::new(),
             program_names: HashMap::new(),

@@ -4627,6 +4627,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "labonair-power"
+version = "1.0.0"
+dependencies = [
+ "tracing",
+]
+
+[[package]]
 name = "labonair-secrets"
 version = "1.0.0"
 dependencies = [
@@ -5095,6 +5102,7 @@ dependencies = [
  "labonair-notifications",
  "labonair-panel",
  "labonair-panel-git-graph",
+ "labonair-power",
  "labonair-settings",
  "labonair-settings-json",
  "labonair-sftp",

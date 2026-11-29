@@ -107,7 +107,7 @@
     // Process name -> command to re-run, e.g. { "claude": "claude --continue" }.
     "resumeCommands": {},
     // Scrollback rows the detached session host keeps per session.
-    "detachedScrollbackLines": 5000
+    "detachedScrollbackLines": 5000,
     // Agent integrations: tab logo + status marker + finished notification for
     // coding agents running in a terminal (Resume settings above belong here too).
     "agentIntegrations": true,
@@ -116,6 +116,8 @@
     "agentIntegrationPi": true,
     "agentIntegrationOpenCode": true,
     "agentIntegrationNotify": true,
+    "agentIntegrationKeepAwake": false,
+    "agentIntegrationKeepAwakeCooldownMinutes": 10,
   },
 
   "editor": {
