@@ -324,6 +324,20 @@ mod tests {
     }
 
     #[test]
+    fn legacy_font_weight_word_passes_schema_validation() {
+        let value = json!({"terminal": {"terminalFontWeight": "bold"}});
+        let (errors, warnings) = validate(&value, None);
+        assert!(errors.is_empty(), "{errors:?}");
+        assert!(warnings.is_empty(), "{warnings:?}");
+
+        let parsed: SettingsContent = serde_json::from_value(value).unwrap();
+        assert_eq!(
+            parsed.terminal.terminal_font_weight,
+            Some(labonair_settings_content::typography::FontWeight(700))
+        );
+    }
+
+    #[test]
     fn wrong_type_is_reported_with_json_path() {
         let text = "{\n  \"terminal\": {\n    \"terminalFontSize\": \"gross\"\n  }\n}";
         let instance: Value = serde_json::from_str(text).unwrap();
