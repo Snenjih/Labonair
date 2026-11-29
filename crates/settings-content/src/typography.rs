@@ -5,6 +5,9 @@
 //! editor, terminal — persists the same five fields: `*FontFamily`,
 //! `*FontSize`, `*FontWeight`, `*LineHeight`, `*FontLigatures`.
 
+use schemars::gen::SchemaGenerator;
+use schemars::schema::{InstanceType, NumberValidation, Schema, SchemaObject};
+use schemars::JsonSchema;
 use serde::de::{self, Deserializer};
 use serde::{Deserialize, Serialize};
 
@@ -13,10 +16,27 @@ use crate::MergeFrom;
 /// CSS font weight, 100–900. Written as a number; reads the legacy
 /// `terminalFontWeight` words (`normal`, `medium`, `bold`, …) too. Bounds are
 /// enforced by the typography resolver, not here.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, schemars::JsonSchema)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[serde(transparent)]
-#[schemars(transparent)]
 pub struct FontWeight(pub u32);
+
+impl JsonSchema for FontWeight {
+    fn schema_name() -> String {
+        "FontWeight".to_string()
+    }
+
+    fn json_schema(_generator: &mut SchemaGenerator) -> Schema {
+        SchemaObject {
+            instance_type: Some(vec![InstanceType::Number, InstanceType::String].into()),
+            number: Some(Box::new(NumberValidation {
+                minimum: Some(0.0),
+                ..Default::default()
+            })),
+            ..Default::default()
+        }
+        .into()
+    }
+}
 
 impl FontWeight {
     pub const NORMAL: FontWeight = FontWeight(400);
