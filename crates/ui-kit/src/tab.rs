@@ -143,6 +143,7 @@ pub struct TabItemBuilder {
     style: TabStyle,
     density: TabDensity,
     shape: TabShape,
+    edge_to_edge: bool,
     selected: bool,
     disabled: bool,
     dirty: bool,
@@ -175,6 +176,7 @@ pub fn tab_item(
         style: TabStyle::Classic,
         density: TabDensity::default(),
         shape: TabShape::default(),
+        edge_to_edge: false,
         selected: false,
         disabled: false,
         dirty: false,
@@ -206,6 +208,12 @@ impl TabItemBuilder {
     pub fn density_shape(mut self, density: TabDensity, shape: TabShape) -> Self {
         self.density = density;
         self.shape = shape;
+        self
+    }
+
+    /// Let a vertical item fill its track without rounded inset corners.
+    pub fn edge_to_edge(mut self, edge_to_edge: bool) -> Self {
+        self.edge_to_edge = edge_to_edge;
         self
     }
 
@@ -322,6 +330,7 @@ impl TabItemBuilder {
             style,
             density,
             shape,
+            edge_to_edge,
             selected,
             disabled,
             dirty,
@@ -338,6 +347,7 @@ impl TabItemBuilder {
 
         let horizontal = layout == TabLayout::Horizontal;
         let floating = style == TabStyle::Floating;
+        let edge_to_edge = edge_to_edge && !horizontal;
         // Horizontal floating tabs are pills on the strip's track.
         let pill = floating && horizontal;
         let m = density.metrics();
@@ -369,7 +379,7 @@ impl TabItemBuilder {
             } else {
                 8.0
             }))
-            .rounded(if horizontal && !floating {
+            .rounded(if edge_to_edge || (horizontal && !floating) {
                 px(0.0)
             } else if pill {
                 pill_radius
@@ -389,7 +399,7 @@ impl TabItemBuilder {
             // Floating blocks keep a constant 1px border (transparent) so
             // selecting never shifts layout; the selected ring is part of the
             // fading fill layer below.
-            .when(floating, |row| {
+            .when(floating && !edge_to_edge, |row| {
                 row.border_1().border_color(gpui::transparent_black())
             })
             .relative()
@@ -430,13 +440,15 @@ impl TabItemBuilder {
                 } else {
                     palette.selected_fill
                 },
-                floating.then_some(palette.line_subtle),
-                if horizontal && !floating {
+                floating
+                    .then_some(palette.line_subtle)
+                    .filter(|_| !edge_to_edge),
+                if edge_to_edge || (horizontal && !floating) {
                     px(0.0)
                 } else {
                     px(palette.radius.md)
                 },
-                px(if floating { 1.0 } else { 0.0 }),
+                px(if floating && !edge_to_edge { 1.0 } else { 0.0 }),
             ))
         };
 

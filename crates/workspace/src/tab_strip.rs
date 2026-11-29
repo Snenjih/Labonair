@@ -21,8 +21,8 @@ use labonair_settings::{Settings as _, WorkspaceSettings};
 use labonair_ui_kit::{
     caret, context_menu_with_exit, divider, floating_tab_strip_styled, icon_button_builder,
     tab_drop_marker, tab_group_gap, tab_item, Axis, ButtonSize, Density, IconButtonShape, IconName,
-    MenuItem, MotionExt, Palette, SubmenuHoverSource, TabDensity, TabDropSide, TabLayout, TabShape,
-    TabStyle, TabTileSpec, TerminalTabState, Tooltip,
+    MenuItem, MotionExt, Palette, PaneLayoutStyle, SubmenuHoverSource, TabDensity, TabDropSide,
+    TabLayout, TabShape, TabStyle, TabTileSpec, TerminalTabState, Tooltip,
 };
 
 use crate::pane::PaneId;
@@ -300,6 +300,7 @@ impl Workspace {
         } else {
             TabLayout::Horizontal
         };
+        let compact_sidebar = sidebar && self.pane_style(cx).0 == PaneLayoutStyle::Compact;
         let label = display.label.clone();
         // Fill mode (horizontal strip): unpinned tabs split the row equally.
         let fill = !sidebar
@@ -362,6 +363,7 @@ impl Workspace {
             .style(TabStyle::Floating)
             .density_shape(density, shape)
             .layout(layout)
+            .edge_to_edge(compact_sidebar)
             .selected(active)
             .dirty(display.dirty)
             .peek(tab.kind == TabKind::Editor && tab.peek)
@@ -372,7 +374,16 @@ impl Workspace {
             .on_activate({
                 let view = view.clone();
                 move |window, app| {
-                    view.update(app, |this, cx| this.select_tab(id, window, cx));
+                    view.update(app, |this, cx| {
+                        if sidebar {
+                            if let Some(space_id) =
+                                this.tabs.read(cx).get(id).map(|tab| tab.space_id)
+                            {
+                                this.switch_space(space_id, cx);
+                            }
+                        }
+                        this.select_tab(id, window, cx);
+                    });
                 }
             })
             .on_navigate({
@@ -410,6 +421,11 @@ impl Workspace {
             .or_else(|| strip_end.then(|| tab_drop_marker(c, layout, TabDropSide::After)));
         tab_item
             .render()
+            .when(sidebar, |row| {
+                row.h(c.space(density.metrics().height + 4.0))
+                    .px(c.space(10.0))
+                    .text_size(c.control_space(13.0))
+            })
             // Basis 0 + equal grow = equal widths; the floor keeps a crowded
             // strip scrolling instead of crushing titles.
             .when(fill, |row| {
@@ -754,6 +770,7 @@ impl Workspace {
         let spaces = self.spaces.read(cx).spaces().to_vec();
         let tabs = self.tabs.read(cx).tabs().to_vec();
         let active_id = self.tabs.read(cx).active_id();
+        let compact_layout = self.pane_style(cx).0 == PaneLayoutStyle::Compact;
 
         // Grouped into a collapsible section per Space (T20-008) — the same
         // data and row component the Spaces popover uses, just expanded
@@ -765,7 +782,7 @@ impl Workspace {
         for (idx, space) in spaces.iter().enumerate() {
             let space_tabs: Vec<&Tab> = tabs.iter().filter(|t| t.space_id == space.id).collect();
             groups.push(
-                self.render_space_header(space, space_tabs.len(), false, cx)
+                self.render_space_header(space, space_tabs.len(), false, true, cx)
                     .into_any_element(),
             );
             if !self.collapsed_spaces.contains(&space.id) {
@@ -821,6 +838,7 @@ impl Workspace {
                     TabDensity::default(),
                     TabShape::default(),
                 )
+                .when(compact_layout, |strip| strip.p(px(0.0)).gap(px(0.0)))
                 .flex_1()
                 .flex_shrink()
                 .min_h_0()
