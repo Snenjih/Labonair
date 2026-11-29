@@ -68,6 +68,7 @@ members = [
     "crates/updater",
     "crates/updater-ui",
     "crates/onboarding",
+    "crates/power",
 ]
 
 [workspace.package]

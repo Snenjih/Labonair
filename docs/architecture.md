@@ -84,6 +84,7 @@ The workspace has the crates below (verify with `ls crates/` and `scripts/crate-
 | `labonair-theme-tokens` | Design tokens (`Theme`, `RadiusScale`, `ThemeMetrics`, `ActiveTheme`, colour structs, `IconThemeContent`) and the `UiTheme` accessor contract. Leaf below `ui-kit`; `labonair-theme` depends on it, not the reverse. |
 | `labonair-ui-kit` | Reusable components: buttons, inputs, lists, dropdowns, dialogs, icons, badges, disclosure, sliders, tabs (classic and floating), empty states, motion engine and exit-state helper, generic pane bar/frame, grouped Settings widgets. See [`design-system.md`](design-system.md). |
 | `labonair-filesystem` | Local filesystem abstractions and watchers. |
+| `labonair-power` | Platform sleep-prevention request handle; currently implemented on macOS. |
 | `labonair-errors` | Structured, UI-free domain error contract and recovery metadata. |
 | `labonair-events` | UI-free in-process transport primitives for adapter-level events. Owns no product event vocabulary or state; SSH, MCP, and Transfers translate raw events into their own typed contracts. No feature semantics or second global event registry may be added. |
 | `labonair-secrets` | Keychain and secret references. |
@@ -104,7 +105,7 @@ The workspace has the crates below (verify with `ls crates/` and `scripts/crate-
 | Notifications | `labonair-notifications-core` | `-notifications` | Notification registry/state, grouped statusbar dropdown, and opt-in toast presentation ([ADR 0011](adr/0011-actionable-notification-presentations.md)). |
 | Activity | `labonair-activity` | `-activity-ui` | Running-work registry and statusbar activity item. |
 | Themes | `labonair-theme` | `-theme-ui` | Built-in color and icon-theme registries, preview, selection. `-theme-ui` owns settings→`ThemeStore` policy, Settings-link registration, and the palette preview/activate handler, so `labonair-theme` has no `labonair-settings` dependency. |
-| Workspace | `labonair-workspace` | `-workspace-storage` | Identity, durable Space/Tab/Pane IDs, leases, revisioned shared structure, layout, session orchestration. The storage sibling is GPUI-free and owns `workspace.db` transactions and migrations. |
+| Workspace | `labonair-workspace` | `-workspace-storage`; platform service `labonair-power` | Identity, durable Space/Tab/Pane IDs, leases, revisioned shared structure, layout, session orchestration, and agent keep-awake lifecycle ([ADR 0020](adr/0020-agent-driven-keep-awake.md)). The storage sibling is GPUI-free and owns `workspace.db` transactions and migrations. |
 | Backgrounds | `labonair-background` | `-background-host` | Background-image settings, catalog, persistence, decoding, rendering, and its own settings editor. |
 | Terminal | `labonair-terminal` | `-terminal-core` (GPUI-free engine/PTY), `-terminal-host` (detached session host, daemon `labonair-host`, [ADR 0009](adr/0009-detached-session-host.md)), `-terminal-integration` | PTY sessions, engine, renderer, terminal commands. |
 | Editor | `labonair-editor` | `-editor-ui` | Buffers, syntax, editing behavior, commands; the UI sibling holds the GPUI view. |

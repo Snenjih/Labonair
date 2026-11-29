@@ -743,6 +743,22 @@ pub fn all_fields() -> Vec<AnyField> {
             "Notify when finished",
             "Send a native OS notification when an agent finishes its work."
         ),
+        field!(
+            terminal.agent_integration_keep_awake,
+            "agentIntegrationKeepAwake",
+            Switch,
+            "Keep computer awake",
+            "Prevent idle system sleep while any detected agent is unfinished."
+        ),
+        field_with_details!(
+            terminal.agent_integration_keep_awake_cooldown_minutes,
+            "agentIntegrationKeepAwakeCooldownMinutes",
+            Int { min: 0, max: 120, step: 1 },
+            "Keep-awake cooldown",
+            "How long to prevent idle system sleep after the last agent finishes.",
+            "min",
+            "0 minutes releases the keep-awake request as soon as all agents finish."
+        ),
         field_with_details!(
             terminal.detached_scrollback_lines,
             "detachedScrollbackLines",

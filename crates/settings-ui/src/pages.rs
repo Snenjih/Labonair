@@ -770,7 +770,9 @@ const TERMINAL_AGENTS: &[Group] = &[(
         "agentIntegrationCodex",
         "agentIntegrationPi",
         "agentIntegrationOpenCode",
-        "agentIntegrationNotify"
+        "agentIntegrationNotify",
+        "agentIntegrationKeepAwake",
+        "agentIntegrationKeepAwakeCooldownMinutes"
     ),
 )];
 

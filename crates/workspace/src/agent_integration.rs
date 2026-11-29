@@ -5,7 +5,10 @@
 //! badge, and the "agent finished" notification. Recognition/heuristics are
 //! the pure `labonair_terminal::agent` module.
 
-use std::{collections::HashSet, time::Duration};
+use std::{
+    collections::HashSet,
+    time::{Duration, Instant},
+};
 
 use gpui::{
     percentage, Animation, AnimationExt, AnyElement, Context, IntoElement, Styled, Transformation,
@@ -158,6 +161,7 @@ impl Workspace {
                 finished.push((id, agent));
             }
         }
+        self.sync_agent_keep_awake(settings.as_ref());
         for (pane_id, agent) in finished {
             if notify {
                 let (title, body) = (agent.label(), "Finished its work");
@@ -195,6 +199,45 @@ impl Workspace {
         }
         if changed {
             cx.notify();
+        }
+    }
+
+    fn sync_agent_keep_awake(&mut self, settings: Option<&labonair_settings::TerminalSettings>) {
+        let enabled = settings.is_some_and(|settings| settings.agent_integration_keep_awake());
+        if !enabled {
+            self.agent_keep_awake.set_active(false);
+            self.agent_keep_awake_until = None;
+            return;
+        }
+
+        let active = self
+            .agents
+            .values()
+            .any(|agent| agent.status != Some(AgentStatus::Done));
+        let now = Instant::now();
+        if active {
+            self.agent_keep_awake_until = None;
+            self.agent_keep_awake.set_active(true);
+            return;
+        }
+
+        if !self.agent_keep_awake.is_active() {
+            self.agent_keep_awake_until = None;
+            return;
+        }
+        let cooldown = settings
+            .map(|settings| {
+                Duration::from_secs(
+                    u64::from(settings.agent_integration_keep_awake_cooldown_minutes()) * 60,
+                )
+            })
+            .unwrap_or_default();
+        let deadline = *self
+            .agent_keep_awake_until
+            .get_or_insert_with(|| now + cooldown);
+        if now >= deadline {
+            self.agent_keep_awake.set_active(false);
+            self.agent_keep_awake_until = None;
         }
     }
 }
