@@ -16,7 +16,7 @@ use gpui::{
 };
 use labonair_ui_kit::{
     caret, context_menu_with_exit, divider, icon_button_builder, list_header, popover_with_exit,
-    Axis, ButtonSize, IconButtonShape, IconName, ListItem, MenuItem, Palette,
+    Axis, ButtonSize, IconButtonShape, IconName, ListItem, MenuItem, Palette, PaneLayoutStyle,
 };
 
 use crate::recent_projects;
@@ -34,16 +34,18 @@ impl Workspace {
     /// One space's header row: collapse chevron, name (or the inline rename
     /// field), the tab count and a hover-only "..." button. Shared by the
     /// Spaces popover and the Tabs sidebar (T20-008), so both presentations
-    /// stay identical. Clicking the row switches to the space; the chevron
-    /// only toggles collapse; "..." opens the space's actions menu.
+    /// stay identical. Clicking the row or chevron toggles collapse; selecting
+    /// one of its tabs switches spaces; "..." opens the space's actions menu.
     pub(crate) fn render_space_header(
         &mut self,
         space: &Space,
         tab_count: usize,
         highlight_active: bool,
+        sidebar: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let c = Palette::from_theme(self.theme.read(cx));
+        let compact = sidebar && self.pane_style(cx).0 == PaneLayoutStyle::Compact;
         let id = space.id;
         let active = self.spaces.read(cx).active_id() == id && highlight_active;
         let collapsed = self.collapsed_spaces.contains(&id);
@@ -56,6 +58,7 @@ impl Workspace {
         let name_slot: gpui::AnyElement =
             match self.space_rename.as_ref().filter(|(rid, _)| *rid == id) {
                 Some((_, buf)) => div()
+                    .id(("space-rename", id))
                     .track_focus(&self.rename_focus)
                     .key_context("SpaceRename")
                     .on_key_down(cx.listener(Self::on_space_rename_key))
@@ -71,6 +74,7 @@ impl Workspace {
                             cx.stop_propagation();
                         }),
                     )
+                    .on_click(cx.listener(|_, _, _, cx| cx.stop_propagation()))
                     .flex_1()
                     .min_w_0()
                     .px_1()
@@ -111,7 +115,7 @@ impl Workspace {
                     IconName::ChevronDown
                 }
                 .svg(c.muted)
-                .size(px(13.0)),
+                .size(px(if sidebar { 15.0 } else { 13.0 })),
             );
 
         let more = icon_button_builder(("space-more", id), c, IconName::Ellipsis)
@@ -135,7 +139,10 @@ impl Workspace {
                 d.child(
                     div()
                         .flex_none()
-                        .text_size(labonair_ui_kit::ui_text(cx, 10.0))
+                        .text_size(labonair_ui_kit::ui_text(
+                            cx,
+                            if sidebar { 11.0 } else { 10.0 },
+                        ))
                         .text_color(c.accent)
                         .child("Join"),
                 )
@@ -144,7 +151,10 @@ impl Workspace {
                 d.child(
                     div()
                         .flex_none()
-                        .text_size(labonair_ui_kit::ui_text(cx, 10.0))
+                        .text_size(labonair_ui_kit::ui_text(
+                            cx,
+                            if sidebar { 11.0 } else { 10.0 },
+                        ))
                         .text_color(c.muted)
                         .child(format!("{} open", space.participants)),
                 )
@@ -152,7 +162,10 @@ impl Workspace {
             .child(
                 div()
                     .flex_none()
-                    .text_size(labonair_ui_kit::ui_text(cx, 11.0))
+                    .text_size(labonair_ui_kit::ui_text(
+                        cx,
+                        if sidebar { 12.0 } else { 11.0 },
+                    ))
                     .text_color(c.muted)
                     .child(visible_tab_count.to_string()),
             )
@@ -164,12 +177,21 @@ impl Workspace {
             .child(name_slot)
             .trailing(trailing)
             .on_click(cx.listener(move |this, _, _w, cx| {
-                if this.spaces_menu.is_open() {
-                    this.close_spaces_menu(cx);
+                if !this.collapsed_spaces.remove(&id) {
+                    this.collapsed_spaces.insert(id);
                 }
-                this.switch_space(id, cx);
+                cx.notify();
             }))
-            .extra(|row| row.group("space-row"))
+            .extra(move |row| {
+                let row = if sidebar {
+                    row.min_h(c.control_space(32.0))
+                        .px(c.space(10.0))
+                        .text_size(c.control_space(14.0))
+                } else {
+                    row
+                };
+                if compact { row.rounded(px(0.0)) } else { row }.group("space-row")
+            })
     }
 
     /// The collapsible "Recent Projects" section shared by the Spaces
@@ -454,7 +476,7 @@ impl Workspace {
         for space in &spaces {
             let count = tabs.iter().filter(|t| t.space_id == space.id).count();
             rows.push(
-                self.render_space_header(space, count, true, cx)
+                self.render_space_header(space, count, true, false, cx)
                     .into_any_element(),
             );
             if self.collapsed_spaces.contains(&space.id) {
