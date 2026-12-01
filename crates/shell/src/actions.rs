@@ -116,11 +116,10 @@ impl AppShell {
         let lines = TerminalSettings::try_get(cx)
             .map(|s| s.detached_scrollback_lines())
             .unwrap_or_default();
+        let control =
+            labonair_terminal::HostControl::new(labonair_filesystem::paths::data_dir(), lines);
         cx.spawn(async move |this, cx| {
-            let sessions = cx
-                .background_executor()
-                .spawn(async move { labonair_workspace::list_background_sessions(lines) })
-                .await;
+            let sessions = control.list().await.unwrap_or_default();
             this.update(cx, |this, cx| {
                 if sessions == this.background_sessions {
                     return;

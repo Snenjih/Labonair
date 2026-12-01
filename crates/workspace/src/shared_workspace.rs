@@ -301,6 +301,15 @@ impl crate::Workspace {
         window: &mut gpui::Window,
         cx: &mut gpui::Context<Self>,
     ) {
+        // Every restore pass below may attach hosted panes: fetch the host's
+        // session list once, off the UI thread, and apply on the next frame.
+        let restores = self.pending_shared_bootstrap.is_some()
+            || self.pending_shared_space.is_some()
+            || self.pending_shared_join.is_some();
+        if restores && self.restore_alive.is_none() {
+            self.prefetch_restore_sessions(cx);
+            return;
+        }
         if let Some(state) = self.pending_shared_bootstrap.take() {
             self.apply_shared_bootstrap(state, window, cx);
         }
@@ -313,6 +322,30 @@ impl crate::Workspace {
         if let Some(join) = self.pending_shared_join.take() {
             self.apply_shared_join(join, window, cx);
         }
+        self.restore_alive = None;
+    }
+
+    /// Fetch the background host's sessions for the pending restore (ADR
+    /// 0025). An error or timeout counts as "no live sessions": panes replay
+    /// their scrollback, as when the host is not running.
+    fn prefetch_restore_sessions(&mut self, cx: &mut gpui::Context<Self>) {
+        if self.restore_alive_inflight {
+            return;
+        }
+        self.restore_alive_inflight = true;
+        let control = crate::host_sessions::host_control(cx);
+        cx.spawn(async move |this, cx| {
+            let alive = control.list().await.unwrap_or_else(|error| {
+                tracing::debug!(%error, "restore without live background sessions");
+                Vec::new()
+            });
+            let _ = this.update(cx, |this, cx| {
+                this.restore_alive = Some(alive);
+                this.restore_alive_inflight = false;
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn capture_shared_sync_packet(

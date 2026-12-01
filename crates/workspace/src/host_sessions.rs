@@ -8,7 +8,7 @@
 use gpui::{App, Context, Window};
 use labonair_notifications::{notification_center, Notification};
 use labonair_settings::content::terminal::SessionHostMode;
-use labonair_terminal::{BackgroundSession, DaemonHost};
+use labonair_terminal::{BackgroundSession, HostControl};
 use std::time::Duration;
 
 use crate::host_restore;
@@ -16,44 +16,13 @@ use crate::pane::WorkspaceLayout;
 use crate::pane_kind::PaneKind;
 use crate::{terminal_settings, PaneEntry, Workspace};
 
-/// A client for an already running daemon, if there is one. Never starts it.
-fn running_host(cx: &App) -> Option<DaemonHost> {
-    DaemonHost::connect(
-        &labonair_filesystem::paths::data_dir(),
+/// The control contract of the background host (ADR 0025): async, never
+/// blocks the UI thread, every call has a hard timeout.
+pub(crate) fn host_control(cx: &App) -> HostControl {
+    HostControl::new(
+        labonair_filesystem::paths::data_dir(),
         terminal_settings(cx).detached_scrollback_lines(),
-        false,
     )
-    .ok()
-}
-
-/// Stop the running background host (ending its sessions) and start a fresh
-/// one. Blocking: call it off the UI thread.
-pub(crate) fn restart_daemon_host(lines: u32) -> Result<(), String> {
-    let data_dir = labonair_filesystem::paths::data_dir();
-    if let Ok(old) = DaemonHost::connect(&data_dir, lines, false) {
-        old.shutdown();
-    }
-    // The old host may still hold its socket for a moment: retry.
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    loop {
-        match DaemonHost::connect(&data_dir, lines, true) {
-            Ok(_) => return Ok(()),
-            Err(error) if std::time::Instant::now() >= deadline => return Err(error),
-            Err(_) => std::thread::sleep(std::time::Duration::from_millis(250)),
-        }
-    }
-}
-
-/// Every session of the running background host, empty when there is none.
-/// Blocking socket I/O: call it off the UI thread.
-pub fn list_background_sessions(scrollback_lines: u32) -> Vec<BackgroundSession> {
-    DaemonHost::connect(
-        &labonair_filesystem::paths::data_dir(),
-        scrollback_lines,
-        false,
-    )
-    .and_then(|host| host.list_sessions())
-    .unwrap_or_default()
 }
 
 impl Workspace {
@@ -86,21 +55,28 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        match running_host(cx)
-            .and_then(|host| host.list_sessions().ok())
-            .and_then(|sessions| sessions.into_iter().find(|s| s.id == id))
-        {
-            Some(session) => self.open_adopted_tab(&session, window, cx),
-            None => notification_center(cx).update(cx, |center, cx| {
-                center.push(
-                    Notification::info("Terminal is gone", "It ended in the background host.")
-                        .source("terminal")
-                        .dedupe_key("terminal:background-terminal-gone")
-                        .toast_for(Duration::from_secs(8)),
-                    cx,
-                );
-            }),
-        }
+        let control = host_control(cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let session = control
+                .list()
+                .await
+                .ok()
+                .and_then(|sessions| sessions.into_iter().find(|s| s.id == id));
+            this.update_in(cx, |this, window, cx| match session {
+                Some(session) => this.open_adopted_tab(&session, window, cx),
+                None => notification_center(cx).update(cx, |center, cx| {
+                    center.push(
+                        Notification::info("Terminal is gone", "It ended in the background host.")
+                            .source("terminal")
+                            .dedupe_key("terminal:background-terminal-gone")
+                            .toast_for(Duration::from_secs(8)),
+                        cx,
+                    );
+                }),
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Close background session `id`: through its pane when this window shows
@@ -116,28 +92,36 @@ impl Workspace {
             .iter()
             .find(|(_, entry)| entry.view.read(cx).handle().host_session_id() == Some(id))
             .map(|(pane, entry)| (*pane, entry.session_id));
-        match (pane, running_host(cx)) {
-            (Some((pane, session_id)), _) => {
+        match pane {
+            Some((pane, session_id)) => {
                 self.registry.kill(session_id);
                 self.close_pane_id(pane, window, cx);
             }
-            (None, Some(host)) => host.kill_session(id),
-            (None, None) => {}
+            None => {
+                let control = host_control(cx);
+                cx.spawn(async move |_this, _cx| {
+                    if let Err(error) = control.kill(id).await {
+                        tracing::warn!(%error, "could not end the background session");
+                    }
+                })
+                .detach();
+            }
         }
     }
 
-    /// Daemon sessions no open pane holds: what a crash or a closed window left
-    /// behind.
-    fn recoverable_sessions(&self, cx: &App) -> Vec<BackgroundSession> {
-        let Some(alive) = running_host(cx).and_then(|host| host.list_sessions().ok()) else {
-            return Vec::new();
-        };
+    /// Of the host's `alive` sessions, those no open pane holds: what a crash
+    /// or a closed window left behind.
+    fn recoverable_sessions(
+        &self,
+        alive: &[BackgroundSession],
+        cx: &App,
+    ) -> Vec<BackgroundSession> {
         let adopted: Vec<u64> = self
             .panes
             .values()
             .filter_map(|entry| entry.view.read(cx).handle().host_session_id())
             .collect();
-        host_restore::orphans(&alive, &adopted)
+        host_restore::orphans(alive, &adopted)
             .into_iter()
             .cloned()
             .collect()
@@ -145,29 +129,45 @@ impl Workspace {
 
     /// Startup: open every unclaimed background session as a tab, no prompt.
     pub(crate) fn open_background_sessions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        for session in self.recoverable_sessions(cx) {
-            self.open_adopted_tab(&session, window, cx);
-        }
+        let control = host_control(cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let alive = control.list().await.unwrap_or_default();
+            this.update_in(cx, |this, window, cx| {
+                for session in this.recoverable_sessions(&alive, cx) {
+                    this.open_adopted_tab(&session, window, cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// `Terminal: Recover Background Sessions`: open every unclaimed session
     /// as a new tab.
     pub fn recover_background_sessions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let found = self.recoverable_sessions(cx);
-        if found.is_empty() {
-            notification_center(cx).update(cx, |center, cx| {
-                center.push(
-                    Notification::info("No background sessions", "Nothing to recover.")
-                        .source("terminal")
-                        .dedupe_key("terminal:no-background-sessions"),
-                    cx,
-                );
-            });
-            return;
-        }
-        for session in found {
-            self.open_adopted_tab(&session, window, cx);
-        }
+        let control = host_control(cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let alive = control.list().await.unwrap_or_default();
+            this.update_in(cx, |this, window, cx| {
+                let found = this.recoverable_sessions(&alive, cx);
+                if found.is_empty() {
+                    notification_center(cx).update(cx, |center, cx| {
+                        center.push(
+                            Notification::info("No background sessions", "Nothing to recover.")
+                                .source("terminal")
+                                .dedupe_key("terminal:no-background-sessions"),
+                            cx,
+                        );
+                    });
+                    return;
+                }
+                for session in found {
+                    this.open_adopted_tab(&session, window, cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     fn open_adopted_tab(
@@ -235,12 +235,9 @@ impl Workspace {
             });
             return;
         }
-        let lines = terminal_settings(cx).detached_scrollback_lines();
-        let task = cx
-            .background_executor()
-            .spawn(async move { restart_daemon_host(lines) });
+        let control = host_control(cx);
         cx.spawn(async move |_this, cx| {
-            let note = match task.await {
+            let note = match control.restart().await {
                 Ok(()) => {
                     Notification::success("Background host restarted", "Started a fresh host.")
                 }
@@ -260,20 +257,27 @@ impl Workspace {
 
     /// `Terminal: Quit and Stop All Sessions`: save the session snapshot like a
     /// normal window close, stop the background host with all its sessions,
-    /// then quit. App-bound sessions end with the process as usual.
+    /// then quit. App-bound sessions end with the process as usual. Never
+    /// blocks the UI thread: the host call has a hard timeout, and a timeout
+    /// is logged and the app quits anyway.
     pub(crate) fn quit_and_stop_all_sessions(&self, cx: &mut App) {
-        if terminal_settings(cx).session_host() == SessionHostMode::Detached {
+        let save = (terminal_settings(cx).session_host() == SessionHostMode::Detached).then(|| {
             let capture = self.session_capture(cx);
             let data_dir = labonair_filesystem::paths::data_dir();
-            cx.background_executor()
-                .spawn(async move {
-                    super::persist_scrollback_captures(&data_dir, capture.scrollbacks);
-                })
-                .detach();
-        }
-        if let Some(host) = running_host(cx) {
-            host.shutdown();
-        }
-        cx.quit();
+            cx.background_executor().spawn(async move {
+                super::persist_scrollback_captures(&data_dir, capture.scrollbacks);
+            })
+        });
+        let control = host_control(cx);
+        cx.spawn(async move |cx| {
+            if let Some(save) = save {
+                save.await;
+            }
+            if let Err(error) = control.stop_all().await {
+                tracing::warn!(%error, "background host not stopped before quit");
+            }
+            let _ = cx.update(|cx| cx.quit());
+        })
+        .detach();
     }
 }

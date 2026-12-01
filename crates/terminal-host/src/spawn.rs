@@ -168,33 +168,43 @@ pub fn ensure_daemon(data_dir: &Path) -> Result<(), String> {
     }
 }
 
+/// The cached client. Held only to read or replace it, never across I/O.
 static SHARED: Mutex<Option<HostClient>> = Mutex::new(None);
+/// Serializes (re)connecting and starting the daemon, so concurrent first
+/// callers start it once and never open two connections. Separate from
+/// [`SHARED`]: a slow start or handshake never blocks readers of the cache.
+static CONNECT: Mutex<()> = Mutex::new(());
 
 /// The process-wide client, connected. With `start` a missing daemon is
-/// started first; without it only an already running daemon is used. Calls are
-/// serialized, so concurrent first callers start the daemon once.
+/// started first; without it only an already running daemon is used.
 pub fn shared_client(
     data_dir: &Path,
     scrollback_lines: u32,
     start: bool,
 ) -> Result<HostClient, String> {
-    let mut slot = SHARED.lock().unwrap_or_else(|p| p.into_inner());
-    let client = match slot.as_ref() {
-        Some(client) if client.data_dir() == data_dir => client.clone(),
-        _ => {
-            let hello = Hello::current(env!("CARGO_PKG_VERSION"), Some(scrollback_lines));
-            let client = HostClient::new(data_dir.to_path_buf(), hello);
-            *slot = Some(client.clone());
-            client
+    let client = {
+        let mut slot = SHARED.lock().unwrap_or_else(|p| p.into_inner());
+        match slot.as_ref() {
+            Some(client) if client.data_dir() == data_dir => client.clone(),
+            _ => {
+                let hello = Hello::current(env!("CARGO_PKG_VERSION"), Some(scrollback_lines));
+                let client = HostClient::new(data_dir.to_path_buf(), hello);
+                *slot = Some(client.clone());
+                client
+            }
         }
     };
     if !client.is_connected() {
-        if start {
-            ensure_daemon(data_dir)?;
+        let _connecting = CONNECT.lock().unwrap_or_else(|p| p.into_inner());
+        // Another caller may have connected while this one waited.
+        if !client.is_connected() {
+            if start {
+                ensure_daemon(data_dir)?;
+            }
+            client
+                .reconnect()
+                .map_err(|e| format!("cannot reach the background session host: {e}"))?;
         }
-        client
-            .reconnect()
-            .map_err(|e| format!("cannot reach the background session host: {e}"))?;
     }
     Ok(client)
 }
@@ -239,6 +249,38 @@ mod tests {
         install_helper(&b, &paths).unwrap();
         assert!(!a_installed.exists(), "stale helper pruned");
         assert!(b_installed.is_file());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_slow_handshake_does_not_hold_the_shared_cache_lock() {
+        use std::os::unix::net::UnixListener;
+        use std::sync::mpsc;
+
+        let dir = PathBuf::from(format!("/tmp/lsp-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let paths = HostPaths::new(&dir);
+        ensure_private_dir(&paths.dir).unwrap();
+        // A daemon that accepts and never says hello, until released.
+        let listener = UnixListener::bind(&paths.socket).unwrap();
+        let (accepted_tx, accepted_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let server = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            accepted_tx.send(()).unwrap();
+            let _ = release_rx.recv();
+            drop(stream);
+        });
+        let caller_dir = dir.clone();
+        let caller = std::thread::spawn(move || shared_client(&caller_dir, 1000, false));
+
+        accepted_rx.recv().unwrap();
+        // The caller is now inside the handshake: the cache must stay usable.
+        assert!(SHARED.try_lock().is_ok(), "cache lock held across connect");
+
+        release_tx.send(()).unwrap();
+        assert!(caller.join().unwrap().is_err(), "handshake aborted");
+        server.join().unwrap();
         let _ = fs::remove_dir_all(&dir);
     }
 }

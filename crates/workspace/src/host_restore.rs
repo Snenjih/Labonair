@@ -95,6 +95,21 @@ mod tests {
     }
 
     #[test]
+    fn one_session_list_serves_every_hosted_pane_of_a_restore() {
+        // The restore fetches the host's list once; each pane decides from it.
+        let alive: Vec<_> = (0..5)
+            .map(|i| session(10 + i, Some(&format!("sb-{i}")), false))
+            .collect();
+        for i in 0..5 {
+            assert_eq!(
+                decide(None, Some(&format!("sb-{i}")), &alive),
+                HostRestore::Attach(10 + i)
+            );
+        }
+        assert_eq!(decide(None, Some("sb-gone"), &alive), HostRestore::Replay);
+    }
+
+    #[test]
     fn twins_prefer_the_stored_id_then_a_free_then_the_newest_session() {
         let alive = [
             session(3, Some("sb-a"), false),

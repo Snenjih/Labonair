@@ -11,9 +11,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
+use labonair_terminal::host_control::CALL_TIMEOUT;
 use labonair_terminal::{
-    DaemonHost, HostedLink, SessionHandle, SessionOptions, SessionStatus, TermDimensions,
-    TerminalColors, TerminalRegistry,
+    DaemonHost, HostControl, HostState, HostedLink, SessionHandle, SessionOptions, SessionStatus,
+    TermDimensions, TerminalColors, TerminalRegistry,
 };
 use labonair_terminal_host::client::{HostClient, HostStatus};
 use labonair_terminal_host::protocol::{Hello, SessionStatus as WireStatus};
@@ -307,4 +308,123 @@ fn an_incompatible_host_is_reported_and_refuses_sessions() {
         )
         .unwrap_err();
     assert!(err.contains("incompatible"), "{err}");
+}
+
+/// Minimal executor: HostControl futures must not need a tokio runtime.
+fn block_on<T>(future: impl std::future::Future<Output = T>) -> T {
+    struct Unpark(std::thread::Thread);
+    impl std::task::Wake for Unpark {
+        fn wake(self: std::sync::Arc<Self>) {
+            self.0.unpark();
+        }
+    }
+    let waker = std::task::Waker::from(std::sync::Arc::new(Unpark(std::thread::current())));
+    let mut cx = std::task::Context::from_waker(&waker);
+    let mut future = std::pin::pin!(future);
+    loop {
+        if let std::task::Poll::Ready(value) = future.as_mut().poll(&mut cx) {
+            return value;
+        }
+        std::thread::park();
+    }
+}
+
+/// HostControl goes through the process-wide client: keep its tests apart.
+static CONTROL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn wire_session(client: &HostClient, args: &[&str]) -> u64 {
+    let options = labonair_terminal_host::protocol::CreateOptions {
+        shell: Some("/bin/sh".to_string()),
+        args: args.iter().map(|a| a.to_string()).collect(),
+        cols: 80,
+        rows: 24,
+        ..Default::default()
+    };
+    client.create_session(options, None).expect("create")
+}
+
+#[test]
+fn host_control_lists_acks_removes_kills_and_stops() {
+    let _serial = CONTROL.lock().unwrap_or_else(|p| p.into_inner());
+    let host = TestHost::start();
+    let client = host.client();
+    let control = HostControl::new(host.dir.clone(), 1000);
+    assert_eq!(
+        block_on(control.status()),
+        Ok(HostState::Running { sessions: 0 })
+    );
+
+    let live = wire_session(&client, &[]);
+    let done_a = wire_session(&client, &["-c", "exit 0"]);
+    let done_b = wire_session(&client, &["-c", "exit 0"]);
+    let list = |control: &HostControl| block_on(control.list()).expect("list");
+    until("both short sessions exited", || {
+        list(&control).iter().filter(|s| s.exited).count() == 2
+    });
+    assert_eq!(list(&control).len(), 3);
+    assert_eq!(
+        block_on(control.status()),
+        Ok(HostState::Running { sessions: 3 })
+    );
+
+    block_on(control.ack(done_a)).unwrap();
+    until("ack removes the session", || {
+        list(&control).iter().all(|s| s.id != done_a)
+    });
+    block_on(control.remove_exited()).unwrap();
+    until("remove_exited drops the rest", || {
+        list(&control).iter().all(|s| s.id != done_b)
+    });
+    assert_eq!(
+        list(&control).iter().map(|s| s.id).collect::<Vec<_>>(),
+        [live]
+    );
+
+    block_on(control.kill(live)).unwrap();
+    until("kill ends the live session", || {
+        list(&control).iter().all(|s| s.id != live || s.exited)
+    });
+
+    block_on(control.stop_all()).unwrap();
+    until("host stopped", || {
+        block_on(control.status()) == Ok(HostState::NotRunning)
+    });
+    // Nothing running: an empty list, but control calls report it.
+    assert_eq!(block_on(control.list()), Ok(Vec::new()));
+    assert!(block_on(control.kill(1)).is_err());
+    // No helper binary in this test run: restart stops nothing and reports the
+    // failure instead of hanging.
+    assert!(block_on(control.restart()).is_err());
+}
+
+#[test]
+fn host_control_gives_up_on_a_daemon_that_never_answers() {
+    let _serial = CONTROL.lock().unwrap_or_else(|p| p.into_inner());
+    let dir = PathBuf::from(format!("/tmp/lth-hung-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let paths = labonair_terminal_host::server::HostPaths::new(&dir);
+    std::fs::create_dir_all(&paths.dir).unwrap();
+    let listener = std::os::unix::net::UnixListener::bind(&paths.socket).unwrap();
+    let (release_tx, release_rx) = mpsc::channel::<()>();
+    let server = std::thread::spawn(move || {
+        // Accept, never answer; hold the stream until released.
+        let held = listener.accept().map(|(stream, _)| stream);
+        let _ = release_rx.recv();
+        drop(held);
+    });
+
+    let control = HostControl::new(dir.clone(), 1000);
+    let started = Instant::now();
+    let result = block_on(control.list());
+    let took = started.elapsed();
+    release_tx.send(()).unwrap();
+    server.join().unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let error = result.expect_err("a hung daemon is an error");
+    assert!(error.contains("did not answer"), "{error}");
+    assert!(
+        took < CALL_TIMEOUT + Duration::from_secs(1),
+        "took {took:?}"
+    );
 }
