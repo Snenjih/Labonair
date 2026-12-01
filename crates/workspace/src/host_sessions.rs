@@ -709,7 +709,7 @@ impl Workspace {
     /// then quit. App-bound sessions end with the process as usual. Never
     /// blocks the UI thread: the host call has a hard timeout, and a timeout
     /// is logged and the app quits anyway.
-    pub(crate) fn quit_and_stop_all_sessions(&mut self, cx: &mut Context<Self>) {
+    pub fn quit_and_stop_all_sessions(&mut self, cx: &mut Context<Self>) {
         let save = (terminal_settings(cx).session_host() == SessionHostMode::Detached).then(|| {
             let capture = self.session_capture(cx);
             let data_dir = labonair_filesystem::paths::data_dir();

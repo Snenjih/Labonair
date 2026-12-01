@@ -52,3 +52,7 @@ When the Detached Host is enabled, Workspace stores Spaces, ordered tabs, pane t
 - Leases renew while the window is alive, release on clean close, and expire after a crash. Every shared mutation carries the current lease generation and expected Space revision; a stale write is rejected and the client reloads or merges the revisioned snapshot instead of reporting success.
 - Tab order and pane structure synchronize across participants. Active tab, focus, window geometry, terminal size, selection, search, and scroll stay local. Shared Editor tabs do not synchronize unsaved buffers or cursors.
 - `general.sessionRestore` (default `true`; an explicit `false` in a user file is kept) controls restoration after the final live lease and does not disable sharing while instances are open. When disabled, releasing the final lease clears the shared Workspace records; Detached Host sessions continue under their own lifecycle.
+
+## Quit confirmation
+
+With `workspace.confirmQuitWithActiveSessions` on and a running app-bound shell, closing the window (or the last-window quit) opens an overlay dialog instead of closing: `Quit anyway` / `Cancel`, or in Detached host mode with hosted sessions `Quit (keep sessions running)` / `Quit and stop all sessions` / `Cancel`. Decision: `session_lifecycle::quit_prompt_kind`; no timers.

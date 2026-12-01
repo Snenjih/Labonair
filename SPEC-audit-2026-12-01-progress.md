@@ -73,10 +73,10 @@ Baseline (WP0): `scripts/check.sh` on unchanged main = green (exit 0).
 | K-03 | partial (WP10c): background-host group titles + restart confirmation; Recover kept. Deferred: parametrized tab::Select/pane::* (keymap/alias churn, low value), debug gating done in WP10a |
 | K-04 | fixed except deferred Space-menu extras (WP10d, WP10e): hosted context menus; SHA-256 host-key fingerprints additive (WP10e) |
 | U-01 | open |
-| U-02 | open |
-| U-03 | open |
+| U-02 | fixed (WP11a): confirmation dialog replaces 3s notification; Quit/Quit-and-stop-all/Cancel. Decision for user: hosted-only windows still close without asking (ADR 0009 l.85); Cmd-Q bypasses the hook as before |
+| U-03 | superseded by R-01 (WP7): close now ends unreferenced sessions; explicit 'Detach' (WP10d) keeps them; dialog copy per reason (WP11a) |
 | U-04 | fixed (WP8c): dirty confirmation + explanatory menu label; label width not visually verified |
-| U-05 | open |
+| U-05 | partial (WP10c): palette rows show participants/occupied; tab-strip occupied indicator not added (new chrome needs ADR) |
 | U-06 | open |
 | U-07 | open |
 | U-08 | open |
