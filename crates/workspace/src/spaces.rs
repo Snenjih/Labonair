@@ -15,9 +15,11 @@
 //!
 //! There is no such thing as an "ownerless" tab: every tab is created into
 //! whichever Space is active at creation time (mirrors `TabStore`'s
-//! `current_space`), and the seeded `DEFAULT_SPACE_ID` space — Standalone
-//! identity, never closable — is today's implicit single workspace, just
-//! given a name and a place in the model.
+//! `current_space`). The local [`SpaceId`] is only a process-local handle:
+//! it is allocated once per shared id and never reassigned or reused
+//! (ADR 0027). `DEFAULT_SPACE_ID` is the handle of the placeholder seeded at
+//! process start, which the first claimed Space adopts; it has no special
+//! status and can be closed like any other Space.
 
 use gpui::EventEmitter;
 
@@ -25,8 +27,8 @@ use crate::context::WorkspaceIdentity;
 
 pub type SpaceId = u64;
 
-/// The always-present catch-all space. Never closable; every workspace has at
-/// least this one.
+/// Local handle of the placeholder Space seeded at process start (adopted by
+/// the first claimed shared Space). Not permanent and not special.
 pub const DEFAULT_SPACE_ID: SpaceId = 1;
 
 /// One named group of tabs.
@@ -37,6 +39,10 @@ pub struct Space {
     pub shared_id: labonair_workspace_storage::SpaceId,
     /// `false` when this window knows the Space summary but has not joined it.
     pub loaded: bool,
+    /// `true` once the Space is known to exist in the shared catalog. Spaces
+    /// created locally and not yet persisted are never dropped by a catalog
+    /// poll.
+    pub in_catalog: bool,
     pub participants: u32,
     pub shared_tab_count: u32,
     pub name: String,
@@ -73,6 +79,7 @@ impl SpaceStore {
                 id: DEFAULT_SPACE_ID,
                 shared_id: labonair_workspace_storage::SpaceId::new(),
                 loaded: true,
+                in_catalog: false,
                 participants: 1,
                 shared_tab_count: 0,
                 name: "Default".to_string(),
@@ -123,6 +130,7 @@ impl SpaceStore {
             id,
             shared_id: labonair_workspace_storage::SpaceId::new(),
             loaded: false,
+            in_catalog: false,
             participants: 0,
             shared_tab_count: 0,
             name: name.into(),
@@ -150,6 +158,7 @@ impl SpaceStore {
             if let Some(default) = self.spaces.iter_mut().find(|s| s.id == DEFAULT_SPACE_ID) {
                 default.shared_id = shared_id;
                 default.loaded = true;
+                default.in_catalog = true;
                 default.name = name;
                 default.identity = identity;
             }
@@ -162,6 +171,7 @@ impl SpaceStore {
                 id,
                 shared_id,
                 loaded: true,
+                in_catalog: true,
                 participants: 1,
                 shared_tab_count: 0,
                 name,
@@ -177,25 +187,47 @@ impl SpaceStore {
         self.spaces.iter().find(|space| space.shared_id == id)
     }
 
-    /// Replace local summaries with the process-safe Workspace catalog. Only
-    /// the claimed Space is marked loaded; other entries require an explicit
-    /// join before their tabs or sessions are attached in this process.
+    /// Build the local list from the process-safe Workspace catalog. Local
+    /// ids are keyed by shared id: a known Space keeps its id, the claimed
+    /// Space adopts the seeded placeholder's, any other new Space gets a fresh
+    /// one. Ids are never reassigned by catalog position. Only the claimed
+    /// Space is marked loaded; the others require an explicit join.
     pub fn hydrate_shared(
         &mut self,
         summaries: &[labonair_workspace_storage::SpaceSummary],
         active: labonair_workspace_storage::SpaceId,
         cx: &mut gpui::Context<Self>,
     ) -> Option<SpaceId> {
-        let mut next_id = DEFAULT_SPACE_ID;
+        let old = std::mem::take(&mut self.spaces);
+        let mut placeholder = old
+            .iter()
+            .any(|s| s.id == DEFAULT_SPACE_ID && !s.in_catalog)
+            .then_some(DEFAULT_SPACE_ID);
+        let mut next_id = self.next_id;
         self.spaces = summaries
             .iter()
             .map(|summary| {
-                let id = next_id;
-                next_id = next_id.saturating_add(1);
+                let id = old
+                    .iter()
+                    .find(|space| space.shared_id == summary.id)
+                    .map(|space| space.id)
+                    .or_else(|| {
+                        if summary.id == active {
+                            placeholder.take()
+                        } else {
+                            None
+                        }
+                    })
+                    .unwrap_or_else(|| {
+                        let id = next_id;
+                        next_id = next_id.saturating_add(1);
+                        id
+                    });
                 Space {
                     id,
                     shared_id: summary.id,
                     loaded: summary.id == active,
+                    in_catalog: true,
                     participants: summary.participant_count,
                     shared_tab_count: summary.tab_count,
                     name: summary.name.clone(),
@@ -211,8 +243,8 @@ impl SpaceStore {
             .iter()
             .find(|space| space.shared_id == active)
             .map(|space| space.id);
-        self.active_id = active_id.unwrap_or(DEFAULT_SPACE_ID);
         if let Some(id) = active_id {
+            self.active_id = id;
             cx.emit(ActiveSpaceChanged(id));
         }
         cx.notify();
@@ -251,6 +283,7 @@ impl SpaceStore {
             space.name.clone_from(&summary.name);
             space.identity = serde_json::from_value(summary.identity.clone())
                 .unwrap_or(WorkspaceIdentity::Standalone);
+            space.in_catalog = true;
             space.participants = summary.participant_count;
             space.shared_tab_count = summary.tab_count;
         } else {
@@ -260,6 +293,7 @@ impl SpaceStore {
                 id,
                 shared_id: summary.id,
                 loaded: false,
+                in_catalog: true,
                 participants: summary.participant_count,
                 shared_tab_count: summary.tab_count,
                 name: summary.name.clone(),
@@ -285,25 +319,61 @@ impl SpaceStore {
         }
     }
 
+    /// Whether the catalog differs from what is known locally: a catalogued
+    /// Space vanished, or a summary is new or differs. Spaces not yet
+    /// persisted (`in_catalog == false`) do not count.
     pub fn shared_catalog_changed(
         &self,
         summaries: &[labonair_workspace_storage::SpaceSummary],
     ) -> bool {
-        if self.spaces.len() != summaries.len() {
-            return true;
+        self.spaces
+            .iter()
+            .any(|space| space.in_catalog && !summaries.iter().any(|s| s.id == space.shared_id))
+            || summaries.iter().any(|summary| {
+                self.spaces
+                    .iter()
+                    .find(|space| space.shared_id == summary.id)
+                    .is_none_or(|space| {
+                        space.name != summary.name
+                            || space.participants != summary.participant_count
+                            || space.shared_tab_count != summary.tab_count
+                            || serde_json::to_value(&space.identity).ok().as_ref()
+                                != Some(&summary.identity)
+                    })
+            })
+    }
+
+    /// Reconcile with the catalog: upsert every summary and drop catalogued
+    /// Spaces that no longer exist (deleted elsewhere). Returns the dropped
+    /// ones so the caller can tear down any tabs; they are never resurrected.
+    pub fn sync_catalog(
+        &mut self,
+        summaries: &[labonair_workspace_storage::SpaceSummary],
+        cx: &mut gpui::Context<Self>,
+    ) -> Vec<Space> {
+        for summary in summaries {
+            self.upsert_shared_summary(summary, cx);
         }
-        summaries.iter().any(|summary| {
-            self.spaces
-                .iter()
-                .find(|space| space.shared_id == summary.id)
-                .is_none_or(|space| {
-                    space.name != summary.name
-                        || space.participants != summary.participant_count
-                        || space.shared_tab_count != summary.tab_count
-                        || serde_json::to_value(&space.identity).ok().as_ref()
-                            != Some(&summary.identity)
-                })
-        })
+        let (kept, removed): (Vec<_>, Vec<_>) = std::mem::take(&mut self.spaces)
+            .into_iter()
+            .partition(|space| {
+                !space.in_catalog || summaries.iter().any(|s| s.id == space.shared_id)
+            });
+        self.spaces = kept;
+        if !removed.is_empty() {
+            self.ensure_active_exists();
+            cx.notify();
+        }
+        removed
+    }
+
+    /// After a removal, never leave `active_id` pointing at a missing Space.
+    fn ensure_active_exists(&mut self) {
+        if !self.spaces.iter().any(|s| s.id == self.active_id) {
+            if let Some(first) = self.spaces.first() {
+                self.active_id = first.id;
+            }
+        }
     }
 
     pub fn rename(&mut self, id: SpaceId, name: impl Into<String>, cx: &mut gpui::Context<Self>) {
@@ -341,14 +411,12 @@ impl SpaceStore {
         }
     }
 
-    /// Remove a space. Rejected for [`DEFAULT_SPACE_ID`] — it always exists.
-    /// Returns the removed space so the caller can tear down its tabs.
+    /// Remove a space from the local list (any Space, including the first).
+    /// Returns it so the caller can tear down its tabs. Ids are not reused.
     pub fn close(&mut self, id: SpaceId, cx: &mut gpui::Context<Self>) -> Option<Space> {
-        if id == DEFAULT_SPACE_ID {
-            return None;
-        }
         let idx = self.spaces.iter().position(|s| s.id == id)?;
         let removed = self.spaces.remove(idx);
+        self.ensure_active_exists();
         cx.notify();
         Some(removed)
     }
@@ -384,17 +452,6 @@ mod tests {
                 s.set_active(id, cx);
                 assert_eq!(s.active_id(), id);
                 assert_eq!(s.active().unwrap().name, "Work");
-            });
-        });
-    }
-
-    #[gpui::test]
-    fn default_space_cannot_be_closed(cx: &mut TestAppContext) {
-        cx.update(|cx| {
-            let store = cx.new(|_| SpaceStore::new());
-            store.update(cx, |s, cx| {
-                assert!(s.close(DEFAULT_SPACE_ID, cx).is_none());
-                assert_eq!(s.len(), 1);
             });
         });
     }
@@ -465,6 +522,103 @@ mod tests {
                 );
                 assert_ne!(second, DEFAULT_SPACE_ID);
                 assert_eq!(s.len(), 2);
+            });
+        });
+    }
+
+    fn summary(
+        id: labonair_workspace_storage::SpaceId,
+        name: &str,
+    ) -> labonair_workspace_storage::SpaceSummary {
+        labonair_workspace_storage::SpaceSummary {
+            id,
+            name: name.into(),
+            identity: serde_json::to_value(WorkspaceIdentity::Standalone).unwrap(),
+            last_used_sequence: 0,
+            participant_count: 1,
+            tab_count: 0,
+        }
+    }
+
+    #[gpui::test]
+    fn local_ids_stay_stable_when_the_catalog_changes(cx: &mut TestAppContext) {
+        use labonair_workspace_storage::SpaceId as Shared;
+        cx.update(|cx| {
+            let store = cx.new(|_| SpaceStore::new());
+            store.update(cx, |s, cx| {
+                let (a, b, c) = (Shared::new(), Shared::new(), Shared::new());
+                s.hydrate_shared(&[summary(a, "A"), summary(b, "B")], b, cx);
+                let id_a = s.find_shared(a).unwrap().id;
+                let id_b = s.find_shared(b).unwrap().id;
+                // The claimed Space adopts the seeded placeholder id.
+                assert_eq!(id_b, DEFAULT_SPACE_ID);
+
+                // A new Space sorts first (most recent) and A disappears.
+                s.hydrate_shared(&[summary(c, "C"), summary(b, "B")], b, cx);
+                assert_eq!(s.find_shared(b).unwrap().id, id_b);
+                let id_c = s.find_shared(c).unwrap().id;
+                assert_ne!(id_c, id_a, "ids are never reassigned");
+                assert_ne!(id_c, id_b);
+                assert_eq!(s.active_id(), id_b);
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn catalog_diff_compares_shared_ids_not_lengths(cx: &mut TestAppContext) {
+        use labonair_workspace_storage::SpaceId as Shared;
+        cx.update(|cx| {
+            let store = cx.new(|_| SpaceStore::new());
+            store.update(cx, |s, cx| {
+                let (a, b, c) = (Shared::new(), Shared::new(), Shared::new());
+                let cat = [summary(a, "A"), summary(b, "B")];
+                s.hydrate_shared(&cat, a, cx);
+                assert!(!s.shared_catalog_changed(&cat));
+                // A local Space that is not persisted yet is no catalog change.
+                s.create("Pending", WorkspaceIdentity::Standalone, cx);
+                assert!(!s.shared_catalog_changed(&cat));
+                // Same length, different member.
+                assert!(s.shared_catalog_changed(&[summary(a, "A"), summary(c, "C")]));
+                // A Space vanished.
+                assert!(s.shared_catalog_changed(&[summary(a, "A")]));
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn sync_catalog_removes_vanished_spaces_but_keeps_unpersisted_ones(cx: &mut TestAppContext) {
+        use labonair_workspace_storage::SpaceId as Shared;
+        cx.update(|cx| {
+            let store = cx.new(|_| SpaceStore::new());
+            store.update(cx, |s, cx| {
+                let (a, b) = (Shared::new(), Shared::new());
+                s.hydrate_shared(&[summary(a, "A"), summary(b, "B")], a, cx);
+                // Created locally, not yet persisted: a catalog poll must not drop it.
+                let pending = s.create("New", WorkspaceIdentity::Standalone, cx);
+
+                let removed = s.sync_catalog(&[summary(a, "A")], cx);
+                assert_eq!(removed.len(), 1);
+                assert_eq!(removed[0].shared_id, b);
+                assert!(s.get(pending).is_some());
+                assert!(s.find_shared(b).is_none());
+                // Not resurrected by a later identical poll.
+                assert!(!s.shared_catalog_changed(&[summary(a, "A")]));
+                s.sync_catalog(&[summary(a, "A")], cx);
+                assert!(s.find_shared(b).is_none());
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn the_first_space_can_be_closed_and_its_id_is_not_reused(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let store = cx.new(|_| SpaceStore::new());
+            store.update(cx, |s, cx| {
+                let other = s.create("Other", WorkspaceIdentity::Standalone, cx);
+                assert!(s.close(DEFAULT_SPACE_ID, cx).is_some());
+                let fresh = s.create("Fresh", WorkspaceIdentity::Standalone, cx);
+                assert_ne!(fresh, DEFAULT_SPACE_ID);
+                assert_ne!(fresh, other);
             });
         });
     }

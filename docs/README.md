@@ -53,3 +53,4 @@ Authority order when sources disagree: the user's current decision → these doc
 | [0024](adr/0024-per-session-scrollback-and-per-connection-auth-sock.md) | Per-session scrollback and per-connection ssh-agent socket | Accepted |
 | [0025](adr/0025-async-host-control-contract.md) | Asynchronous Host-Control contract | Accepted |
 | [0026](adr/0026-session-lifecycle-close-quit-orphans.md) | Session lifecycle: close, quit and orphans | Accepted |
+| [0027](adr/0027-space-lifecycle-leave-and-delete.md) | Space lifecycle: leave and delete | Accepted |

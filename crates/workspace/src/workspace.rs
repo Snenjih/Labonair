@@ -969,6 +969,9 @@ pub struct Workspace {
     orphans_offered: Option<u64>,
     /// Remaining tabs in a confirmed close-left/right/others/all operation.
     pub(crate) pending_close: VecDeque<u64>,
+    /// Set while `close_space` is confirming the tabs of that Space: accepted
+    /// tabs are not closed one by one, the Space is left as a whole afterwards.
+    closing_space: Option<SpaceId>,
     /// Open tab context menu: `(tab id, anchor position)`.
     pub(crate) context_menu: MenuSlot<(u64, gpui::Point<gpui::Pixels>)>,
     /// Anchor position of the open "+" new-tab dropdown, if any.
@@ -1332,6 +1335,7 @@ impl Workspace {
             confirm_close: None,
             orphans_offered: None,
             pending_close: VecDeque::new(),
+            closing_space: None,
             context_menu: MenuSlot::new(),
             new_tab_menu: MenuSlot::new(),
             tab_strip: Default::default(),
@@ -1998,28 +2002,24 @@ impl Workspace {
         cx.emit(WorkspaceEvent::NewProjectSpace);
     }
 
-    /// Close a space and every tab in it. Rejected for the permanent Default
-    /// space. Forced, without a per-tab dirty confirmation — mirrors the
-    /// existing "Close All {kind}" precedent (`Workspace::close_by_kind`,
-    /// tab context menu), not the sequential single-tab `close_all_tabs`
-    /// path, since a bulk/scoped close is the closer existing analogue.
+    /// Close a Space (ADR 0027): leave it for this window and delete it when
+    /// nobody else is in it. Tabs with unsaved edits (or a foreground job)
+    /// are confirmed first through the existing close confirmation; nothing
+    /// is closed until every confirmation is accepted. The leave/delete runs
+    /// off the UI thread in `finish_close_space`.
     pub fn close_space(&mut self, id: SpaceId, window: &mut Window, cx: &mut Context<Self>) {
-        if id == DEFAULT_SPACE_ID {
+        if self.spaces.read(cx).get(id).is_none() {
             return;
         }
-        let was_active = self.spaces.read(cx).active_id() == id;
-        for tab in self.tabs.update(cx, |s, cx| s.close_by_space(id, cx)) {
-            self.retire_tab(&tab, cx);
-        }
-        self.editor_diagnostics.remove(&id);
-        self.spaces.update(cx, |s, cx| {
-            s.close(id, cx);
-        });
-        if was_active {
-            self.apply_space_switch(DEFAULT_SPACE_ID, cx);
-        }
-        self.focus_active(window, cx);
-        cx.notify();
+        let ids = self
+            .tabs
+            .read(cx)
+            .tabs_in_space(id)
+            .into_iter()
+            .map(|tab| tab.id)
+            .collect();
+        self.closing_space = Some(id);
+        self.request_close_many(ids, window, cx);
     }
 
     fn sync_editor_git_context(&self) {
@@ -3934,12 +3934,20 @@ impl Workspace {
                 cx.notify();
                 return;
             }
-            self.do_close(id, window, cx);
+            if self.closing_space.is_none() {
+                self.do_close(id, window, cx);
+            }
+        }
+        if let Some(space) = self.closing_space.take() {
+            self.finish_close_space(space, window, cx);
         }
     }
 
     fn confirm_close(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
-        if self.tabs.read(cx).get(id).is_some() {
+        if self.closing_space.is_some() {
+            // Accepted as part of Close Space: the tab goes with the Space.
+            self.confirm_close = None;
+        } else if self.tabs.read(cx).get(id).is_some() {
             self.do_close(id, window, cx);
         } else {
             self.do_close_pane(id, window, cx);
@@ -3950,6 +3958,7 @@ impl Workspace {
     fn cancel_pending_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.confirm_close = None;
         self.pending_close.clear();
+        self.closing_space = None;
         self.focus_active(window, cx);
         cx.notify();
     }

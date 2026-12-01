@@ -26,6 +26,9 @@ const DEFAULT_IDENTITY: &str = r#"{"kind":"standalone"}"#;
 const META_LEASE_GENERATION: &str = "lease_generation";
 const META_USAGE_SEQUENCE: &str = "space_usage_sequence";
 const META_LEGACY_IMPORTED: &str = "legacy_snapshot_imported";
+/// Bumped whenever a Space is deleted so `probe` changes even if the catalog
+/// aggregates (count, revisions, usage) happen to coincide afterwards.
+const META_DELETE_EPOCH: &str = "space_delete_epoch";
 
 macro_rules! id_type {
     ($name:ident) => {
@@ -146,6 +149,15 @@ pub enum WorkspaceChange {
     UpdateTab { tab: StoredTab },
     RenameSpace { name: String },
     SetIdentity { identity: Value },
+}
+
+/// What `leave_and_delete_if_empty` did with the caller's Space.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LeaveOutcome {
+    /// Another live participant remains; the Space and its tabs survive.
+    Left,
+    /// Nobody else was in the Space; it, its tabs and scrollback refs are gone.
+    Deleted,
 }
 
 /// Cheap change detector: equal probes mean neither the held Space nor the
@@ -481,9 +493,17 @@ impl WorkspaceStorage {
             [now],
             |row| row.get(0),
         )?;
+        let epoch: String = connection
+            .query_row(
+                "SELECT value FROM meta WHERE key = ?1",
+                [META_DELETE_EPOCH],
+                |row| row.get(0),
+            )
+            .optional()?
+            .unwrap_or_default();
         Ok(Probe {
             revision,
-            catalog: format!("{count}/{revisions}/{usage}/{leases}"),
+            catalog: format!("{count}/{revisions}/{usage}/{leases}/{epoch}"),
         })
     }
 
@@ -641,6 +661,56 @@ impl WorkspaceStorage {
         if !restore_enabled && active_lease_count(&tx, now)? == 0 {
             purge_workspace_state(&tx)?;
         }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Leave the caller's Space and delete it in the same transaction when no
+    /// other live participant remains (ADR 0027). Fenced by the exact lease.
+    pub fn leave_and_delete_if_empty(
+        &self,
+        lease: &WorkspaceLease,
+        now: i64,
+    ) -> StoreResult<LeaveOutcome> {
+        let mut connection = self.connection();
+        let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        validate_lease(&tx, lease, now)?;
+        tx.execute(
+            "DELETE FROM leases WHERE instance_id = ?1",
+            [lease.instance_id.to_string()],
+        )?;
+        reap_expired(&tx, now)?;
+        let outcome = if live_leases_on(&tx, lease.space_id, None, now)? == 0 {
+            delete_space_rows(&tx, lease.space_id)?;
+            LeaveOutcome::Deleted
+        } else {
+            LeaveOutcome::Left
+        };
+        tx.commit()?;
+        Ok(outcome)
+    }
+
+    /// Delete `space_id` (its tabs, scrollback refs and change log). The
+    /// caller must hold a live lease; the Space must be the caller's own or
+    /// have no other live lease, otherwise `SpaceOccupied`. Other windows see
+    /// it vanish through `probe` (`SpaceNotFound`) and `list_spaces`.
+    pub fn delete_space(
+        &self,
+        lease: &WorkspaceLease,
+        space_id: SpaceId,
+        now: i64,
+    ) -> StoreResult<()> {
+        let mut connection = self.connection();
+        let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        validate_lease(&tx, lease, now)?;
+        reap_expired(&tx, now)?;
+        if read_space(&tx, space_id, now)?.is_none() {
+            return Err(StoreError::SpaceNotFound(space_id));
+        }
+        if live_leases_on(&tx, space_id, Some(lease.instance_id), now)? > 0 {
+            return Err(StoreError::SpaceOccupied(space_id));
+        }
+        delete_space_rows(&tx, space_id)?;
         tx.commit()?;
         Ok(())
     }
@@ -1110,6 +1180,35 @@ fn purge_workspace_state(tx: &Transaction<'_>) -> StoreResult<()> {
     Ok(())
 }
 
+/// Live leases on `space_id`, not counting `except`.
+fn live_leases_on(
+    tx: &Transaction<'_>,
+    space_id: SpaceId,
+    except: Option<WorkspaceInstanceId>,
+    now: i64,
+) -> StoreResult<i64> {
+    let except = except.map(|id| id.to_string()).unwrap_or_default();
+    Ok(tx.query_row(
+        "SELECT COUNT(*) FROM leases WHERE space_id = ?1 AND expires_at > ?2 AND instance_id != ?3",
+        params![space_id.to_string(), now, except],
+        |row| row.get(0),
+    )?)
+}
+
+/// Foreign keys cascade to leases, tabs, scrollback refs and the change log.
+fn delete_space_rows(tx: &Transaction<'_>, space_id: SpaceId) -> StoreResult<()> {
+    tx.execute(
+        "DELETE FROM spaces WHERE space_id = ?1",
+        [space_id.to_string()],
+    )?;
+    tx.execute(
+        "INSERT INTO meta(key, value) VALUES (?1, '1') \
+         ON CONFLICT(key) DO UPDATE SET value = CAST(value AS INTEGER) + 1",
+        [META_DELETE_EPOCH],
+    )?;
+    Ok(())
+}
+
 fn space_order(tx: &Transaction<'_>) -> StoreResult<Vec<SpaceId>> {
     let mut statement =
         tx.prepare("SELECT space_id FROM spaces ORDER BY last_used_sequence DESC, space_id ASC")?;
@@ -1476,6 +1575,164 @@ mod tests {
         #[cfg(unix)]
         fs::set_permissions(&directory, fs::Permissions::from_mode(0o700)).unwrap();
         directory.join("workspace.db")
+    }
+
+    #[test]
+    fn close_leaves_when_others_remain_and_deletes_when_last() {
+        let store = WorkspaceStorage::in_memory().unwrap();
+        let (lease_a, space) = store
+            .claim_startup(WorkspaceInstanceId::new(), NOW, TTL, true)
+            .unwrap();
+        let (lease_b, _) = store
+            .join_space(WorkspaceInstanceId::new(), space.id, NOW, TTL)
+            .unwrap();
+        let t = tab("terminal");
+        store
+            .apply_change(
+                &lease_a,
+                0,
+                WorkspaceChange::AddTab {
+                    tab: StoredTab {
+                        scrollback_keys: vec!["k".into()],
+                        ..t
+                    },
+                    position: 0,
+                },
+                NOW,
+            )
+            .unwrap();
+        let before = store.probe(space.id, NOW).unwrap();
+
+        // A leaves while B participates: the Space survives with its tab.
+        assert_eq!(
+            store.leave_and_delete_if_empty(&lease_a, NOW).unwrap(),
+            LeaveOutcome::Left
+        );
+        let kept = store.load_space(space.id, NOW).unwrap().unwrap();
+        assert_eq!((kept.tabs.len(), kept.participant_count), (1, 1));
+        assert!(matches!(
+            store.leave_and_delete_if_empty(&lease_a, NOW),
+            Err(StoreError::LeaseLost)
+        ));
+        assert_ne!(store.probe(space.id, NOW).unwrap(), before);
+
+        // The last participant leaving deletes it, with tabs and refs.
+        let probe_b = store.probe(space.id, NOW).unwrap();
+        assert_eq!(
+            store.leave_and_delete_if_empty(&lease_b, NOW).unwrap(),
+            LeaveOutcome::Deleted
+        );
+        assert!(store.load_space(space.id, NOW).unwrap().is_none());
+        assert!(store.list_spaces(NOW).unwrap().is_empty());
+        assert!(store.referenced_scrollback_keys().unwrap().is_empty());
+        assert!(matches!(
+            store.probe(space.id, NOW),
+            Err(StoreError::SpaceNotFound(id)) if id == space.id
+        ));
+        assert!(matches!(
+            store.changes_since(space.id, 0),
+            Err(StoreError::SpaceNotFound(_))
+        ));
+        let _ = probe_b;
+    }
+
+    #[test]
+    fn expired_participant_does_not_keep_a_space_alive() {
+        let store = WorkspaceStorage::in_memory().unwrap();
+        let (lease_a, space) = store
+            .claim_startup(WorkspaceInstanceId::new(), NOW, TTL, true)
+            .unwrap();
+        store
+            .join_space(WorkspaceInstanceId::new(), space.id, NOW, TTL)
+            .unwrap();
+        // B's lease is dead by now; A renews and leaves: nobody is left.
+        let later = NOW + 20;
+        let lease_a = store
+            .renew(&lease_a, later, Duration::from_secs(100))
+            .unwrap();
+        let much_later = NOW + 40;
+        assert_eq!(
+            store
+                .leave_and_delete_if_empty(&lease_a, much_later)
+                .unwrap(),
+            LeaveOutcome::Deleted
+        );
+    }
+
+    #[test]
+    fn delete_is_fenced_and_refuses_occupied_spaces() {
+        let store = WorkspaceStorage::in_memory().unwrap();
+        let (lease_a, space) = store
+            .claim_startup(WorkspaceInstanceId::new(), NOW, TTL, true)
+            .unwrap();
+        let (lease_b, _) = store
+            .join_space(WorkspaceInstanceId::new(), space.id, NOW, TTL)
+            .unwrap();
+        assert!(matches!(
+            store.delete_space(&lease_a, space.id, NOW),
+            Err(StoreError::SpaceOccupied(id)) if id == space.id
+        ));
+        assert!(store.load_space(space.id, NOW).unwrap().is_some());
+
+        // A stale lease (expired) cannot delete.
+        assert!(matches!(
+            store.delete_space(&lease_a, space.id, NOW + 1000),
+            Err(StoreError::LeaseLost)
+        ));
+        // Another window's idle Space can be deleted by a live lease.
+        let other = store
+            .create_space(&lease_b, SpaceId::new(), "x", &serde_json::json!({}), NOW)
+            .unwrap();
+        store.delete_space(&lease_b, other.id, NOW).unwrap();
+        assert!(matches!(
+            store.delete_space(&lease_b, other.id, NOW),
+            Err(StoreError::SpaceNotFound(_))
+        ));
+        // Own Space, nobody else: deleted together with the lease.
+        store.leave_and_delete_if_empty(&lease_a, NOW).unwrap();
+        store.delete_space(&lease_b, space.id, NOW).unwrap();
+        assert!(store.load_space(space.id, NOW).unwrap().is_none());
+        assert!(matches!(
+            store.renew(&lease_b, NOW, TTL),
+            Err(StoreError::LeaseLost)
+        ));
+    }
+
+    #[test]
+    fn deletion_is_visible_to_the_other_instances_catalog_poll() {
+        let store = WorkspaceStorage::in_memory().unwrap();
+        let (lease_a, first) = store
+            .claim_startup(WorkspaceInstanceId::new(), NOW, TTL, true)
+            .unwrap();
+        // B starts in a second Space and watches the catalog.
+        let (lease_b, second) = store
+            .claim_startup(WorkspaceInstanceId::new(), NOW, TTL, true)
+            .unwrap();
+        assert_ne!(first.id, second.id);
+        let seen = store.probe(second.id, NOW).unwrap();
+        assert_eq!(store.list_spaces(NOW).unwrap().len(), 2);
+
+        assert_eq!(
+            store.leave_and_delete_if_empty(&lease_a, NOW).unwrap(),
+            LeaveOutcome::Deleted
+        );
+        let after = store.probe(second.id, NOW).unwrap();
+        assert_eq!(after.revision, seen.revision);
+        assert_ne!(after.catalog, seen.catalog);
+        let catalog = store.list_spaces(NOW).unwrap();
+        assert_eq!(catalog.len(), 1);
+        assert_eq!(catalog[0].id, second.id);
+        // Joining the deleted Space is a clear error, never a silent recreate.
+        assert!(matches!(
+            store.join_space(WorkspaceInstanceId::new(), first.id, NOW, TTL),
+            Err(StoreError::SpaceNotFound(id)) if id == first.id
+        ));
+        // Its tenant can claim a fresh Space afterwards.
+        let (fresh, _) = store
+            .claim_startup(lease_a.instance_id, NOW, TTL, true)
+            .unwrap();
+        assert_ne!(fresh.space_id, first.id);
+        let _ = lease_b;
     }
 
     #[test]

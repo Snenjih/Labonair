@@ -12,8 +12,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use labonair_settings::Settings as _;
 use labonair_workspace_storage::{
-    ImportedSpace, Probe, SpaceId, SpaceSummary, StoredSpace, StoredTab, TabId, WorkspaceChange,
-    WorkspaceInstanceId, WorkspaceLease, WorkspaceStorage,
+    ImportedSpace, LeaveOutcome, Probe, SpaceId, SpaceSummary, StoredSpace, StoredTab, TabId,
+    WorkspaceChange, WorkspaceInstanceId, WorkspaceLease, WorkspaceStorage,
 };
 
 use crate::shared_session::SharedTabPayload;
@@ -118,6 +118,17 @@ pub(crate) struct JoinState {
     pub space: StoredSpace,
     pub summaries: Vec<SpaceSummary>,
     pub conflict: bool,
+    /// Set when this transition leaves a Space for good (ADR 0027).
+    pub left: Option<LeftSpace>,
+}
+
+/// The Space a window left (Close Space) or lost to a deletion.
+pub(crate) struct LeftSpace {
+    pub local_id: crate::spaces::SpaceId,
+    /// `true`: the Space no longer exists, so its tabs close under ADR 0026
+    /// (unreferenced sessions end). `false`: it survives for other
+    /// participants and its tabs only detach.
+    pub deleted: bool,
 }
 
 struct SyncPacket {
@@ -406,6 +417,10 @@ impl crate::Workspace {
             // Another window holds this Space: stop writing until the user joins.
             return None;
         }
+        if self.shared_transition_pending || self.pending_shared_join.is_some() {
+            // The lease is being left or switched: a renew now could re-claim it.
+            return None;
+        }
         let storage = self.shared_storage.clone()?;
         let lease = self.shared_lease.clone()?;
         let base = self.shared_base.clone()?;
@@ -602,6 +617,15 @@ impl crate::Workspace {
                         break;
                     }
                 }
+                Err(labonair_workspace_storage::StoreError::SpaceNotFound(_)) => {
+                    // The Space was deleted under us (ADR 0027): say so and move on.
+                    if this
+                        .update(cx, |this, cx| this.recover_from_deleted_space(cx))
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
                 Err(labonair_workspace_storage::StoreError::StaleRevision { .. }) => {
                     // Another writer committed between the read and the CAS.
                     // Keep the local base unchanged and retry next poll.
@@ -676,6 +700,7 @@ impl crate::Workspace {
                 space,
                 summaries,
                 conflict,
+                left: None,
             })
         });
         cx.spawn(async move |this, cx| match work.await {
@@ -755,6 +780,7 @@ impl crate::Workspace {
                 space,
                 summaries,
                 conflict,
+                left: None,
             })
         });
         cx.spawn(async move |this, cx| match work.await {
@@ -776,6 +802,210 @@ impl crate::Workspace {
             }
         })
         .detach();
+    }
+
+    /// Close Space for a Space this window holds (ADR 0027): flush, leave the
+    /// lease, delete the Space when nobody else is in it, then claim another
+    /// Space (or a fresh one). `lease == None` means the Space is already
+    /// gone (deleted elsewhere). Tabs are torn down in `apply_shared_join`.
+    fn leave_shared_space(
+        &mut self,
+        local_id: crate::spaces::SpaceId,
+        lease: Option<WorkspaceLease>,
+        cx: &mut gpui::Context<Self>,
+    ) {
+        let Some(storage) = self.shared_storage.clone() else {
+            return;
+        };
+        let packet = lease
+            .as_ref()
+            .and_then(|_| self.capture_shared_sync_packet(true, cx));
+        let instance_id = self.shared_instance_id;
+        self.shared_transition_pending = true;
+        let work = cx.background_executor().spawn(async move {
+            let mut lease = lease;
+            if let Some(packet) = packet {
+                // Best effort: publish the last edits before leaving.
+                if let Ok(result) = synchronize(packet, now_seconds()) {
+                    lease = Some(result.lease);
+                }
+            }
+            let now = now_seconds();
+            let deleted = match &lease {
+                Some(lease) => {
+                    storage.leave_and_delete_if_empty(lease, now)? == LeaveOutcome::Deleted
+                }
+                None => true,
+            };
+            let (lease, space) = storage.claim_startup(instance_id, now, LEASE_TTL, true)?;
+            let summaries = storage.list_spaces(now)?;
+            Ok::<_, labonair_workspace_storage::StoreError>((deleted, lease, space, summaries))
+        });
+        cx.spawn(async move |this, cx| {
+            let result = work.await;
+            let _ = this.update(cx, |this, cx| {
+                this.shared_transition_pending = false;
+                match result {
+                    Ok((deleted, lease, space, summaries)) => {
+                        // Only the target is added now; the left Space stays
+                        // until its tabs are torn down in `apply_shared_join`.
+                        if let Some(summary) = summaries.iter().find(|s| s.id == space.id) {
+                            this.spaces
+                                .update(cx, |s, cx| s.upsert_shared_summary(summary, cx));
+                        }
+                        let Some(target_local_id) = this
+                            .spaces
+                            .read(cx)
+                            .find_shared(space.id)
+                            .map(|space| space.id)
+                        else {
+                            return;
+                        };
+                        this.pending_shared_join = Some(JoinState {
+                            target_local_id,
+                            lease,
+                            space,
+                            summaries,
+                            conflict: false,
+                            left: Some(LeftSpace { local_id, deleted }),
+                        });
+                    }
+                    Err(error) => {
+                        labonair_notifications::notify_err::<()>(
+                            "Close Space",
+                            Err(format!("Could not leave the Space: {error}")),
+                            cx,
+                        );
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// The Space this window holds no longer exists (deleted by another
+    /// window while this one was idle). Tell the user and move to another
+    /// Space instead of failing the sync loop forever.
+    fn recover_from_deleted_space(&mut self, cx: &mut gpui::Context<Self>) {
+        if self.shared_transition_pending || self.pending_shared_join.is_some() {
+            return;
+        }
+        let Some(shared) = self.shared_lease.as_ref().map(|lease| lease.space_id) else {
+            return;
+        };
+        let Some(local) = self.spaces.read(cx).find_shared(shared).map(|s| s.id) else {
+            return;
+        };
+        labonair_notifications::notification_center(cx).update(cx, |center, cx| {
+            center.push(
+                labonair_notifications::Notification::warning(
+                    "Space was deleted",
+                    "The Space open in this window was deleted by another window. Its tabs were closed.",
+                )
+                .source("workspace")
+                .dedupe_key("workspace.space-deleted"),
+                cx,
+            );
+        });
+        self.leave_shared_space(local, None, cx);
+    }
+
+    /// Delete a Space this window has not joined (ADR 0027). Refused while
+    /// another window is in it.
+    fn delete_unjoined_space(
+        &mut self,
+        local_id: crate::spaces::SpaceId,
+        cx: &mut gpui::Context<Self>,
+    ) {
+        let Some(shared) = self.spaces.read(cx).get(local_id).map(|s| s.shared_id) else {
+            return;
+        };
+        let (Some(storage), Some(lease)) = (self.shared_storage.clone(), self.shared_lease.clone())
+        else {
+            return;
+        };
+        let work = cx.background_executor().spawn(async move {
+            let now = now_seconds();
+            storage.delete_space(&lease, shared, now)?;
+            storage.list_spaces(now)
+        });
+        cx.spawn(async move |this, cx| {
+            let result = work.await;
+            let _ =
+                this.update(cx, |this, cx| {
+                    match result {
+                        Ok(summaries) => {
+                            this.spaces
+                                .update(cx, |s, cx| s.sync_catalog(&summaries, cx));
+                            this.editor_diagnostics.remove(&local_id);
+                        }
+                        Err(labonair_workspace_storage::StoreError::SpaceOccupied(_)) => {
+                            labonair_notifications::notify_err::<()>(
+                                "Close Space",
+                                Err("The Space is open in another window. Leave it there first."
+                                    .into()),
+                                cx,
+                            );
+                        }
+                        Err(error) => {
+                            labonair_notifications::notify_err::<()>(
+                                "Close Space",
+                                Err(format!("Could not delete the Space: {error}")),
+                                cx,
+                            );
+                        }
+                    }
+                    cx.notify();
+                });
+        })
+        .detach();
+    }
+
+    /// Last step of Close Space, after the dirty confirmation (ADR 0027):
+    /// leave the Space (and delete it when nobody else is in it).
+    pub(crate) fn finish_close_space(
+        &mut self,
+        id: crate::spaces::SpaceId,
+        window: &mut gpui::Window,
+        cx: &mut gpui::Context<Self>,
+    ) {
+        let Some(space) = self.spaces.read(cx).get(id).cloned() else {
+            return;
+        };
+        let lease = self.shared_lease.clone().filter(|_| self.shared_ready);
+        let Some(lease) = lease else {
+            // No shared store: the Space only exists locally.
+            for tab in self.tabs.update(cx, |s, cx| s.close_by_space(id, cx)) {
+                self.retire_closed_tab(&tab, cx);
+            }
+            self.editor_diagnostics.remove(&id);
+            self.spaces.update(cx, |s, cx| {
+                s.close(id, cx);
+            });
+            let next = self.spaces.read(cx).spaces().first().map(|s| s.id);
+            match next {
+                Some(next) => self.apply_space_switch(next, cx),
+                None => {
+                    self.create_space_standalone(cx);
+                }
+            }
+            self.focus_active(window, cx);
+            return;
+        };
+        if self.pending_shared_join.is_some() || self.shared_transition_pending {
+            labonair_notifications::notify_err::<()>(
+                "Close Space",
+                Err("Another Space change is in progress. Try again in a moment.".into()),
+                cx,
+            );
+            return;
+        }
+        if space.loaded && space.shared_id == lease.space_id {
+            self.leave_shared_space(id, Some(lease), cx);
+        } else {
+            self.delete_unjoined_space(id, cx);
+        }
     }
 
     /// Final sync + lease release for window close and quit. Blocks the
@@ -851,10 +1081,10 @@ impl crate::Workspace {
         cx: &mut gpui::Context<Self>,
     ) {
         let revision_changed = space.revision != self.shared_revision;
-        for summary in &summaries {
-            self.spaces
-                .update(cx, |spaces, cx| spaces.upsert_shared_summary(summary, cx));
-        }
+        // Spaces deleted elsewhere vanish; none of them is the loaded one (its
+        // deletion surfaces as `SpaceNotFound`), so no tabs are involved.
+        self.spaces
+            .update(cx, |spaces, cx| spaces.sync_catalog(&summaries, cx));
         let Some(local_space_id) = self
             .spaces
             .read(cx)
@@ -980,12 +1210,27 @@ impl crate::Workspace {
         window: &mut gpui::Window,
         cx: &mut gpui::Context<Self>,
     ) {
-        let old_local_id = self.spaces.read(cx).active_id();
+        let old_local_id = join
+            .left
+            .as_ref()
+            .map_or_else(|| self.spaces.read(cx).active_id(), |left| left.local_id);
+        let deleted = join.left.as_ref().is_some_and(|left| left.deleted);
+        let old_shared = self.spaces.read(cx).get(old_local_id).map(|s| s.shared_id);
         for tab in self
             .tabs
             .update(cx, |tabs, cx| tabs.close_by_space(old_local_id, cx))
         {
-            self.retire_tab(&tab, cx);
+            if deleted {
+                self.retire_closed_tab(&tab, cx);
+            } else {
+                self.retire_tab(&tab, cx);
+            }
+        }
+        if join.left.is_some() {
+            self.editor_diagnostics.remove(&old_local_id);
+            if let Some(shared) = old_shared {
+                self.shared_unopened_tabs.remove(&shared);
+            }
         }
         if let Some(old) = self.spaces.read(cx).get(old_local_id).cloned() {
             self.spaces.update(cx, |spaces, cx| {
@@ -998,10 +1243,8 @@ impl crate::Workspace {
             });
         }
 
-        for summary in &join.summaries {
-            self.spaces
-                .update(cx, |spaces, cx| spaces.upsert_shared_summary(summary, cx));
-        }
+        self.spaces
+            .update(cx, |spaces, cx| spaces.sync_catalog(&join.summaries, cx));
         self.shared_lease = Some(join.lease);
         self.shared_taken_over = false;
         self.shared_revision = join.space.revision;
@@ -1657,6 +1900,29 @@ mod tests {
         let stored = storage.load_space(space_id, later).unwrap().unwrap();
         assert!(stored.tabs.is_empty());
         assert_eq!(stored.participant_count, 1);
+    }
+
+    #[test]
+    fn a_space_deleted_while_this_window_was_idle_surfaces_as_space_not_found() {
+        use labonair_workspace_storage::StoreError;
+        let storage = Arc::new(WorkspaceStorage::in_memory().unwrap());
+        let packet = claimed(&storage, WorkspaceInstanceId::new(), T0, false);
+        let space_id = packet.lease.space_id;
+        // A idles past its lease; B joins the Space and, as the last
+        // participant, closes it (ADR 0027).
+        let later = T0 + 1000;
+        let (lease_b, _) = storage
+            .join_space(WorkspaceInstanceId::new(), space_id, later, LEASE_TTL)
+            .unwrap();
+        storage.leave_and_delete_if_empty(&lease_b, later).unwrap();
+        let mut idle = packet;
+        idle.renew_lease = true;
+        assert!(matches!(
+            synchronize(idle, later),
+            Err(StoreError::SpaceNotFound(id)) if id == space_id
+        ));
+        // Nothing was silently recreated.
+        assert!(storage.list_spaces(later).unwrap().is_empty());
     }
 
     #[test]
