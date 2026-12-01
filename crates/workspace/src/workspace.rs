@@ -964,6 +964,8 @@ pub struct Workspace {
     pub(crate) pending_open: Vec<PendingOpen>,
     /// Tab id whose close is awaiting unsaved-changes confirmation.
     pub(crate) confirm_close: Option<u64>,
+    /// Pane being closed by an explicit `Detach` (keeps its hosted session).
+    pub(crate) detaching_pane: Option<PaneId>,
     /// The "background sessions found" notification of this start, offered
     /// once (ADR 0026).
     orphans_offered: Option<u64>,
@@ -1335,6 +1337,7 @@ impl Workspace {
             pending_sftp: Vec::new(),
             pending_open: Vec::new(),
             confirm_close: None,
+            detaching_pane: None,
             orphans_offered: None,
             host_restart_offered: None,
             pending_close: VecDeque::new(),
@@ -3793,7 +3796,23 @@ impl Workspace {
     ) -> Entity<TerminalView> {
         let theme = self.theme.clone();
         let background = self.background.clone();
-        cx.new(|cx| TerminalView::new(handle, theme, background, window, cx))
+        let view = cx.new(|cx| TerminalView::new(handle, theme, background, window, cx));
+        cx.subscribe_in(
+            &view,
+            window,
+            |this, view, ev: &crate::views::terminal::HostedMenuAction, window, cx| {
+                let pane = this
+                    .panes
+                    .iter()
+                    .find(|(_, e)| e.view == *view)
+                    .map(|(p, _)| *p);
+                if let Some(pane) = pane {
+                    this.run_hosted_action(pane, ev.0, window, cx);
+                }
+            },
+        )
+        .detach();
+        view
     }
 
     /// Spawn a new local terminal session and open a workspace tab for it.
@@ -4014,7 +4033,7 @@ impl Workspace {
         }
     }
 
-    fn do_close(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn do_close(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
         if self.confirm_close == Some(id) {
             self.confirm_close = None;
         }

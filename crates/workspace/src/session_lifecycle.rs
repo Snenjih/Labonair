@@ -6,7 +6,8 @@
 //!
 //! | Event | Condition | Decision |
 //! |---|---|---|
-//! | Close tab/pane | not hosted, or another view attached | [`CloseAction::Detach`] |
+//! | Close tab/pane | explicit `Detach` (any state, no confirmation) | [`CloseAction::Detach`] |
+//! | | not hosted, or another view attached | [`CloseAction::Detach`] |
 //! | | exited, last view | [`CloseAction::EndSession`] (acknowledge) |
 //! | | live, referenced by another Space/tab | [`CloseAction::Detach`] |
 //! | | live, foreground job | [`CloseAction::EndSessionAfterConfirm`] |
@@ -44,6 +45,8 @@ pub(crate) struct CloseFacts {
     pub referenced_by_other_space: bool,
     /// A job other than the shell is running in it.
     pub foreground_running: bool,
+    /// The user asked to `Detach`: keep the session, whatever else is true.
+    pub explicit_detach: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -57,7 +60,7 @@ pub(crate) enum CloseAction {
 }
 
 pub(crate) fn close_action(f: &CloseFacts) -> CloseAction {
-    if !f.hosted || f.attached_count > 1 {
+    if f.explicit_detach || !f.hosted || f.attached_count > 1 {
         return CloseAction::Detach;
     }
     // Nothing left to resume: the last view leaving acknowledges it, whatever
@@ -222,6 +225,7 @@ mod tests {
         attached_count: 1,
         referenced_by_other_space: false,
         foreground_running: false,
+        explicit_detach: false,
     };
 
     fn with(f: impl FnOnce(&mut CloseFacts)) -> CloseAction {
@@ -239,6 +243,22 @@ mod tests {
         assert_eq!(
             with(|f| f.foreground_running = true),
             EndSessionAfterConfirm
+        );
+        // Explicit Detach wins over every other fact, without a prompt.
+        assert_eq!(with(|f| f.explicit_detach = true), Detach);
+        assert_eq!(
+            with(|f| {
+                f.explicit_detach = true;
+                f.foreground_running = true;
+            }),
+            Detach
+        );
+        assert_eq!(
+            with(|f| {
+                f.explicit_detach = true;
+                f.exited = true;
+            }),
+            Detach
         );
         // Not hosted: the host has nothing to do.
         assert_eq!(with(|f| f.hosted = false), Detach);

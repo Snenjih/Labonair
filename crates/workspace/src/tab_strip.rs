@@ -1268,6 +1268,26 @@ impl Workspace {
         items.push(MenuItem::separator());
         items.extend(self.pane_menu_items(id, &view, cx));
         items.push(MenuItem::separator());
+        let focused = self.focused_pane(id);
+        let hosted = self
+            .panes
+            .get(&focused)
+            .is_some_and(|e| e.view.read(cx).handle().is_hosted());
+        let hosted_items = crate::host_sessions::hosted_menu_specs(hosted);
+        if !hosted_items.is_empty() {
+            for (item_id, label, action) in hosted_items {
+                items.push(MenuItem::new(item_id, label).on_click({
+                    let v = view.clone();
+                    move |_, w, cx| {
+                        v.update(cx, |this, cx| {
+                            this.close_tab_menu(cx);
+                            this.run_hosted_action(focused, action, w, cx)
+                        })
+                    }
+                }));
+            }
+            items.push(MenuItem::separator());
+        }
         // T20-001: `MenuItem::keybind` renders the item's live binding as
         // `Kbd` chips, resolved through the user's `keymap.json` overrides.
         let close_keys = cx

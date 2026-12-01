@@ -141,6 +141,11 @@ pub struct ReconnectRequested;
 
 impl EventEmitter<ReconnectRequested> for TerminalView {}
 
+/// Emitted by a hosted pane's context menu; the workspace runs it (K-04).
+pub struct HostedMenuAction(pub crate::host_sessions::HostedAction);
+
+impl EventEmitter<HostedMenuAction> for TerminalView {}
+
 impl TerminalView {
     /// Mark this pane as an SSH pane whose closed session Enter reconnects.
     pub fn set_reconnectable(&mut self, reconnectable: bool) {
@@ -1174,7 +1179,7 @@ impl TerminalView {
             .flatten()
             .is_some_and(|t| !t.is_empty());
         let view = cx.entity();
-        let items = vec![
+        let mut items = vec![
             MenuItem::new("term-copy", "Copy")
                 .icon(IconName::Copy)
                 .disabled(!has_selection)
@@ -1206,6 +1211,22 @@ impl TerminalView {
                 }
             }),
         ];
+        let hosted = crate::host_sessions::hosted_menu_specs(self.handle.is_hosted());
+        if !hosted.is_empty() {
+            items.push(MenuItem::separator());
+        }
+        for (id, label, action) in hosted {
+            items.push(MenuItem::new(id, label).on_click({
+                let v = view.clone();
+                move |_, _w, cx| {
+                    v.update(cx, |this, cx| {
+                        this.menu = None;
+                        cx.emit(HostedMenuAction(action));
+                        cx.notify();
+                    })
+                }
+            }));
+        }
         let dismiss = {
             let v = view.clone();
             move |_w: &mut Window, cx: &mut App| {

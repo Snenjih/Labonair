@@ -280,6 +280,12 @@ impl TerminalCommandTarget for WorkspaceTerminalCommandTarget {
         });
     }
 
+    fn detach_session(&self, window: &mut gpui::Window, cx: &mut gpui::App) {
+        self.0.update(cx, |workspace, cx| {
+            workspace.detach_active_hosted_session(window, cx)
+        });
+    }
+
     fn take_resize_control(&self, cx: &mut gpui::App) {
         self.0.update(cx, |workspace, cx| {
             workspace.take_terminal_resize_control(cx)

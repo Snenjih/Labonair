@@ -71,7 +71,7 @@ Baseline (WP0): `scripts/check.sh` on unchanged main = green (exit 0).
 | K-01 | fixed (WP10a, ADR 0029): 86 renames to namespace::PascalCase + LEGACY_ALIASES; keymap/recents/learning resolve aliases; defaults use new names. Title/category duplication deferred (spans many cmds, prefix helps flat search) |
 | K-02 | partial (WP10c): space::New/Switch/Join/Rename/Close, session::SaveNow, workspace::ToggleSessionRestore, terminal::KillSession/TakeResizeControl/ReconnectToHost/ShowHostStatus/RemoveExitedBackgroundSessions added by owners. Deferred: space::MoveTabToSpace (no move-tab op exists: new feature), session::ClearSaved (state is shared SQLite; destructive across windows, needs ADR), Open Host Log (no reveal-file contract); terminal::Detach -> WP10d |
 | K-03 | partial (WP10c): background-host group titles + restart confirmation; Recover kept. Deferred: parametrized tab::Select/pane::* (keymap/alias churn, low value), debug gating done in WP10a |
-| K-04 | open |
+| K-04 | partial (WP10d): hosted-terminal context menu + tab menu items (Detach, Kill Session, Show in Terminals, Copy Session Info), terminal::Detach with lifecycle-table row. SHA-256 -> WP10e. Space menu extras (Move all tabs/Duplicate) deferred: new features |
 | U-01 | open |
 | U-02 | open |
 | U-03 | open |

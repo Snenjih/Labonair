@@ -40,6 +40,52 @@ pub(crate) fn restart_prompt(sessions: usize) -> String {
     format!("Restarting ends {what} in ALL app windows and instances connected to this host.")
 }
 
+/// Context-menu actions on a hosted session (K-04); the same operations as
+/// the `terminal::Detach` / `KillSession` commands and Manage Terminals.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HostedAction {
+    Detach,
+    Kill,
+    ShowInTerminals,
+    CopyInfo,
+}
+
+/// `(menu item id, label, action)` of the hosted-session menu entries. Only
+/// offered for hosted terminals; empty otherwise.
+pub fn hosted_menu_specs(hosted: bool) -> Vec<(&'static str, &'static str, HostedAction)> {
+    if !hosted {
+        return Vec::new();
+    }
+    vec![
+        (
+            "host-detach",
+            "Detach (keep session running)",
+            HostedAction::Detach,
+        ),
+        ("host-kill", "Kill Session", HostedAction::Kill),
+        (
+            "host-show",
+            "Show in Terminals",
+            HostedAction::ShowInTerminals,
+        ),
+        ("host-info", "Copy Session Info", HostedAction::CopyInfo),
+    ]
+}
+
+/// Plain-text summary for `Copy Session Info`: ids and state only.
+pub(crate) fn session_info_text(
+    host_id: u64,
+    label: &str,
+    cwd: Option<&str>,
+    attached: u32,
+    state: &str,
+) -> String {
+    format!(
+        "Host session: {host_id}\nLabel: {label}\nCwd: {}\nAttached views: {attached}\nState: {state}",
+        cwd.unwrap_or("-")
+    )
+}
+
 /// The persisted identity of a tab being closed: its Space and itself. Its own
 /// scrollback references do not count as "referenced elsewhere".
 pub(crate) type ClosingTab = (
@@ -181,6 +227,7 @@ impl Workspace {
             // Unknown without I/O; `end_hosted_session` asks the store.
             referenced_by_other_space: false,
             foreground_running: handle.has_foreground_job(),
+            explicit_detach: self.detaching_pane == Some(pane),
         };
         Some((facts, host_id, key))
     }
@@ -494,6 +541,89 @@ impl Workspace {
         }
     }
 
+    /// `Terminal: Detach`: close the focused hosted pane's view, keep its
+    /// session running (it shows up as an orphan in Manage Terminals).
+    pub(crate) fn detach_active_hosted_session(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((pane, _)) = self.active_hosted(cx) else {
+            Self::notify_not_hosted(cx);
+            return;
+        };
+        self.detach_hosted_pane(pane, window, cx);
+    }
+
+    /// Close `pane` through the normal close path with the lifecycle table's
+    /// explicit-detach row (no confirmation, the session survives).
+    pub(crate) fn detach_hosted_pane(
+        &mut self,
+        pane: PaneId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(tab) = self.tab_of_pane(pane) else {
+            return;
+        };
+        self.detaching_pane = Some(pane);
+        if self.layouts.get(&tab).map_or(1, |l| l.len()) <= 1 {
+            self.do_close(tab, window, cx);
+        } else {
+            self.do_close_pane(pane, window, cx);
+        }
+        self.detaching_pane = None;
+    }
+
+    /// Run a hosted-session menu action on `pane`.
+    pub(crate) fn run_hosted_action(
+        &mut self,
+        pane: PaneId,
+        action: HostedAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(id) = self
+            .panes
+            .get(&pane)
+            .and_then(|e| e.view.read(cx).handle().host_session_id())
+        else {
+            Self::notify_not_hosted(cx);
+            return;
+        };
+        match action {
+            HostedAction::Detach => self.detach_hosted_pane(pane, window, cx),
+            HostedAction::Kill => {
+                if self.pane_close_ends_foreground_job(pane, cx) {
+                    self.close_pane_id(pane, window, cx);
+                } else {
+                    self.kill_background_terminal(id, window, cx);
+                }
+            }
+            HostedAction::ShowInTerminals => cx.emit(crate::WorkspaceEvent::ManageTerminals),
+            HostedAction::CopyInfo => {
+                let handle = self.panes[&pane].view.read(cx).handle().clone();
+                let tab = self
+                    .tab_of_pane(pane)
+                    .and_then(|t| self.tabs.read(cx).get(t).cloned());
+                let state = match handle.status() {
+                    SessionStatus::Exited(code) => format!("exited ({code})"),
+                    _ => "running".to_string(),
+                };
+                let text = session_info_text(
+                    id,
+                    &tab.as_ref().map(|t| t.label()).unwrap_or_default(),
+                    tab.as_ref().and_then(|t| t.data.cwd.as_deref()),
+                    handle
+                        .hosted_attachment_status()
+                        .map_or(1, |s| s.attached_count),
+                    &state,
+                );
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+            }
+        }
+    }
+
     /// `Terminal: Take Resize Control` (the shared-view banner action).
     pub(crate) fn take_terminal_resize_control(&mut self, cx: &mut Context<Self>) {
         let Some(view) = self
@@ -615,6 +745,30 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hosted_menu_only_for_hosted_terminals() {
+        assert!(hosted_menu_specs(false).is_empty());
+        let labels: Vec<_> = hosted_menu_specs(true).iter().map(|s| s.1).collect();
+        assert_eq!(
+            labels,
+            [
+                "Detach (keep session running)",
+                "Kill Session",
+                "Show in Terminals",
+                "Copy Session Info"
+            ]
+        );
+    }
+
+    #[test]
+    fn session_info_is_plain_text() {
+        assert_eq!(
+            session_info_text(7, "Ciel", Some("/work/Ciel"), 2, "running"),
+            "Host session: 7\nLabel: Ciel\nCwd: /work/Ciel\nAttached views: 2\nState: running"
+        );
+        assert!(session_info_text(1, "x", None, 1, "exited (0)").contains("Cwd: -"));
+    }
 
     #[test]
     fn restart_prompt_states_the_count_and_all_windows() {
