@@ -60,9 +60,11 @@ impl CommandId {
     }
 }
 
-/// Legacy action names that stay readable in existing user keymaps / recents
-/// but must never become palette rows. Removal condition: drop an entry once
-/// the keymap migrator (`settings::legacy_migrations`) rewrites it on load.
+/// Legacy action names (ADR 0029) that stay readable in existing user keymaps,
+/// recents and learning history but must never become palette rows. Each maps
+/// to the id that replaced it; writers always emit the new name. Removal
+/// condition: see ADR 0029 (two minor releases after the rename, revisit
+/// 2027-06-01).
 const LEGACY_ALIASES: &[(&str, CommandId)] = &[
     ("settings::OpenShortcuts", CommandId::OpenKeymapJson),
     ("connections::OpenHostSettings", CommandId::OpenHosts),
@@ -70,6 +72,174 @@ const LEGACY_ALIASES: &[(&str, CommandId)] = &[
     ("connections::NewQuickSsh", CommandId::NewSshTab),
     ("connections::Connect", CommandId::NewSshTab),
     ("connections::OpenSftp", CommandId::NewSftpTab),
+    // ADR 0029 renames.
+    ("editor.add-cursor", CommandId::EditorAddCursor),
+    ("editor.add-cursor-above", CommandId::EditorAddCursorAbove),
+    (
+        "editor.select-next-occurrence",
+        CommandId::EditorSelectNextOccurrence,
+    ),
+    (
+        "editor.select-previous-occurrence",
+        CommandId::EditorSelectPreviousOccurrence,
+    ),
+    (
+        "editor.select-all-occurrences",
+        CommandId::EditorSelectAllOccurrences,
+    ),
+    ("editor.select-line", CommandId::EditorSelectLine),
+    ("editor.select-all", CommandId::EditorSelectAll),
+    ("editor.undo-selection", CommandId::EditorUndoSelection),
+    ("editor.redo-selection", CommandId::EditorRedoSelection),
+    (
+        "editor.next-snippet-tabstop",
+        CommandId::EditorNextSnippetTabstop,
+    ),
+    (
+        "editor.previous-snippet-tabstop",
+        CommandId::EditorPreviousSnippetTabstop,
+    ),
+    ("editor.go-to-line-column", CommandId::EditorGoToLineColumn),
+    (
+        "editor.go-to-workspace-symbol",
+        CommandId::EditorGoToWorkspaceSymbol,
+    ),
+    ("editor.go-back", CommandId::EditorGoBack),
+    ("editor.go-forward", CommandId::EditorGoForward),
+    ("editor.toggle-read-only", CommandId::EditorToggleReadOnly),
+    (
+        "editor.toggle-breadcrumb",
+        CommandId::EditorToggleBreadcrumb,
+    ),
+    (
+        "editor.toggle-inlay-hints",
+        CommandId::EditorToggleInlayHints,
+    ),
+    (
+        "editor.expand-emmet-abbreviation",
+        CommandId::EditorExpandEmmetAbbreviation,
+    ),
+    ("editor.delete-line", CommandId::EditorDeleteLine),
+    ("editor.join-lines", CommandId::EditorJoinLines),
+    ("editor.rewrap", CommandId::EditorRewrap),
+    (
+        "editor.delete-to-beginning-of-line",
+        CommandId::EditorDeleteToBeginningOfLine,
+    ),
+    (
+        "editor.delete-to-end-of-line",
+        CommandId::EditorDeleteToEndOfLine,
+    ),
+    (
+        "editor.delete-to-next-word-end",
+        CommandId::EditorDeleteToNextWordEnd,
+    ),
+    (
+        "editor.delete-to-previous-word-start",
+        CommandId::EditorDeleteToPreviousWordStart,
+    ),
+    (
+        "editor.delete-to-next-subword-end",
+        CommandId::EditorDeleteToNextSubwordEnd,
+    ),
+    (
+        "editor.delete-to-previous-subword-start",
+        CommandId::EditorDeleteToPreviousSubwordStart,
+    ),
+    ("editor.kill-ring-cut", CommandId::EditorKillRingCut),
+    ("editor.kill-ring-yank", CommandId::EditorKillRingYank),
+    (
+        "editor.show-character-palette",
+        CommandId::EditorShowCharacterPalette,
+    ),
+    ("editor.fold", CommandId::EditorFold),
+    ("editor.fold-all", CommandId::EditorFoldAll),
+    ("editor.fold-at-level-1", CommandId::EditorFoldAtLevel1),
+    ("editor.fold-at-level-2", CommandId::EditorFoldAtLevel2),
+    ("editor.fold-at-level-3", CommandId::EditorFoldAtLevel3),
+    ("editor.fold-at-level-4", CommandId::EditorFoldAtLevel4),
+    ("editor.fold-at-level-5", CommandId::EditorFoldAtLevel5),
+    ("editor.fold-at-level-6", CommandId::EditorFoldAtLevel6),
+    ("editor.fold-at-level-7", CommandId::EditorFoldAtLevel7),
+    ("editor.fold-at-level-8", CommandId::EditorFoldAtLevel8),
+    ("editor.fold-at-level-9", CommandId::EditorFoldAtLevel9),
+    ("editor.fold-recursive", CommandId::EditorFoldRecursive),
+    ("editor.unfold-all", CommandId::EditorUnfoldAll),
+    ("editor.unfold-lines", CommandId::EditorUnfoldLines),
+    ("editor.unfold-recursive", CommandId::EditorUnfoldRecursive),
+    ("editor.expand-selection", CommandId::EditorExpandSelection),
+    ("editor.shrink-selection", CommandId::EditorShrinkSelection),
+    ("editor.duplicate-lines", CommandId::EditorDuplicateLines),
+    (
+        "editor.duplicate-selection",
+        CommandId::EditorDuplicateSelection,
+    ),
+    ("editor.move-lines", CommandId::EditorMoveLines),
+    ("editor.move-lines-up", CommandId::EditorMoveLinesUp),
+    ("editor.indent", CommandId::EditorIndent),
+    ("editor.outdent", CommandId::EditorOutdent),
+    ("editor.toggle-comment", CommandId::EditorToggleComment),
+    ("editor.transpose", CommandId::EditorTranspose),
+    (
+        "editor.trigger-completion",
+        CommandId::EditorTriggerCompletion,
+    ),
+    ("editor.go-to-definition", CommandId::EditorGoToDefinition),
+    ("editor.go-to-declaration", CommandId::EditorGoToDeclaration),
+    ("editor.go-to-references", CommandId::EditorGoToReferences),
+    (
+        "editor.show-incoming-calls",
+        CommandId::EditorShowIncomingCalls,
+    ),
+    (
+        "editor.toggle-call-hierarchy-direction",
+        CommandId::EditorToggleCallHierarchyDirection,
+    ),
+    (
+        "editor.go-to-implementation",
+        CommandId::EditorGoToImplementation,
+    ),
+    (
+        "editor.go-to-type-definition",
+        CommandId::EditorGoToTypeDefinition,
+    ),
+    ("editor.peek-definition", CommandId::EditorPeekDefinition),
+    ("editor.rename-symbol", CommandId::EditorRenameSymbol),
+    ("editor.code-action", CommandId::EditorCodeAction),
+    ("editor.format-document", CommandId::EditorFormatDocument),
+    ("editor.format-selection", CommandId::EditorFormatSelection),
+    ("editor.organize-imports", CommandId::EditorOrganizeImports),
+    (
+        "editor.restart-language-server",
+        CommandId::EditorRestartLanguageServer,
+    ),
+    (
+        "editor.stop-language-server",
+        CommandId::EditorStopLanguageServer,
+    ),
+    ("editor.show-diagnostics", CommandId::EditorShowDiagnostics),
+    ("editor.next-diagnostic", CommandId::EditorNextDiagnostic),
+    (
+        "editor.previous-diagnostic",
+        CommandId::EditorPreviousDiagnostic,
+    ),
+    ("editor.next-git-change", CommandId::EditorNextGitChange),
+    (
+        "editor.previous-git-change",
+        CommandId::EditorPreviousGitChange,
+    ),
+    ("editor.open-project-diff", CommandId::EditorOpenProjectDiff),
+    ("image_viewer::ZoomIn", CommandId::PreviewImageZoomIn),
+    ("image_viewer::ZoomOut", CommandId::PreviewImageZoomOut),
+    ("image_viewer::ResetZoom", CommandId::PreviewImageResetZoom),
+    (
+        "image_viewer::ZoomToActualSize",
+        CommandId::PreviewImageZoomToActualSize,
+    ),
+    ("image_viewer::ZoomToFit", CommandId::PreviewImageZoomToFit),
+    ("diff::CopySelection", CommandId::GitCopySelection),
+    ("zed::OpenKeymap", CommandId::OpenKeymapJson),
+    ("connections::OpenHosts", CommandId::OpenHosts),
 ];
 
 fn builtin_index() -> &'static HashMap<&'static str, CommandId> {
@@ -125,7 +295,7 @@ impl CommandId {
     pub const OpenSnippetsPanel: Self = Self("snippets::OpenPanel");
     pub const OpenGitGraph: Self = Self("git::OpenGraph");
     pub const FocusSourceControl: Self = Self("git::FocusSourceControl");
-    pub const OpenHosts: Self = Self("connections::OpenHosts");
+    pub const OpenHosts: Self = Self("settings::OpenHosts");
     pub const ClearTerminal: Self = Self("terminal::Clear");
     pub const OpenShortcuts: Self = Self("settings::OpenShortcuts");
     pub const OpenSettings: Self = Self("settings::Open");
@@ -152,11 +322,11 @@ impl CommandId {
     pub const ToggleVimMode: Self = Self("editor::ToggleVimMode");
     pub const ToggleHelixMode: Self = Self("editor::ToggleHelixMode");
     pub const OpenCommandPalette: Self = Self("command_palette::Toggle");
-    pub const PreviewImageZoomIn: Self = Self("image_viewer::ZoomIn");
-    pub const PreviewImageZoomOut: Self = Self("image_viewer::ZoomOut");
-    pub const PreviewImageResetZoom: Self = Self("image_viewer::ResetZoom");
-    pub const PreviewImageZoomToActualSize: Self = Self("image_viewer::ZoomToActualSize");
-    pub const PreviewImageZoomToFit: Self = Self("image_viewer::ZoomToFit");
+    pub const PreviewImageZoomIn: Self = Self("editor::PreviewImageZoomIn");
+    pub const PreviewImageZoomOut: Self = Self("editor::PreviewImageZoomOut");
+    pub const PreviewImageResetZoom: Self = Self("editor::PreviewImageResetZoom");
+    pub const PreviewImageZoomToActualSize: Self = Self("editor::PreviewImageZoomToActualSize");
+    pub const PreviewImageZoomToFit: Self = Self("editor::PreviewImageZoomToFit");
     pub const GitViewUncommittedChanges: Self = Self("git::ViewUncommittedChanges");
     pub const GitViewUnstagedChanges: Self = Self("git::ViewUnstagedChanges");
     pub const GitViewStagedChanges: Self = Self("git::ViewStagedChanges");
@@ -164,20 +334,20 @@ impl CommandId {
     pub const GitDiffBranch: Self = Self("git::DiffBranch");
     pub const GitDiff: Self = Self("git::Diff");
     pub const GitToggleDiffBase: Self = Self("git::ToggleDiffBase");
-    pub const DiffClipboardWithSelection: Self = Self("editor::DiffClipboardWithSelection");
-    pub const DiffSelectForCompare: Self = Self("editor::SelectForCompare");
-    pub const DiffCompareWithSelected: Self = Self("editor::CompareWithSelected");
-    pub const DiffGoToHunk: Self = Self("editor::GoToHunk");
-    pub const DiffGoToPreviousHunk: Self = Self("editor::GoToPreviousHunk");
-    pub const DiffToggleStaged: Self = Self("git::ToggleStaged");
-    pub const DiffStageAndNext: Self = Self("git::StageAndNext");
-    pub const DiffUnstageAndNext: Self = Self("git::UnstageAndNext");
-    pub const DiffStageAll: Self = Self("git::StageAll");
-    pub const DiffUnstageAll: Self = Self("git::UnstageAll");
-    pub const DiffToggleSplit: Self = Self("editor::ToggleSplitDiff");
-    pub const DiffUndoRestore: Self = Self("git::UndoRestore");
-    pub const DiffCopySelection: Self = Self("diff::CopySelection");
-    pub const DiffRestoreAndNext: Self = Self("git::RestoreAndNext");
+    pub const EditorDiffClipboardWithSelection: Self = Self("editor::DiffClipboardWithSelection");
+    pub const EditorSelectForCompare: Self = Self("editor::SelectForCompare");
+    pub const EditorCompareWithSelected: Self = Self("editor::CompareWithSelected");
+    pub const EditorGoToHunk: Self = Self("editor::GoToHunk");
+    pub const EditorGoToPreviousHunk: Self = Self("editor::GoToPreviousHunk");
+    pub const GitToggleStaged: Self = Self("git::ToggleStaged");
+    pub const GitStageAndNext: Self = Self("git::StageAndNext");
+    pub const GitUnstageAndNext: Self = Self("git::UnstageAndNext");
+    pub const GitStageAll: Self = Self("git::StageAll");
+    pub const GitUnstageAll: Self = Self("git::UnstageAll");
+    pub const EditorToggleSplitDiff: Self = Self("editor::ToggleSplitDiff");
+    pub const GitUndoRestore: Self = Self("git::UndoRestore");
+    pub const GitCopySelection: Self = Self("git::CopySelection");
+    pub const GitRestoreAndNext: Self = Self("git::RestoreAndNext");
     pub const Save: Self = Self("tab::Save");
     pub const NewSshTab: Self = Self("tab::NewSsh");
     pub const NewSftpTab: Self = Self("tab::NewSftp");
@@ -205,90 +375,90 @@ impl CommandId {
     pub const SelectTab9: Self = Self("tab::Select9");
     pub const DebugCyclePanelDock: Self = Self("debug::CyclePanelDock");
     pub const DebugToggleDockZoom: Self = Self("debug::ToggleDockZoom");
-    pub const OpenKeymapJson: Self = Self("zed::OpenKeymap");
+    pub const OpenKeymapJson: Self = Self("keymap::OpenKeymap");
     pub const OpenComponentGallery: Self = Self("debug::OpenComponentGallery");
-    pub const EditorAddCursor: Self = Self("editor.add-cursor");
-    pub const EditorAddCursorAbove: Self = Self("editor.add-cursor-above");
-    pub const EditorSelectNextOccurrence: Self = Self("editor.select-next-occurrence");
-    pub const EditorSelectPreviousOccurrence: Self = Self("editor.select-previous-occurrence");
-    pub const EditorSelectAllOccurrences: Self = Self("editor.select-all-occurrences");
-    pub const EditorSelectLine: Self = Self("editor.select-line");
-    pub const EditorSelectAll: Self = Self("editor.select-all");
-    pub const EditorUndoSelection: Self = Self("editor.undo-selection");
-    pub const EditorRedoSelection: Self = Self("editor.redo-selection");
-    pub const EditorNextSnippetTabstop: Self = Self("editor.next-snippet-tabstop");
-    pub const EditorPreviousSnippetTabstop: Self = Self("editor.previous-snippet-tabstop");
-    pub const EditorGoToLineColumn: Self = Self("editor.go-to-line-column");
-    pub const EditorGoToWorkspaceSymbol: Self = Self("editor.go-to-workspace-symbol");
-    pub const EditorGoBack: Self = Self("editor.go-back");
-    pub const EditorGoForward: Self = Self("editor.go-forward");
-    pub const EditorToggleSearchSelection: Self = Self("search::ToggleSelection");
-    pub const EditorToggleReadOnly: Self = Self("editor.toggle-read-only");
+    pub const EditorAddCursor: Self = Self("editor::AddCursor");
+    pub const EditorAddCursorAbove: Self = Self("editor::AddCursorAbove");
+    pub const EditorSelectNextOccurrence: Self = Self("editor::SelectNextOccurrence");
+    pub const EditorSelectPreviousOccurrence: Self = Self("editor::SelectPreviousOccurrence");
+    pub const EditorSelectAllOccurrences: Self = Self("editor::SelectAllOccurrences");
+    pub const EditorSelectLine: Self = Self("editor::SelectLine");
+    pub const EditorSelectAll: Self = Self("editor::SelectAll");
+    pub const EditorUndoSelection: Self = Self("editor::UndoSelection");
+    pub const EditorRedoSelection: Self = Self("editor::RedoSelection");
+    pub const EditorNextSnippetTabstop: Self = Self("editor::NextSnippetTabstop");
+    pub const EditorPreviousSnippetTabstop: Self = Self("editor::PreviousSnippetTabstop");
+    pub const EditorGoToLineColumn: Self = Self("editor::GoToLineColumn");
+    pub const EditorGoToWorkspaceSymbol: Self = Self("editor::GoToWorkspaceSymbol");
+    pub const EditorGoBack: Self = Self("editor::GoBack");
+    pub const EditorGoForward: Self = Self("editor::GoForward");
+    pub const SearchToggleSelection: Self = Self("search::ToggleSelection");
+    pub const EditorToggleReadOnly: Self = Self("editor::ToggleReadOnly");
     pub const EditorTogglePreview: Self = Self("editor::TogglePreview");
-    pub const EditorToggleBreadcrumb: Self = Self("editor.toggle-breadcrumb");
-    pub const EditorToggleInlayHints: Self = Self("editor.toggle-inlay-hints");
-    pub const EditorExpandEmmetAbbreviation: Self = Self("editor.expand-emmet-abbreviation");
-    pub const EditorDeleteLine: Self = Self("editor.delete-line");
-    pub const EditorJoinLines: Self = Self("editor.join-lines");
-    pub const EditorRewrap: Self = Self("editor.rewrap");
-    pub const EditorDeleteToBeginningOfLine: Self = Self("editor.delete-to-beginning-of-line");
-    pub const EditorDeleteToEndOfLine: Self = Self("editor.delete-to-end-of-line");
-    pub const EditorDeleteToNextWordEnd: Self = Self("editor.delete-to-next-word-end");
-    pub const EditorDeleteToPreviousWordStart: Self = Self("editor.delete-to-previous-word-start");
-    pub const EditorDeleteToNextSubwordEnd: Self = Self("editor.delete-to-next-subword-end");
+    pub const EditorToggleBreadcrumb: Self = Self("editor::ToggleBreadcrumb");
+    pub const EditorToggleInlayHints: Self = Self("editor::ToggleInlayHints");
+    pub const EditorExpandEmmetAbbreviation: Self = Self("editor::ExpandEmmetAbbreviation");
+    pub const EditorDeleteLine: Self = Self("editor::DeleteLine");
+    pub const EditorJoinLines: Self = Self("editor::JoinLines");
+    pub const EditorRewrap: Self = Self("editor::Rewrap");
+    pub const EditorDeleteToBeginningOfLine: Self = Self("editor::DeleteToBeginningOfLine");
+    pub const EditorDeleteToEndOfLine: Self = Self("editor::DeleteToEndOfLine");
+    pub const EditorDeleteToNextWordEnd: Self = Self("editor::DeleteToNextWordEnd");
+    pub const EditorDeleteToPreviousWordStart: Self = Self("editor::DeleteToPreviousWordStart");
+    pub const EditorDeleteToNextSubwordEnd: Self = Self("editor::DeleteToNextSubwordEnd");
     pub const EditorDeleteToPreviousSubwordStart: Self =
-        Self("editor.delete-to-previous-subword-start");
-    pub const EditorKillRingCut: Self = Self("editor.kill-ring-cut");
-    pub const EditorKillRingYank: Self = Self("editor.kill-ring-yank");
-    pub const EditorShowCharacterPalette: Self = Self("editor.show-character-palette");
-    pub const EditorFold: Self = Self("editor.fold");
-    pub const EditorFoldAll: Self = Self("editor.fold-all");
-    pub const EditorFoldAtLevel1: Self = Self("editor.fold-at-level-1");
-    pub const EditorFoldAtLevel2: Self = Self("editor.fold-at-level-2");
-    pub const EditorFoldAtLevel3: Self = Self("editor.fold-at-level-3");
-    pub const EditorFoldAtLevel4: Self = Self("editor.fold-at-level-4");
-    pub const EditorFoldAtLevel5: Self = Self("editor.fold-at-level-5");
-    pub const EditorFoldAtLevel6: Self = Self("editor.fold-at-level-6");
-    pub const EditorFoldAtLevel7: Self = Self("editor.fold-at-level-7");
-    pub const EditorFoldAtLevel8: Self = Self("editor.fold-at-level-8");
-    pub const EditorFoldAtLevel9: Self = Self("editor.fold-at-level-9");
-    pub const EditorFoldRecursive: Self = Self("editor.fold-recursive");
-    pub const EditorUnfoldAll: Self = Self("editor.unfold-all");
-    pub const EditorUnfoldLines: Self = Self("editor.unfold-lines");
-    pub const EditorUnfoldRecursive: Self = Self("editor.unfold-recursive");
-    pub const EditorExpandSelection: Self = Self("editor.expand-selection");
-    pub const EditorShrinkSelection: Self = Self("editor.shrink-selection");
-    pub const EditorDuplicateLines: Self = Self("editor.duplicate-lines");
-    pub const EditorDuplicateSelection: Self = Self("editor.duplicate-selection");
-    pub const EditorMoveLines: Self = Self("editor.move-lines");
-    pub const EditorMoveLinesUp: Self = Self("editor.move-lines-up");
-    pub const EditorIndent: Self = Self("editor.indent");
-    pub const EditorOutdent: Self = Self("editor.outdent");
-    pub const EditorToggleComment: Self = Self("editor.toggle-comment");
-    pub const EditorTranspose: Self = Self("editor.transpose");
-    pub const EditorTriggerCompletion: Self = Self("editor.trigger-completion");
-    pub const EditorGoToDefinition: Self = Self("editor.go-to-definition");
-    pub const EditorGoToDeclaration: Self = Self("editor.go-to-declaration");
-    pub const EditorGoToReferences: Self = Self("editor.go-to-references");
-    pub const EditorShowIncomingCalls: Self = Self("editor.show-incoming-calls");
+        Self("editor::DeleteToPreviousSubwordStart");
+    pub const EditorKillRingCut: Self = Self("editor::KillRingCut");
+    pub const EditorKillRingYank: Self = Self("editor::KillRingYank");
+    pub const EditorShowCharacterPalette: Self = Self("editor::ShowCharacterPalette");
+    pub const EditorFold: Self = Self("editor::Fold");
+    pub const EditorFoldAll: Self = Self("editor::FoldAll");
+    pub const EditorFoldAtLevel1: Self = Self("editor::FoldAtLevel1");
+    pub const EditorFoldAtLevel2: Self = Self("editor::FoldAtLevel2");
+    pub const EditorFoldAtLevel3: Self = Self("editor::FoldAtLevel3");
+    pub const EditorFoldAtLevel4: Self = Self("editor::FoldAtLevel4");
+    pub const EditorFoldAtLevel5: Self = Self("editor::FoldAtLevel5");
+    pub const EditorFoldAtLevel6: Self = Self("editor::FoldAtLevel6");
+    pub const EditorFoldAtLevel7: Self = Self("editor::FoldAtLevel7");
+    pub const EditorFoldAtLevel8: Self = Self("editor::FoldAtLevel8");
+    pub const EditorFoldAtLevel9: Self = Self("editor::FoldAtLevel9");
+    pub const EditorFoldRecursive: Self = Self("editor::FoldRecursive");
+    pub const EditorUnfoldAll: Self = Self("editor::UnfoldAll");
+    pub const EditorUnfoldLines: Self = Self("editor::UnfoldLines");
+    pub const EditorUnfoldRecursive: Self = Self("editor::UnfoldRecursive");
+    pub const EditorExpandSelection: Self = Self("editor::ExpandSelection");
+    pub const EditorShrinkSelection: Self = Self("editor::ShrinkSelection");
+    pub const EditorDuplicateLines: Self = Self("editor::DuplicateLines");
+    pub const EditorDuplicateSelection: Self = Self("editor::DuplicateSelection");
+    pub const EditorMoveLines: Self = Self("editor::MoveLines");
+    pub const EditorMoveLinesUp: Self = Self("editor::MoveLinesUp");
+    pub const EditorIndent: Self = Self("editor::Indent");
+    pub const EditorOutdent: Self = Self("editor::Outdent");
+    pub const EditorToggleComment: Self = Self("editor::ToggleComment");
+    pub const EditorTranspose: Self = Self("editor::Transpose");
+    pub const EditorTriggerCompletion: Self = Self("editor::TriggerCompletion");
+    pub const EditorGoToDefinition: Self = Self("editor::GoToDefinition");
+    pub const EditorGoToDeclaration: Self = Self("editor::GoToDeclaration");
+    pub const EditorGoToReferences: Self = Self("editor::GoToReferences");
+    pub const EditorShowIncomingCalls: Self = Self("editor::ShowIncomingCalls");
     pub const EditorToggleCallHierarchyDirection: Self =
-        Self("editor.toggle-call-hierarchy-direction");
-    pub const EditorGoToImplementation: Self = Self("editor.go-to-implementation");
-    pub const EditorGoToTypeDefinition: Self = Self("editor.go-to-type-definition");
-    pub const EditorPeekDefinition: Self = Self("editor.peek-definition");
-    pub const EditorRenameSymbol: Self = Self("editor.rename-symbol");
-    pub const EditorCodeAction: Self = Self("editor.code-action");
-    pub const EditorFormatDocument: Self = Self("editor.format-document");
-    pub const EditorFormatSelection: Self = Self("editor.format-selection");
-    pub const EditorOrganizeImports: Self = Self("editor.organize-imports");
-    pub const EditorRestartLanguageServer: Self = Self("editor.restart-language-server");
-    pub const EditorStopLanguageServer: Self = Self("editor.stop-language-server");
-    pub const EditorShowDiagnostics: Self = Self("editor.show-diagnostics");
-    pub const EditorNextDiagnostic: Self = Self("editor.next-diagnostic");
-    pub const EditorPreviousDiagnostic: Self = Self("editor.previous-diagnostic");
-    pub const EditorNextGitChange: Self = Self("editor.next-git-change");
-    pub const EditorPreviousGitChange: Self = Self("editor.previous-git-change");
-    pub const EditorOpenProjectDiff: Self = Self("editor.open-project-diff");
+        Self("editor::ToggleCallHierarchyDirection");
+    pub const EditorGoToImplementation: Self = Self("editor::GoToImplementation");
+    pub const EditorGoToTypeDefinition: Self = Self("editor::GoToTypeDefinition");
+    pub const EditorPeekDefinition: Self = Self("editor::PeekDefinition");
+    pub const EditorRenameSymbol: Self = Self("editor::RenameSymbol");
+    pub const EditorCodeAction: Self = Self("editor::CodeAction");
+    pub const EditorFormatDocument: Self = Self("editor::FormatDocument");
+    pub const EditorFormatSelection: Self = Self("editor::FormatSelection");
+    pub const EditorOrganizeImports: Self = Self("editor::OrganizeImports");
+    pub const EditorRestartLanguageServer: Self = Self("editor::RestartLanguageServer");
+    pub const EditorStopLanguageServer: Self = Self("editor::StopLanguageServer");
+    pub const EditorShowDiagnostics: Self = Self("editor::ShowDiagnostics");
+    pub const EditorNextDiagnostic: Self = Self("editor::NextDiagnostic");
+    pub const EditorPreviousDiagnostic: Self = Self("editor::PreviousDiagnostic");
+    pub const EditorNextGitChange: Self = Self("editor::NextGitChange");
+    pub const EditorPreviousGitChange: Self = Self("editor::PreviousGitChange");
+    pub const EditorOpenProjectDiff: Self = Self("editor::OpenProjectDiff");
     // Settings toggles (owned by `labonair-settings`, one row per setting).
     pub const ToggleDimInactivePanes: Self = Self("view::ToggleDimInactivePanes");
     pub const TogglePaneHighlight: Self = Self("view::TogglePaneHighlight");
@@ -414,20 +584,20 @@ const BUILTIN: &[CommandId] = &[
     CommandId::GitDiffBranch,
     CommandId::GitDiff,
     CommandId::GitToggleDiffBase,
-    CommandId::DiffClipboardWithSelection,
-    CommandId::DiffSelectForCompare,
-    CommandId::DiffCompareWithSelected,
-    CommandId::DiffGoToHunk,
-    CommandId::DiffGoToPreviousHunk,
-    CommandId::DiffToggleStaged,
-    CommandId::DiffStageAndNext,
-    CommandId::DiffUnstageAndNext,
-    CommandId::DiffStageAll,
-    CommandId::DiffUnstageAll,
-    CommandId::DiffToggleSplit,
-    CommandId::DiffUndoRestore,
-    CommandId::DiffCopySelection,
-    CommandId::DiffRestoreAndNext,
+    CommandId::EditorDiffClipboardWithSelection,
+    CommandId::EditorSelectForCompare,
+    CommandId::EditorCompareWithSelected,
+    CommandId::EditorGoToHunk,
+    CommandId::EditorGoToPreviousHunk,
+    CommandId::GitToggleStaged,
+    CommandId::GitStageAndNext,
+    CommandId::GitUnstageAndNext,
+    CommandId::GitStageAll,
+    CommandId::GitUnstageAll,
+    CommandId::EditorToggleSplitDiff,
+    CommandId::GitUndoRestore,
+    CommandId::GitCopySelection,
+    CommandId::GitRestoreAndNext,
     CommandId::Save,
     CommandId::NewSshTab,
     CommandId::NewSftpTab,
@@ -472,7 +642,7 @@ const BUILTIN: &[CommandId] = &[
     CommandId::EditorGoToWorkspaceSymbol,
     CommandId::EditorGoBack,
     CommandId::EditorGoForward,
-    CommandId::EditorToggleSearchSelection,
+    CommandId::SearchToggleSelection,
     CommandId::EditorToggleReadOnly,
     CommandId::EditorTogglePreview,
     CommandId::EditorToggleBreadcrumb,
@@ -599,6 +769,99 @@ mod tests {
             assert_eq!(CommandId::from_action_name(id.0), Some(*id));
         }
         assert_eq!(builtin_index().len(), BUILTIN.len());
+    }
+
+    /// `namespace::PascalCase`, i.e. `^[a-z_]+::[A-Z][A-Za-z0-9]*$` (ADR 0029).
+    fn is_conforming(name: &str) -> bool {
+        let Some((ns, action)) = name.split_once("::") else {
+            return false;
+        };
+        !ns.is_empty()
+            && ns.chars().all(|c| c.is_ascii_lowercase() || c == '_')
+            && action.starts_with(|c: char| c.is_ascii_uppercase())
+            && action.chars().all(|c| c.is_ascii_alphanumeric())
+    }
+
+    #[test]
+    fn every_builtin_id_is_namespace_pascal_case() {
+        for id in BUILTIN {
+            assert!(is_conforming(id.0), "non-conforming id {}", id.0);
+        }
+        for (legacy, id) in LEGACY_ALIASES {
+            assert!(is_conforming(id.0), "alias target {} not conforming", id.0);
+            assert!(
+                !is_conforming(legacy) || *legacy != id.0,
+                "no-op alias {legacy}"
+            );
+        }
+    }
+
+    #[test]
+    fn constant_prefix_matches_the_id_namespace() {
+        // Constants whose name starts with a namespace word must live in it.
+        let mut namespaces: std::collections::BTreeSet<&str> = BUILTIN
+            .iter()
+            .filter_map(|id| id.0.split_once("::"))
+            .map(|(n, _)| n)
+            .collect();
+        namespaces.extend(["diff", "image_viewer", "zed"]); // stale namespaces
+        let pascal = |ns: &str| -> String {
+            ns.split('_')
+                .map(|w| w[..1].to_uppercase() + &w[1..])
+                .collect()
+        };
+        for line in include_str!("command_id.rs").lines() {
+            let Some(rest) = line.trim().strip_prefix("pub const ") else {
+                continue;
+            };
+            let Some((name, tail)) = rest.split_once(": Self = ") else {
+                continue;
+            };
+            let Some(id) = tail.trim().strip_prefix("Self(\"") else {
+                continue;
+            };
+            let id_ns = id.split("::").next().unwrap();
+            for ns in &namespaces {
+                if name.starts_with(&pascal(ns)) {
+                    assert_eq!(
+                        *ns, id_ns,
+                        "constant {name} has prefix of `{ns}` but id {id}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn legacy_aliases_resolve_to_the_new_ids() {
+        assert!(!LEGACY_ALIASES.is_empty());
+        let mut seen = std::collections::HashSet::new();
+        for (legacy, id) in LEGACY_ALIASES {
+            assert!(seen.insert(*legacy), "duplicate alias {legacy}");
+            assert!(
+                BUILTIN.contains(id),
+                "alias {legacy} targets non-builtin {}",
+                id.0
+            );
+            assert!(
+                !builtin_index().contains_key(legacy),
+                "alias {legacy} shadows a built-in"
+            );
+            assert_eq!(CommandId::from_action_name(legacy), Some(*id));
+            assert_eq!(canonical_action_name(legacy), Some(id.0));
+            assert!(!known_action_names().contains(legacy));
+        }
+        for (old, new) in [
+            ("editor.add-cursor", "editor::AddCursor"),
+            ("editor.fold-at-level-3", "editor::FoldAtLevel3"),
+            ("editor.go-to-line-column", "editor::GoToLineColumn"),
+            ("zed::OpenKeymap", "keymap::OpenKeymap"),
+            ("connections::OpenHosts", "settings::OpenHosts"),
+            ("image_viewer::ZoomToFit", "editor::PreviewImageZoomToFit"),
+            ("diff::CopySelection", "git::CopySelection"),
+        ] {
+            assert_eq!(canonical_action_name(old), Some(new));
+        }
     }
 
     #[test]

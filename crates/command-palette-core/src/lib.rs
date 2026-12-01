@@ -345,7 +345,7 @@ mod tests {
         );
         assert_eq!(
             canonical_action_name("settings::OpenShortcuts"),
-            Some("zed::OpenKeymap")
+            Some("keymap::OpenKeymap")
         );
         assert!(!known_action_names().contains("settings::OpenShortcuts"));
         assert!(compatibility_action_names().contains("settings::OpenShortcuts"));
@@ -359,7 +359,7 @@ mod tests {
         );
         assert_eq!(
             canonical_action_name("connections::OpenHostSettings"),
-            Some("connections::OpenHosts")
+            Some("settings::OpenHosts")
         );
         assert!(!known_action_names().contains("connections::OpenHostSettings"));
         assert!(compatibility_action_names().contains("connections::OpenHostSettings"));

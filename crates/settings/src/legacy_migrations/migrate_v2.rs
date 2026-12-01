@@ -1086,7 +1086,7 @@ pub fn migrate_settings_v1_to_v2(dir: &Path) -> Result<SettingsV2Outcome, String
 /// old binding is silently discarded rather than migrated to a dead action.
 const SLUG_TO_ACTION: &[(&str, &str)] = &[
     ("command.palette", "command_palette::Toggle"),
-    ("shortcuts.open", "settings::OpenShortcuts"),
+    ("shortcuts.open", "keymap::OpenKeymap"),
     ("tab.new", "tab::NewTerminal"),
     ("tab.newEditor", "tab::NewEditor"),
     ("tab.close", "tab::Close"),

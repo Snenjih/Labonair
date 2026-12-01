@@ -107,6 +107,24 @@ mod tests {
     }
 
     #[test]
+    fn legacy_names_in_recents_resolve_to_the_new_ids() {
+        let names = [
+            "editor.add-cursor",
+            "zed::OpenKeymap",
+            "connections::OpenHosts",
+        ]
+        .map(String::from);
+        assert_eq!(
+            resolve(&names, &std::collections::HashMap::new()),
+            vec![
+                CommandId::EditorAddCursor,
+                CommandId::OpenKeymapJson,
+                CommandId::OpenHosts
+            ]
+        );
+    }
+
+    #[test]
     fn missing_or_corrupt_file_is_empty() {
         assert!(load_names(Path::new("/nonexistent/recent.json")).is_empty());
         let file = std::env::temp_dir().join(format!("lb-recent-bad-{}.json", std::process::id()));

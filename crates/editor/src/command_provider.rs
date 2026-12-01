@@ -272,7 +272,7 @@ pub fn route_for_command(id: CommandId) -> Option<EditorCommandRoute> {
         }
         CommandId::EditorGoBack => EditorCommandRoute::Ui(EditorUiCommand::GoBack),
         CommandId::EditorGoForward => EditorCommandRoute::Ui(EditorUiCommand::GoForward),
-        CommandId::EditorToggleSearchSelection => {
+        CommandId::SearchToggleSelection => {
             EditorCommandRoute::Ui(EditorUiCommand::ToggleSearchSelection)
         }
         CommandId::EditorToggleReadOnly => EditorCommandRoute::Ui(EditorUiCommand::ToggleReadOnly),
@@ -435,7 +435,7 @@ pub const EXECUTABLE_EDITOR_COMMAND_IDS: &[CommandId] = &[
     CommandId::EditorExpandEmmetAbbreviation,
     CommandId::EditorGoBack,
     CommandId::EditorGoForward,
-    CommandId::EditorToggleSearchSelection,
+    CommandId::SearchToggleSelection,
     CommandId::EditorToggleReadOnly,
     CommandId::EditorTogglePreview,
     CommandId::EditorToggleBreadcrumb,
@@ -586,7 +586,7 @@ impl CommandProvider for EditorCommandProvider {
                 .with_default_binding("cmd-f", None)
                 .with_icon(CommandIcon::Search),
             CommandDescriptor::new(
-                CommandId::EditorToggleSearchSelection,
+                CommandId::SearchToggleSelection,
                 "Toggle Search Selection",
                 "Search",
             )
@@ -1196,7 +1196,7 @@ mod tests {
             Some(EditorCommandRoute::Edit(EditIntent::SelectNextOccurrence))
         );
         assert_eq!(
-            route_for_command(CommandId::EditorToggleSearchSelection),
+            route_for_command(CommandId::SearchToggleSelection),
             Some(EditorCommandRoute::Ui(
                 EditorUiCommand::ToggleSearchSelection
             ))
@@ -1259,7 +1259,7 @@ mod tests {
         let command = EditorCommandProvider
             .commands()
             .into_iter()
-            .find(|command| command.id == CommandId::EditorToggleSearchSelection)
+            .find(|command| command.id == CommandId::SearchToggleSelection)
             .expect("selection search command");
 
         assert_eq!(command.title, "Toggle Search Selection");
@@ -1377,7 +1377,7 @@ mod tests {
             .into_iter()
             .find(|command| command.id == CommandId::EditorDeleteLine)
             .expect("Delete Line descriptor");
-        assert_eq!(command.id.action_name(), "editor.delete-line");
+        assert_eq!(command.id.action_name(), "editor::DeleteLine");
         assert_eq!(command.default_bindings.len(), 1);
         assert_eq!(command.default_bindings[0].keystrokes, "cmd-shift-k");
         assert_eq!(
@@ -1393,7 +1393,7 @@ mod tests {
             .into_iter()
             .find(|command| command.id == CommandId::EditorJoinLines)
             .expect("Join Lines descriptor");
-        assert_eq!(command.id.action_name(), "editor.join-lines");
+        assert_eq!(command.id.action_name(), "editor::JoinLines");
         assert_eq!(command.default_bindings.len(), 1);
         assert_eq!(command.default_bindings[0].keystrokes, "ctrl-j");
         assert_eq!(
@@ -1409,7 +1409,7 @@ mod tests {
             .into_iter()
             .find(|command| command.id == CommandId::EditorRewrap)
             .expect("Rewrap descriptor");
-        assert_eq!(command.id.action_name(), "editor.rewrap");
+        assert_eq!(command.id.action_name(), "editor::Rewrap");
         assert_eq!(
             command
                 .default_bindings
@@ -1479,7 +1479,7 @@ mod tests {
             .into_iter()
             .find(|command| command.id == CommandId::EditorSelectLine)
             .expect("Select Line descriptor");
-        assert_eq!(command.id.action_name(), "editor.select-line");
+        assert_eq!(command.id.action_name(), "editor::SelectLine");
         assert_eq!(command.default_bindings[0].keystrokes, "cmd-l");
         assert_eq!(
             route_for_command(CommandId::EditorSelectLine),
@@ -1518,7 +1518,7 @@ mod tests {
             .into_iter()
             .find(|command| command.id == CommandId::EditorShowCharacterPalette)
             .expect("Character Palette descriptor");
-        assert_eq!(command.id.action_name(), "editor.show-character-palette");
+        assert_eq!(command.id.action_name(), "editor::ShowCharacterPalette");
         assert_eq!(command.default_bindings[0].keystrokes, "ctrl-cmd-space");
         assert_eq!(
             command.default_bindings[0].context,

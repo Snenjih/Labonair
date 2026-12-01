@@ -564,21 +564,24 @@ pub fn register_handlers(registry: &mut CommandHandlerRegistry, workspace: &Enti
     }
 
     let workspace_handle = workspace.clone();
-    register!(CommandId::DiffSelectForCompare, move |_window, cx| {
+    register!(CommandId::EditorSelectForCompare, move |_window, cx| {
         workspace_handle.update(cx, |workspace, cx| workspace.select_for_diff_compare(cx));
     });
 
     let workspace_handle = workspace.clone();
-    register!(CommandId::DiffCompareWithSelected, move |_window, cx| {
+    register!(CommandId::EditorCompareWithSelected, move |_window, cx| {
         workspace_handle.update(cx, |workspace, cx| workspace.compare_with_selected_file(cx));
     });
 
     let workspace_handle = workspace.clone();
-    register!(CommandId::DiffClipboardWithSelection, move |_window, cx| {
-        workspace_handle.update(cx, |workspace, cx| {
-            workspace.diff_clipboard_with_selection(cx)
-        });
-    });
+    register!(
+        CommandId::EditorDiffClipboardWithSelection,
+        move |_window, cx| {
+            workspace_handle.update(cx, |workspace, cx| {
+                workspace.diff_clipboard_with_selection(cx)
+            });
+        }
+    );
 
     let workspace_handle = workspace.clone();
     register!(CommandId::GitDiff, move |_window, cx| {
@@ -601,20 +604,20 @@ pub fn register_handlers(registry: &mut CommandHandlerRegistry, workspace: &Enti
     });
 
     for (command, action) in [
-        (CommandId::DiffGoToHunk, DiffAction::GoToHunk),
+        (CommandId::EditorGoToHunk, DiffAction::GoToHunk),
         (
-            CommandId::DiffGoToPreviousHunk,
+            CommandId::EditorGoToPreviousHunk,
             DiffAction::GoToPreviousHunk,
         ),
-        (CommandId::DiffToggleStaged, DiffAction::ToggleStaged),
-        (CommandId::DiffStageAndNext, DiffAction::StageAndNext),
-        (CommandId::DiffUnstageAndNext, DiffAction::UnstageAndNext),
-        (CommandId::DiffStageAll, DiffAction::StageAll),
-        (CommandId::DiffUnstageAll, DiffAction::UnstageAll),
-        (CommandId::DiffToggleSplit, DiffAction::ToggleSplit),
-        (CommandId::DiffUndoRestore, DiffAction::UndoRestore),
-        (CommandId::DiffCopySelection, DiffAction::CopySelection),
-        (CommandId::DiffRestoreAndNext, DiffAction::RestoreAndNext),
+        (CommandId::GitToggleStaged, DiffAction::ToggleStaged),
+        (CommandId::GitStageAndNext, DiffAction::StageAndNext),
+        (CommandId::GitUnstageAndNext, DiffAction::UnstageAndNext),
+        (CommandId::GitStageAll, DiffAction::StageAll),
+        (CommandId::GitUnstageAll, DiffAction::UnstageAll),
+        (CommandId::EditorToggleSplitDiff, DiffAction::ToggleSplit),
+        (CommandId::GitUndoRestore, DiffAction::UndoRestore),
+        (CommandId::GitCopySelection, DiffAction::CopySelection),
+        (CommandId::GitRestoreAndNext, DiffAction::RestoreAndNext),
     ] {
         let workspace_handle = workspace.clone();
         register!(command, move |_window, cx| {
@@ -629,7 +632,9 @@ pub fn register_handlers(registry: &mut CommandHandlerRegistry, workspace: &Enti
         workspace_handle.update(cx, |workspace, cx| workspace.open_git_graph_tab(cx));
     });
 
+    #[cfg(debug_assertions)]
     let workspace_handle = workspace.clone();
+    #[cfg(debug_assertions)]
     register!(CommandId::DebugCyclePanelDock, move |_window, cx| {
         workspace_handle.update(cx, |workspace, cx| {
             let position = workspace.primary_dock();
@@ -642,7 +647,9 @@ pub fn register_handlers(registry: &mut CommandHandlerRegistry, workspace: &Enti
         });
     });
 
+    #[cfg(debug_assertions)]
     let workspace_handle = workspace.clone();
+    #[cfg(debug_assertions)]
     register!(CommandId::DebugToggleDockZoom, move |_window, cx| {
         workspace_handle.update(cx, |workspace, cx| {
             let position = workspace.primary_dock();
@@ -883,19 +890,19 @@ impl CommandProvider for WorkspaceCommandProvider {
             )
             .with_icon(CommandIcon::GitBranch),
             CommandDescriptor::new(
-                CommandId::DiffSelectForCompare,
+                CommandId::EditorSelectForCompare,
                 "Editor: Select File for Compare",
                 "Editor",
             )
             .with_contexts(&[CommandContext::Editor]),
             CommandDescriptor::new(
-                CommandId::DiffCompareWithSelected,
+                CommandId::EditorCompareWithSelected,
                 "Editor: Compare File with Selected",
                 "Editor",
             )
             .with_contexts(&[CommandContext::Editor]),
             CommandDescriptor::new(
-                CommandId::DiffClipboardWithSelection,
+                CommandId::EditorDiffClipboardWithSelection,
                 "Editor: Compare Clipboard with Selection",
                 "Editor",
             )
@@ -921,65 +928,61 @@ impl CommandProvider for WorkspaceCommandProvider {
             )
             .with_contexts(&[CommandContext::Editor])
             .with_icon(CommandIcon::GitBranch),
-            CommandDescriptor::new(CommandId::DiffGoToHunk, "Diff: Go to Next Hunk", "Diff")
+            CommandDescriptor::new(CommandId::EditorGoToHunk, "Diff: Go to Next Hunk", "Diff")
                 .with_contexts(&[CommandContext::Diff])
                 .with_default_binding("cmd-f8", Some(CommandContext::Diff)),
             CommandDescriptor::new(
-                CommandId::DiffGoToPreviousHunk,
+                CommandId::EditorGoToPreviousHunk,
                 "Diff: Go to Previous Hunk",
                 "Diff",
             )
             .with_contexts(&[CommandContext::Diff])
             .with_default_binding("cmd-shift-f8", Some(CommandContext::Diff)),
             CommandDescriptor::new(
-                CommandId::DiffToggleStaged,
+                CommandId::GitToggleStaged,
                 "Diff: Toggle Hunk Staged",
                 "Diff",
             )
             .with_contexts(&[CommandContext::Diff])
             .with_default_binding("cmd-alt-y", Some(CommandContext::Diff)),
             CommandDescriptor::new(
-                CommandId::DiffStageAndNext,
+                CommandId::GitStageAndNext,
                 "Diff: Stage Hunk and Go to Next",
                 "Diff",
             )
             .with_contexts(&[CommandContext::Diff])
             .with_default_binding("cmd-y", Some(CommandContext::Diff)),
             CommandDescriptor::new(
-                CommandId::DiffUnstageAndNext,
+                CommandId::GitUnstageAndNext,
                 "Diff: Unstage Hunk and Go to Next",
                 "Diff",
             )
             .with_contexts(&[CommandContext::Diff]),
-            CommandDescriptor::new(CommandId::DiffStageAll, "Diff: Stage All", "Diff")
+            CommandDescriptor::new(CommandId::GitStageAll, "Diff: Stage All", "Diff")
                 .with_contexts(&[CommandContext::Diff])
                 .with_default_binding("cmd-ctrl-y", Some(CommandContext::Diff)),
-            CommandDescriptor::new(CommandId::DiffUnstageAll, "Diff: Unstage All", "Diff")
+            CommandDescriptor::new(CommandId::GitUnstageAll, "Diff: Unstage All", "Diff")
                 .with_contexts(&[CommandContext::Diff])
                 .with_default_binding("cmd-ctrl-shift-y", Some(CommandContext::Diff)),
             CommandDescriptor::new(
-                CommandId::DiffRestoreAndNext,
+                CommandId::GitRestoreAndNext,
                 "Diff: Restore Hunk and Go to Next",
                 "Diff",
             )
             .with_contexts(&[CommandContext::Diff])
             .with_default_binding("cmd-alt-z", Some(CommandContext::Diff)),
             CommandDescriptor::new(
-                CommandId::DiffCopySelection,
+                CommandId::GitCopySelection,
                 "Diff: Copy Selected Lines",
                 "Diff",
             )
             .with_contexts(&[CommandContext::Diff])
             .with_default_binding("cmd-c", Some(CommandContext::Diff)),
+            CommandDescriptor::new(CommandId::GitUndoRestore, "Diff: Undo Restore Hunk", "Diff")
+                .with_contexts(&[CommandContext::Diff])
+                .with_default_binding("cmd-z", Some(CommandContext::Diff)),
             CommandDescriptor::new(
-                CommandId::DiffUndoRestore,
-                "Diff: Undo Restore Hunk",
-                "Diff",
-            )
-            .with_contexts(&[CommandContext::Diff])
-            .with_default_binding("cmd-z", Some(CommandContext::Diff)),
-            CommandDescriptor::new(
-                CommandId::DiffToggleSplit,
+                CommandId::EditorToggleSplitDiff,
                 "Diff: Toggle Split View",
                 "Diff",
             )
@@ -1046,7 +1049,7 @@ impl CommandProvider for WorkspaceCommandProvider {
             CommandDescriptor::new(CommandId::SwitchTab, "Switch Tab…", "Layout")
                 .with_icon(CommandIcon::Terminal)
                 .with_submenu(CommandSubmenu::Tabs),
-            CommandDescriptor::new(CommandId::ToggleSidebar, "Toggle File Explorer", "View")
+            CommandDescriptor::new(CommandId::ToggleSidebar, "Toggle Sidebar", "View")
                 .with_default_binding("cmd-b", None)
                 .with_icon(CommandIcon::PanelLeft),
             CommandDescriptor::new(
@@ -1056,6 +1059,11 @@ impl CommandProvider for WorkspaceCommandProvider {
             )
             .with_icon(CommandIcon::Eye)
             .with_submenu(CommandSubmenu::StatusBarHidden),
+        ];
+
+        // Dock debug shortcuts exist only in debug builds (ADR 0029).
+        #[cfg(debug_assertions)]
+        commands.extend([
             CommandDescriptor::new(
                 CommandId::DebugCyclePanelDock,
                 "Debug: Cycle Panel Dock",
@@ -1070,7 +1078,7 @@ impl CommandProvider for WorkspaceCommandProvider {
             )
             .with_default_binding("cmd-alt-shift-z", None)
             .with_icon(CommandIcon::Square),
-        ];
+        ]);
 
         for (id, index) in [
             (CommandId::SelectTab1, 1),
@@ -1338,9 +1346,9 @@ mod tests {
     fn file_compare_commands_are_editor_scoped() {
         let commands = WorkspaceCommandProvider.commands();
         for id in [
-            CommandId::DiffSelectForCompare,
-            CommandId::DiffCompareWithSelected,
-            CommandId::DiffClipboardWithSelection,
+            CommandId::EditorSelectForCompare,
+            CommandId::EditorCompareWithSelected,
+            CommandId::EditorDiffClipboardWithSelection,
             CommandId::GitOpenFileDiff,
         ] {
             let descriptor = commands
@@ -1355,14 +1363,14 @@ mod tests {
     fn diff_commands_are_scoped_to_the_diff_context() {
         let commands = WorkspaceCommandProvider.commands();
         for (id, binding) in [
-            (CommandId::DiffGoToHunk, Some("cmd-f8")),
-            (CommandId::DiffGoToPreviousHunk, Some("cmd-shift-f8")),
-            (CommandId::DiffToggleStaged, Some("cmd-alt-y")),
-            (CommandId::DiffStageAndNext, Some("cmd-y")),
-            (CommandId::DiffStageAll, Some("cmd-ctrl-y")),
-            (CommandId::DiffUnstageAll, Some("cmd-ctrl-shift-y")),
-            (CommandId::DiffUnstageAndNext, None),
-            (CommandId::DiffToggleSplit, None),
+            (CommandId::EditorGoToHunk, Some("cmd-f8")),
+            (CommandId::EditorGoToPreviousHunk, Some("cmd-shift-f8")),
+            (CommandId::GitToggleStaged, Some("cmd-alt-y")),
+            (CommandId::GitStageAndNext, Some("cmd-y")),
+            (CommandId::GitStageAll, Some("cmd-ctrl-y")),
+            (CommandId::GitUnstageAll, Some("cmd-ctrl-shift-y")),
+            (CommandId::GitUnstageAndNext, None),
+            (CommandId::EditorToggleSplitDiff, None),
         ] {
             let descriptor = commands
                 .iter()
