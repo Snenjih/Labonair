@@ -24,7 +24,7 @@ Baseline (WP0): `scripts/check.sh` on unchanged main = green (exit 0).
 | B-18 | open |
 | B-19 | fixed (WP5b): restart starts fresh host; ct_eq + Origin check + poison-safe lock (rmcp already checks Host); drag-ghost token; Linux PasteText ctrl-alt-shift-v; registry Mutex locks poison-tolerant (RwLock unwraps remain) |
 | R-01 | open |
-| R-02 | open |
+| R-02 | fixed (WP6, ADR 0025) except pane creation start=true + restore_hosted_ssh_pane per-pane list: deferred, recorded in ADR 0025 with removal condition |
 | R-03 | partial (WP5b): 'Remove all exited sessions' added. Deferred: daemon version/uptime/PID display (needs client plumbing + uptime protocol field), Open host log (no reveal-file contract), SFTP-only orphan UI (needs ADR; out of scope) |
 | R-04 | open |
 | R-05 | open |
@@ -32,7 +32,7 @@ Baseline (WP0): `scripts/check.sh` on unchanged main = green (exit 0).
 | P-01 | fixed (WP3, ADR 0022) |
 | P-02 | open |
 | P-03 | open |
-| P-04 | open |
+| P-04 | fixed (WP6): HostControl in terminal |
 | P-05 | fixed (WP4b, hosted_pane.rs) |
 | P-06 | open |
 | P-07 | open |
@@ -54,7 +54,7 @@ Baseline (WP0): `scripts/check.sh` on unchanged main = green (exit 0).
 | C-02 | fixed (WP2) |
 | C-03 | fixed (WP2) |
 | C-04 | fixed (WP2) |
-| C-05 | open |
+| C-05 | fixed (WP6) |
 | C-06 | fixed (WP4b) |
 | C-07 | fixed (WP3) |
 | C-08 | deferred with Z-03 (recent.rs already routed through persistence.rs and now atomic; placement move pending) |
@@ -65,7 +65,7 @@ Baseline (WP0): `scripts/check.sh` on unchanged main = green (exit 0).
 | F-03 | open |
 | F-04 | open |
 | F-05 | open |
-| F-06 | open |
+| F-06 | fixed (WP6): restore fetches list once |
 | F-07 | fixed (WP4a, ADR 0023) |
 | F-08 | open |
 | K-01 | open |

@@ -2,57 +2,34 @@
 // Copyright (C) 2026 Snenjih
 
 //! Composition adapter for the Settings "Background host" status block: maps
-//! the terminal's detached session host client (`DaemonHost`, ADR 0009) onto
-//! the UI-free `BackgroundHostService` contract. Unix only.
-
-use std::time::{Duration, Instant};
+//! the terminal's `HostControl` (ADR 0025) onto the UI-free
+//! `BackgroundHostService` contract. Unix only.
 
 use labonair_settings_ui::{
     BackgroundHostService, BackgroundHostSession, BackgroundHostSnapshot, BackgroundHostStatus,
     ServiceFuture,
 };
-use labonair_terminal::{DaemonHost, HostState};
+use labonair_terminal::{HostControl, HostState};
 
 pub(crate) struct DaemonHostService {
-    /// `terminal.detachedScrollbackLines` as of startup (the connection's
-    /// handshake value; the app-wide client is created once).
-    scrollback_lines: u32,
+    control: HostControl,
 }
 
 impl DaemonHostService {
+    /// `scrollback_lines`: `terminal.detachedScrollbackLines` as of startup
+    /// (the connection's handshake value; the app-wide client is created once).
     pub(crate) fn new(scrollback_lines: u32) -> Self {
-        Self { scrollback_lines }
+        Self {
+            control: HostControl::new(labonair_filesystem::paths::data_dir(), scrollback_lines),
+        }
     }
-}
-
-/// Run a blocking host call off the async worker.
-fn blocking<T: Send + 'static>(
-    work: impl FnOnce() -> Result<T, String> + Send + 'static,
-) -> ServiceFuture<T> {
-    Box::pin(async move {
-        tokio::task::spawn_blocking(work)
-            .await
-            .map_err(|error| error.to_string())?
-    })
-}
-
-/// A client for an already running host; never starts one.
-fn running(lines: u32) -> Result<DaemonHost, String> {
-    DaemonHost::connect(&labonair_filesystem::paths::data_dir(), lines, false)
 }
 
 impl BackgroundHostService for DaemonHostService {
     fn snapshot(&self) -> ServiceFuture<BackgroundHostSnapshot> {
-        let lines = self.scrollback_lines;
-        blocking(move || {
-            // No reachable host is a state, not an error.
-            let Ok(host) = running(lines) else {
-                return Ok(BackgroundHostSnapshot {
-                    status: BackgroundHostStatus::NotRunning,
-                    sessions: Vec::new(),
-                });
-            };
-            let status = match host.state() {
+        let control = self.control.clone();
+        Box::pin(async move {
+            let status = match control.status().await? {
                 HostState::NotRunning => BackgroundHostStatus::NotRunning,
                 HostState::Running { .. } => BackgroundHostStatus::Running,
                 HostState::Incompatible { sessions, build_id } => {
@@ -62,7 +39,9 @@ impl BackgroundHostService for DaemonHostService {
             let sessions = if status == BackgroundHostStatus::NotRunning {
                 Vec::new()
             } else {
-                host.list_sessions()?
+                control
+                    .list()
+                    .await?
                     .into_iter()
                     .map(|session| BackgroundHostSession {
                         id: session.id,
@@ -80,48 +59,22 @@ impl BackgroundHostService for DaemonHostService {
     }
 
     fn kill(&self, id: u64) -> ServiceFuture<()> {
-        let lines = self.scrollback_lines;
-        blocking(move || {
-            running(lines)?.kill_session(id);
-            Ok(())
-        })
+        let control = self.control.clone();
+        Box::pin(async move { control.kill(id).await })
     }
 
     fn remove_exited(&self) -> ServiceFuture<()> {
-        let lines = self.scrollback_lines;
-        blocking(move || {
-            let host = running(lines)?;
-            for session in host.list_sessions()?.into_iter().filter(|s| s.exited) {
-                host.ack_session(session.id);
-            }
-            Ok(())
-        })
+        let control = self.control.clone();
+        Box::pin(async move { control.remove_exited().await })
     }
 
     fn stop_all(&self) -> ServiceFuture<()> {
-        let lines = self.scrollback_lines;
-        blocking(move || {
-            running(lines)?.shutdown();
-            Ok(())
-        })
+        let control = self.control.clone();
+        Box::pin(async move { control.stop_all().await })
     }
 
     fn restart(&self) -> ServiceFuture<()> {
-        let lines = self.scrollback_lines;
-        blocking(move || {
-            // B-19a: no running host is fine, just start a fresh one.
-            if let Ok(old) = running(lines) {
-                old.shutdown();
-            }
-            // The old host may still hold its socket for a moment: retry.
-            let deadline = Instant::now() + Duration::from_secs(5);
-            loop {
-                match DaemonHost::connect(&labonair_filesystem::paths::data_dir(), lines, true) {
-                    Ok(_) => return Ok(()),
-                    Err(error) if Instant::now() >= deadline => return Err(error),
-                    Err(_) => std::thread::sleep(Duration::from_millis(250)),
-                }
-            }
-        })
+        let control = self.control.clone();
+        Box::pin(async move { control.restart().await })
     }
 }

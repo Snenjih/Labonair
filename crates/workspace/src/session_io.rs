@@ -23,7 +23,7 @@ use std::cell::RefCell;
 
 use gpui::{Context, Window};
 use labonair_settings::content::terminal::SessionHostMode;
-use labonair_terminal::{DaemonHost, SshHostedHost};
+use labonair_terminal::SshHostedHost;
 
 use crate::host_restore::{self, HostRestore};
 use crate::pane::{PaneId, WorkspaceLayout};
@@ -373,18 +373,11 @@ impl Workspace {
         if t.host_kind != HostKind::Detached && ts.session_host() != SessionHostMode::Detached {
             return false;
         }
-        let alive = DaemonHost::connect(
-            &labonair_filesystem::paths::data_dir(),
-            ts.detached_scrollback_lines(),
-            false,
-        )
-        .and_then(|host| host.list_sessions());
-        let Ok(alive) = alive else {
-            return false;
-        };
-        let HostRestore::Attach(host_session_id) =
-            host_restore::decide(t.host_session_id, t.scrollback_id.as_deref(), &alive)
-        else {
+        let HostRestore::Attach(host_session_id) = host_restore::decide(
+            t.host_session_id,
+            t.scrollback_id.as_deref(),
+            self.restore_alive.as_deref().unwrap_or_default(),
+        ) else {
             return false;
         };
         let scrollback_id = t.scrollback_id.clone().unwrap_or_default();

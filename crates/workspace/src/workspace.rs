@@ -38,12 +38,11 @@ pub mod dock_reveal;
 pub mod dock_status_item;
 pub mod editor_git_bridge;
 pub mod file_finder;
-mod host_restore;
-mod host_sessions;
-pub use host_sessions::list_background_sessions;
 pub(crate) mod forward_attachments;
 pub(crate) mod forward_notify;
 pub mod frame_insets;
+mod host_restore;
+mod host_sessions;
 pub mod layout;
 pub mod live_bridge;
 pub mod mcp_event_bridge;
@@ -810,6 +809,12 @@ pub struct Workspace {
         bool,
     )>,
     pending_shared_join: Option<shared_workspace::JoinState>,
+    /// The background host's session list for the restore pass about to run
+    /// (ADR 0025): fetched once, off the UI thread, by
+    /// `apply_pending_shared_state`, read by every restored hosted pane and
+    /// cleared afterwards. `None` = not fetched: panes replay.
+    restore_alive: Option<Vec<labonair_terminal::BackgroundSession>>,
+    restore_alive_inflight: bool,
     /// Anchor position of the open Spaces popover, if any (mirrors
     /// `new_tab_menu`).
     pub(crate) spaces_menu: MenuSlot<gpui::Point<gpui::Pixels>>,
@@ -1255,6 +1260,8 @@ impl Workspace {
             pending_shared_error: None,
             pending_shared_space: None,
             pending_shared_join: None,
+            restore_alive: None,
+            restore_alive_inflight: false,
             spaces_menu: MenuSlot::new(),
             space_actions_menu: MenuSlot::new(),
             collapsed_spaces: std::collections::HashSet::new(),
@@ -1538,8 +1545,12 @@ impl Workspace {
         cx.background_executor()
             .spawn(async move {
                 let live_host_keys = if detached {
-                    let sessions = match DaemonHost::connect(&data_dir, scrollback_lines, false)
-                        .and_then(|host| host.list_sessions())
+                    let sessions = match labonair_terminal::HostControl::new(
+                        data_dir.clone(),
+                        scrollback_lines,
+                    )
+                    .list()
+                    .await
                     {
                         Ok(sessions) => sessions,
                         Err(error) => {
@@ -6781,12 +6792,9 @@ impl Workspace {
         tab_id: Option<u64>,
         cx: &mut Context<Self>,
     ) {
-        let lines = terminal_settings(cx).detached_scrollback_lines();
-        let task = cx
-            .background_executor()
-            .spawn(async move { crate::host_sessions::restart_daemon_host(lines) });
+        let control = crate::host_sessions::host_control(cx);
         cx.spawn(async move |this, cx| {
-            let result: Result<(), String> = task.await;
+            let result: Result<(), String> = control.restart().await;
             this.update(cx, |this, cx| match result {
                 Ok(()) => this.retry_connection(&ssh_id, is_sftp, tab_id, cx),
                 Err(error) => tracing::warn!(%error, "restarting the background host failed"),

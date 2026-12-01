@@ -22,6 +22,7 @@ pub mod command_provider;
 pub mod daemon_host;
 pub mod daemon_ssh;
 pub mod host;
+pub mod host_control;
 #[cfg(unix)]
 mod hosted_pane;
 pub mod input;
@@ -48,6 +49,7 @@ pub use host::{
     BackgroundSession, HostedAttachmentStatus, HostedControl, HostedLink, HostedSession,
     InProcessHost, SessionHost,
 };
+pub use host_control::HostControl;
 pub use input::{
     key_to_bytes, mouse_report, paste_payload, wheel_action, Key, KeyInput, Modifiers, MouseButton,
     MouseEventKind, MouseInput, NamedKey, WheelAction, WheelInput,
