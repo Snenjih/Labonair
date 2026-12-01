@@ -7,6 +7,7 @@
 use labonair_command_palette_core::CommandId;
 
 pub const KILL_SESSION: CommandId = CommandId::new("terminal::KillSession");
+pub const DETACH: CommandId = CommandId::new("terminal::Detach");
 pub const TAKE_RESIZE_CONTROL: CommandId = CommandId::new("terminal::TakeResizeControl");
 pub const RECONNECT_TO_HOST: CommandId = CommandId::new("terminal::ReconnectToHost");
 pub const SHOW_HOST_STATUS: CommandId = CommandId::new("terminal::ShowHostStatus");

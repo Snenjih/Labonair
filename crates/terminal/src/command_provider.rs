@@ -82,6 +82,9 @@ pub trait TerminalCommandTarget {
     /// End the focused hosted terminal's session (asks first when a
     /// foreground job runs). Reports a terminal that is not hosted.
     fn kill_session(&self, window: &mut gpui::Window, cx: &mut App);
+    /// Close the focused hosted terminal's view but keep its session running
+    /// (no confirmation). Reports a terminal that is not hosted.
+    fn detach_session(&self, window: &mut gpui::Window, cx: &mut App);
     /// Make the focused hosted view the owner of PTY resize control.
     fn take_resize_control(&self, cx: &mut App);
     /// Reattach the focused hosted terminal to the background host.
@@ -238,6 +241,12 @@ impl CommandProvider for TerminalCommandProvider {
             )
             .with_search_terms(&["end session", "stop session", "background host"]),
             terminal_command(
+                command_ids::DETACH,
+                "Terminal: Detach (keep session running)",
+                CommandIcon::Terminal,
+            )
+            .with_search_terms(&["background host", "keep session", "close view"]),
+            terminal_command(
                 command_ids::TAKE_RESIZE_CONTROL,
                 "Terminal: Take Resize Control",
                 CommandIcon::Terminal,
@@ -376,6 +385,12 @@ pub fn register_handlers(
             kill_target.kill_session(window, cx)
         })
         .expect("terminal command handler must have a unique id");
+    let detach_target = target.clone();
+    registry
+        .register(command_ids::DETACH, move |window, cx| {
+            detach_target.detach_session(window, cx)
+        })
+        .expect("terminal command handler must have a unique id");
     register!(command_ids::TAKE_RESIZE_CONTROL, take_resize_control);
     register!(command_ids::RECONNECT_TO_HOST, reconnect_to_host);
     register!(command_ids::SHOW_HOST_STATUS, show_host_status);
@@ -460,6 +475,7 @@ mod command_surface_tests {
     fn owner_ids_conform_and_are_registered() {
         for id in [
             command_ids::KILL_SESSION,
+            command_ids::DETACH,
             command_ids::TAKE_RESIZE_CONTROL,
             command_ids::RECONNECT_TO_HOST,
             command_ids::SHOW_HOST_STATUS,
@@ -510,6 +526,7 @@ mod command_surface_tests {
     fn hosted_terminal_commands_need_a_terminal_context() {
         for id in [
             command_ids::KILL_SESSION,
+            command_ids::DETACH,
             command_ids::TAKE_RESIZE_CONTROL,
             command_ids::RECONNECT_TO_HOST,
         ] {
