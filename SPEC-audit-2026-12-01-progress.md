@@ -1,0 +1,92 @@
+# Progress — SPEC-audit-2026-12-01
+
+Baseline (WP0): see below.
+
+| ID | Status |
+|---|---|
+| B-01 | open |
+| B-02 | open |
+| B-03 | open |
+| B-04 | open |
+| B-05 | open |
+| B-06 | open |
+| B-07 | open |
+| B-08 | open |
+| B-09 | open |
+| B-10 | open |
+| B-11 | open |
+| B-12 | open |
+| B-13 | open |
+| B-14 | open |
+| B-15 | open |
+| B-16 | open |
+| B-17 | open |
+| B-18 | open |
+| B-19 | open |
+| R-01 | open |
+| R-02 | open |
+| R-03 | open |
+| R-04 | open |
+| R-05 | open |
+| R-06 | open |
+| P-01 | open |
+| P-02 | open |
+| P-03 | open |
+| P-04 | open |
+| P-05 | open |
+| P-06 | open |
+| P-07 | open |
+| D-01 | fixed (WP1) |
+| D-02 | open |
+| D-03 | open |
+| D-04 | open |
+| D-05 | fixed (WP1) |
+| D-06 | fixed (WP1) |
+| D-07 | open |
+| D-08 | open |
+| D-09 | open |
+| D-10 | fixed wording (WP1) |
+| D-11 | open |
+| D-12 | fixed (WP1) |
+| D-13 | open |
+| D-14 | open |
+| C-01 | open |
+| C-02 | open |
+| C-03 | open |
+| C-04 | open |
+| C-05 | open |
+| C-06 | open |
+| C-07 | open |
+| C-08 | open |
+| C-09 | open |
+| C-10 | open |
+| F-01 | open |
+| F-02 | open |
+| F-03 | open |
+| F-04 | open |
+| F-05 | open |
+| F-06 | open |
+| F-07 | open |
+| F-08 | open |
+| K-01 | open |
+| K-02 | open |
+| K-03 | open |
+| K-04 | open |
+| U-01 | open |
+| U-02 | open |
+| U-03 | open |
+| U-04 | open |
+| U-05 | open |
+| U-06 | open |
+| U-07 | open |
+| U-08 | open |
+| Z-01 | open |
+| Z-02 | open |
+| Z-03 | open |
+| Z-04 | open |
+| Z-05 | open |
+| S-01 | open |
+| S-02 | open |
+| S-03 | open |
+| S-04 | open |
+| S-05 | open |
