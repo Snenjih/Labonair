@@ -174,6 +174,13 @@ impl TerminalView {
         let poll = cx.spawn(async move |view, cx| loop {
             event_handle.wait_for_events().await;
             let keep_going = view.update(cx, |this, cx| {
+                for message in this.handle.take_host_notices() {
+                    labonair_notifications::notify_err(
+                        "Terminal host refused a request",
+                        Err::<(), _>(message),
+                        cx,
+                    );
+                }
                 let events = this.handle.drain_events();
                 if events.is_empty() {
                     return true;

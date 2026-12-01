@@ -4,19 +4,19 @@ Baseline (WP0): `scripts/check.sh` on unchanged main = green (exit 0).
 
 | ID | Status |
 |---|---|
-| B-01 | partial: protocol+typed errors (WP4a); sink behaviour in WP4b |
-| B-02 | open |
+| B-01 | fixed (WP4a+4b, ADR 0023): typed errors; Gone=death, Rejected=notification |
+| B-02 | fixed (WP4b client resend + WP4c oldest-attachment successor) |
 | B-03 | open |
 | B-04 | open |
 | B-05 | fixed (WP4a, ADR 0023) |
-| B-06 | open |
+| B-06 | fixed (WP4c, RESYNC_MAX_DELAY) |
 | B-07 | open |
 | B-08 | open |
 | B-09 | open |
 | B-10 | open |
-| B-11 | open |
-| B-12 | open |
-| B-13 | open |
+| B-11 | fixed (WP4c: wait up to 5s; unknown -> -1 not 0). Server-side slow-reaper not reproducible; defensive |
+| B-12 | fixed (WP4b) |
+| B-13 | fixed differently (WP4c): bounded retention (32) because ADR 0010 §8 needs retained sequences across reconnect |
 | B-14 | open |
 | B-15 | open |
 | B-16 | open |
@@ -33,7 +33,7 @@ Baseline (WP0): `scripts/check.sh` on unchanged main = green (exit 0).
 | P-02 | open |
 | P-03 | open |
 | P-04 | open |
-| P-05 | open |
+| P-05 | fixed (WP4b, hosted_pane.rs) |
 | P-06 | open |
 | P-07 | open |
 | D-01 | fixed (WP1) |
@@ -55,7 +55,7 @@ Baseline (WP0): `scripts/check.sh` on unchanged main = green (exit 0).
 | C-03 | fixed (WP2) |
 | C-04 | fixed (WP2) |
 | C-05 | open |
-| C-06 | open |
+| C-06 | fixed (WP4b) |
 | C-07 | fixed (WP3) |
 | C-08 | deferred with Z-03 (recent.rs already routed through persistence.rs and now atomic; placement move pending) |
 | C-09 | open |

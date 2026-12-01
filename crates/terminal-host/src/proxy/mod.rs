@@ -342,6 +342,17 @@ impl DaemonServices {
         }
     }
 
+    /// Ask the daemon to make this pane's view the resize controller.
+    pub fn request_resize_control(&self, ssh_id: &str) -> Result<(), String> {
+        let wire = self
+            .wire_id(ssh_id)
+            .ok_or_else(|| "the session is not connected yet".to_string())?;
+        self.inner
+            .client
+            .request_resize_control(wire)
+            .map_err(|e| e.to_string())
+    }
+
     /// Attach again after the pane was stolen or the host connection dropped.
     pub fn reattach(&self, ssh_id: &str) -> Result<(), String> {
         let session = self

@@ -22,6 +22,8 @@ pub mod command_provider;
 pub mod daemon_host;
 pub mod daemon_ssh;
 pub mod host;
+#[cfg(unix)]
+mod hosted_pane;
 pub mod input;
 pub mod palette;
 pub mod registry;

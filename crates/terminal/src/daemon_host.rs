@@ -24,56 +24,21 @@ pub use imp::{DaemonHost, HostState};
 #[cfg(unix)]
 mod imp {
     use std::collections::BTreeMap;
-    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-    use std::sync::{Arc, Mutex};
-    use std::time::{Duration, Instant};
+    use std::sync::Arc;
+    use std::time::Duration;
 
-    use labonair_terminal_host::client::{HostClient, HostStatus, SessionSink};
+    use labonair_terminal_host::client::{HostClient, HostStatus};
     use labonair_terminal_host::protocol::{
-        CreateOptions, DetachReason, ErrorKind, SessionId, SessionInfo, SessionStatus, WireColors,
+        CreateOptions, SessionId, SessionInfo, SessionStatus, WireColors,
     };
     use labonair_terminal_host::spawn::shared_client;
-    use labonair_util::sync::lock;
     use tokio::sync::Notify;
 
     use super::{BackgroundSession, Path};
-    use crate::host::{
-        HostedAttachmentStatus, HostedControl, HostedLink, HostedSession, SessionHost,
-    };
+    use crate::host::SessionHost;
+    use crate::hosted_pane::{Pane, PaneTransport};
     use crate::registry::SessionBackend;
-    use crate::session::{ForegroundProcess, RemoteFeed, RemoteSession};
     use crate::{SessionOptions, TermDimensions, TerminalColors};
-
-    /// How long the foreground job of a hosted pane may be stale before a
-    /// background refresh is started.
-    const FOREGROUND_TTL: Duration = Duration::from_secs(3);
-
-    /// Cache of a hosted pane's foreground job. Reads never wait on the
-    /// daemon: they return the cached name and say when to refresh it in the
-    /// background.
-    #[derive(Default)]
-    pub(super) struct ForegroundCache {
-        name: Option<String>,
-        at: Option<Instant>,
-        refreshing: bool,
-    }
-
-    impl ForegroundCache {
-        /// The cached name, and whether the caller must start a refresh now
-        /// (stale and none in flight).
-        pub(super) fn read(&mut self, now: Instant, ttl: Duration) -> (Option<String>, bool) {
-            let stale = self.at.is_none_or(|at| now.duration_since(at) >= ttl);
-            let start = stale && !self.refreshing;
-            self.refreshing |= start;
-            (self.name.clone(), start)
-        }
-
-        pub(super) fn store(&mut self, name: Option<String>, now: Instant) {
-            self.name = name;
-            self.at = Some(now);
-            self.refreshing = false;
-        }
-    }
 
     /// Connection state of the daemon, for the settings status UI.
     #[derive(Debug, Clone, PartialEq, Eq)]
@@ -243,281 +208,88 @@ mod imp {
                 }
             };
 
-            // The writer / resizer closures need the shared state, which needs
-            // the feed that `RemoteSession::new` returns: tie the knot with
-            // a late-bound cell.
-            let late: Arc<Mutex<Option<Arc<Shared>>>> = Arc::new(Mutex::new(None));
-            let writer = {
-                let client = self.client.clone();
-                Arc::new(move |bytes: Vec<u8>| client.input(id, &bytes))
-            };
-            let resizer = {
-                let late = Arc::clone(&late);
-                Arc::new(move |cols: u16, rows: u16| {
-                    if let Some(shared) = lock(&late).as_ref() {
-                        *lock(&shared.dims) = (cols, rows);
-                        shared.client.resize(id, cols, rows);
-                    }
-                })
-            };
-            let (remote, feed) = RemoteSession::new_with_config(
+            let pane = Pane::new(
+                LocalTransport {
+                    client: self.client.clone(),
+                    id,
+                },
                 colors,
                 dimensions,
-                writer,
-                resizer,
-                event_notify,
+                (cols, rows),
                 emulator_config,
+                event_notify,
             );
-            let shared = Arc::new(Shared {
-                client: self.client.clone(),
-                id,
-                feed,
-                link: Mutex::new(HostedLink::Live),
-                dims: Mutex::new((cols, rows)),
-                attach_dims: Mutex::new((cols, rows)),
-                foreground: Mutex::new(ForegroundCache::default()),
-                attached_count: AtomicU32::new(0),
-                controls_resize: AtomicBool::new(false),
-                exited: AtomicBool::new(false),
-                finished: AtomicBool::new(false),
-            });
-            *lock(&late) = Some(Arc::clone(&shared));
             // Register before attaching: nothing can arrive unrouted.
-            self.client
-                .register(id, Arc::new(Sink(Arc::clone(&shared))));
+            self.client.register(id, pane.sink());
             if let Err(error) = self.client.attach(id, cols, rows) {
                 self.client.unregister(id);
-                shared.finished.store(true, Ordering::SeqCst);
+                pane.shared.finish();
                 if self.adopt.is_none() {
                     self.client.kill(id);
                 }
                 return Err(error.to_string());
             }
-            Ok(SessionBackend::Hosted(HostedSession::new(
-                remote,
-                Arc::new(Control(shared)),
-            )))
+            Ok(SessionBackend::Hosted(pane.session()))
         }
     }
 
-    /// State shared between the pane (registry slot) and the client's reader.
-    struct Shared {
+    /// A pane on the shared daemon connection.
+    struct LocalTransport {
         client: HostClient,
         id: SessionId,
-        feed: RemoteFeed,
-        link: Mutex<HostedLink>,
-        /// Size the pane wants right now.
-        dims: Mutex<(u16, u16)>,
-        /// Size the daemon attached us at (what the snapshot was rendered for).
-        attach_dims: Mutex<(u16, u16)>,
-        foreground: Mutex<ForegroundCache>,
-        attached_count: AtomicU32,
-        controls_resize: AtomicBool,
-        exited: AtomicBool,
-        /// Killed or detached: nothing more to tell the daemon.
-        finished: AtomicBool,
     }
 
-    impl Shared {
-        fn set_link(&self, link: HostedLink) {
-            *lock(&self.link) = link;
-            self.feed.notify_changed();
-        }
-    }
-
-    /// Daemon -> pane.
-    struct Sink(Arc<Shared>);
-
-    impl SessionSink for Sink {
-        fn attached(&self, cols: u16, rows: u16) {
-            *lock(&self.0.attach_dims) = (cols, rows);
-            self.0
-                .feed
-                .resize_emulator(TermDimensions::new(cols.into(), rows.into()));
-            self.0.set_link(HostedLink::Live);
+    impl PaneTransport for LocalTransport {
+        fn wire_id(&self) -> u64 {
+            self.id
         }
 
-        fn attachment_state(&self, attached_count: u32, controls_resize: bool) {
-            self.0
-                .attached_count
-                .store(attached_count, Ordering::SeqCst);
-            self.0
-                .controls_resize
-                .store(controls_resize, Ordering::SeqCst);
-            self.0.feed.notify_changed();
+        fn input(&self, bytes: &[u8]) {
+            self.client.input(self.id, bytes);
         }
 
-        fn snapshot(&self, data: &[u8], resync: bool) {
-            // History, not activity: no prompt/command events, no bell.
-            self.0.feed.feed_hosted(data, true);
-            if !resync {
-                // The pane was resized while the attach was in flight; the
-                // daemon already got that `Resize`, so only the local grid
-                // is behind.
-                let want = *lock(&self.0.dims);
-                if want != *lock(&self.0.attach_dims) {
-                    self.0
-                        .feed
-                        .resize_emulator(TermDimensions::new(want.0.into(), want.1.into()));
-                }
-            }
+        fn resize(&self, cols: u16, rows: u16) {
+            self.client.resize(self.id, cols, rows);
         }
 
-        fn output(&self, data: &[u8]) {
-            self.0.feed.feed_hosted(data, false);
-        }
-
-        fn exited(&self, exit_code: Option<i32>) {
-            self.0.exited.store(true, Ordering::SeqCst);
-            self.0.feed.mark_exited(exit_code.unwrap_or(0));
-        }
-
-        fn detached(&self, reason: DetachReason) {
-            match reason {
-                DetachReason::Stolen | DetachReason::Shutdown => {
-                    self.0.set_link(HostedLink::HostLost)
-                }
-                _ => {}
-            }
-        }
-
-        fn error(&self, kind: ErrorKind, message: &str) {
-            if kind != ErrorKind::Gone {
-                // Refused request, session still alive (surfaced by a later WP).
-                tracing::warn!(?kind, %message, "terminal host rejected a request");
-                return;
-            }
-            // The daemon no longer knows the session (e.g. it was restarted).
-            self.0.exited.store(true, Ordering::SeqCst);
-            self.0.feed.mark_disconnected();
-        }
-
-        fn disconnected(&self) {
-            self.0.set_link(HostedLink::HostLost);
-        }
-    }
-
-    /// Registry -> daemon.
-    struct Control(Arc<Shared>);
-
-    impl HostedControl for Control {
-        fn host_session_id(&self) -> u64 {
-            self.0.id
-        }
-
-        fn link(&self) -> HostedLink {
-            *lock(&self.0.link)
-        }
-
-        fn attachment_status(&self) -> Option<HostedAttachmentStatus> {
-            Some(HostedAttachmentStatus {
-                attached_count: self.0.attached_count.load(Ordering::SeqCst),
-                controls_resize: self.0.controls_resize.load(Ordering::SeqCst),
-            })
+        fn reattach(&self, (cols, rows): (u16, u16)) -> Result<(), String> {
+            // Only an already running daemon: if it is gone so are the sessions.
+            self.client.reconnect().map_err(|e| e.to_string())?;
+            self.client
+                .attach(self.id, cols, rows)
+                .map_err(|e| e.to_string())
         }
 
         fn request_resize_control(&self) -> Result<(), String> {
-            self.0
-                .client
-                .request_resize_control(self.0.id)
-                .map_err(|error| error.to_string())
-        }
-
-        fn reattach(&self) -> Result<(), String> {
-            let shared = &self.0;
-            // Only an already running daemon: if it is gone so are the sessions.
-            shared.client.reconnect().map_err(|e| e.to_string())?;
-            let (cols, rows) = *lock(&shared.dims);
-            shared
-                .client
-                .attach(shared.id, cols, rows)
-                .map_err(|e| e.to_string())?;
-            shared.set_link(HostedLink::Live);
-            Ok(())
-        }
-
-        fn foreground(&self) -> Option<ForegroundProcess> {
-            let shared = &self.0;
-            if shared.exited.load(Ordering::SeqCst) || self.link() != HostedLink::Live {
-                return None;
-            }
-            let (name, refresh) = lock(&shared.foreground).read(Instant::now(), FOREGROUND_TTL);
-            if refresh {
-                // A hung daemon must not stall the UI: ask on a thread and
-                // keep answering from the cache meanwhile.
-                let worker = Arc::clone(shared);
-                let spawned = std::thread::Builder::new()
-                    .name("labonair-host-foreground".into())
-                    .spawn(move || {
-                        let name = worker
-                            .client
-                            .list_sessions_cached(Duration::from_secs(1))
-                            .into_iter()
-                            .find(|info| info.id == worker.id)
-                            .and_then(|info| info.foreground);
-                        lock(&worker.foreground).store(name, Instant::now());
-                    });
-                if spawned.is_err() {
-                    lock(&shared.foreground).store(name.clone(), Instant::now());
-                }
-            }
-            name.map(|name| ForegroundProcess { name, pid: 0 })
-        }
-
-        fn kill(&self) {
-            let shared = &self.0;
-            if shared.finished.swap(true, Ordering::SeqCst) {
-                return;
-            }
-            shared.client.unregister(shared.id);
-            if shared.exited.load(Ordering::SeqCst) {
-                shared.client.ack(shared.id);
-            } else {
-                shared.client.kill(shared.id);
-            }
+            self.client
+                .request_resize_control(self.id)
+                .map_err(|e| e.to_string())
         }
 
         fn detach(&self) {
-            let shared = &self.0;
-            if shared.finished.swap(true, Ordering::SeqCst) {
-                return;
+            self.client.unregister(self.id);
+            self.client.detach(self.id);
+        }
+
+        fn kill(&self, exited: bool) {
+            self.client.unregister(self.id);
+            if exited {
+                self.client.ack(self.id);
+            } else {
+                self.client.kill(self.id);
             }
-            shared.client.unregister(shared.id);
-            shared.client.detach(shared.id);
         }
-    }
 
-    impl Drop for Control {
-        /// Dropping a handle without closing the tab (app quit) only detaches.
-        fn drop(&mut self) {
-            self.detach();
+        fn tracks_foreground(&self) -> bool {
+            true
         }
-    }
 
-    #[cfg(test)]
-    mod tests {
-        use super::*;
-
-        #[test]
-        fn foreground_cache_refreshes_in_the_background_and_never_waits() {
-            let t0 = Instant::now();
-            let ttl = Duration::from_secs(3);
-            let mut cache = ForegroundCache::default();
-            // Cold: nothing cached, a refresh is requested once.
-            assert_eq!(cache.read(t0, ttl), (None, true));
-            assert_eq!(cache.read(t0, ttl), (None, false));
-            cache.store(Some("claude".into()), t0);
-            // Fresh: served from the cache, no refresh.
-            assert_eq!(
-                cache.read(t0 + Duration::from_secs(1), ttl),
-                (Some("claude".into()), false)
-            );
-            // Stale: still served, one refresh requested.
-            let late = t0 + Duration::from_secs(4);
-            assert_eq!(cache.read(late, ttl), (Some("claude".into()), true));
-            assert_eq!(cache.read(late, ttl), (Some("claude".into()), false));
-            cache.store(None, late);
-            assert_eq!(cache.read(late, ttl), (None, false));
+        fn foreground_name(&self) -> Option<String> {
+            self.client
+                .list_sessions_cached(Duration::from_secs(1))
+                .into_iter()
+                .find(|info| info.id == self.id)
+                .and_then(|info| info.foreground)
         }
     }
 }

@@ -33,7 +33,7 @@ Residual: against a v<4 daemon a list answer that arrives after its caller timed
 
 ## Consequences
 
-- Rejected requests no longer kill the pane; they must be surfaced by the sinks (follow-up work package).
+- Rejected requests no longer kill the pane. The shared hosted-pane sink (`crates/terminal/src/hosted_pane.rs`) queues each distinct message once; the terminal view drains it into the Notifications registry. Status is unchanged.
 - Wire format stays additive; no daemon restart is forced by the bump.
 
 ## Removal condition
