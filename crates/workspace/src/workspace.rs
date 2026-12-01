@@ -802,6 +802,11 @@ pub struct Workspace {
     shared_ready: bool,
     shared_restore_enabled: bool,
     shared_release_started: bool,
+    /// Another window took over this window's Space after its lease lapsed
+    /// (ADR 0010); no writes until the user joins explicitly.
+    shared_taken_over: bool,
+    /// Set by `save_session_soon`: local state changed, capture it promptly.
+    shared_dirty: std::cell::Cell<bool>,
     shared_transition_pending: bool,
     pending_shared_bootstrap: Option<shared_workspace::BootstrapState>,
     pending_shared_error: Option<String>,
@@ -1261,6 +1266,8 @@ impl Workspace {
             shared_ready: false,
             shared_restore_enabled: false,
             shared_release_started: false,
+            shared_taken_over: false,
+            shared_dirty: std::cell::Cell::new(false),
             shared_transition_pending: false,
             pending_shared_bootstrap: None,
             pending_shared_error: None,
@@ -1467,6 +1474,8 @@ impl Workspace {
                         }
                         _ => {}
                     }
+                } else if event.action_id == shared_workspace::REJOIN_ACTION {
+                    this.rejoin_taken_over_space(cx);
                 } else if event.action_id == agent_integration::OPEN_RESULT_ACTION {
                     this.open_agent_result(event.notification_id, window, cx);
                 }
@@ -1618,6 +1627,7 @@ impl Workspace {
     /// may live in the background host: their ids must reach disk before the
     /// next periodic save, or an app killed right after start loses them.
     pub(crate) fn save_session_soon(&self, cx: &mut Context<Self>) {
+        self.shared_dirty.set(true);
         if terminal_settings(cx).session_host() != SessionHostMode::Detached {
             return;
         }

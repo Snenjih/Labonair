@@ -12,6 +12,9 @@ use labonair_terminal::{BackgroundSession, HostControl, SessionStatus};
 use std::collections::HashSet;
 use std::time::Duration;
 
+/// Upper bound on awaiting the scrollback save when quitting.
+const QUIT_SCROLLBACK_TIMEOUT: Duration = Duration::from_secs(2);
+
 use crate::pane::{PaneId, WorkspaceLayout};
 use crate::pane_kind::PaneKind;
 use crate::session_lifecycle::{close_action, orphan_plan, CloseAction, CloseFacts};
@@ -406,22 +409,31 @@ impl Workspace {
     /// then quit. App-bound sessions end with the process as usual. Never
     /// blocks the UI thread: the host call has a hard timeout, and a timeout
     /// is logged and the app quits anyway.
-    pub(crate) fn quit_and_stop_all_sessions(&self, cx: &mut App) {
+    pub(crate) fn quit_and_stop_all_sessions(&mut self, cx: &mut Context<Self>) {
         let save = (terminal_settings(cx).session_host() == SessionHostMode::Detached).then(|| {
             let capture = self.session_capture(cx);
             let data_dir = labonair_filesystem::paths::data_dir();
             cx.background_executor().spawn(async move {
-                super::persist_scrollback_captures(&data_dir, capture.scrollbacks);
+                let saved =
+                    crate::shared_workspace::run_bounded(QUIT_SCROLLBACK_TIMEOUT, move || {
+                        super::persist_scrollback_captures(&data_dir, capture.scrollbacks)
+                    });
+                if saved.is_none() {
+                    tracing::warn!("scrollback save timed out before quit; quitting anyway");
+                }
             })
         });
         let control = host_control(cx);
-        cx.spawn(async move |cx| {
+        cx.spawn(async move |this, cx| {
             if let Some(save) = save {
                 save.await;
             }
             if let Err(error) = control.stop_all().await {
                 tracing::warn!(%error, "background host not stopped before quit");
             }
+            // Commit the last layout and drop the lease (bounded), as a window
+            // close does; `cx.quit()` does not run the window-close hook.
+            let _ = this.update(cx, |this, cx| this.release_shared_lease(cx));
             let _ = cx.update(|cx| cx.quit());
         })
         .detach();

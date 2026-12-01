@@ -12,7 +12,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use labonair_settings::Settings as _;
 use labonair_workspace_storage::{
-    ImportedSpace, SpaceId, SpaceSummary, StoredSpace, StoredTab, TabId, WorkspaceChange,
+    ImportedSpace, Probe, SpaceId, SpaceSummary, StoredSpace, StoredTab, TabId, WorkspaceChange,
     WorkspaceInstanceId, WorkspaceLease, WorkspaceStorage,
 };
 
@@ -25,6 +25,33 @@ const LEASE_RENEW_INTERVAL: Duration = Duration::from_secs(5);
 const SYNC_ERROR_MAX_DELAY: Duration = Duration::from_secs(5);
 /// After the first occurrence, a repeated identical error is logged every Nth time.
 const SYNC_ERROR_LOG_EVERY: u32 = 50;
+
+/// Upper bound the quit/close path blocks on the final sync + lease release.
+/// On timeout the app quits anyway (the lease then expires after `LEASE_TTL`).
+pub(crate) const QUIT_SYNC_TIMEOUT: Duration = Duration::from_millis(500);
+/// Local state is captured at least this often even without a dirty marker.
+const CAPTURE_FALLBACK_INTERVAL: Duration = Duration::from_secs(1);
+/// Notification action that explicitly re-joins a Space another window took over.
+pub(crate) const REJOIN_ACTION: &str = "workspace.space-rejoin";
+
+/// Run `work` on a helper thread and wait at most `timeout` for it. `None` on
+/// timeout; the thread then finishes on its own (never hangs the caller).
+pub(crate) fn run_bounded<T: Send + 'static>(
+    timeout: Duration,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Option<T> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(work());
+    });
+    rx.recv_timeout(timeout).ok()
+}
+
+/// A full load (`load_space` + catalog) is needed only when the cheap probe
+/// differs from the last one that was fully loaded.
+fn needs_full_load(probe: &Probe, last: Option<&Probe>) -> bool {
+    last != Some(probe)
+}
 
 /// Poll delay after `consecutive_errors` failed syncs: doubles per error from
 /// `SYNC_INTERVAL`, capped at `SYNC_ERROR_MAX_DELAY`; 0 errors = normal cadence.
@@ -99,6 +126,8 @@ struct SyncPacket {
     base: StoredSpace,
     local: StoredSpace,
     renew_lease: bool,
+    /// Probe of the last full load by the poll loop; `None` forces a full load.
+    last_probe: Option<Probe>,
 }
 
 struct SyncResult {
@@ -107,6 +136,10 @@ struct SyncResult {
     summaries: Vec<SpaceSummary>,
     conflict: bool,
     resync: bool,
+    /// Nothing changed locally or remotely: `space` is the caller's base and
+    /// `summaries` is empty. Only the (renewed) lease is meaningful.
+    unchanged: bool,
+    probe: Probe,
 }
 
 pub(crate) fn bootstrap(
@@ -369,6 +402,10 @@ impl crate::Workspace {
         renew_lease: bool,
         cx: &gpui::App,
     ) -> Option<SyncPacket> {
+        if self.shared_taken_over {
+            // Another window holds this Space: stop writing until the user joins.
+            return None;
+        }
         let storage = self.shared_storage.clone()?;
         let lease = self.shared_lease.clone()?;
         let base = self.shared_base.clone()?;
@@ -409,6 +446,7 @@ impl crate::Workspace {
                 participant_count: base.participant_count,
             },
             renew_lease,
+            last_probe: None,
         })
     }
 
@@ -443,6 +481,8 @@ impl crate::Workspace {
         let mut persisted_active: Option<(SpaceId, TabId)> = None;
         let mut consecutive_errors = 0u32;
         let mut last_error = String::new();
+        let mut last_probe: Option<Probe> = None;
+        let mut last_capture = Instant::now();
         cx.spawn(async move |this, cx| loop {
             cx.background_executor()
                 .timer(next_delay(consecutive_errors))
@@ -462,19 +502,53 @@ impl crate::Workspace {
                 }
             }
             let renew_lease = last_lease_renew.elapsed() >= LEASE_RENEW_INTERVAL;
-            let packet = match this.update(cx, |this, cx| {
+            // Capturing every tab runs on the UI thread, so do it only when
+            // local state is dirty, on the fallback cadence, or when a cheap
+            // background probe says the store changed.
+            let dirty = match this.update(cx, |this, _| this.shared_dirty.take()) {
+                Ok(dirty) => dirty,
+                Err(_) => break,
+            };
+            let mut capture = dirty
+                || renew_lease
+                || last_probe.is_none()
+                || last_capture.elapsed() >= CAPTURE_FALLBACK_INTERVAL;
+            if !capture {
+                let probe_target = this
+                    .update(cx, |this, _| {
+                        Some((this.shared_storage.clone()?, this.shared_lease.as_ref()?.space_id))
+                    })
+                    .ok()
+                    .flatten();
+                if let Some((storage, space_id)) = probe_target {
+                    let probed = cx
+                        .background_executor()
+                        .spawn(async move { storage.probe(space_id, now_seconds()) })
+                        .await;
+                    capture = match (&probed, &last_probe) {
+                        (Ok(probe), last) => needs_full_load(probe, last.as_ref()),
+                        (Err(_), _) => true,
+                    };
+                }
+            }
+            if !capture {
+                continue;
+            }
+            last_capture = Instant::now();
+            let mut packet = match this.update(cx, |this, cx| {
                 this.capture_shared_sync_packet(renew_lease, cx)
             }) {
                 Ok(Some(packet)) => packet,
                 Ok(None) => continue,
                 Err(_) => break,
             };
+            packet.last_probe = last_probe.clone();
             let renew_requested = packet.renew_lease;
             let request_space = packet.lease.space_id;
             let request_generation = packet.lease.generation;
             let result = cx
                 .background_executor()
-                .spawn(async move { synchronize(packet) })
+                .spawn(async move { synchronize(packet, now_seconds()) })
                 .await;
             match result {
                 Ok(result) => {
@@ -483,15 +557,18 @@ impl crate::Workspace {
                     if renew_requested {
                         last_lease_renew = Instant::now();
                     }
-                    if this
-                        .update(cx, |this, cx| {
+                    let probe = result.probe.clone();
+                    let applied = this.update(cx, |this, cx| {
                             if this.shared_lease.as_ref().is_none_or(|lease| {
                                 lease.space_id != request_space
                                     || lease.generation != request_generation
                             }) {
-                                return;
+                                return false;
                             }
                             this.shared_lease = Some(result.lease.clone());
+                            if result.unchanged {
+                                return true;
+                            }
                             let current_participants =
                                 this.shared_base.as_ref().map(|base| base.participant_count);
                             let catalog_changed = this
@@ -510,9 +587,18 @@ impl crate::Workspace {
                                 ));
                                 cx.notify();
                             }
-                        })
-                        .is_err()
-                    {
+                            true
+                        });
+                    match applied {
+                        // Only remember the probe once the UI took the state;
+                        // otherwise the next poll must load again.
+                        Ok(true) => last_probe = Some(probe),
+                        Ok(false) => last_probe = None,
+                        Err(_) => break,
+                    }
+                }
+                Err(labonair_workspace_storage::StoreError::SpaceOccupied(_)) => {
+                    if this.update(cx, |this, cx| this.mark_shared_taken_over(cx)).is_err() {
                         break;
                     }
                 }
@@ -558,16 +644,20 @@ impl crate::Workspace {
         };
         let packet = self.capture_shared_sync_packet(true, cx);
         let instance_id = self.shared_instance_id;
+        let explicit_rejoin = self.shared_taken_over;
         self.shared_transition_pending = true;
         let work = cx.background_executor().spawn(async move {
             let (mut lease, conflict) = if let Some(packet) = packet {
-                let result = synchronize(packet)?;
+                let result = synchronize(packet, now_seconds())?;
                 (result.lease, result.conflict)
             } else {
                 (current_lease, false)
             };
             let now = now_seconds();
-            if lease.space_id != target {
+            if lease.space_id == target && explicit_rejoin {
+                // The user chose to join the Space another window took over.
+                lease = storage.join_space(instance_id, target, now, LEASE_TTL)?.0;
+            } else if lease.space_id != target {
                 lease = match storage.switch_space(&lease, target, now, LEASE_TTL) {
                     Ok((lease, _)) => lease,
                     Err(labonair_workspace_storage::StoreError::LeaseLost) => {
@@ -634,7 +724,7 @@ impl crate::Workspace {
         self.shared_transition_pending = true;
         let work = cx.background_executor().spawn(async move {
             let (mut lease, conflict) = if let Some(packet) = packet {
-                let result = synchronize(packet)?;
+                let result = synchronize(packet, now_seconds())?;
                 (result.lease, result.conflict)
             } else {
                 (current_lease, false)
@@ -688,6 +778,10 @@ impl crate::Workspace {
         .detach();
     }
 
+    /// Final sync + lease release for window close and quit. Blocks the
+    /// caller for at most `QUIT_SYNC_TIMEOUT` so the last layout edits are
+    /// committed and the lease is gone before the process exits; on timeout it
+    /// logs and continues (quit never hangs).
     pub fn release_shared_lease(&mut self, cx: &mut gpui::Context<Self>) {
         if self.shared_release_started {
             return;
@@ -699,24 +793,52 @@ impl crate::Workspace {
         };
         let restore_enabled = self.shared_restore_enabled;
         let packet = self.capture_shared_sync_packet(true, cx);
-        cx.background_executor()
-            .spawn(async move {
-                let lease = if let Some(packet) = packet {
-                    match synchronize(packet) {
-                        Ok(result) => result.lease,
-                        Err(error) => {
-                            tracing::warn!(%error, "final shared Workspace save failed before release");
-                            lease
-                        }
-                    }
-                } else {
-                    lease
-                };
-                if let Err(error) = storage.release(&lease, now_seconds(), restore_enabled) {
-                    tracing::warn!(%error, "failed to release shared Workspace lease");
-                }
-            })
-            .detach();
+        let done = run_bounded(QUIT_SYNC_TIMEOUT, move || {
+            final_sync_and_release(packet, &storage, lease, restore_enabled, now_seconds())
+        });
+        if done.is_none() {
+            tracing::warn!(
+                timeout_ms = QUIT_SYNC_TIMEOUT.as_millis() as u64,
+                "final shared Workspace sync/release timed out; the lease expires on its own"
+            );
+        }
+    }
+
+    /// Another window now holds the Space this window lost its lease on: stop
+    /// writing and warn once, with an explicit Join action.
+    fn mark_shared_taken_over(&mut self, cx: &mut gpui::Context<Self>) {
+        if self.shared_taken_over {
+            return;
+        }
+        self.shared_taken_over = true;
+        labonair_notifications::notification_center(cx).update(cx, |center, cx| {
+            center.push(
+                labonair_notifications::Notification::warning(
+                    "Space was taken over by another window",
+                    "Changes in this window are no longer saved. Join the Space to continue; local unsaved changes are replaced by its shared state.",
+                )
+                .source("workspace")
+                .dedupe_key("workspace.space-taken-over")
+                .action(REJOIN_ACTION, "Join"),
+                cx,
+            );
+        });
+        cx.notify();
+    }
+
+    /// Explicit join of the taken-over Space (notification action).
+    pub(crate) fn rejoin_taken_over_space(&mut self, cx: &mut gpui::Context<Self>) {
+        let Some(shared_id) = self.shared_lease.as_ref().map(|lease| lease.space_id) else {
+            return;
+        };
+        let local = self
+            .spaces
+            .read(cx)
+            .find_shared(shared_id)
+            .map(|space| space.id);
+        if let Some(local) = local {
+            self.request_shared_space_join(local, cx);
+        }
     }
 
     fn apply_shared_space(
@@ -881,6 +1003,7 @@ impl crate::Workspace {
                 .update(cx, |spaces, cx| spaces.upsert_shared_summary(summary, cx));
         }
         self.shared_lease = Some(join.lease);
+        self.shared_taken_over = false;
         self.shared_revision = join.space.revision;
         self.shared_base = Some(join.space.clone());
         self.tabs
@@ -960,15 +1083,41 @@ fn merge_unopened_tabs(
     }
 }
 
-fn synchronize(packet: SyncPacket) -> Result<SyncResult, labonair_workspace_storage::StoreError> {
-    let now = now_seconds();
+/// Final save + release for quit/close (runs on a bounded helper thread). A
+/// failed save is logged and the lease is released regardless.
+fn final_sync_and_release(
+    packet: Option<SyncPacket>,
+    storage: &WorkspaceStorage,
+    lease: WorkspaceLease,
+    restore_enabled: bool,
+    now: i64,
+) {
+    let lease = match packet.map(|packet| synchronize(packet, now)) {
+        Some(Ok(result)) => result.lease,
+        Some(Err(error)) => {
+            tracing::warn!(%error, "final shared Workspace save failed before release");
+            lease
+        }
+        None => lease,
+    };
+    if let Err(error) = storage.release(&lease, now, restore_enabled) {
+        tracing::warn!(%error, "failed to release shared Workspace lease");
+    }
+}
+
+fn synchronize(
+    packet: SyncPacket,
+    now: i64,
+) -> Result<SyncResult, labonair_workspace_storage::StoreError> {
     let lease = if packet.renew_lease {
         match packet.storage.renew(&packet.lease, now, LEASE_TTL) {
             Ok(lease) => lease,
+            // Silent rejoin only if the Space was merely idle; an occupied
+            // Space fails with `SpaceOccupied` (joining must be explicit).
             Err(labonair_workspace_storage::StoreError::LeaseLost) => {
                 packet
                     .storage
-                    .join_space(
+                    .rejoin_if_idle(
                         packet.lease.instance_id,
                         packet.lease.space_id,
                         now,
@@ -981,6 +1130,21 @@ fn synchronize(packet: SyncPacket) -> Result<SyncResult, labonair_workspace_stor
     } else {
         packet.lease
     };
+    let probe = packet.storage.probe(lease.space_id, now)?;
+    let local_edited = packet.local.name != packet.base.name
+        || packet.local.identity != packet.base.identity
+        || packet.local.tabs != packet.base.tabs;
+    if !local_edited && !needs_full_load(&probe, packet.last_probe.as_ref()) {
+        return Ok(SyncResult {
+            lease,
+            space: packet.base,
+            summaries: Vec::new(),
+            conflict: false,
+            resync: false,
+            unchanged: true,
+            probe,
+        });
+    }
     let remote = packet.storage.load_space(lease.space_id, now)?.ok_or(
         labonair_workspace_storage::StoreError::SpaceNotFound(lease.space_id),
     )?;
@@ -1007,6 +1171,8 @@ fn synchronize(packet: SyncPacket) -> Result<SyncResult, labonair_workspace_stor
         summaries,
         conflict,
         resync,
+        unchanged: false,
+        probe,
     })
 }
 
@@ -1395,6 +1561,141 @@ mod tests {
         assert_eq!(next_delay(2), SYNC_INTERVAL * 4);
         assert_eq!(next_delay(10), SYNC_ERROR_MAX_DELAY);
         assert_eq!(next_delay(u32::MAX), SYNC_ERROR_MAX_DELAY);
+    }
+
+    const T0: i64 = 1_800_000_000;
+
+    /// A claimed Space plus a packet whose local state adds one tab.
+    fn claimed(
+        storage: &Arc<WorkspaceStorage>,
+        instance: WorkspaceInstanceId,
+        now: i64,
+        add_tab: bool,
+    ) -> SyncPacket {
+        let (lease, base) = storage
+            .claim_startup(instance, now, LEASE_TTL, true)
+            .unwrap();
+        let mut local = base.clone();
+        if add_tab {
+            local.tabs.push(tab("local"));
+        }
+        SyncPacket {
+            storage: storage.clone(),
+            lease,
+            base,
+            local,
+            renew_lease: true,
+            last_probe: None,
+        }
+    }
+
+    #[test]
+    fn final_sync_commits_last_edit_and_releases_before_returning() {
+        let storage = Arc::new(WorkspaceStorage::in_memory().unwrap());
+        let packet = claimed(&storage, WorkspaceInstanceId::new(), T0, true);
+        let (lease, space_id) = (packet.lease.clone(), packet.lease.space_id);
+        final_sync_and_release(Some(packet), &storage, lease.clone(), true, T0 + 1);
+        // Committed, and no participant remains, so a restart reclaims it.
+        let stored = storage.load_space(space_id, T0 + 1).unwrap().unwrap();
+        assert_eq!(stored.tabs.len(), 1);
+        assert_eq!(stored.participant_count, 0);
+        assert!(matches!(
+            storage.renew(&lease, T0 + 1, LEASE_TTL),
+            Err(labonair_workspace_storage::StoreError::LeaseLost)
+        ));
+        let (_, reclaimed) = storage
+            .claim_startup(WorkspaceInstanceId::new(), T0 + 2, LEASE_TTL, true)
+            .unwrap();
+        assert_eq!(reclaimed.id, space_id);
+    }
+
+    #[test]
+    fn run_bounded_returns_in_time_and_never_hangs() {
+        assert_eq!(run_bounded(Duration::from_secs(5), || 7), Some(7));
+        let started = Instant::now();
+        let slow = run_bounded(Duration::from_millis(50), || {
+            std::thread::sleep(Duration::from_secs(3))
+        });
+        assert!(slow.is_none());
+        assert!(started.elapsed() < Duration::from_secs(2));
+    }
+
+    #[test]
+    fn lost_lease_rejoins_silently_only_when_the_space_is_idle() {
+        use labonair_workspace_storage::StoreError;
+        let storage = Arc::new(WorkspaceStorage::in_memory().unwrap());
+        let a = WorkspaceInstanceId::new();
+        let packet = claimed(&storage, a, T0, false);
+        let space_id = packet.lease.space_id;
+        let spare = SyncPacket {
+            storage: storage.clone(),
+            lease: packet.lease.clone(),
+            base: packet.base.clone(),
+            local: packet.local.clone(),
+            renew_lease: true,
+            last_probe: None,
+        };
+
+        // Idle: lease lapsed (sleep), nobody else came -> silent rejoin.
+        let result = synchronize(packet, T0 + 100).unwrap();
+        assert_eq!(result.lease.space_id, space_id);
+        assert_ne!(result.lease.generation, spare.lease.generation);
+
+        // Taken over: B joins explicitly after A's lease lapsed again.
+        let later = T0 + 1000;
+        storage
+            .join_space(WorkspaceInstanceId::new(), space_id, later, LEASE_TTL)
+            .unwrap();
+        let mut stale = spare;
+        stale.lease = result.lease;
+        stale.local.tabs.push(tab("unsaved"));
+        assert!(matches!(
+            synchronize(stale, later),
+            Err(StoreError::SpaceOccupied(id)) if id == space_id
+        ));
+        // Nothing of A's edit was written.
+        let stored = storage.load_space(space_id, later).unwrap().unwrap();
+        assert!(stored.tabs.is_empty());
+        assert_eq!(stored.participant_count, 1);
+    }
+
+    #[test]
+    fn unchanged_probe_skips_the_full_load_and_a_change_triggers_it() {
+        let storage = Arc::new(WorkspaceStorage::in_memory().unwrap());
+        let mut packet = claimed(&storage, WorkspaceInstanceId::new(), T0, false);
+        let probe = storage.probe(packet.lease.space_id, T0).unwrap();
+        assert!(!needs_full_load(&probe, Some(&probe)));
+        assert!(needs_full_load(&probe, None));
+
+        packet.last_probe = Some(probe);
+        let lease = packet.lease.clone();
+        let base = packet.base.clone();
+        let again = SyncPacket {
+            storage: storage.clone(),
+            lease: lease.clone(),
+            base: base.clone(),
+            local: base.clone(),
+            renew_lease: false,
+            last_probe: packet.last_probe.clone(),
+        };
+        let quiet = synchronize(packet, T0).unwrap();
+        assert!(quiet.unchanged && quiet.summaries.is_empty());
+
+        // A remote commit changes the probe: the full path runs.
+        storage
+            .apply_change(
+                &lease,
+                base.revision,
+                WorkspaceChange::AddTab {
+                    tab: tab("remote"),
+                    position: 0,
+                },
+                T0,
+            )
+            .unwrap();
+        let loaded = synchronize(again, T0).unwrap();
+        assert!(!loaded.unchanged);
+        assert_eq!(loaded.space.tabs.len(), 1);
     }
 
     #[gpui::test]
