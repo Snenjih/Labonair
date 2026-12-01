@@ -187,6 +187,10 @@ pub struct SshConnectRequest {
     /// stored chain for this connection; `Some(vec![])` = direct. Never
     /// persisted (ADR 0016).
     pub route_override: Option<Vec<String>>,
+    /// `SSH_AUTH_SOCK` of the connecting app, used instead of the transport
+    /// process's own when set (the detached host outlives the app's
+    /// environment; ADR 0024). `None` = the transport process environment.
+    pub auth_sock: Option<String>,
 }
 
 pub trait SshConnectionService: Send + Sync {

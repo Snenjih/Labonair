@@ -26,6 +26,7 @@ pub mod snapshot;
 
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -88,6 +89,9 @@ struct Inner {
     /// Last forward auto-reconnect policy; re-sent whenever the connection is
     /// (re)established.
     policy: Mutex<Option<bool>>,
+    /// `terminal.detachedScrollbackLines` as of the latest `shared()` call
+    /// (made per connect with the live setting); sent per session.
+    scrollback: AtomicU32,
 }
 
 /// The daemon's forwards as last pushed to this client (origin `Daemon`).
@@ -176,6 +180,7 @@ impl DaemonServices {
                 sessions: Mutex::new(HashMap::new()),
                 forwards,
                 policy: Mutex::new(None),
+                scrollback: AtomicU32::new(0),
             }),
         }
     }
@@ -204,6 +209,10 @@ impl DaemonServices {
         let mut slot = lock(&SHARED);
         if let Some(existing) = slot.as_ref() {
             if existing.inner.client.data_dir() == client.data_dir() {
+                existing
+                    .inner
+                    .scrollback
+                    .store(scrollback_lines, Ordering::Relaxed);
                 return Ok(existing.clone());
             }
         }
@@ -211,6 +220,10 @@ impl DaemonServices {
             .clone()
             .ok_or_else(|| "the session host proxies are not configured".to_string())?;
         let services = Self::new(client, ctx);
+        services
+            .inner
+            .scrollback
+            .store(scrollback_lines, Ordering::Relaxed);
         *slot = Some(services.clone());
         Ok(services)
     }
@@ -473,6 +486,12 @@ impl SshConnectionService for DaemonServices {
                 host,
                 pane_tag: session.pane_tag(),
                 colors: session.colors(),
+                scrollback: Some(self.inner.scrollback.load(Ordering::Relaxed)).filter(|n| *n > 0),
+                // Read now, per connection: the daemon may have been started
+                // with a different (or no) agent.
+                auth_sock: request
+                    .auth_sock
+                    .or_else(|| std::env::var("SSH_AUTH_SOCK").ok()),
                 ..SshConnectParams::default()
             };
             let wire = match self.call(RpcCall::SshConnect(params)).await {

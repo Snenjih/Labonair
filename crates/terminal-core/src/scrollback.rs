@@ -80,10 +80,7 @@ fn save_in(
         return Ok(());
     }
     let ansi = truncate_scrollback(ansi, size_limit(max_bytes));
-    let path = match scrollback_path_in(dir, session_id) {
-        Ok(path) => path,
-        Err(_) => return Ok(()),
-    };
+    let path = scrollback_path_in(dir, session_id)?;
     labonair_util::fs::create_private_dir_all(dir).map_err(|error| error.to_string())?;
     let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
     encoder
@@ -227,6 +224,13 @@ mod tests {
             load_in(&dir, &id, None).as_deref(),
             Some("line one\r\nline two")
         );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn save_reports_invalid_keys_instead_of_dropping_silently() {
+        let dir = temp_dir();
+        assert!(save_in(&dir, "persist-1", "history", None).is_err());
         let _ = std::fs::remove_dir_all(dir);
     }
 

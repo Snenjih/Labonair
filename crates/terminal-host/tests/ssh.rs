@@ -1526,6 +1526,7 @@ fn request(tab: &str, host: &str) -> SshConnectRequest {
         keepalive_interval_secs: None,
         keepalive_max_failures: None,
         route_override: None,
+        auth_sock: None,
     }
 }
 

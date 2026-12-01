@@ -908,6 +908,7 @@ impl SftpView {
                     keepalive_interval_secs,
                     keepalive_max_failures,
                     route_override: None,
+                    auth_sock: None,
                 },
                 std::sync::Arc::new(QuietSshEventSink),
             )

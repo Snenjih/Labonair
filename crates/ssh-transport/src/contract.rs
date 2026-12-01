@@ -363,25 +363,29 @@ impl SshConnectionService for SshConnectionServiceAdapter {
             let on_event = EventChannel::new(move |event: pty::SshPtyEvent| match event {
                 pty::SshPtyEvent::Data { data } => events.send(SshSessionEvent::Output { data }),
             });
-            client::ssh_connect(
-                session_id,
-                request.host_id,
-                request.passphrase,
-                request.password,
-                request.initial_cols,
-                request.initial_rows,
-                request.blocks,
-                on_event,
-                &state,
-                &trust,
-                &hosts_db,
-                &secrets,
-                event_bus,
-                request.connect_timeout_secs,
-                request.keepalive_interval_secs,
-                request.keepalive_max_failures,
-                Some(prompts),
-                request.route_override,
+            let auth_sock = request.auth_sock;
+            client::with_agent_sock(
+                auth_sock,
+                client::ssh_connect(
+                    session_id,
+                    request.host_id,
+                    request.passphrase,
+                    request.password,
+                    request.initial_cols,
+                    request.initial_rows,
+                    request.blocks,
+                    on_event,
+                    &state,
+                    &trust,
+                    &hosts_db,
+                    &secrets,
+                    event_bus,
+                    request.connect_timeout_secs,
+                    request.keepalive_interval_secs,
+                    request.keepalive_max_failures,
+                    Some(prompts),
+                    request.route_override,
+                ),
             )
             .await
         })
