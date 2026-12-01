@@ -20,7 +20,7 @@ use labonair_ui_kit::{
 };
 
 use crate::recent_projects;
-use crate::spaces::{Space, DEFAULT_SPACE_ID};
+use crate::spaces::Space;
 use crate::Workspace;
 
 /// Width of the Spaces popover and the sidebar "New Space" dropdown.
@@ -610,19 +610,21 @@ impl Workspace {
                     }
                 }),
         ];
-        if id != DEFAULT_SPACE_ID {
-            items.push(MenuItem::separator());
-            items.push(MenuItem::new("space-close", "Close Space").on_click({
-                let v = view.clone();
-                move |_, w, cx| {
-                    v.update(cx, |this, cx| {
-                        this.close_space_actions_menu(cx);
-                        this.close_spaces_menu(cx);
-                        this.close_space(id, w, cx);
-                    })
-                }
-            }));
-        }
+        items.push(MenuItem::separator());
+        // Leaves the Space; deletes it when nobody else is in it (ADR 0027).
+        items.push(MenuItem::label(
+            "Leaves the space; deletes it when nobody else is in it",
+        ));
+        items.push(MenuItem::new("space-close", "Close Space").on_click({
+            let v = view.clone();
+            move |_, w, cx| {
+                v.update(cx, |this, cx| {
+                    this.close_space_actions_menu(cx);
+                    this.close_spaces_menu(cx);
+                    this.close_space(id, w, cx);
+                })
+            }
+        }));
         let dismiss = move |_w: &mut Window, cx: &mut App| {
             view.update(cx, |this, cx| this.close_space_actions_menu(cx));
         };

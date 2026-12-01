@@ -7,7 +7,7 @@ Baseline (WP0): `scripts/check.sh` on unchanged main = green (exit 0).
 | B-01 | fixed (WP4a+4b, ADR 0023): typed errors; Gone=death, Rejected=notification |
 | B-02 | fixed (WP4b client resend + WP4c oldest-attachment successor) |
 | B-03 | fixed (WP8b): bounded final sync+release (500ms), quit command releases lease; test-first by design (old detach could not satisfy) |
-| B-04 | open |
+| B-04 | fixed (WP8c, ADR 0027): leave_and_delete_if_empty, delete epoch in probe, dirty confirm; close flow untested at Workspace level |
 | B-05 | fixed (WP4a, ADR 0023) |
 | B-06 | fixed (WP4c, RESYNC_MAX_DELAY) |
 | B-07 | fixed (WP5a, ADR 0024): app now sends live scrollback per session; later Hello no longer overrides; clamped |
@@ -34,7 +34,7 @@ Baseline (WP0): `scripts/check.sh` on unchanged main = green (exit 0).
 | P-03 | open |
 | P-04 | fixed (WP6): HostControl in terminal |
 | P-05 | fixed (WP4b, hosted_pane.rs) |
-| P-06 | open |
+| P-06 | fixed (WP8c, ADR 0027): local ids keyed by shared id |
 | P-07 | open |
 | D-01 | fixed (WP1) |
 | D-02 | code now matches ADR 0009 dec. 8 (offer); doc edits in WP12 |
@@ -75,16 +75,16 @@ Baseline (WP0): `scripts/check.sh` on unchanged main = green (exit 0).
 | U-01 | open |
 | U-02 | open |
 | U-03 | open |
-| U-04 | open |
+| U-04 | fixed (WP8c): dirty confirmation + explanatory menu label; label width not visually verified |
 | U-05 | open |
 | U-06 | open |
 | U-07 | open |
 | U-08 | open |
-| Z-01 | open |
-| Z-02 | open |
+| Z-01 | docs in WP12 (defaults sessionRestore=true now, defaultStartupTab=Empty) |
+| Z-02 | partial: scrollback live (B-07, WP5a); sessionHost 'new sessions only' hint -> WP11 |
 | Z-03 | deferred: moving machine-written state out of config_dir needs per-file legacy migration across 5 owner crates + settings migrator v2 reads workspace-layout.json; separate ADR/follow-up |
 | Z-04 | fixed (WP7): terminal.orphanSessions ask|open|ignore |
-| Z-05 | open |
+| Z-05 | closed-no-bug: code default is 'claude --continue' (terminal/src/resume.rs:16) = ADR 0009; 'claude -c' in settings-content test is a user-override fixture |
 | S-01 | fixed (WP2) |
 | S-02 | open |
 | S-03 | open |
