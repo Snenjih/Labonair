@@ -280,7 +280,9 @@ pub(crate) fn attach_action_handlers(
     el = el.on_action(cx.listener(|this, _: &menu::CommandPalette, window, cx| {
         this.toggle_command_palette(window, cx);
     }));
+    #[cfg(debug_assertions)]
     on!(menu::DebugCyclePanelDock => CommandId::DebugCyclePanelDock);
+    #[cfg(debug_assertions)]
     on!(menu::DebugToggleDockZoom => CommandId::DebugToggleDockZoom);
     on!(menu::SelectTab1 => CommandId::SelectTab1);
     on!(menu::SelectTab2 => CommandId::SelectTab2);
@@ -457,7 +459,7 @@ fn compose_builtin_commands(
     // T20-004: debug-only — open the ui-kit component gallery in its own
     // window. The palette row (`Debug: Open Component Gallery`) and the
     // `gallery.rs` view are both compiled out of release builds too.
-    #[cfg(debug_assertions)]
+    #[cfg(any(debug_assertions, feature = "gallery"))]
     r.register(
         command_descriptor(
             CommandId::OpenComponentGallery,
@@ -547,5 +549,27 @@ mod tests {
         // not recreate a shell-owned fallback.
         assert!(r.run_for(CommandId::OpenProject).is_none());
         assert!(r.run_for(CommandId::ReturnToStandalone).is_none());
+    }
+
+    #[test]
+    fn registered_ids_are_namespace_pascal_case_and_debug_is_debug_only() {
+        let r = register_builtin_commands();
+        let mut debug_ids = 0;
+        for command in r.iter() {
+            let name = command.id.action_name();
+            let (ns, action) = name.split_once("::").expect("namespace::Action");
+            assert!(
+                ns.chars().all(|c| c.is_ascii_lowercase() || c == '_'),
+                "{name}"
+            );
+            assert!(
+                action.starts_with(|c: char| c.is_ascii_uppercase()),
+                "{name}"
+            );
+            assert!(action.chars().all(|c| c.is_ascii_alphanumeric()), "{name}");
+            debug_ids += usize::from(ns == "debug");
+        }
+        // Release builds must not register any `debug::*` command (K-03).
+        assert_eq!(debug_ids > 0, cfg!(debug_assertions));
     }
 }

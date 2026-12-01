@@ -54,3 +54,4 @@ Authority order when sources disagree: the user's current decision → these doc
 | [0025](adr/0025-async-host-control-contract.md) | Asynchronous Host-Control contract | Accepted |
 | [0026](adr/0026-session-lifecycle-close-quit-orphans.md) | Session lifecycle: close, quit and orphans | Accepted |
 | [0027](adr/0027-space-lifecycle-leave-and-delete.md) | Space lifecycle: leave and delete | Accepted |
+| [0029](adr/0029-command-id-naming-and-legacy-aliases.md) | Command id naming and legacy aliases | Accepted |

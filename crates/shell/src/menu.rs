@@ -69,8 +69,10 @@ actions!(
         ToggleSidebar,
         ToggleFullScreen,
         ToggleZenMode,
-        // Temporary T17-002 dock debug shortcuts (no menu entry).
+        // Temporary T17-002 dock debug shortcuts (no menu entry), debug builds only.
+        #[cfg(debug_assertions)]
         DebugCyclePanelDock,
+        #[cfg(debug_assertions)]
         DebugToggleDockZoom,
         // ── Tab index jumps / pane focus (no menu entry — parity with the
         //    reference, which only exposes these as shortcuts, T13-005) ──────
@@ -301,7 +303,9 @@ fn action_for(
         CommandId::OpenProject => Box::new(OpenProject),
         CommandId::ReturnToStandalone => Box::new(ReturnToStandalone),
         CommandId::CheckForUpdates => Box::new(CheckForUpdates),
+        #[cfg(debug_assertions)]
         CommandId::DebugCyclePanelDock => Box::new(DebugCyclePanelDock),
+        #[cfg(debug_assertions)]
         CommandId::DebugToggleDockZoom => Box::new(DebugToggleDockZoom),
         _ if commands.has_execution_handler(command) => Box::new(RunRegisteredCommand { command }),
         _ => return None,

@@ -10,7 +10,7 @@
     "context": null,
     "bindings": {
       "ctrl-p": "command_palette::Toggle",
-      "ctrl-shift-/": "settings::OpenShortcuts",
+      "ctrl-shift-/": "keymap::OpenKeymap",
       "ctrl-t": "tab::NewTerminal",
       "ctrl-e": "tab::NewEditor",
       "ctrl-w": "tab::Close",
@@ -36,7 +36,7 @@
       "ctrl-alt-shift-z": "debug::ToggleDockZoom",
       // Chord demo (T19-008 acceptance criterion): a two-keystroke binding
       // to prove chords work end-to-end.
-      "ctrl-k ctrl-s": "zed::OpenKeymap"
+      "ctrl-k ctrl-s": "keymap::OpenKeymap"
     }
   },
   {

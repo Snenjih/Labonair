@@ -1127,6 +1127,61 @@ mod tests {
     }
 
     #[test]
+    fn user_keymap_with_legacy_names_loads_and_binds_to_the_new_ids() {
+        use labonair_command_palette_core::{
+            compatibility_action_names, known_action_names, CommandId,
+        };
+        let source = r#"[{ "context": "Editor", "bindings": {
+            "cmd-alt-up": "editor.add-cursor-above",
+            "cmd-k cmd-s": "zed::OpenKeymap",
+            "cmd-1": "image_viewer::ZoomToFit",
+            "cmd-2": "connections::OpenHosts",
+            "cmd-3": "diff::CopySelection"
+        } }]"#;
+        let mut known = known_action_names();
+        known.extend(compatibility_action_names());
+        let file = parse_keymap_jsonc(source).unwrap();
+        assert!(validate_keymap(&file, &known, source).is_empty());
+        let effective = merge_keymaps(&[(KeybindSource::User, &file)]);
+        let bound: Vec<_> = effective
+            .iter()
+            .map(|b| crate::runtime::command_for_action(&b.action))
+            .collect();
+        assert_eq!(
+            bound,
+            vec![
+                Some(CommandId::EditorAddCursorAbove),
+                Some(CommandId::OpenKeymapJson),
+                Some(CommandId::PreviewImageZoomToFit),
+                Some(CommandId::OpenHosts),
+                Some(CommandId::GitCopySelection),
+            ]
+        );
+    }
+
+    #[test]
+    fn default_keymaps_use_only_current_action_names() {
+        let known = labonair_command_palette_core::known_action_names();
+        for text in [
+            include_str!("../assets/keymaps/default-macos.json"),
+            include_str!("../assets/keymaps/default-linux.json"),
+        ] {
+            let file = parse_keymap_jsonc(text).unwrap();
+            for action in file
+                .0
+                .iter()
+                .flat_map(|b| b.bindings.iter())
+                .filter_map(|(_, a)| a.as_deref())
+            {
+                assert!(
+                    known.contains(action) || ARGUMENT_ACTIONS.contains(&action),
+                    "default keymap uses non-current action `{action}`"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn remove_user_binding_override_is_noop_and_rejects_malformed() {
         let source = "[{ \"bindings\": { \"cmd-t\": \"tab::NewTerminal\" } }]";
         assert_eq!(

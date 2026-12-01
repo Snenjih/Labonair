@@ -6,7 +6,7 @@
 use std::collections::{HashMap, HashSet};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use labonair_command_palette_core::{CommandContext, CommandId};
+use labonair_command_palette_core::{canonical_action_name, CommandContext, CommandId};
 use serde_json::{Map, Value};
 
 use crate::smart_search::normalized_tokens;
@@ -290,11 +290,18 @@ fn context_slug(context: CommandContext) -> &'static str {
     }
 }
 
-fn parse_command_usage(value: &Value) -> Option<CommandUsage> {
-    let id = value.get("id")?.as_str()?.to_string();
+/// Read the stored command id, rewriting legacy names (ADR 0029) to the
+/// current id so history survives renames; owner-defined ids pass through.
+fn persisted_id(value: &Value) -> Option<String> {
+    let id = value.get("id")?.as_str()?;
     if id.is_empty() {
         return None;
     }
+    Some(canonical_action_name(id).unwrap_or(id).to_string())
+}
+
+fn parse_command_usage(value: &Value) -> Option<CommandUsage> {
+    let id = persisted_id(value)?;
     let selection_count = value.get("selection_count")?.as_u64()?.min(u32::MAX as u64) as u32;
     if selection_count == 0 {
         return None;
@@ -317,10 +324,7 @@ fn parse_query_usage(value: &Value) -> Option<QueryUsage> {
     if query != tokens.join(" ") {
         return None;
     }
-    let id = value.get("id")?.as_str()?.to_string();
-    if id.is_empty() {
-        return None;
-    }
+    let id = persisted_id(value)?;
     let selection_count = value.get("selection_count")?.as_u64()?.min(u32::MAX as u64) as u32;
     if selection_count == 0 {
         return None;
@@ -473,6 +477,18 @@ mod tests {
             ),
             LearningProfile::default()
         );
+    }
+
+    #[test]
+    fn legacy_ids_in_history_load_as_the_new_ids() {
+        let raw = r#"{"version":1,"commands":[{"id":"editor.add-cursor","selection_count":2,"last_selected_unix_ms":5}],"queries":[{"query":"cursor","id":"editor.add-cursor","selection_count":1,"last_selected_unix_ms":5}]}"#;
+        let profile = LearningProfile::from_json(raw, 10);
+        assert_eq!(profile.commands[0].id, "editor::AddCursor");
+        assert_eq!(profile.queries[0].id, "editor::AddCursor");
+        let boosts = profile.boosts(&[CommandId::EditorAddCursor], &[], None, 10);
+        assert!(boosts[CommandId::EditorAddCursor.action_name()] > 0.0);
+        // Writing emits the new name only.
+        assert!(!profile.to_json().unwrap().contains("editor.add-cursor"));
     }
 
     #[test]

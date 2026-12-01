@@ -9,7 +9,7 @@
     "context": null,
     "bindings": {
       "cmd-p": "command_palette::Toggle",
-      "cmd-shift-/": "settings::OpenShortcuts",
+      "cmd-shift-/": "keymap::OpenKeymap",
       "cmd-t": "tab::NewTerminal",
       "cmd-e": "tab::NewEditor",
       "cmd-w": "tab::Close",
@@ -35,7 +35,7 @@
       "cmd-alt-shift-z": "debug::ToggleDockZoom",
       // Chord demo (T19-008 acceptance criterion): a two-keystroke binding
       // to prove chords work end-to-end.
-      "cmd-k cmd-s": "zed::OpenKeymap"
+      "cmd-k cmd-s": "keymap::OpenKeymap"
     }
   },
   {

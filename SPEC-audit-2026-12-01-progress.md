@@ -68,7 +68,7 @@ Baseline (WP0): `scripts/check.sh` on unchanged main = green (exit 0).
 | F-06 | fixed (WP6): restore fetches list once |
 | F-07 | fixed (WP4a, ADR 0023) |
 | F-08 | deferred: Linux/multi-platform; P-01/B-08 groundwork done, host is cfg(unix); no Linux env to verify |
-| K-01 | open |
+| K-01 | fixed (WP10a, ADR 0029): 86 renames to namespace::PascalCase + LEGACY_ALIASES; keymap/recents/learning resolve aliases; defaults use new names. Title/category duplication deferred (spans many cmds, prefix helps flat search) |
 | K-02 | open |
 | K-03 | open |
 | K-04 | open |
