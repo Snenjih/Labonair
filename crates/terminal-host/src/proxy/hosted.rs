@@ -15,7 +15,7 @@ use labonair_util::sync::lock;
 use tokio::sync::broadcast;
 
 use crate::client::{HostClient, SessionSink};
-use crate::protocol::{DetachReason, SessionId, WireColors};
+use crate::protocol::{DetachReason, ErrorKind, SessionId, WireColors};
 
 /// Splits a byte stream into UTF-8 text: the longest valid prefix goes out,
 /// an incomplete trailing sequence waits for its rest, and genuinely invalid
@@ -225,9 +225,9 @@ impl SessionSink for HostedSsh {
         }
     }
 
-    fn error(&self, message: &str) {
+    fn error(&self, kind: ErrorKind, message: &str) {
         if let Some(pane) = self.pane() {
-            pane.error(message);
+            pane.error(kind, message);
         }
     }
 

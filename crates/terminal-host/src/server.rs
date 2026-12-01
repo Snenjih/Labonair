@@ -52,7 +52,7 @@ use tokio::task::JoinSet;
 
 use crate::protocol::{
     control_frame, data_frame, decode_sequenced_input, read_frame, CreateOptions, DataKind,
-    DetachReason, Frame, Hello, HelloAck, Message, SessionEvent, SessionId, SessionInfo,
+    DetachReason, ErrorKind, Frame, Hello, HelloAck, Message, SessionEvent, SessionId, SessionInfo,
     SessionStatus, TerminalAttachmentId, WireColors, MIN_COMPAT, PROTO_VERSION,
 };
 
@@ -1273,10 +1273,17 @@ struct Conn {
 }
 
 impl Conn {
-    fn error(&self, req_id: Option<u64>, session: Option<SessionId>, message: impl Into<String>) {
+    fn error(
+        &self,
+        kind: ErrorKind,
+        req_id: Option<u64>,
+        session: Option<SessionId>,
+        message: impl Into<String>,
+    ) {
         self.outbox.push_control(&Message::Error {
             req_id,
             session,
+            kind,
             message: message.into(),
         });
     }
@@ -1312,7 +1319,7 @@ impl Conn {
                 }
                 if let Some(s) = self.state.session(session) {
                     if let Err(message) = s.send_legacy_input(self.id, data) {
-                        self.error(None, Some(session), message);
+                        self.error(ErrorKind::Rejected, None, Some(session), message);
                     }
                 }
             }
@@ -1325,7 +1332,12 @@ impl Conn {
                     return;
                 }
                 let Some((attachment_id, sequence, input)) = decode_sequenced_input(&data) else {
-                    self.error(None, Some(session), "truncated sequenced input frame");
+                    self.error(
+                        ErrorKind::Rejected,
+                        None,
+                        Some(session),
+                        "truncated sequenced input frame",
+                    );
                     return;
                 };
                 let Some(s) = self.state.session(session) else {
@@ -1355,7 +1367,7 @@ impl Conn {
         }));
         if outcome.is_err() {
             tracing::error!("panic while handling a client frame");
-            self.error(None, None, "internal error");
+            self.error(ErrorKind::Unknown, None, None, "internal error");
         }
     }
 
@@ -1363,10 +1375,15 @@ impl Conn {
         if !self.compatible
             && !matches!(
                 message,
-                Message::ListSessions | Message::Kill { .. } | Message::Shutdown
+                Message::ListSessions { .. } | Message::Kill { .. } | Message::Shutdown
             )
         {
-            self.error(None, None, "incompatible protocol version");
+            self.error(
+                ErrorKind::Rejected,
+                None,
+                None,
+                "incompatible protocol version",
+            );
             return;
         }
         match message {
@@ -1379,7 +1396,7 @@ impl Conn {
                 Ok(session) => self
                     .outbox
                     .push_control(&Message::Created { req_id, session }),
-                Err(message) => self.error(Some(req_id), id, message),
+                Err(message) => self.error(ErrorKind::Rejected, Some(req_id), id, message),
             },
             Message::Attach {
                 session,
@@ -1387,7 +1404,7 @@ impl Conn {
                 rows,
                 attachment_id,
             } => match self.state.session(session) {
-                None => self.error(None, Some(session), "no such session"),
+                None => self.error(ErrorKind::Gone, None, Some(session), "no such session"),
                 Some(s) => match s.attach(
                     self.id,
                     &self.outbox,
@@ -1399,7 +1416,7 @@ impl Conn {
                     Ok(()) => {
                         self.attached.insert(session);
                     }
-                    Err(message) => self.error(None, Some(session), message),
+                    Err(message) => self.error(ErrorKind::Rejected, None, Some(session), message),
                 },
             },
             Message::Detach { session } => {
@@ -1415,14 +1432,14 @@ impl Conn {
             } => {
                 if let Some(s) = self.state.session(session) {
                     if let Err(message) = s.resize(self.id, cols, rows) {
-                        self.error(None, Some(session), message);
+                        self.error(ErrorKind::Rejected, None, Some(session), message);
                     }
                 }
             }
             Message::RequestResizeControl { session } => {
                 if let Some(s) = self.state.session(session) {
                     if let Err(message) = s.request_resize_control(self.id) {
-                        self.error(None, Some(session), message);
+                        self.error(ErrorKind::Rejected, None, Some(session), message);
                     }
                 }
             }
@@ -1432,6 +1449,7 @@ impl Conn {
                         s.detach(self.id);
                         self.attached.remove(&session);
                         self.error(
+                            ErrorKind::Rejected,
                             None,
                             Some(session),
                             "session remains live because another view is attached",
@@ -1440,7 +1458,7 @@ impl Conn {
                         retire(s);
                     }
                 } else {
-                    self.error(None, Some(session), "no such session");
+                    self.error(ErrorKind::Gone, None, Some(session), "no such session");
                 }
             }
             Message::Ack { session } => match self.state.session(session) {
@@ -1449,10 +1467,15 @@ impl Conn {
                         retire(s);
                     }
                 }
-                Some(_) => self.error(None, Some(session), "session is still running"),
+                Some(_) => self.error(
+                    ErrorKind::Rejected,
+                    None,
+                    Some(session),
+                    "session is still running",
+                ),
                 None => {}
             },
-            Message::ListSessions => {
+            Message::ListSessions { req_id } => {
                 let mut sessions: Vec<_> = lock(&self.state.sessions).values().cloned().collect();
                 // SSH connections no pane owns (SFTP browsers, agent-opened
                 // tabs) are not terminals to offer for recovery; they are
@@ -1460,6 +1483,7 @@ impl Conn {
                 sessions.retain(|s| !matches!(s.source, Source::Ssh(_)) || s.pane_tag.is_some());
                 sessions.sort_by_key(|s| s.id);
                 self.outbox.push_control(&Message::Sessions {
+                    req_id,
                     sessions: sessions.iter().map(|s| s.info()).collect(),
                 });
             }
@@ -1477,7 +1501,7 @@ impl Conn {
                 req_id,
                 call,
             ),
-            Message::Hello(_) => self.error(None, None, "duplicate hello"),
+            Message::Hello(_) => self.error(ErrorKind::Rejected, None, None, "duplicate hello"),
             // Daemon -> client messages and future variants: not ours to act on.
             _ => {}
         }

@@ -827,12 +827,12 @@ impl Client {
     }
 
     async fn sessions(&mut self) -> Vec<SessionInfo> {
-        self.send(Message::ListSessions).await;
+        self.send(Message::ListSessions { req_id: None }).await;
         match self
             .wait_msg(|m| matches!(m, Message::Sessions { .. }))
             .await
         {
-            Message::Sessions { sessions } => sessions,
+            Message::Sessions { sessions, .. } => sessions,
             _ => unreachable!(),
         }
     }
