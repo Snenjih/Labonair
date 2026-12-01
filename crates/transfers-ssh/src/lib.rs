@@ -12,6 +12,7 @@ use labonair_transfers::{
     ConflictMap, ConflictResolution, TransferDirection, TransferJob, TransferSettings,
     TransferStatus, TransferStepPayload, WorkerMessage,
 };
+use labonair_util::time::now_millis;
 use russh_sftp::protocol::OpenFlags;
 use std::io::Read;
 use std::sync::Arc;
@@ -395,13 +396,6 @@ fn emit_progress(events: &EventBus, job: &TransferJob) {
     let _ = events.emit("transfer_progress", job);
 }
 
-fn now_ms() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0)
-}
-
 /// Emits a timestamped step for a transfer's per-job log (shown in the
 /// transfer manager popup). Mirrors the existing `log::debug!` call sites at
 /// the same granularity, just also surfaced to the frontend.
@@ -410,7 +404,7 @@ fn emit_step(events: &EventBus, job_id: &str, message: impl Into<String>) {
         "transfer_step",
         TransferStepPayload {
             job_id: job_id.to_string(),
-            ts: now_ms(),
+            ts: now_millis(),
             message: message.into(),
         },
     );

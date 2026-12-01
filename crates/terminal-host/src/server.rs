@@ -29,18 +29,21 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::io::AsRawFd;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use labonair_terminal_core::{
     resize_wiggle_sizes, scrollback, OutputTap, SessionOptions, SnapshotOptions, TermDimensions,
     TerminalColors, TerminalEmulator, TerminalEvent, TerminalSession,
 };
+use labonair_util::hash::fnv1a;
+use labonair_util::sync::lock;
 use tokio::io::{AsyncWriteExt, BufWriter};
 use tokio::net::unix::OwnedWriteHalf;
 use tokio::net::{UnixListener, UnixStream};
@@ -65,12 +68,6 @@ const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
 const WIGGLE_PAUSE: Duration = Duration::from_millis(30);
 const JOBS_POLL: Duration = Duration::from_secs(5);
 
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-}
-
 // ── Paths, lock, errors ──────────────────────────────────────────────────────
 
 /// Where the host keeps its files. All of them live in `<data_dir>/host/`
@@ -90,8 +87,10 @@ impl HostPaths {
         let mut socket = dir.join("host.sock");
         if socket.as_os_str().len() > SUN_PATH_LIMIT {
             let uid = unsafe { libc::getuid() };
-            socket = PathBuf::from(format!("/tmp/labonair-{uid}"))
-                .join(format!("host-{:016x}.sock", fnv1a(data_dir)));
+            socket = PathBuf::from(format!("/tmp/labonair-{uid}")).join(format!(
+                "host-{:016x}.sock",
+                fnv1a(data_dir.as_os_str().as_bytes())
+            ));
         }
         Self {
             lock: dir.join("host.lock"),
@@ -100,16 +99,6 @@ impl HostPaths {
             socket,
         }
     }
-}
-
-fn fnv1a(path: &Path) -> u64 {
-    use std::os::unix::ffi::OsStrExt;
-    path.as_os_str()
-        .as_bytes()
-        .iter()
-        .fold(0xcbf2_9ce4_8422_2325u64, |hash, byte| {
-            (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)
-        })
 }
 
 /// Create `dir` (and parents) with mode 0700 and refuse a directory that

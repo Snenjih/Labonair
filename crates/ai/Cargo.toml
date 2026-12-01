@@ -6,6 +6,7 @@ license = "GPL-3.0-or-later"
 
 [dependencies]
 labonair-filesystem = { path = "../filesystem" }
+labonair-util = { path = "../util" }
 tokio = { workspace = true }
 reqwest = { workspace = true }
 serde = { workspace = true }

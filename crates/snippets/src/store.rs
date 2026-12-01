@@ -6,17 +6,11 @@
 use crate::{CommandSnippet, SnippetGroup, SnippetReorderItem};
 use labonair_errors::LabonairError;
 use labonair_persistence::Database;
+use labonair_util::time::now_millis;
 
 const SELECT_SNIPPETS: &str =
     "SELECT id, name, description, command, target, host_id, default_exec_mode, \
      working_dir, group_id, tags, sort_order, created_at, updated_at FROM snippets";
-
-fn now_millis() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis() as i64
-}
 
 fn row_to_snippet(row: &rusqlite::Row<'_>) -> rusqlite::Result<CommandSnippet> {
     Ok(CommandSnippet {

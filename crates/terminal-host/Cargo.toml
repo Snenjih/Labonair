@@ -27,6 +27,7 @@ labonair-ssh = { path = "../ssh" }
 labonair-ssh-transport = { path = "../ssh-transport" }
 labonair-transfers = { path = "../transfers" }
 labonair-transfers-ssh = { path = "../transfers-ssh" }
+labonair-util = { path = "../util" }
 # `SshExec` carries raw command output / stdin as base64 inside the JSON control frame.
 base64 = "0.22"
 rusqlite = { workspace = true }

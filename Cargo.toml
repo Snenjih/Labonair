@@ -42,6 +42,7 @@ members = [
     "crates/filesystem",
     "crates/secrets",
     "crates/errors",
+    "crates/util",
     "crates/events",
     "crates/persistence",
     "crates/hosts",

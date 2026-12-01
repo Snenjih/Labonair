@@ -1,0 +1,8 @@
+[package]
+name = "labonair-util"
+version.workspace = true
+edition = "2021"
+license = "GPL-3.0-or-later"
+
+# Must stay dependency-free (ADR 0021).
+[dependencies]

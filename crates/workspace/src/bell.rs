@@ -11,7 +11,8 @@
 //! Linux audio output is a later platform concern (see the task notes).
 
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+
+use labonair_util::time::now_millis;
 
 /// Minimum gap between two audible bells. A pragmatic debounce so a program
 /// spamming `BEL` does not machine-gun the speakers.
@@ -24,20 +25,13 @@ pub fn should_ring(enabled: bool) -> bool {
     enabled
 }
 
-fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
-}
-
 /// Play the terminal bell once, if `enabled` and we are past the debounce
 /// window from the previous ring.
 pub fn ring(enabled: bool) {
     if !should_ring(enabled) {
         return;
     }
-    let now = now_ms();
+    let now = now_millis() as u64;
     let last = LAST_RING_MS.load(Ordering::Relaxed);
     if now.saturating_sub(last) < MIN_INTERVAL_MS {
         return;

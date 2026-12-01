@@ -37,7 +37,7 @@ pub(crate) fn save_names(path: &Path, names: &[&'static str]) -> std::io::Result
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    std::fs::write(path, json)
+    labonair_util::fs::atomic_write(path, json.as_bytes(), None)
 }
 
 /// Resolve persisted names to ids. `lookup` is the live registry (owner ids);

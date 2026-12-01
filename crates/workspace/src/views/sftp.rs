@@ -56,6 +56,7 @@ use labonair_ssh::{
     SshSessionEvent, SshSessionId,
 };
 use labonair_transfers::TransferDirection;
+use labonair_util::time::now_secs;
 
 use crate::theme::ThemeStore;
 use labonair_ui_kit::{
@@ -192,14 +193,6 @@ pub fn format_relative_epoch(secs: i64, now: i64) -> String {
     } else {
         format_epoch(secs)
     }
-}
-
-/// Current wall-clock time as UNIX seconds (for relative formatting).
-fn now_secs() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0)
 }
 
 /// Whether `path` on `side` has no parent to walk up to.

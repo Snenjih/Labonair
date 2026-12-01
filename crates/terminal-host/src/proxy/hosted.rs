@@ -7,20 +7,15 @@
 //! pane, the output sink the connect call came with, and the MCP agent tap.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex};
 
 use labonair_events::EventBus;
 use labonair_ssh::{SharedSshEventSink, SshSessionEvent};
+use labonair_util::sync::lock;
 use tokio::sync::broadcast;
 
 use crate::client::{HostClient, SessionSink};
 use crate::protocol::{DetachReason, SessionId, WireColors};
-
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-}
 
 /// Splits a byte stream into UTF-8 text: the longest valid prefix goes out,
 /// an incomplete trailing sequence waits for its rest, and genuinely invalid

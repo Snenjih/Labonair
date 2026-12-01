@@ -10,7 +10,7 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex};
 
 use labonair_errors::LabonairError;
 use labonair_sftp::{
@@ -24,14 +24,9 @@ use labonair_ssh::{
 };
 use labonair_transfers::TransferPromptId;
 use labonair_transfers::{TransferRequest, TransferResolution, TransferService};
+use labonair_util::sync::lock;
 
 use super::DaemonServices;
-
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-}
 
 /// The in-process services: what the app composes without a daemon.
 #[derive(Clone)]

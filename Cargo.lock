@@ -4170,6 +4170,7 @@ dependencies = [
  "futures-util",
  "keyring",
  "labonair-filesystem",
+ "labonair-util",
  "reqwest",
  "serde",
  "serde_json",
@@ -4217,6 +4218,7 @@ dependencies = [
  "labonair-settings",
  "labonair-theme",
  "labonair-ui-kit",
+ "labonair-util",
  "serde_json",
  "tracing",
 ]
@@ -4240,6 +4242,7 @@ dependencies = [
  "base64",
  "labonair-persistence",
  "labonair-secrets",
+ "labonair-util",
  "openssl",
  "rusqlite",
  "russh",
@@ -4400,6 +4403,7 @@ dependencies = [
  "labonair-errors",
  "labonair-persistence",
  "labonair-secrets",
+ "labonair-util",
  "rusqlite",
  "serde",
  "tokio",
@@ -4533,6 +4537,7 @@ dependencies = [
  "labonair-ssh",
  "labonair-theme",
  "labonair-ui-kit",
+ "labonair-util",
  "serde",
  "serde_json",
  "tokio",
@@ -4613,6 +4618,7 @@ dependencies = [
  "labonair-snippets-host",
  "labonair-theme",
  "labonair-ui-kit",
+ "labonair-util",
  "serde_json",
  "tokio",
  "tracing",
@@ -4823,6 +4829,7 @@ dependencies = [
  "labonair-command-palette-core",
  "labonair-errors",
  "labonair-persistence",
+ "labonair-util",
  "libc",
  "rusqlite",
  "serde",
@@ -4896,6 +4903,7 @@ dependencies = [
  "labonair-terminal-core",
  "labonair-terminal-host",
  "labonair-theme",
+ "labonair-util",
  "tokio",
  "uuid",
 ]
@@ -4907,6 +4915,7 @@ dependencies = [
  "alacritty_terminal",
  "flate2",
  "labonair-terminal-integration",
+ "labonair-util",
  "libc",
  "portable-pty",
  "rustix 0.38.44",
@@ -4930,6 +4939,7 @@ dependencies = [
  "labonair-terminal-core",
  "labonair-transfers",
  "labonair-transfers-ssh",
+ "labonair-util",
  "libc",
  "rusqlite",
  "serde",
@@ -5005,6 +5015,7 @@ dependencies = [
  "labonair-events",
  "labonair-ssh-transport",
  "labonair-transfers",
+ "labonair-util",
  "log",
  "md5 0.7.0",
  "russh",
@@ -5047,6 +5058,7 @@ dependencies = [
  "base64",
  "flate2",
  "labonair-filesystem",
+ "labonair-util",
  "minisign",
  "minisign-verify",
  "reqwest",
@@ -5071,6 +5083,10 @@ dependencies = [
  "labonair-updater",
  "tokio",
 ]
+
+[[package]]
+name = "labonair-util"
+version = "1.0.0"
 
 [[package]]
 name = "labonair-workspace"
@@ -5111,6 +5127,7 @@ dependencies = [
  "labonair-theme",
  "labonair-transfers",
  "labonair-ui-kit",
+ "labonair-util",
  "labonair-workspace-storage",
  "serde",
  "serde_json",

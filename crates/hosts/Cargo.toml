@@ -12,6 +12,7 @@ rusqlite = { workspace = true }
 serde = { workspace = true }
 uuid = { workspace = true }
 labonair-command-palette-core = { path = "../command-palette-core" }
+labonair-util = { path = "../util" }
 
 [dev-dependencies]
 tokio = { workspace = true }

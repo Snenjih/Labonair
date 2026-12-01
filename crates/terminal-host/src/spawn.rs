@@ -20,6 +20,8 @@ use std::process::{Command, Stdio};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
+use labonair_util::hash::fnv1a;
+
 use crate::client::HostClient;
 use crate::protocol::Hello;
 use crate::server::{ensure_private_dir, HostPaths};
@@ -66,12 +68,6 @@ fn locate_helper() -> Result<PathBuf, String> {
                     .join(", ")
             )
         })
-}
-
-fn fnv1a(bytes: &[u8]) -> u64 {
-    bytes.iter().fold(0xcbf2_9ce4_8422_2325u64, |hash, byte| {
-        (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)
-    })
 }
 
 /// Copy `source` to `<host dir>/bin/labonair-host-<content hash>` (skipped when

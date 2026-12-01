@@ -50,6 +50,7 @@ labonair-settings = { path = "../settings" }
 labonair-settings-json = { path = "../settings-json" }
 labonair-mcp-core = { path = "../mcp-core" }
 labonair-workspace-storage = { path = "../workspace-storage" }
+labonair-util = { path = "../util" }
 
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }
