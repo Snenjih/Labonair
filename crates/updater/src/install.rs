@@ -59,11 +59,24 @@ pub async fn fetch_manifest(endpoint: &str) -> Result<UpdateManifest, String> {
         .send()
         .await
         .map_err(|e| format!("update check failed: {e}"))?;
-    if !res.status().is_success() {
-        return Err(format!("update check failed: HTTP {}", res.status()));
-    }
+    let status = res.status();
     let body = res.text().await.map_err(|e| e.to_string())?;
-    UpdateManifest::parse(&body)
+    manifest_from_response(status.as_u16(), &body)
+}
+
+/// Map the manifest HTTP response. A 404 means no release is published yet,
+/// which is "no update available", not an error.
+fn manifest_from_response(status: u16, body: &str) -> Result<UpdateManifest, String> {
+    match status {
+        404 => Ok(UpdateManifest {
+            version: super::CURRENT_VERSION.to_string(),
+            notes: None,
+            pub_date: None,
+            platforms: Default::default(),
+        }),
+        200..=299 => UpdateManifest::parse(body),
+        _ => Err(format!("update check failed: HTTP {status}")),
+    }
 }
 
 /// Download `url` into memory, invoking `on_progress` after every chunk.
@@ -257,6 +270,13 @@ pub(crate) fn should_auto_check_in(dir: &Path) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn missing_release_is_no_update() {
+        let m = super::manifest_from_response(404, "Not Found").unwrap();
+        assert!(m.available().is_none());
+        assert!(super::manifest_from_response(500, "").is_err());
+    }
+
     use super::*;
     use std::io::Cursor;
 

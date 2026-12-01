@@ -43,6 +43,7 @@ pub(crate) mod forward_attachments;
 pub(crate) mod forward_notify;
 pub mod frame_insets;
 mod host_sessions;
+mod host_sessions_notices;
 pub mod layout;
 pub mod live_bridge;
 pub mod mcp_event_bridge;

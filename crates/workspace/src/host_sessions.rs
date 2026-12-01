@@ -6,7 +6,7 @@
 //! every session stopped.
 
 use gpui::{App, Context, Window};
-use labonair_notifications::{notification_center, Notification};
+use labonair_notifications::notification_center;
 use labonair_settings::content::terminal::{OrphanSessions, SessionHostMode};
 use labonair_terminal::{BackgroundSession, HostControl, SessionStatus};
 use std::collections::HashSet;
@@ -15,6 +15,7 @@ use std::time::Duration;
 /// Upper bound on awaiting the scrollback save when quitting.
 const QUIT_SCROLLBACK_TIMEOUT: Duration = Duration::from_secs(2);
 
+use crate::host_sessions_notices as notices;
 use crate::pane::{PaneId, WorkspaceLayout};
 use crate::pane_kind::PaneKind;
 use crate::session_lifecycle::{
@@ -160,13 +161,7 @@ impl Workspace {
             this.update_in(cx, |this, window, cx| match session {
                 Some(session) => this.open_adopted_tab(&session, window, cx),
                 None => notification_center(cx).update(cx, |center, cx| {
-                    center.push(
-                        Notification::info("Terminal is gone", "It ended in the background host.")
-                            .source("terminal")
-                            .dedupe_key("terminal:background-terminal-gone")
-                            .toast_for(Duration::from_secs(8)),
-                        cx,
-                    );
+                    center.push(notices::terminal_gone(), cx);
                 }),
             })
             .ok();
@@ -339,12 +334,7 @@ impl Workspace {
                     let plan = orphan_plan(&alive, &this.adopted_host_ids(cx), &space_tags, mode);
                     if explicit && plan.open.is_empty() && plan.ack.is_empty() {
                         notification_center(cx).update(cx, |center, cx| {
-                            center.push(
-                                Notification::info("No background sessions", "Nothing to recover.")
-                                    .source("terminal")
-                                    .dedupe_key("terminal:no-background-sessions"),
-                                cx,
-                            );
+                            center.push(notices::no_background_sessions(), cx);
                         });
                     }
                     for session in &plan.open {
@@ -373,18 +363,7 @@ impl Workspace {
             format!("{count} background sessions found")
         };
         let id = notification_center(cx).update(cx, |center, cx| {
-            center.push(
-                Notification::info(
-                    title,
-                    "Terminals are still running in the background host and no tab shows them.",
-                )
-                .source("terminal")
-                .dedupe_key("terminal:orphan-sessions")
-                .action(ORPHANS_OPEN_ACTION, "Open")
-                .action(ORPHANS_MANAGE_ACTION, "Manage")
-                .toast_for(Duration::from_secs(15)),
-                cx,
-            )
+            center.push(notices::orphans_found(title), cx)
         });
         self.orphans_offered = id;
     }
@@ -403,16 +382,7 @@ impl Workspace {
             Ok(adopted) => adopted,
             Err(err) => {
                 notification_center(cx).update(cx, |center, cx| {
-                    center.push(
-                        Notification::error(
-                            "Could not open background session",
-                            "The session could not be attached.",
-                        )
-                        .source("terminal")
-                        .details(err)
-                        .toast_for(Duration::from_secs(8)),
-                        cx,
-                    );
+                    center.push(notices::open_session_failed(err), cx);
                 });
                 return;
             }
@@ -444,15 +414,7 @@ impl Workspace {
         if terminal_settings(cx).session_host() == SessionHostMode::Detached {
             return true;
         }
-        notification_center(cx).update(cx, |center, cx| {
-            center.push(
-                Notification::info(
-                    "Background host is off",
-                    "Enable the detached session host in Settings first.",
-                ),
-                cx,
-            )
-        });
+        notification_center(cx).update(cx, |center, cx| center.push(notices::host_off(), cx));
         false
     }
 
@@ -467,13 +429,7 @@ impl Workspace {
             let sessions = control.list().await.map_or(0, |list| list.len());
             this.update(cx, |this, cx| {
                 this.host_restart_offered = notification_center(cx).update(cx, |center, cx| {
-                    center.push(
-                        Notification::warning("Restart background host?", restart_prompt(sessions))
-                            .source("terminal")
-                            .dedupe_key("terminal:host-restart-confirm")
-                            .action(HOST_RESTART_ACTION, "Restart host"),
-                        cx,
-                    )
+                    center.push(notices::restart_confirm(restart_prompt(sessions)), cx)
                 });
             })
             .ok();
@@ -486,17 +442,9 @@ impl Workspace {
         let control = host_control(cx);
         cx.spawn(async move |_this, cx| {
             let note = match control.restart().await {
-                Ok(()) => {
-                    Notification::success("Background host restarted", "Started a fresh host.")
-                }
-                Err(error) => Notification::error(
-                    "Background host restart failed",
-                    "Could not start a fresh host.",
-                )
-                .details(error),
-            }
-            .source("terminal")
-            .toast_for(Duration::from_secs(8));
+                Ok(()) => notices::host_restarted(),
+                Err(error) => notices::host_restart_failed(error),
+            };
             cx.update(|cx| notification_center(cx).update(cx, |center, cx| center.push(note, cx)))
                 .ok();
         })
@@ -517,17 +465,7 @@ impl Workspace {
     }
 
     fn notify_not_hosted(cx: &mut Context<Self>) {
-        notification_center(cx).update(cx, |center, cx| {
-            center.push(
-                Notification::info(
-                    "Not a background-host terminal",
-                    "This command applies to terminals running in the background session host.",
-                )
-                .source("terminal")
-                .dedupe_key("terminal:not-hosted"),
-                cx,
-            )
-        });
+        notification_center(cx).update(cx, |center, cx| center.push(notices::not_hosted(), cx));
     }
 
     /// `Terminal: Kill Session`: end the focused hosted session. A running
@@ -668,18 +606,10 @@ impl Workspace {
             let note = match control.list().await {
                 Ok(sessions) => {
                     let exited = sessions.iter().filter(|s| s.exited).count();
-                    Notification::info(
-                        "Background host",
-                        format!("{} sessions, {exited} exited.", sessions.len()),
-                    )
+                    notices::host_status(sessions.len(), exited)
                 }
-                Err(error) => {
-                    Notification::error("Background host", "Could not read the host state.")
-                        .details(error)
-                }
-            }
-            .source("terminal")
-            .toast_for(Duration::from_secs(8));
+                Err(error) => notices::host_status_failed(error),
+            };
             cx.update(|cx| notification_center(cx).update(cx, |center, cx| center.push(note, cx)))
                 .ok();
         })
@@ -694,18 +624,9 @@ impl Workspace {
         let control = host_control(cx);
         cx.spawn(async move |_this, cx| {
             let note = match control.remove_exited().await {
-                Ok(()) => Notification::success(
-                    "Exited sessions removed",
-                    "The background host forgot its exited sessions.",
-                ),
-                Err(error) => Notification::error(
-                    "Could not remove exited sessions",
-                    "The background host did not respond.",
-                )
-                .details(error),
-            }
-            .source("terminal")
-            .toast_for(Duration::from_secs(8));
+                Ok(()) => notices::exited_removed(),
+                Err(error) => notices::exited_remove_failed(error),
+            };
             cx.update(|cx| notification_center(cx).update(cx, |center, cx| center.push(note, cx)))
                 .ok();
         })
