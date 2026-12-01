@@ -16,6 +16,7 @@ use labonair_workspace_storage::{
     WorkspaceChange, WorkspaceInstanceId, WorkspaceLease, WorkspaceStorage,
 };
 
+use crate::session_lifecycle::{space_close_action, SpaceCloseAction};
 use crate::shared_session::SharedTabPayload;
 
 const LEASE_TTL: Duration = Duration::from_secs(15);
@@ -835,7 +836,8 @@ impl crate::Workspace {
                 Some(lease) => {
                     storage.leave_and_delete_if_empty(lease, now)? == LeaveOutcome::Deleted
                 }
-                None => true,
+                // No lease held: nobody else can hold the Space either.
+                None => space_close_action(false) == SpaceCloseAction::LeaveAndDelete,
             };
             let (lease, space) = storage.claim_startup(instance_id, now, LEASE_TTL, true)?;
             let summaries = storage.list_spaces(now)?;
@@ -1214,13 +1216,14 @@ impl crate::Workspace {
             .left
             .as_ref()
             .map_or_else(|| self.spaces.read(cx).active_id(), |left| left.local_id);
-        let deleted = join.left.as_ref().is_some_and(|left| left.deleted);
+        let deleted =
+            SpaceCloseAction::from_deleted(join.left.as_ref().is_some_and(|left| left.deleted));
         let old_shared = self.spaces.read(cx).get(old_local_id).map(|s| s.shared_id);
         for tab in self
             .tabs
             .update(cx, |tabs, cx| tabs.close_by_space(old_local_id, cx))
         {
-            if deleted {
+            if deleted == SpaceCloseAction::LeaveAndDelete {
                 self.retire_closed_tab(&tab, cx);
             } else {
                 self.retire_tab(&tab, cx);
