@@ -12,6 +12,7 @@ use crate::{Group, Host, ReorderItem};
 use labonair_errors::LabonairError;
 use labonair_persistence::Database;
 use labonair_secrets::{delete_password, get_password, store_password, SecretsState};
+use labonair_util::time::now_millis;
 
 /// Input for creating a host. Secret values are accepted only by the store
 /// boundary and are never part of the persisted [`Host`] read model.
@@ -243,13 +244,6 @@ pub async fn groups_update(
         rusqlite::params![id],
         row_to_group,
     )?)
-}
-
-fn now_millis() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis() as i64
 }
 
 /// Duplicate a host and copy its two secret entries without exposing their

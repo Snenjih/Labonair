@@ -17,19 +17,12 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::time::{SystemTime, UNIX_EPOCH};
 
+use labonair_util::time::now_millis;
 use serde::{Deserialize, Serialize};
 
 use crate::message::{ChatMessage, Role, ToolCall, Usage};
 use crate::StreamEvent;
-
-fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
-}
 
 fn new_id(prefix: &str) -> String {
     format!("{prefix}-{}", uuid::Uuid::new_v4().simple())
@@ -108,7 +101,7 @@ impl SessionMessage {
             tool_call_id: None,
             status,
             error: None,
-            created_at: now_ms(),
+            created_at: now_millis() as u64,
         }
     }
 
@@ -144,7 +137,7 @@ pub struct SessionMeta {
 
 impl SessionMeta {
     fn fresh() -> Self {
-        let ts = now_ms();
+        let ts = now_millis() as u64;
         SessionMeta {
             id: new_id("s"),
             title: NEW_CHAT_TITLE.to_string(),
@@ -398,7 +391,7 @@ impl SessionStore {
     pub fn rename_session(&mut self, id: &str, title: impl Into<String>) {
         if let Some(s) = self.file.sessions.iter_mut().find(|s| s.id == id) {
             s.title = title.into();
-            s.updated_at = now_ms();
+            s.updated_at = now_millis() as u64;
             self.persist_structure();
             self.bump();
         }
@@ -737,7 +730,7 @@ impl SessionStore {
 
     fn touch(&mut self, session_id: &str) {
         if let Some(s) = self.file.sessions.iter_mut().find(|s| s.id == session_id) {
-            s.updated_at = now_ms();
+            s.updated_at = now_millis() as u64;
         }
     }
 
@@ -757,7 +750,7 @@ impl SessionStore {
         if let Some(meta) = self.file.sessions.iter_mut().find(|s| s.id == session_id) {
             if meta.title != next {
                 meta.title = next;
-                meta.updated_at = now_ms();
+                meta.updated_at = now_millis() as u64;
             }
         }
     }

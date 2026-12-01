@@ -26,7 +26,7 @@ pub mod snapshot;
 
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use base64::Engine as _;
@@ -41,6 +41,7 @@ use labonair_ssh::{
     SshHostedAccess, SshPtyService, SshRemoteCommandService, SshRemoteFileService, SshSessionId,
 };
 use labonair_transfers::{TransferPromptId, TransferRequest, TransferResolution, TransferService};
+use labonair_util::sync::lock;
 
 use self::hosted::HostedSsh;
 use crate::client::{HostClient, SessionSink};
@@ -50,12 +51,6 @@ use crate::protocol::{
     FORWARD_RESET,
 };
 use crate::spawn::shared_client;
-
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-}
 
 /// Bound for the few calls that are not async (restore on the UI thread).
 const BLOCKING_TIMEOUT: Duration = Duration::from_secs(5);

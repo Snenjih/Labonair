@@ -45,6 +45,7 @@ use labonair_snippets::{
     },
     store as snippet_store, CommandSnippet, SnippetGroup, SnippetReorderItem,
 };
+use labonair_util::time::now_millis;
 use tokio::runtime::Handle as TokioHandle;
 
 use crate::theme::ThemeStore;
@@ -282,13 +283,6 @@ pub fn serialize_tags(tags: &[String]) -> Option<String> {
         return None;
     }
     serde_json::to_string(tags).ok()
-}
-
-fn now_millis() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis() as i64
 }
 
 fn new_run_id() -> String {

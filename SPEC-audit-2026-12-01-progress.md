@@ -1,6 +1,6 @@
 # Progress — SPEC-audit-2026-12-01
 
-Baseline (WP0): see below.
+Baseline (WP0): `scripts/check.sh` on unchanged main = green (exit 0).
 
 | ID | Status |
 |---|---|
@@ -50,10 +50,10 @@ Baseline (WP0): see below.
 | D-12 | fixed (WP1) |
 | D-13 | open |
 | D-14 | open |
-| C-01 | open |
-| C-02 | open |
-| C-03 | open |
-| C-04 | open |
+| C-01 | fixed (WP2) |
+| C-02 | fixed (WP2) |
+| C-03 | fixed (WP2) |
+| C-04 | fixed (WP2) |
 | C-05 | open |
 | C-06 | open |
 | C-07 | open |
@@ -85,8 +85,8 @@ Baseline (WP0): see below.
 | Z-03 | open |
 | Z-04 | open |
 | Z-05 | open |
-| S-01 | open |
+| S-01 | fixed (WP2) |
 | S-02 | open |
 | S-03 | open |
-| S-04 | open |
+| S-04 | fixed (WP2) |
 | S-05 | open |

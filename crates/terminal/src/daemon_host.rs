@@ -25,7 +25,7 @@ pub use imp::{DaemonHost, HostState};
 mod imp {
     use std::collections::BTreeMap;
     use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-    use std::sync::{Arc, Mutex, MutexGuard};
+    use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
 
     use labonair_terminal_host::client::{HostClient, HostStatus, SessionSink};
@@ -33,6 +33,7 @@ mod imp {
         CreateOptions, DetachReason, SessionId, SessionInfo, SessionStatus, WireColors,
     };
     use labonair_terminal_host::spawn::shared_client;
+    use labonair_util::sync::lock;
     use tokio::sync::Notify;
 
     use super::{BackgroundSession, Path};
@@ -72,12 +73,6 @@ mod imp {
             self.at = Some(now);
             self.refreshing = false;
         }
-    }
-
-    fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-        mutex
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     /// Connection state of the daemon, for the settings status UI.

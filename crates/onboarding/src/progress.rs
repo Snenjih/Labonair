@@ -38,7 +38,7 @@ impl OnboardingProgress {
 
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
         let json = serde_json::to_string_pretty(self).map_err(std::io::Error::other)?;
-        std::fs::write(path, json)
+        labonair_util::fs::atomic_write(path, json.as_bytes(), None)
     }
 
     pub fn is_completed(&self, step_id: &str) -> bool {

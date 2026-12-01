@@ -13,5 +13,6 @@ tokio = { workspace = true }
 uuid = { workspace = true }
 libc = "0.2"
 labonair-command-palette-core = { path = "../command-palette-core" }
+labonair-util = { path = "../util" }
 
 [dev-dependencies]

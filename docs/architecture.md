@@ -87,6 +87,7 @@ The workspace has the crates below (verify with `ls crates/` and `scripts/crate-
 | `labonair-power` | Platform sleep-prevention request handle; currently implemented on macOS. |
 | `labonair-errors` | Structured, UI-free domain error contract and recovery metadata. |
 | `labonair-events` | UI-free in-process transport primitives for adapter-level events. Owns no product event vocabulary or state; SSH, MCP, and Transfers translate raw events into their own typed contracts. No feature semantics or second global event registry may be added. |
+| `labonair-util` | Std-only, dependency-free leaf with tiny shared primitives: poison-tolerant `sync::lock`, `hash::fnv1a`, unix-epoch `time` helpers, `fs::atomic_write` and `fs::create_private_dir_all` (ADR 0021). No product logic. |
 | `labonair-secrets` | Keychain and secret references. |
 | `labonair-persistence` | Shared SQLite connection and schema lifecycle; feature modules own their stores and queries. |
 | `labonair-panel` | UI-free panel, dock, and status-item contracts for workspace-owned surfaces. |

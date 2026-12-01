@@ -12,6 +12,7 @@ labonair-command-palette-runtime = { path = "../command-palette-runtime" }
 alacritty_terminal = { workspace = true }
 tokio = { workspace = true }
 labonair-command-palette-core = { path = "../command-palette-core" }
+labonair-util = { path = "../util" }
 
 # The detached session host client (ADR 0009). Unix-only: the host is.
 [target.'cfg(unix)'.dependencies]

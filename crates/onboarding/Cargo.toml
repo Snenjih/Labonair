@@ -9,6 +9,7 @@ name = "labonair_onboarding"
 path = "src/lib.rs"
 
 [dependencies]
+labonair-util = { path = "../util" }
 gpui = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

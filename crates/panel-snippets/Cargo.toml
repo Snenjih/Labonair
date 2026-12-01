@@ -24,6 +24,7 @@ labonair-snippets-host = { path = "../snippets-host" }
 labonair-persistence = { path = "../persistence" }
 labonair-command-palette-core = { path = "../command-palette-core" }
 labonair-command-palette-runtime = { path = "../command-palette-runtime" }
+labonair-util = { path = "../util" }
 
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }

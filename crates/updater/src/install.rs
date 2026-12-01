@@ -19,9 +19,10 @@
 //! bad or missing signature (Critical Rule + task warning).
 
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use base64::Engine as _;
+use labonair_util::time::now_secs;
 use minisign_verify::{PublicKey, Signature};
 
 use super::{AvailableUpdate, UpdateManifest};
@@ -148,7 +149,7 @@ pub fn apply_macos_update(archive: &[u8], current_bundle: &Path) -> Result<(), S
     let parent = current_bundle
         .parent()
         .ok_or("cannot resolve install directory")?;
-    let stage = parent.join(format!(".labonair-update-{}", unix_now()));
+    let stage = parent.join(format!(".labonair-update-{}", now_secs() as u64));
     std::fs::create_dir_all(&stage).map_err(|e| format!("cannot stage update: {e}"))?;
 
     let cleanup = |dir: &Path| {
@@ -176,7 +177,7 @@ pub fn apply_macos_update(archive: &[u8], current_bundle: &Path) -> Result<(), S
             .file_name()
             .and_then(|s| s.to_str())
             .unwrap_or("Labonair.app"),
-        unix_now()
+        now_secs() as u64
     ));
 
     if let Err(e) = std::fs::rename(current_bundle, &backup) {
@@ -223,13 +224,6 @@ fn find_app_bundle(dir: &Path) -> Option<PathBuf> {
     None
 }
 
-fn unix_now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
-}
-
 // ── Auto-check timestamp ─────────────────────────────────────────────────────
 
 fn last_check_path(dir: &Path) -> PathBuf {
@@ -248,7 +242,7 @@ pub fn should_auto_check() -> bool {
 }
 
 pub(crate) fn record_check_now_in(dir: &Path) {
-    let _ = std::fs::write(last_check_path(dir), unix_now().to_string());
+    let _ = std::fs::write(last_check_path(dir), (now_secs() as u64).to_string());
 }
 
 pub(crate) fn should_auto_check_in(dir: &Path) -> bool {
@@ -258,7 +252,7 @@ pub(crate) fn should_auto_check_in(dir: &Path) -> bool {
     let Ok(last) = raw.trim().parse::<u64>() else {
         return true;
     };
-    unix_now().saturating_sub(last) >= CHECK_INTERVAL.as_secs()
+    (now_secs() as u64).saturating_sub(last) >= CHECK_INTERVAL.as_secs()
 }
 
 #[cfg(test)]
@@ -327,7 +321,7 @@ mod tests {
         assert!(!should_auto_check_in(&dir), "just checked → back off");
         std::fs::write(
             last_check_path(&dir),
-            (unix_now() - CHECK_INTERVAL.as_secs() - 1).to_string(),
+            (now_secs() as u64 - CHECK_INTERVAL.as_secs() - 1).to_string(),
         )
         .unwrap();
         assert!(should_auto_check_in(&dir), "stale record → check");

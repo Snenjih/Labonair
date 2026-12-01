@@ -33,23 +33,18 @@ pub struct HostedSshSession {
 mod imp {
     use std::path::Path;
     use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::{Arc, Mutex, MutexGuard};
+    use std::sync::{Arc, Mutex};
 
     use labonair_terminal_host::client::SessionSink;
     use labonair_terminal_host::protocol::{DetachReason, WireColors};
     use labonair_terminal_host::proxy::DaemonServices;
+    use labonair_util::sync::lock;
     use tokio::sync::Notify;
 
     use crate::host::{HostedControl, HostedLink, HostedSession, SessionHost};
     use crate::registry::SessionBackend;
     use crate::session::{ForegroundProcess, RemoteFeed, RemoteSession};
     use crate::{SessionOptions, TermDimensions, TerminalColors};
-
-    fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-        mutex
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-    }
 
     fn grid(dimensions: TermDimensions) -> (u16, u16) {
         (

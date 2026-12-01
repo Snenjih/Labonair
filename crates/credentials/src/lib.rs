@@ -11,6 +11,7 @@
 use base64::Engine as _;
 use labonair_persistence::Database;
 use labonair_secrets::{delete_password, store_password, SecretsState};
+use labonair_util::time::now_millis;
 use std::path::Path;
 
 const CRED_SERVICE: &str = "labonair-cred";
@@ -55,13 +56,6 @@ fn row_to_credential(row: &rusqlite::Row<'_>) -> rusqlite::Result<Credential> {
             .unwrap_or(false),
         created_at: row.get(7)?,
     })
-}
-
-fn now_millis() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis() as i64
 }
 
 /// Return all credential metadata. Secret values never enter this model.
@@ -357,22 +351,10 @@ pub async fn credential_generate_keypair(
             .map_err(|error| error.to_string())?,
     };
     let keys_dir = data_dir.join("keys");
-    std::fs::create_dir_all(&keys_dir).map_err(|error| error.to_string())?;
+    labonair_util::fs::create_private_dir_all(&keys_dir).map_err(|error| error.to_string())?;
     let key_path = keys_dir.join(&cred_id);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(&key_path)
-            .map_err(|error| error.to_string())?;
-        std::io::Write::write_all(&mut file, &pem).map_err(|error| error.to_string())?;
-    }
-    #[cfg(not(unix))]
-    std::fs::write(&key_path, &pem).map_err(|error| error.to_string())?;
+    labonair_util::fs::atomic_write(&key_path, &pem, Some(0o600))
+        .map_err(|error| error.to_string())?;
 
     let key_path_string = key_path.to_string_lossy().to_string();
     let public_key = pkey_to_openssh_pubkey(&private_key, &key_type)?;
@@ -491,6 +473,55 @@ mod tests {
             })
             .unwrap();
         assert_eq!(auth, "password");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn generated_keys_dir_is_private_and_key_is_0600() {
+        use crate::{credential_generate_keypair, credentials_create};
+        use std::os::unix::fs::PermissionsExt;
+        use std::sync::{Arc, Mutex};
+        use std::task::{Context, Poll, Waker};
+
+        fn block_on<T>(future: impl std::future::Future<Output = T>) -> T {
+            let mut future = std::pin::pin!(future);
+            match future
+                .as_mut()
+                .poll(&mut Context::from_waker(Waker::noop()))
+            {
+                Poll::Ready(value) => value,
+                Poll::Pending => unreachable!("credential store futures never suspend"),
+            }
+        }
+
+        let dir = std::env::temp_dir().join(format!("labonair-cred-{}", uuid::Uuid::new_v4()));
+        let connection = labonair_persistence::initialize_database(dir.clone()).unwrap();
+        let database = labonair_persistence::Database(Arc::new(Mutex::new(connection)));
+        let secrets = labonair_secrets::SecretsState::new(dir.clone());
+        let credential = block_on(credentials_create(
+            &database,
+            &secrets,
+            "k".into(),
+            "key".into(),
+            None,
+            None,
+            None,
+            None,
+        ))
+        .unwrap();
+        let result = block_on(credential_generate_keypair(
+            &dir,
+            &database,
+            &secrets,
+            credential.id,
+            "ed25519".into(),
+            None,
+        ))
+        .unwrap();
+        let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&dir.join("keys")), 0o700);
+        assert_eq!(mode(std::path::Path::new(&result.key_path)), 0o600);
         let _ = std::fs::remove_dir_all(dir);
     }
 }

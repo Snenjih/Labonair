@@ -33,7 +33,6 @@ fn scrollback_path_in(dir: &Path, session_id: &str) -> Result<PathBuf, String> {
     if !valid_session_id(session_id) {
         return Err("invalid session_id".to_string());
     }
-    std::fs::create_dir_all(dir).map_err(|error| error.to_string())?;
     Ok(dir.join(format!("{session_id}.ansi.gz")))
 }
 
@@ -85,17 +84,14 @@ fn save_in(
         Ok(path) => path,
         Err(_) => return Ok(()),
     };
+    labonair_util::fs::create_private_dir_all(dir).map_err(|error| error.to_string())?;
     let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
     encoder
         .write_all(ansi.as_bytes())
         .map_err(|error| error.to_string())?;
     let compressed = encoder.finish().map_err(|error| error.to_string())?;
-    let temporary = path.with_extension("ansi.gz.tmp");
-    std::fs::write(&temporary, compressed).map_err(|error| error.to_string())?;
-    std::fs::rename(&temporary, &path).map_err(|error| {
-        let _ = std::fs::remove_file(&temporary);
-        error.to_string()
-    })
+    labonair_util::fs::atomic_write(&path, &compressed, Some(0o600))
+        .map_err(|error| error.to_string())
 }
 
 /// Load one session's persisted scrollback, dropping corrupt or oversized data.
@@ -181,7 +177,7 @@ fn cleanup_in(dir: &Path, known_session_ids: &[String], max_age_secs: Option<u64
     for entry in entries.flatten() {
         let name = entry.file_name();
         let name = name.to_string_lossy();
-        if name.ends_with(".ansi.gz.tmp") {
+        if name.ends_with(".tmp") && name.contains(".ansi.gz") {
             let _ = std::fs::remove_file(entry.path());
             continue;
         }
@@ -260,5 +256,24 @@ mod tests {
         assert!(load_in(&dir, &orphan, None).is_none());
         assert!(!dir.join("stale.ansi.gz.tmp").exists());
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn save_in_uses_private_modes_and_tightens_existing_dir() {
+        use std::os::unix::fs::PermissionsExt;
+        let base = temp_dir();
+        let dir = base.join("scrollback");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let id = session_id();
+        save_in(&dir, &id, "hello", None).unwrap();
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&dir), 0o700);
+        assert_eq!(mode(&dir.join(format!("{id}.ansi.gz"))), 0o600);
+        let fresh = base.join("fresh");
+        save_in(&fresh, &id, "hello", None).unwrap();
+        assert_eq!(mode(&fresh), 0o700);
+        let _ = std::fs::remove_dir_all(base);
     }
 }

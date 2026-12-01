@@ -22,8 +22,10 @@ use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+
+use labonair_util::sync::lock;
 
 use crate::protocol::{
     control_frame, read_frame_blocking, sequenced_input_frame, CreateOptions, DataKind,
@@ -35,12 +37,6 @@ use crate::server::HostPaths;
 /// Upper bound for one request/response round trip.
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
-
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-}
 
 /// Receives everything the daemon sends for one session. Called on the
 /// client's reader thread: implementations must be quick and must not block.
