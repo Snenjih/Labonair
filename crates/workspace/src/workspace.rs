@@ -29,6 +29,7 @@
 pub mod agent_access;
 pub(crate) mod agent_integration;
 pub mod bell;
+pub mod command_ids;
 pub mod command_provider;
 pub mod context;
 pub mod cwd_breadcrumb;
@@ -966,6 +967,8 @@ pub struct Workspace {
     /// The "background sessions found" notification of this start, offered
     /// once (ADR 0026).
     orphans_offered: Option<u64>,
+    /// The open `Restart background host?` confirmation notification.
+    host_restart_offered: Option<u64>,
     /// Remaining tabs in a confirmed close-left/right/others/all operation.
     pub(crate) pending_close: VecDeque<u64>,
     /// Set while `close_space` is confirming the tabs of that Space: accepted
@@ -1333,6 +1336,7 @@ impl Workspace {
             pending_open: Vec::new(),
             confirm_close: None,
             orphans_offered: None,
+            host_restart_offered: None,
             pending_close: VecDeque::new(),
             closing_space: None,
             context_menu: MenuSlot::new(),
@@ -1477,6 +1481,11 @@ impl Workspace {
                         }
                         _ => {}
                     }
+                } else if event.action_id == host_sessions::HOST_RESTART_ACTION
+                    && this.host_restart_offered == Some(event.notification_id)
+                {
+                    this.host_restart_offered = None;
+                    this.restart_host_now(cx);
                 } else if event.action_id == shared_workspace::REJOIN_ACTION {
                     this.rejoin_taken_over_space(cx);
                 } else if event.action_id == agent_integration::OPEN_RESULT_ACTION {

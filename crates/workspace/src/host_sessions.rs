@@ -26,6 +26,19 @@ use crate::{terminal_settings, PaneEntry, Workspace};
 /// Notification actions of the "background sessions found" offer.
 pub(crate) const ORPHANS_OPEN_ACTION: &str = "terminal-orphans-open";
 pub(crate) const ORPHANS_MANAGE_ACTION: &str = "terminal-orphans-manage";
+/// Confirming action of the `Restart` prompt (R-06).
+pub(crate) const HOST_RESTART_ACTION: &str = "terminal-host-restart-confirm";
+
+/// Body of the restart confirmation: the host is shared by every window and
+/// app instance, so the count and the reach are stated up front.
+pub(crate) fn restart_prompt(sessions: usize) -> String {
+    let what = if sessions == 1 {
+        "1 session".to_string()
+    } else {
+        format!("{sessions} sessions")
+    };
+    format!("Restarting ends {what} in ALL app windows and instances connected to this host.")
+}
 
 /// The persisted identity of a tab being closed: its Space and itself. Its own
 /// scrollback references do not count as "referenced elsewhere".
@@ -237,8 +250,8 @@ impl Workspace {
         self.handle_orphans(terminal_settings(cx).orphan_sessions(), false, window, cx);
     }
 
-    /// `Terminal: Recover Background Sessions`: open every unclaimed live
-    /// session as a new tab.
+    /// `Terminal: Background Host — Open Orphaned Sessions`: open every live
+    /// session no tab shows as a new tab (ADR 0026).
     pub fn recover_background_sessions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.handle_orphans(OrphanSessions::Open, true, window, cx);
     }
@@ -371,21 +384,50 @@ impl Workspace {
 }
 
 impl Workspace {
-    /// `Terminal: Restart Host`: stop the background host with all its
-    /// sessions and start a fresh one.
-    pub(crate) fn restart_host_command(&self, cx: &mut Context<Self>) {
-        if terminal_settings(cx).session_host() != SessionHostMode::Detached {
-            notification_center(cx).update(cx, |center, cx| {
-                center.push(
-                    Notification::info(
-                        "Background host is off",
-                        "Enable the detached session host in Settings first.",
-                    ),
-                    cx,
-                )
-            });
+    /// Whether the detached session host is enabled; tells the user if not.
+    fn require_host(&self, cx: &mut Context<Self>) -> bool {
+        if terminal_settings(cx).session_host() == SessionHostMode::Detached {
+            return true;
+        }
+        notification_center(cx).update(cx, |center, cx| {
+            center.push(
+                Notification::info(
+                    "Background host is off",
+                    "Enable the detached session host in Settings first.",
+                ),
+                cx,
+            )
+        });
+        false
+    }
+
+    /// `Terminal: Background Host — Restart`: ask first (it ends the sessions
+    /// of every window), then [`Self::restart_host_now`] on confirmation.
+    pub(crate) fn restart_host_command(&mut self, cx: &mut Context<Self>) {
+        if !self.require_host(cx) {
             return;
         }
+        let control = host_control(cx);
+        cx.spawn(async move |this, cx| {
+            let sessions = control.list().await.map_or(0, |list| list.len());
+            this.update(cx, |this, cx| {
+                this.host_restart_offered = notification_center(cx).update(cx, |center, cx| {
+                    center.push(
+                        Notification::warning("Restart background host?", restart_prompt(sessions))
+                            .source("terminal")
+                            .dedupe_key("terminal:host-restart-confirm")
+                            .action(HOST_RESTART_ACTION, "Restart host"),
+                        cx,
+                    )
+                });
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Stop the background host with all its sessions and start a fresh one.
+    pub(crate) fn restart_host_now(&self, cx: &mut Context<Self>) {
         let control = host_control(cx);
         cx.spawn(async move |_this, cx| {
             let note = match control.restart().await {
@@ -395,6 +437,132 @@ impl Workspace {
                 Err(error) => Notification::error(
                     "Background host restart failed",
                     "Could not start a fresh host.",
+                )
+                .details(error),
+            }
+            .source("terminal")
+            .toast_for(Duration::from_secs(8));
+            cx.update(|cx| notification_center(cx).update(cx, |center, cx| center.push(note, cx)))
+                .ok();
+        })
+        .detach();
+    }
+
+    /// The focused pane's hosted session: `(pane, host session id)`.
+    fn active_hosted(&self, cx: &App) -> Option<(PaneId, u64)> {
+        let (_, pane) = self.active_pane(cx)?;
+        let id = self
+            .panes
+            .get(&pane)?
+            .view
+            .read(cx)
+            .handle()
+            .host_session_id()?;
+        Some((pane, id))
+    }
+
+    fn notify_not_hosted(cx: &mut Context<Self>) {
+        notification_center(cx).update(cx, |center, cx| {
+            center.push(
+                Notification::info(
+                    "Not a background-host terminal",
+                    "This command applies to terminals running in the background session host.",
+                )
+                .source("terminal")
+                .dedupe_key("terminal:not-hosted"),
+                cx,
+            )
+        });
+    }
+
+    /// `Terminal: Kill Session`: end the focused hosted session. A running
+    /// foreground job goes through the close confirmation (ADR 0026); else the
+    /// session ends at once, like `Close` in Manage Terminals.
+    pub(crate) fn kill_active_hosted_session(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((pane, host_id)) = self.active_hosted(cx) else {
+            Self::notify_not_hosted(cx);
+            return;
+        };
+        if self.pane_close_ends_foreground_job(pane, cx) {
+            self.close_pane_id(pane, window, cx);
+        } else {
+            self.kill_background_terminal(host_id, window, cx);
+        }
+    }
+
+    /// `Terminal: Take Resize Control` (the shared-view banner action).
+    pub(crate) fn take_terminal_resize_control(&mut self, cx: &mut Context<Self>) {
+        let Some(view) = self
+            .active_hosted(cx)
+            .and_then(|(pane, _)| self.panes.get(&pane))
+        else {
+            Self::notify_not_hosted(cx);
+            return;
+        };
+        let result = view.view.read(cx).handle().request_host_resize_control();
+        labonair_notifications::notify_err("Could not take terminal resize control", result, cx);
+    }
+
+    /// `Terminal: Reconnect to Host` (the host-disconnected banner action).
+    pub(crate) fn reconnect_terminal_to_host(&mut self, cx: &mut Context<Self>) {
+        let Some(view) = self
+            .active_hosted(cx)
+            .and_then(|(pane, _)| self.panes.get(&pane))
+        else {
+            Self::notify_not_hosted(cx);
+            return;
+        };
+        let result = view.view.read(cx).handle().reattach();
+        labonair_notifications::notify_err("Could not reattach the session", result, cx);
+    }
+
+    /// `Terminal: Background Host — Show Status`.
+    pub(crate) fn show_host_status(&mut self, cx: &mut Context<Self>) {
+        if !self.require_host(cx) {
+            return;
+        }
+        let control = host_control(cx);
+        cx.spawn(async move |_this, cx| {
+            let note = match control.list().await {
+                Ok(sessions) => {
+                    let exited = sessions.iter().filter(|s| s.exited).count();
+                    Notification::info(
+                        "Background host",
+                        format!("{} sessions, {exited} exited.", sessions.len()),
+                    )
+                }
+                Err(error) => {
+                    Notification::error("Background host", "Could not read the host state.")
+                        .details(error)
+                }
+            }
+            .source("terminal")
+            .toast_for(Duration::from_secs(8));
+            cx.update(|cx| notification_center(cx).update(cx, |center, cx| center.push(note, cx)))
+                .ok();
+        })
+        .detach();
+    }
+
+    /// `Terminal: Background Host — Remove Exited Sessions`.
+    pub(crate) fn remove_exited_background_sessions(&mut self, cx: &mut Context<Self>) {
+        if !self.require_host(cx) {
+            return;
+        }
+        let control = host_control(cx);
+        cx.spawn(async move |_this, cx| {
+            let note = match control.remove_exited().await {
+                Ok(()) => Notification::success(
+                    "Exited sessions removed",
+                    "The background host forgot its exited sessions.",
+                ),
+                Err(error) => Notification::error(
+                    "Could not remove exited sessions",
+                    "The background host did not respond.",
                 )
                 .details(error),
             }
@@ -441,5 +609,18 @@ impl Workspace {
             let _ = cx.update(|cx| cx.quit());
         })
         .detach();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn restart_prompt_states_the_count_and_all_windows() {
+        let one = restart_prompt(1);
+        assert!(one.contains("1 session ") && one.contains("ALL app windows"));
+        assert!(restart_prompt(0).contains("0 sessions"));
+        assert!(restart_prompt(5).contains("5 sessions"));
     }
 }

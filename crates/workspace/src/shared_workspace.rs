@@ -1059,6 +1059,28 @@ impl crate::Workspace {
     }
 
     /// Explicit join of the taken-over Space (notification action).
+    /// `Session: Save Now`: capture the open tabs at the next sync tick instead
+    /// of waiting for a change or the fallback cadence.
+    pub(crate) fn save_session_now(&mut self, cx: &mut gpui::Context<Self>) {
+        let note = if self.shared_ready {
+            self.save_session_soon(cx);
+            labonair_notifications::Notification::info("Session", "Saving the open tabs\u{2026}")
+        } else {
+            labonair_notifications::Notification::warning(
+                "Session not saved",
+                "Workspace storage is not ready yet.",
+            )
+        };
+        labonair_notifications::notification_center(cx).update(cx, |center, cx| {
+            center.push(
+                note.source("workspace")
+                    .dedupe_key("workspace.session-save-now")
+                    .toast_for(Duration::from_secs(3)),
+                cx,
+            )
+        });
+    }
+
     pub(crate) fn rejoin_taken_over_space(&mut self, cx: &mut gpui::Context<Self>) {
         let Some(shared_id) = self.shared_lease.as_ref().map(|lease| lease.space_id) else {
             return;

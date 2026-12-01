@@ -53,6 +53,8 @@ impl TerminalPaletteAction {
 }
 use labonair_command_palette_runtime::CommandHandlerRegistry;
 
+use crate::command_ids;
+
 /// The narrow workspace operation required by the terminal command surface.
 ///
 /// The terminal module owns the command ID and its meaning; the workspace
@@ -77,6 +79,17 @@ pub trait TerminalCommandTarget {
     fn quit_and_stop_all_sessions(&self, cx: &mut App);
     /// Stop the detached session host (ending its sessions) and start a fresh one.
     fn restart_background_host(&self, cx: &mut App);
+    /// End the focused hosted terminal's session (asks first when a
+    /// foreground job runs). Reports a terminal that is not hosted.
+    fn kill_session(&self, window: &mut gpui::Window, cx: &mut App);
+    /// Make the focused hosted view the owner of PTY resize control.
+    fn take_resize_control(&self, cx: &mut App);
+    /// Reattach the focused hosted terminal to the background host.
+    fn reconnect_to_host(&self, cx: &mut App);
+    /// Report the background host state and session count.
+    fn show_host_status(&self, cx: &mut App);
+    /// Acknowledge every exited session of the background host.
+    fn remove_exited_background_sessions(&self, cx: &mut App);
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -157,35 +170,89 @@ impl CommandProvider for TerminalCommandProvider {
                 "Rename Terminal",
                 CommandIcon::Terminal,
             ),
-            // Global (no terminal context): usable with no terminal focused.
+            // Background host (K-03): one "Terminal: Background Host — …"
+            // group, global (no terminal context) unless it targets the
+            // focused terminal. Ids and bindings are unchanged.
             CommandDescriptor::new(
-                CommandId::TerminalRecoverBackgroundSessions,
-                "Recover Background Sessions",
+                CommandId::TerminalManage,
+                "Terminal: See / Manage Terminals",
                 "Terminal",
             )
-            .with_search_terms(&["reattach terminal sessions", "reopen terminals"])
+            .with_search_terms(&[
+                "background host",
+                "background sessions",
+                "terminal sessions",
+            ])
+            .with_icon(CommandIcon::Terminal)
+            .with_submenu(CommandSubmenu::Terminals),
+            CommandDescriptor::new(
+                CommandId::TerminalRecoverBackgroundSessions,
+                "Terminal: Background Host \u{2014} Open Orphaned Sessions",
+                "Terminal",
+            )
+            .with_search_terms(&[
+                "background host",
+                "recover background sessions",
+                "reattach terminal sessions",
+                "reopen terminals",
+            ])
+            .with_icon(CommandIcon::Terminal),
+            CommandDescriptor::new(
+                command_ids::SHOW_HOST_STATUS,
+                "Terminal: Background Host \u{2014} Show Status",
+                "Terminal",
+            )
+            .with_search_terms(&["background host", "session host status", "daemon"])
+            .with_icon(CommandIcon::Terminal),
+            CommandDescriptor::new(
+                command_ids::REMOVE_EXITED_BACKGROUND_SESSIONS,
+                "Terminal: Background Host \u{2014} Remove Exited Sessions",
+                "Terminal",
+            )
+            .with_search_terms(&["background host", "clean up", "acknowledge exited"])
+            .with_icon(CommandIcon::Trash),
+            CommandDescriptor::new(
+                CommandId::TerminalRestartBackgroundHost,
+                "Terminal: Background Host \u{2014} Restart",
+                "Terminal",
+            )
+            .with_search_terms(&[
+                "background host",
+                "restart host",
+                "restart session host",
+                "terminal daemon",
+            ])
             .with_icon(CommandIcon::Terminal),
             CommandDescriptor::new(
                 CommandId::TerminalQuitAndStopAllSessions,
-                "Quit and Stop All Sessions",
+                "Terminal: Background Host \u{2014} Quit and Stop All Sessions",
                 "Terminal",
             )
+            .with_search_terms(&["background host", "quit and stop all sessions"])
             .with_icon(CommandIcon::Terminal),
-            CommandDescriptor::new(
-                CommandId::TerminalRestartBackgroundHost,
-                "Restart Host",
-                "Terminal",
+            // Focused hosted terminal (the handler reports a plain terminal).
+            terminal_command(
+                command_ids::KILL_SESSION,
+                "Terminal: Kill Session",
+                CommandIcon::Close,
             )
-            .with_search_terms(&["restart session host", "terminal daemon"])
-            .with_icon(CommandIcon::Terminal),
-            CommandDescriptor::new(
-                CommandId::TerminalManage,
-                "See / Manage Terminals",
-                "Terminal",
+            .with_search_terms(&["end session", "stop session", "background host"]),
+            terminal_command(
+                command_ids::TAKE_RESIZE_CONTROL,
+                "Terminal: Take Resize Control",
+                CommandIcon::Terminal,
             )
-            .with_search_terms(&["background sessions", "terminal sessions"])
-            .with_icon(CommandIcon::Terminal)
-            .with_submenu(CommandSubmenu::Terminals),
+            .with_search_terms(&[
+                "shared terminal",
+                "terminal size",
+                "background host",
+            ]),
+            terminal_command(
+                command_ids::RECONNECT_TO_HOST,
+                "Terminal: Reconnect to Host",
+                CommandIcon::Refresh,
+            )
+            .with_search_terms(&["reattach", "background host disconnected"]),
         ]
     }
 }
@@ -303,6 +370,19 @@ pub fn register_handlers(
             move |_window, cx| restart_target.restart_background_host(cx),
         )
         .expect("terminal command handler must have a unique id");
+    let kill_target = target.clone();
+    registry
+        .register(command_ids::KILL_SESSION, move |window, cx| {
+            kill_target.kill_session(window, cx)
+        })
+        .expect("terminal command handler must have a unique id");
+    register!(command_ids::TAKE_RESIZE_CONTROL, take_resize_control);
+    register!(command_ids::RECONNECT_TO_HOST, reconnect_to_host);
+    register!(command_ids::SHOW_HOST_STATUS, show_host_status);
+    register!(
+        command_ids::REMOVE_EXITED_BACKGROUND_SESSIONS,
+        remove_exited_background_sessions
+    );
     let rename_target = target.clone();
     registry
         .register(CommandId::TerminalRename, move |window, cx| {
@@ -361,5 +441,83 @@ mod terminals_submenu_tests {
         assert!(sub(false, true, false).ends_with("exited"));
         assert!(sub(true, false, false).ends_with("open in another window"));
         assert!(sub(false, false, false).ends_with("orphaned (background)"));
+    }
+}
+
+#[cfg(test)]
+mod command_surface_tests {
+    use super::*;
+
+    fn by_id(id: CommandId) -> CommandDescriptor {
+        TerminalCommandProvider
+            .commands()
+            .into_iter()
+            .find(|d| d.id == id)
+            .expect("descriptor")
+    }
+
+    #[test]
+    fn owner_ids_conform_and_are_registered() {
+        for id in [
+            command_ids::KILL_SESSION,
+            command_ids::TAKE_RESIZE_CONTROL,
+            command_ids::RECONNECT_TO_HOST,
+            command_ids::SHOW_HOST_STATUS,
+            command_ids::REMOVE_EXITED_BACKGROUND_SESSIONS,
+        ] {
+            let name = id.action_name();
+            let (ns, action) = name.split_once("::").expect("namespace::Action");
+            assert_eq!(ns, "terminal");
+            assert!(action.starts_with(|c: char| c.is_ascii_uppercase()));
+            assert!(action.chars().all(|c| c.is_ascii_alphanumeric()));
+            assert_eq!(by_id(id).section, "Terminal");
+        }
+    }
+
+    #[test]
+    fn host_commands_form_one_titled_group_and_keep_their_ids() {
+        for (id, name) in [
+            (
+                CommandId::TerminalRecoverBackgroundSessions,
+                "terminal::RecoverBackgroundSessions",
+            ),
+            (
+                CommandId::TerminalRestartBackgroundHost,
+                "terminal::RestartBackgroundHost",
+            ),
+            (
+                CommandId::TerminalQuitAndStopAllSessions,
+                "terminal::QuitAndStopAllSessions",
+            ),
+            (CommandId::TerminalManage, "terminal::Manage"),
+        ] {
+            assert_eq!(id.action_name(), name);
+            assert!(by_id(id).title.starts_with("Terminal: "), "{name}");
+        }
+        for id in [
+            CommandId::TerminalRecoverBackgroundSessions,
+            CommandId::TerminalRestartBackgroundHost,
+            CommandId::TerminalQuitAndStopAllSessions,
+            command_ids::SHOW_HOST_STATUS,
+            command_ids::REMOVE_EXITED_BACKGROUND_SESSIONS,
+        ] {
+            assert!(by_id(id).title.starts_with("Terminal: Background Host"));
+            assert!(by_id(id).contexts.is_empty(), "host commands are global");
+        }
+    }
+
+    #[test]
+    fn hosted_terminal_commands_need_a_terminal_context() {
+        for id in [
+            command_ids::KILL_SESSION,
+            command_ids::TAKE_RESIZE_CONTROL,
+            command_ids::RECONNECT_TO_HOST,
+        ] {
+            let d = by_id(id);
+            assert!(d.is_available_in(Some(CommandContext::Terminal)));
+            assert!(d.is_available_in(Some(CommandContext::SshTerminal)));
+            assert!(!d.is_available_in(Some(CommandContext::Editor)));
+            assert!(!d.is_available_in(None));
+        }
     }
 }
