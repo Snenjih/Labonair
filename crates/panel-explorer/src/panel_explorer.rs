@@ -115,6 +115,7 @@ pub fn panel_registration(
 /// The little chip that follows the pointer while dragging explorer rows.
 pub struct DragPreview {
     label: SharedString,
+    palette: Palette,
 }
 
 impl Render for DragPreview {
@@ -123,8 +124,8 @@ impl Render for DragPreview {
             .px_2()
             .py(px(2.0))
             .rounded_sm()
-            .bg(gpui::hsla(0.0, 0.0, 0.18, 0.94))
-            .text_color(gpui::white())
+            .bg(self.palette.popover)
+            .text_color(self.palette.popover_fg)
             .text_size(labonair_ui_kit::ui_text(cx, 12.0))
             .child(self.label.clone())
     }
@@ -3216,6 +3217,7 @@ fn explorer_row_element(
                 row = row.on_drag(DraggedPaths { paths: drag_paths }, move |_, _, _, cx| {
                     cx.new(|_| DragPreview {
                         label: drag_label.clone(),
+                        palette: c.palette,
                     })
                 });
                 if is_dir {

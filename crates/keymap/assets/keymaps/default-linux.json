@@ -50,6 +50,7 @@
       "ctrl-insert": "terminal::Copy",
       "ctrl-shift-v": "terminal::Paste",
       "shift-insert": "terminal::Paste",
+      "ctrl-alt-shift-v": "terminal::PasteText",
       "ctrl-alt-space": "terminal::ShowCharacterPalette",
       "ctrl-shift-l": "terminal::Clear",
       // Keys the app binds globally but a shell needs: forwarded back to the

@@ -13,7 +13,6 @@
 
 use std::fs;
 use std::io;
-use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -70,8 +69,13 @@ fn locate_helper() -> Result<PathBuf, String> {
         })
 }
 
+/// Older helper copies younger than this are kept: another app version may have
+/// installed one just now and not spawned it yet (B-09).
+const PRUNE_GRACE: Duration = Duration::from_secs(24 * 60 * 60);
+
 /// Copy `source` to `<host dir>/bin/labonair-host-<content hash>` (skipped when
-/// that file already exists with the same size) and drop older copies.
+/// that file already exists with the same size) and drop copies older than
+/// [`PRUNE_GRACE`].
 fn install_helper(source: &Path, paths: &HostPaths) -> io::Result<PathBuf> {
     let bytes = fs::read(source)?;
     let bin_dir = paths.dir.join("bin");
@@ -80,17 +84,18 @@ fn install_helper(source: &Path, paths: &HostPaths) -> io::Result<PathBuf> {
     let dest = bin_dir.join(&name);
     let up_to_date = fs::metadata(&dest).is_ok_and(|m| m.len() == bytes.len() as u64);
     if !up_to_date {
-        let tmp = bin_dir.join(format!(".{name}.tmp"));
-        fs::write(&tmp, &bytes)?;
-        fs::set_permissions(&tmp, fs::Permissions::from_mode(0o755))?;
-        fs::rename(&tmp, &dest)?;
+        labonair_util::fs::atomic_write(&dest, &bytes, Some(0o755))?;
     }
     // Older versions: a running daemon keeps its (unlinked) inode.
     if let Ok(entries) = fs::read_dir(&bin_dir) {
         for entry in entries.flatten() {
             let file = entry.file_name();
             let file = file.to_string_lossy();
-            if file.starts_with(HELPER_NAME) && file != name {
+            let stale = entry
+                .metadata()
+                .and_then(|m| m.modified())
+                .is_ok_and(|t| t.elapsed().is_ok_and(|age| age > PRUNE_GRACE));
+            if file.starts_with(HELPER_NAME) && file != name && stale {
                 let _ = fs::remove_file(entry.path());
             }
         }
@@ -192,4 +197,48 @@ pub fn shared_client(
             .map_err(|e| format!("cannot reach the background session host: {e}"))?;
     }
     Ok(client)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("labonair-spawn-{tag}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn installing_b_keeps_a_fresh_a_and_prunes_a_stale_one() {
+        let dir = temp_dir("install");
+        let paths = HostPaths::new(&dir);
+        let (a, b) = (dir.join("a"), dir.join("b"));
+        fs::write(&a, b"version a").unwrap();
+        fs::write(&b, b"version b").unwrap();
+
+        let a_installed = install_helper(&a, &paths).unwrap();
+        let b_installed = install_helper(&b, &paths).unwrap();
+        assert!(
+            a_installed.is_file(),
+            "fresh helper of another version survived"
+        );
+        assert!(b_installed.is_file());
+        let mode = fs::metadata(&b_installed).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o755);
+
+        let old = std::time::SystemTime::now() - PRUNE_GRACE - Duration::from_secs(60);
+        fs::File::options()
+            .write(true)
+            .open(&a_installed)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        install_helper(&b, &paths).unwrap();
+        assert!(!a_installed.exists(), "stale helper pruned");
+        assert!(b_installed.is_file());
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

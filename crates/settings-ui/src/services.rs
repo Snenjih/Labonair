@@ -66,9 +66,12 @@ pub struct BackgroundHostSnapshot {
 pub trait BackgroundHostService: Send + Sync {
     fn snapshot(&self) -> ServiceFuture<BackgroundHostSnapshot>;
     fn kill(&self, id: u64) -> ServiceFuture<()>;
+    /// Acknowledge every exited session so the host forgets it.
+    fn remove_exited(&self) -> ServiceFuture<()>;
     /// Kill every session and stop the host.
     fn stop_all(&self) -> ServiceFuture<()>;
-    /// Stop an incompatible host (ending its sessions) and start a fresh one.
+    /// Stop the host (ending its sessions, for every app window connected to
+    /// it) and start a fresh one; starts one when none runs.
     fn restart(&self) -> ServiceFuture<()>;
 }
 

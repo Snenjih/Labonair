@@ -12,8 +12,8 @@ Baseline (WP0): `scripts/check.sh` on unchanged main = green (exit 0).
 | B-06 | fixed (WP4c, RESYNC_MAX_DELAY) |
 | B-07 | fixed (WP5a, ADR 0024): app now sends live scrollback per session; later Hello no longer overrides; clamped |
 | B-08 | fixed (WP5a, ADR 0024): per-connection auth_sock |
-| B-09 | open |
-| B-10 | open |
+| B-09 | fixed (WP5b): prune grace 24h + atomic install |
+| B-10 | fixed (WP5b): host.log rotation at start, 5 MiB |
 | B-11 | fixed (WP4c: wait up to 5s; unknown -> -1 not 0). Server-side slow-reaper not reproducible; defensive |
 | B-12 | fixed (WP4b) |
 | B-13 | fixed differently (WP4c): bounded retention (32) because ADR 0010 §8 needs retained sequences across reconnect |
@@ -22,13 +22,13 @@ Baseline (WP0): `scripts/check.sh` on unchanged main = green (exit 0).
 | B-16 | open |
 | B-17 | open |
 | B-18 | open |
-| B-19 | open |
+| B-19 | fixed (WP5b): restart starts fresh host; ct_eq + Origin check + poison-safe lock (rmcp already checks Host); drag-ghost token; Linux PasteText ctrl-alt-shift-v; registry Mutex locks poison-tolerant (RwLock unwraps remain) |
 | R-01 | open |
 | R-02 | open |
-| R-03 | open |
+| R-03 | partial (WP5b): 'Remove all exited sessions' added. Deferred: daemon version/uptime/PID display (needs client plumbing + uptime protocol field), Open host log (no reveal-file contract), SFTP-only orphan UI (needs ADR; out of scope) |
 | R-04 | open |
 | R-05 | open |
-| R-06 | open |
+| R-06 | fixed (WP5b): explicit two-step confirm naming all windows; no automatic path replaces a host. Palette 'Restart Host' has no confirm -> WP10 |
 | P-01 | fixed (WP3, ADR 0022) |
 | P-02 | open |
 | P-03 | open |
