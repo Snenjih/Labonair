@@ -397,28 +397,19 @@ impl TerminalView {
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let palette = Palette::from_theme(self.theme.read(cx));
-        let message = if status.controls_resize {
-            format!(
-                "Shared by {} views · this view controls terminal size",
-                status.attached_count
-            )
-        } else {
-            format!(
-                "Shared by {} views · another view controls terminal size",
-                status.attached_count
-            )
-        };
+        let (message, show_action) = shared_pill_text(&status);
         let status = div()
             .absolute()
             .top_0()
-            .left_0()
             .right_0()
             .p(palette.space(8.0))
+            // Only the pill's own bounds swallow clicks (auto width, top-right).
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(
                 banner(Severity::Info, palette)
-                    .child(div().flex_1().child(SharedString::from(message)))
-                    .when(!status.controls_resize, |banner| {
+                    .compact(true)
+                    .child(SharedString::from(message))
+                    .when(show_action, |banner| {
                         banner.child(
                             button(
                                 "term-request-resize-control",
@@ -1452,8 +1443,34 @@ pub fn detect_preview_url(lines: &[String]) -> Option<String> {
     None
 }
 
+/// Text and action visibility for the shared-session pill: the resize action
+/// shows only when another view controls the size.
+fn shared_pill_text(status: &HostedAttachmentStatus) -> (String, bool) {
+    (
+        format!("Shared · {} views", status.attached_count),
+        !status.controls_resize,
+    )
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn shared_pill_text_shape() {
+        use super::*;
+        let s = |n, c| HostedAttachmentStatus {
+            attached_count: n,
+            controls_resize: c,
+        };
+        assert_eq!(
+            shared_pill_text(&s(2, true)),
+            ("Shared · 2 views".into(), false)
+        );
+        assert_eq!(
+            shared_pill_text(&s(3, false)),
+            ("Shared · 3 views".into(), true)
+        );
+    }
+
     use super::*;
 
     #[test]

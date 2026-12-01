@@ -68,6 +68,8 @@ pub struct Banner {
     c: Palette,
     /// Lay the children out in a column instead of a row (multi-line reports).
     stacked: bool,
+    /// Auto-width small pill instead of a full-width strip.
+    compact: bool,
     children: Vec<AnyElement>,
 }
 
@@ -77,11 +79,18 @@ pub fn banner(severity: Severity, c: Palette) -> Banner {
         severity,
         c,
         stacked: false,
+        compact: false,
         children: Vec::new(),
     }
 }
 
 impl Banner {
+    /// Shrink to content width with tighter padding (an overlay pill).
+    pub fn compact(mut self, compact: bool) -> Self {
+        self.compact = compact;
+        self
+    }
+
     /// Stack the children vertically (one line per validation finding) instead
     /// of laying them out in a row.
     pub fn stacked(mut self, stacked: bool) -> Self {
@@ -108,9 +117,10 @@ impl IntoElement for Banner {
             .flex_shrink_0()
             .items_start()
             .gap(c.space(8.0))
-            .w_full()
-            .px(c.space(12.0))
-            .py(c.space(8.0))
+            .when(!self.compact, |d| {
+                d.w_full().px(c.space(12.0)).py(c.space(8.0))
+            })
+            .when(self.compact, |d| d.px(c.space(8.0)).py(c.space(2.0)))
             .rounded(px(c.radius.md))
             .text_size(c.control_space(13.0))
             .text_color(color)

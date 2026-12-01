@@ -814,6 +814,10 @@ pub struct Workspace {
     shared_transition_pending: bool,
     pending_shared_bootstrap: Option<shared_workspace::BootstrapState>,
     pending_shared_error: Option<String>,
+    /// Notification offering `Retry` after a failed startup bootstrap.
+    shared_retry_offered: Option<u64>,
+    /// A user-triggered retry bootstrap is in flight (guards repeat spawns).
+    shared_retry_inflight: bool,
     pending_shared_space: Option<(
         labonair_workspace_storage::StoredSpace,
         Vec<labonair_workspace_storage::SpaceSummary>,
@@ -1098,9 +1102,23 @@ impl Workspace {
     /// GPUI foreground thread. The first render remains empty until the
     /// atomic Space claim and migration complete.
     pub fn start_shared_storage(&mut self, cx: &mut Context<Self>) {
-        if self.shared_ready || self.pending_shared_bootstrap.is_some() {
+        self.start_shared_storage_inner(false, cx);
+    }
+
+    /// `Retry` on the "Shared Workspace unavailable" notification: re-run
+    /// the same bootstrap off the UI thread, then report the outcome.
+    pub(crate) fn retry_shared_storage(&mut self, cx: &mut Context<Self>) {
+        self.start_shared_storage_inner(true, cx);
+    }
+
+    fn start_shared_storage_inner(&mut self, retry: bool, cx: &mut Context<Self>) {
+        if self.shared_ready
+            || self.pending_shared_bootstrap.is_some()
+            || self.shared_retry_inflight
+        {
             return;
         }
+        self.shared_retry_inflight = retry;
         let restore_enabled = GeneralSettings::try_get(cx)
             .map(|settings| settings.session_restore())
             .unwrap_or(false);
@@ -1113,8 +1131,26 @@ impl Workspace {
         cx.spawn(async move |this, cx| {
             let result = bootstrap.await;
             let _ = this.update(cx, |this, cx| {
+                this.shared_retry_inflight = false;
                 match result {
-                    Ok(state) => this.pending_shared_bootstrap = Some(state),
+                    Ok(state) => {
+                        this.pending_shared_bootstrap = Some(state);
+                        if retry {
+                            labonair_notifications::notification_center(cx).update(
+                                cx,
+                                |center, cx| {
+                                    center.push(
+                                        labonair_notifications::Notification::success(
+                                            "Shared Workspace connected",
+                                            "The shared state store is available again.",
+                                        )
+                                        .source("workspace"),
+                                        cx,
+                                    );
+                                },
+                            );
+                        }
+                    }
                     Err(error) => this.pending_shared_error = Some(error),
                 }
                 cx.notify();
@@ -1284,6 +1320,8 @@ impl Workspace {
             shared_transition_pending: false,
             pending_shared_bootstrap: None,
             pending_shared_error: None,
+            shared_retry_offered: None,
+            shared_retry_inflight: false,
             pending_shared_space: None,
             pending_shared_join: None,
             restore_alive: None,
@@ -1496,6 +1534,11 @@ impl Workspace {
                 {
                     this.host_restart_offered = None;
                     this.restart_host_now(cx);
+                } else if event.action_id == shared_workspace::RETRY_ACTION
+                    && this.shared_retry_offered == Some(event.notification_id)
+                {
+                    // Keep the id: a repeated failure must not reopen a fallback tab.
+                    this.retry_shared_storage(cx);
                 } else if event.action_id == shared_workspace::REJOIN_ACTION {
                     this.rejoin_taken_over_space(cx);
                 } else if event.action_id == agent_integration::OPEN_RESULT_ACTION {

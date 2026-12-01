@@ -33,6 +33,7 @@ pub(crate) const QUIT_SYNC_TIMEOUT: Duration = Duration::from_millis(500);
 /// Local state is captured at least this often even without a dirty marker.
 const CAPTURE_FALLBACK_INTERVAL: Duration = Duration::from_secs(1);
 /// Notification action that explicitly re-joins a Space another window took over.
+pub(crate) const RETRY_ACTION: &str = "workspace.shared-retry";
 pub(crate) const REJOIN_ACTION: &str = "workspace.space-rejoin";
 
 /// Run `work` on a helper thread and wait at most `timeout` for it. `None` on
@@ -279,20 +280,30 @@ impl crate::Workspace {
         window: &mut gpui::Window,
         cx: &mut gpui::Context<Self>,
     ) {
-        let was_ready = self.shared_ready;
+        // A failed retry already got its fallback terminal on the first failure.
+        let was_ready = self.shared_ready || self.shared_retry_offered.is_some();
         self.shared_ready = false;
-        labonair_notifications::notification_center(cx).update(cx, |center, cx| {
-            center.push(
-                labonair_notifications::Notification::error(
-                    "Shared Workspace unavailable",
-                    "The local Workspace could not connect to its shared state store.",
-                )
-                .source("workspace")
-                .toast_for(Duration::from_secs(8))
-                .details(message),
-                cx,
-            );
+        // Only a failed startup (no store yet) can be retried by re-running
+        // the bootstrap; join/create failures keep the plain toast.
+        let retryable = self.shared_storage.is_none();
+        let details = format!(
+            "{message}\nData directory: {}",
+            labonair_filesystem::paths::data_dir().display()
+        );
+        let id = labonair_notifications::notification_center(cx).update(cx, |center, cx| {
+            let mut note = labonair_notifications::Notification::error(
+                "Shared Workspace unavailable",
+                "The local Workspace could not connect to its shared state store.",
+            )
+            .source("workspace")
+            .toast_for(Duration::from_secs(8))
+            .details(details);
+            if retryable {
+                note = note.action(RETRY_ACTION, "Retry");
+            }
+            center.push(note, cx)
         });
+        self.shared_retry_offered = if retryable { id } else { None };
         if !was_ready && startup_opens_terminal(cx) {
             self.open_terminal_tab(window, cx);
         }
