@@ -4,7 +4,7 @@
 
 Accepted
 
-Relates to: [0009](0009-detached-session-host.md), [0010](0010-terminal-attachments.md), [0016](0016-jump-routes-and-port-forwards.md) (protocol versioning)
+Relates to: [0009](0009-detached-session-host.md), [0010](0010-shared-workspaces-and-multi-client-detached-sessions.md), [0016](0016-multi-hop-jump-routes-and-port-forwards.md) (protocol versioning)
 
 ## Context
 

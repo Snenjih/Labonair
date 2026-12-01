@@ -11,6 +11,7 @@ Authority order when sources disagree: the user's current decision → these doc
 | [workspace-model.md](workspace-model.md) | Project vs. standalone workspaces, panes, tabs |
 | [settings.md](settings.md) | Settings ownership, value model, scope, persistence and UI contract |
 | [design-system.md](design-system.md) | UI-kit and visual consistency rules |
+| [host-protocol.md](host-protocol.md) | Detached session host wire protocol: framing, versions, messages, compatibility |
 | [security.md](security.md) | Threat model, trust boundaries, secrets, AI guards, remote access, detached host |
 | [automation.md](automation.md) | MCP bridge: grants, limits, tool catalog |
 | [performance.md](performance.md) | Budgets and baselines |
@@ -35,8 +36,8 @@ Authority order when sources disagree: the user's current decision → these doc
 | [0006](adr/0006-settings-hosts-owner-surfaces-inline.md) | Settings may host owner surfaces inline | Accepted |
 | [0007](adr/0007-hosts-settings-page.md) | Hosts management is a full-page Settings surface | Accepted |
 | [0008](adr/0008-onboarding-module.md) | Onboarding module, shown as a workspace tab | Accepted |
-| [0009](adr/0009-detached-session-host.md) | Detached session host | Accepted (multi-client exclusion superseded by 0010) |
-| [0010](adr/0010-shared-workspaces-and-multi-client-detached-sessions.md) | Shared Workspaces and multi-client Detached sessions | Accepted; implementation in progress |
+| [0009](adr/0009-detached-session-host.md) | Detached session host | Accepted (multi-client exclusion superseded by 0010; lifecycle and orphan rules partly superseded by 0026) |
+| [0010](adr/0010-shared-workspaces-and-multi-client-detached-sessions.md) | Shared Workspaces and multi-client Detached sessions | Accepted; implemented in code (protocol v4); completion gates open (R07-008) |
 | [0011](adr/0011-actionable-notification-presentations.md) | Actionable notification presentations | Accepted |
 | [0012](adr/0012-transfer-notifications.md) | Transfer terminal notifications | Accepted |
 | [0013](adr/0013-explorer-notification-navigation.md) | Explorer notification navigation | Accepted |

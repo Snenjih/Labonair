@@ -123,7 +123,7 @@ target behavior below is already implemented.
   process-local handle per attachment; it cannot treat either process-local
   registry IDs or the daemon's numeric ID alone as a durable reference. See
   [`session_io.rs`](../../../crates/workspace/src/session_io.rs),
-  [`host_restore.rs`](../../../crates/workspace/src/host_restore.rs),
+  [`session_lifecycle.rs`](../../../crates/workspace/src/session_lifecycle.rs),
   [`daemon_host.rs`](../../../crates/terminal/src/daemon_host.rs), and
   [`registry.rs`](../../../crates/terminal/src/registry.rs).
 - Runtime `SpaceId` is `u64`, seeded at `1`, and allocated by each in-memory
