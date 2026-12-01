@@ -356,6 +356,16 @@ impl AppShell {
         );
         register_snapshot(&mut submenus, tabs);
 
+        let space_rows = self.workspace.read(cx).space_rows(cx);
+        register_snapshot(
+            &mut submenus,
+            labonair_workspace::command_provider::spaces_switch_submenu(&space_rows),
+        );
+        register_snapshot(
+            &mut submenus,
+            labonair_workspace::command_provider::spaces_join_submenu(&space_rows),
+        );
+
         let hosts = labonair_hosts::command_provider::host_submenu(
             "hosts",
             "Hosts",

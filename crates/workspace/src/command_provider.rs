@@ -18,6 +18,7 @@ use labonair_forwards::{ForwardsIntent, ForwardsUiEvent};
 use labonair_terminal::command_provider::TerminalCommandTarget;
 use labonair_terminal::Scroll;
 
+use crate::command_ids;
 use crate::context::WorkspaceTransition;
 use crate::views::project_diff::DiffAction;
 use crate::Workspace;
@@ -43,6 +44,17 @@ fn step_terminal_font_size(delta: Option<i32>, cx: &mut App) {
                 .clamp(TERMINAL_FONT_RANGE.0, TERMINAL_FONT_RANGE.1),
             None => TERMINAL_FONT_DEFAULT,
         });
+    });
+}
+
+/// Flip `general.sessionRestore`; read once at the next start.
+fn toggle_session_restore(cx: &mut App) {
+    use labonair_settings::SettingsStore;
+    if !cx.has_global::<SettingsStore>() {
+        return;
+    }
+    let _ = cx.global_mut::<SettingsStore>().update_user_settings(|c| {
+        c.general.session_restore = Some(!c.general.session_restore.unwrap_or(true));
     });
 }
 
@@ -261,6 +273,34 @@ impl TerminalCommandTarget for WorkspaceTerminalCommandTarget {
         self.0
             .update(cx, |workspace, cx| workspace.restart_host_command(cx));
     }
+
+    fn kill_session(&self, window: &mut gpui::Window, cx: &mut gpui::App) {
+        self.0.update(cx, |workspace, cx| {
+            workspace.kill_active_hosted_session(window, cx)
+        });
+    }
+
+    fn take_resize_control(&self, cx: &mut gpui::App) {
+        self.0.update(cx, |workspace, cx| {
+            workspace.take_terminal_resize_control(cx)
+        });
+    }
+
+    fn reconnect_to_host(&self, cx: &mut gpui::App) {
+        self.0
+            .update(cx, |workspace, cx| workspace.reconnect_terminal_to_host(cx));
+    }
+
+    fn show_host_status(&self, cx: &mut gpui::App) {
+        self.0
+            .update(cx, |workspace, cx| workspace.show_host_status(cx));
+    }
+
+    fn remove_exited_background_sessions(&self, cx: &mut gpui::App) {
+        self.0.update(cx, |workspace, cx| {
+            workspace.remove_exited_background_sessions(cx)
+        });
+    }
 }
 
 /// Adapt Workspace's active-pane operation to the terminal command contract.
@@ -281,6 +321,33 @@ pub fn register_handlers(registry: &mut CommandHandlerRegistry, workspace: &Enti
                 .expect("workspace command handler must have a unique id");
         };
     }
+
+    let workspace_handle = workspace.clone();
+    register!(command_ids::SPACE_NEW, move |_window, cx| {
+        workspace_handle.update(cx, |workspace, cx| {
+            workspace.create_space_standalone(cx);
+        });
+    });
+    let workspace_handle = workspace.clone();
+    register!(command_ids::SPACE_RENAME, move |window, cx| {
+        workspace_handle.update(cx, |workspace, cx| {
+            workspace.rename_active_space(window, cx)
+        });
+    });
+    let workspace_handle = workspace.clone();
+    register!(command_ids::SPACE_CLOSE, move |window, cx| {
+        workspace_handle.update(cx, |workspace, cx| {
+            let active = workspace.spaces.read(cx).active_id();
+            workspace.close_space(active, window, cx)
+        });
+    });
+    let workspace_handle = workspace.clone();
+    register!(command_ids::SESSION_SAVE_NOW, move |_window, cx| {
+        workspace_handle.update(cx, |workspace, cx| workspace.save_session_now(cx));
+    });
+    register!(command_ids::TOGGLE_SESSION_RESTORE, |_window, cx| {
+        toggle_session_restore(cx)
+    });
 
     let workspace_handle = workspace.clone();
     register!(CommandId::NewTerminalTab, move |window, cx| {
@@ -694,6 +761,8 @@ pub const PALETTE_OWNER: &str = "workspace";
 enum WorkspacePaletteAction {
     SwitchTab(u64),
     ShowStatusItem(String),
+    SwitchSpace(u64),
+    JoinSpace(u64),
 }
 
 impl WorkspacePaletteAction {
@@ -705,6 +774,12 @@ impl WorkspacePaletteAction {
             Self::ShowStatusItem(id) => {
                 PaletteAction::new(PALETTE_OWNER, "show-status-item").with_arg(id)
             }
+            Self::SwitchSpace(id) => {
+                PaletteAction::new(PALETTE_OWNER, "switch-space").with_arg(id.to_string())
+            }
+            Self::JoinSpace(id) => {
+                PaletteAction::new(PALETTE_OWNER, "join-space").with_arg(id.to_string())
+            }
         })
     }
 
@@ -712,6 +787,8 @@ impl WorkspacePaletteAction {
         match action.kind() {
             "switch-tab" => Some(Self::SwitchTab(action.arg(0)?.parse().ok()?)),
             "show-status-item" => Some(Self::ShowStatusItem(action.arg(0)?.to_string())),
+            "switch-space" => Some(Self::SwitchSpace(action.arg(0)?.parse().ok()?)),
+            "join-space" => Some(Self::JoinSpace(action.arg(0)?.parse().ok()?)),
             _ => None,
         }
     }
@@ -739,6 +816,8 @@ pub fn register_palette_action_handlers(
                 WorkspacePaletteAction::ShowStatusItem(id) => {
                     workspace.show_status_bar_item(&id, cx)
                 }
+                WorkspacePaletteAction::SwitchSpace(id) => workspace.switch_space(id, cx),
+                WorkspacePaletteAction::JoinSpace(id) => workspace.join_space(id, cx),
             });
             true
         })
@@ -808,6 +887,88 @@ pub fn tabs_submenu(rows: impl IntoIterator<Item = (u64, String, String)>) -> Su
                 .with_subtitle(kind)
             })
             .collect(),
+    }
+}
+
+/// One Space of the Spaces pickers, built by `Workspace::space_rows`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SpaceRow {
+    pub id: u64,
+    pub name: String,
+    pub loaded: bool,
+    pub active: bool,
+    pub tabs: usize,
+    /// Windows currently in the Space.
+    pub participants: u32,
+    /// Offered by `Space: Join` (unjoined, or taken over by another window).
+    pub joinable: bool,
+}
+
+/// `3 tabs · 2 open` (+ `not joined`): the occupancy of a Space (U-05).
+fn space_subtitle(row: &SpaceRow) -> String {
+    let tabs = if row.tabs == 1 {
+        "1 tab".to_string()
+    } else {
+        format!("{} tabs", row.tabs)
+    };
+    let mut parts = vec![tabs];
+    if row.participants > 0 {
+        parts.push(format!("{} open", row.participants));
+    }
+    if !row.loaded {
+        parts.push("not joined".to_string());
+    }
+    parts.join(" \u{b7} ")
+}
+
+fn space_items(
+    rows: &[SpaceRow],
+    keep: impl Fn(&SpaceRow) -> bool,
+    action: fn(u64) -> WorkspacePaletteAction,
+) -> Vec<SubmenuItem> {
+    rows.iter()
+        .filter(|row| keep(row))
+        .map(|row| {
+            SubmenuItem::new(
+                row.id.to_string(),
+                row.name.clone(),
+                action(row.id).into_submenu(),
+            )
+            .with_subtitle(space_subtitle(row))
+            .active(row.active)
+        })
+        .collect()
+}
+
+/// `Space: Switch…`: every Space, the current one marked.
+pub fn spaces_switch_submenu(rows: &[SpaceRow]) -> SubmenuSnapshot {
+    SubmenuSnapshot {
+        descriptor: SubmenuDescriptor::new(
+            "spaces-switch",
+            "Spaces",
+            command_ids::SPACES_SWITCH_PAGE,
+        )
+        .with_icon(CommandIcon::Folder)
+        .with_placeholder("Search spaces\u{2026}")
+        .with_empty_hint("No spaces")
+        .with_count_label("spaces"),
+        items: space_items(rows, |_| true, WorkspacePaletteAction::SwitchSpace),
+    }
+}
+
+/// `Space: Join…`: Spaces this window has not joined (or lost to another
+/// window); joining takes the explicit join path.
+pub fn spaces_join_submenu(rows: &[SpaceRow]) -> SubmenuSnapshot {
+    SubmenuSnapshot {
+        descriptor: SubmenuDescriptor::new(
+            "spaces-join",
+            "Join Space",
+            command_ids::SPACES_JOIN_PAGE,
+        )
+        .with_icon(CommandIcon::Folder)
+        .with_placeholder("Search spaces to join\u{2026}")
+        .with_empty_hint("No spaces to join"),
+        items: space_items(rows, |row| row.joinable, WorkspacePaletteAction::JoinSpace),
     }
 }
 
@@ -1201,6 +1362,39 @@ impl CommandProvider for WorkspaceCommandProvider {
             )
             .with_contexts(&[CommandContext::Terminal, CommandContext::SshTerminal])
             .with_icon(CommandIcon::Refresh),
+            CommandDescriptor::new(command_ids::SPACE_NEW, "Space: New", "Workspace")
+                .with_search_terms(&["create space", "new workspace"])
+                .with_icon(CommandIcon::Plus),
+            CommandDescriptor::new(
+                command_ids::SPACE_SWITCH,
+                "Space: Switch\u{2026}",
+                "Workspace",
+            )
+            .with_search_terms(&["change space", "go to space"])
+            .with_icon(CommandIcon::Folder)
+            .with_submenu(command_ids::SPACES_SWITCH_PAGE),
+            CommandDescriptor::new(command_ids::SPACE_JOIN, "Space: Join\u{2026}", "Workspace")
+                .with_search_terms(&["occupied space", "shared space", "take over"])
+                .with_icon(CommandIcon::Folder)
+                .with_submenu(command_ids::SPACES_JOIN_PAGE),
+            CommandDescriptor::new(command_ids::SPACE_RENAME, "Space: Rename", "Workspace")
+                .with_icon(CommandIcon::Edit),
+            CommandDescriptor::new(command_ids::SPACE_CLOSE, "Space: Close", "Workspace")
+                .with_search_terms(&["leave space", "delete space"])
+                .with_icon(CommandIcon::Close),
+            CommandDescriptor::new(
+                command_ids::SESSION_SAVE_NOW,
+                "Session: Save Now",
+                "Workspace",
+            )
+            .with_search_terms(&["persist tabs", "save workspace"]),
+            CommandDescriptor::new(
+                command_ids::TOGGLE_SESSION_RESTORE,
+                "Toggle: Session Restore (applies on next start)",
+                "Settings",
+            )
+            .with_search_terms(&["restore tabs", "reopen tabs on launch"])
+            .with_icon(CommandIcon::Check),
         ]);
 
         for command in &mut commands {
@@ -1411,5 +1605,101 @@ mod tests {
         assert!(editor_commands
             .iter()
             .any(|command| command.id == CommandId::OpenFile));
+    }
+
+    fn row(id: u64, loaded: bool, active: bool, participants: u32, joinable: bool) -> SpaceRow {
+        SpaceRow {
+            id,
+            name: format!("Space {id}"),
+            loaded,
+            active,
+            tabs: 3,
+            participants,
+            joinable,
+        }
+    }
+
+    #[test]
+    fn space_and_session_ids_conform_and_are_registered() {
+        let commands = WorkspaceCommandProvider.commands();
+        for (id, ns) in [
+            (command_ids::SPACE_NEW, "space"),
+            (command_ids::SPACE_SWITCH, "space"),
+            (command_ids::SPACE_JOIN, "space"),
+            (command_ids::SPACE_RENAME, "space"),
+            (command_ids::SPACE_CLOSE, "space"),
+            (command_ids::SESSION_SAVE_NOW, "session"),
+            (command_ids::TOGGLE_SESSION_RESTORE, "workspace"),
+        ] {
+            let (n, action) = id
+                .action_name()
+                .split_once("::")
+                .expect("namespace::Action");
+            assert_eq!(n, ns);
+            assert!(action.starts_with(|c: char| c.is_ascii_uppercase()));
+            assert!(action.chars().all(|c| c.is_ascii_alphanumeric()));
+            let d = commands.iter().find(|d| d.id == id).expect("descriptor");
+            assert_eq!(
+                d.section,
+                if ns == "workspace" {
+                    "Settings"
+                } else {
+                    "Workspace"
+                }
+            );
+            assert!(d.contexts.is_empty(), "{id} is global");
+        }
+        for (id, page) in [
+            (command_ids::SPACE_SWITCH, command_ids::SPACES_SWITCH_PAGE),
+            (command_ids::SPACE_JOIN, command_ids::SPACES_JOIN_PAGE),
+        ] {
+            let d = commands.iter().find(|d| d.id == id).unwrap();
+            assert_eq!(d.submenu, Some(page));
+        }
+    }
+
+    #[test]
+    fn spaces_submenus_show_occupancy_and_filter_joinable() {
+        let rows = [
+            row(1, true, true, 1, false),
+            row(2, false, false, 2, true),
+            row(3, true, false, 0, false),
+        ];
+        let switch = spaces_switch_submenu(&rows);
+        assert_eq!(switch.items.len(), 3);
+        assert!(switch.items[0].active);
+        assert_eq!(
+            switch.items[0].subtitle.as_deref(),
+            Some("3 tabs \u{b7} 1 open")
+        );
+        assert_eq!(
+            switch.items[1].subtitle.as_deref(),
+            Some("3 tabs \u{b7} 2 open \u{b7} not joined")
+        );
+        assert_eq!(switch.items[2].subtitle.as_deref(), Some("3 tabs"));
+        assert_eq!(
+            switch.items[1].action,
+            WorkspacePaletteAction::SwitchSpace(2).into_submenu()
+        );
+
+        let join = spaces_join_submenu(&rows);
+        assert_eq!(join.items.len(), 1);
+        assert_eq!(
+            join.items[0].action,
+            WorkspacePaletteAction::JoinSpace(2).into_submenu()
+        );
+    }
+
+    #[test]
+    fn space_actions_round_trip() {
+        for action in [
+            WorkspacePaletteAction::SwitchSpace(7),
+            WorkspacePaletteAction::JoinSpace(9),
+        ] {
+            let SubmenuAction::Owner(raw) = action.clone().into_submenu() else {
+                panic!("owner action");
+            };
+            assert_eq!(WorkspacePaletteAction::decode(&raw), Some(action));
+        }
     }
 }

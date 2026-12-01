@@ -69,8 +69,8 @@ Baseline (WP0): `scripts/check.sh` on unchanged main = green (exit 0).
 | F-07 | fixed (WP4a, ADR 0023) |
 | F-08 | deferred: Linux/multi-platform; P-01/B-08 groundwork done, host is cfg(unix); no Linux env to verify |
 | K-01 | fixed (WP10a, ADR 0029): 86 renames to namespace::PascalCase + LEGACY_ALIASES; keymap/recents/learning resolve aliases; defaults use new names. Title/category duplication deferred (spans many cmds, prefix helps flat search) |
-| K-02 | open |
-| K-03 | open |
+| K-02 | partial (WP10c): space::New/Switch/Join/Rename/Close, session::SaveNow, workspace::ToggleSessionRestore, terminal::KillSession/TakeResizeControl/ReconnectToHost/ShowHostStatus/RemoveExitedBackgroundSessions added by owners. Deferred: space::MoveTabToSpace (no move-tab op exists: new feature), session::ClearSaved (state is shared SQLite; destructive across windows, needs ADR), Open Host Log (no reveal-file contract); terminal::Detach -> WP10d |
+| K-03 | partial (WP10c): background-host group titles + restart confirmation; Recover kept. Deferred: parametrized tab::Select/pane::* (keymap/alias churn, low value), debug gating done in WP10a |
 | K-04 | open |
 | U-01 | open |
 | U-02 | open |

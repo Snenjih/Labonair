@@ -31,6 +31,50 @@ const POPOVER_MAX_HEIGHT: f32 = 420.0;
 const NESTED_INDENT: f32 = 28.0;
 
 impl Workspace {
+    /// `Space: Rename`: open the Spaces popover on the active space and start
+    /// its inline rename (the same field the "..." menu's Rename uses).
+    pub(crate) fn rename_active_space(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let id = self.spaces.read(cx).active_id();
+        // ponytail: fixed top-left anchor, no trigger position outside a click.
+        self.open_spaces_menu(gpui::point(px(12.0), px(44.0)), cx);
+        self.begin_space_rename(id, window, cx);
+    }
+
+    /// Palette rows of the Spaces pickers: each Space with its tab and
+    /// participant counts (U-05).
+    pub fn space_rows(&self, cx: &App) -> Vec<crate::command_provider::SpaceRow> {
+        let tabs = self.tabs.read(cx);
+        let spaces = self.spaces.read(cx);
+        let active = spaces.active_id();
+        spaces
+            .spaces()
+            .iter()
+            .map(|space| crate::command_provider::SpaceRow {
+                id: space.id,
+                name: space.name.clone(),
+                loaded: space.loaded,
+                active: space.id == active,
+                tabs: if space.loaded {
+                    tabs.tabs_in_space(space.id).len()
+                } else {
+                    space.shared_tab_count as usize
+                },
+                participants: space.participants,
+                joinable: !space.loaded || (space.id == active && self.shared_taken_over),
+            })
+            .collect()
+    }
+
+    /// `Space: Join`: the explicit join of an unjoined Space, or of the active
+    /// one after another window took it over.
+    pub(crate) fn join_space(&mut self, id: crate::spaces::SpaceId, cx: &mut Context<Self>) {
+        if self.shared_taken_over && id == self.spaces.read(cx).active_id() {
+            self.rejoin_taken_over_space(cx);
+        } else {
+            self.switch_space(id, cx);
+        }
+    }
+
     /// One space's header row: collapse chevron, name (or the inline rename
     /// field), the tab count and a hover-only "..." button. Shared by the
     /// Spaces popover and the Tabs sidebar (T20-008), so both presentations
