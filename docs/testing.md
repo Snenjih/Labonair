@@ -97,7 +97,7 @@ For a shell or layout change verify the applicable states: normal/ready, focused
 | item context menu | Right-click a status item. | Anchored; only owner-registered actions. |
 | narrow / unread badge | Resize; publish a safe synthetic notification. | Items collapse without clipping; badge count and read state owned by the registry. |
 
-### Command palette (`crates/command-palette/src/palette.rs`) and dialogs (`crates/workspace/src/modal_layer.rs`, `crates/shell/src/modals.rs`)
+### Command palette (`crates/command-palette/src/view.rs`) and dialogs (`crates/workspace/src/modal_layer.rs`, `crates/shell/src/modals.rs`)
 
 | State | Preparation | Check |
 |---|---|---|

@@ -11,9 +11,9 @@
 //! about the daemon. User input and resizes go out through the shared
 //! [`HostClient`](labonair_terminal_host::client::HostClient).
 //!
-//! Lifecycle: the registry's `close` kills the session (acknowledges it when it
-//! already exited); `close_all` and dropping the handle at app quit only
-//! detach.
+//! Lifecycle: the registry's `kill` ends the session (acknowledges it when it
+//! already exited). `close` (a tab view closed), `close_all` and dropping the
+//! handle at app quit only detach (ADR 0010).
 
 use std::path::Path;
 

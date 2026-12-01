@@ -42,7 +42,6 @@ Index: [GPUI](#gpui) · [Terminal and alacritty_terminal](#terminal-and-alacritt
 - **Editor `Revision` values restart per loaded buffer.** `(path, revision)` is not a global identity; a reload or different buffer can repeat a revision number. Re-apply each typed buffer-change event or add an independent buffer generation to any dedupe key.
 - **Normalize the font stack:** pass only the first family to GPUI while keeping the theme fallback chain (a separate rendering issue from the zero-height bug).
 - **Moved legacy wire types keep legacy defaults.** The historical `EditorPrefs` (now private to the v1->v2 settings migrator) must keep `hlsearch`/`incsearch`/`smartcase` defaulting to `true`; derived defaults turned them into false overrides.
-- **Editor depends on `labonair-interaction-contracts`** for `SearchFocus` identity; the edge is registered in the crate graph (`scripts/crate-graph.toml`).
 - **Local Vim gaps (as of 2026-10-11, `crates/editor/src/vim.rs`):** `toggle_case` keeps only the first char of an expanding case mapping (`ß` becomes `S`, not `SS`) and works from cursor/count only, not on a Visual selection; uppercase `C` deletes to line end without applying a pending count and without copying to the register.
 
 ## Settings and keymap

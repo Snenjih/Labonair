@@ -34,7 +34,7 @@ Before calling Rust work done run fmt/check/clippy/test. UI changes also need a 
 
 ## Architecture
 
-Workspace of ~65 crates under `crates/`. The invariant: **one product capability → one owning module → one canonical capability crate.** The owner holds the capability's state, behavior, UI, persistence, commands, notifications and tests. A capability may split into sibling crates (`-core`, `-ui`, `-host`, `-storage`, `-ssh`/`-transport`) only for a real dependency or lifecycle boundary; siblings never create a second owner.
+Workspace of ~67 crates under `crates/`. The invariant: **one product capability → one owning module → one canonical capability crate.** The owner holds the capability's state, behavior, UI, persistence, commands, notifications and tests. A capability may split into sibling crates (`-core`, `-ui`, `-host`, `-storage`, `-ssh`/`-transport`) only for a real dependency or lifecycle boundary; siblings never create a second owner.
 
 - `crates/app` (`labonair`) and `crates/shell` (`labonair-shell`) are **composition roots only**: they wire registered capabilities and own the permanent chrome. No feature logic, no static shell-wide command/panel/theme/host/notification tables.
 - Feature crates must not depend on `labonair-shell` or reach into another feature's private state. Cross-module communication uses the smallest typed contract, typed event, or registry (registries only when there are multiple providers/consumers). New contributions are registered by the owner and wired by the composition root.
