@@ -148,6 +148,14 @@ pub enum WorkspaceChange {
     SetIdentity { identity: Value },
 }
 
+/// Cheap change detector: equal probes mean neither the held Space nor the
+/// Space catalog (names, tab counts, recency, participants) changed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Probe {
+    pub revision: u64,
+    pub catalog: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CommittedChange {
     pub space_id: SpaceId,
@@ -189,7 +197,12 @@ pub enum StoreError {
     Io(std::io::Error),
     UnsupportedSchema(i64),
     LeaseLost,
-    StaleRevision { expected: u64, current: u64 },
+    /// Another window holds a live lease on the Space; joining it must be explicit.
+    SpaceOccupied(SpaceId),
+    StaleRevision {
+        expected: u64,
+        current: u64,
+    },
     SpaceNotFound(SpaceId),
     TabNotFound(TabId),
     TabAlreadyExists(TabId),
@@ -210,6 +223,9 @@ impl fmt::Display for StoreError {
                 )
             }
             Self::LeaseLost => write!(f, "workspace lease is no longer current"),
+            Self::SpaceOccupied(id) => {
+                write!(f, "workspace Space {id} is held by another window")
+            }
             Self::StaleRevision { expected, current } => write!(
                 f,
                 "workspace changed at revision {current}; caller expected revision {expected}"
@@ -407,6 +423,68 @@ impl WorkspaceStorage {
         let space = read_space(&tx, space_id, now)?.ok_or(StoreError::SpaceNotFound(space_id))?;
         tx.commit()?;
         Ok((lease, space))
+    }
+
+    /// Re-claim a Space after a lost lease, but only while no other window
+    /// holds a live lease on it (it was merely idle). Otherwise
+    /// `SpaceOccupied`: joining an occupied Space is explicit (ADR 0010).
+    pub fn rejoin_if_idle(
+        &self,
+        instance_id: WorkspaceInstanceId,
+        space_id: SpaceId,
+        now: i64,
+        lease_ttl: Duration,
+    ) -> StoreResult<(WorkspaceLease, StoredSpace)> {
+        let mut connection = self.connection();
+        let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let others: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM leases WHERE space_id = ?1 AND expires_at > ?2 \
+             AND instance_id != ?3",
+            params![space_id.to_string(), now, instance_id.to_string()],
+            |row| row.get(0),
+        )?;
+        if others > 0 {
+            return Err(StoreError::SpaceOccupied(space_id));
+        }
+        if read_space(&tx, space_id, now)?.is_none() {
+            return Err(StoreError::SpaceNotFound(space_id));
+        }
+        let lease = claim_lease(&tx, instance_id, space_id, now, lease_ttl)?;
+        advance_usage(&tx, space_id)?;
+        let space = read_space(&tx, space_id, now)?.ok_or(StoreError::SpaceNotFound(space_id))?;
+        tx.commit()?;
+        Ok((lease, space))
+    }
+
+    /// Read-only probe of `space_id` and the catalog: a few aggregate
+    /// queries, no tab payloads.
+    pub fn probe(&self, space_id: SpaceId, now: i64) -> StoreResult<Probe> {
+        let connection = self.connection();
+        let revision = connection
+            .query_row(
+                "SELECT revision FROM spaces WHERE space_id = ?1",
+                [space_id.to_string()],
+                |row| row.get::<_, i64>(0),
+            )
+            .optional()?
+            .ok_or(StoreError::SpaceNotFound(space_id))? as u64;
+        let (count, revisions, usage): (i64, i64, i64) = connection.query_row(
+            "SELECT COUNT(*), COALESCE(SUM(revision), 0), COALESCE(SUM(last_used_sequence), 0) \
+             FROM spaces",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )?;
+        let leases: String = connection.query_row(
+            "SELECT COALESCE(group_concat(space_id || ':' || generation), '') FROM \
+             (SELECT space_id, generation FROM leases WHERE expires_at > ?1 \
+              ORDER BY instance_id)",
+            [now],
+            |row| row.get(0),
+        )?;
+        Ok(Probe {
+            revision,
+            catalog: format!("{count}/{revisions}/{usage}/{leases}"),
+        })
     }
 
     /// Create an empty Space owned by the current Workspace identity. It is
@@ -1398,6 +1476,69 @@ mod tests {
         #[cfg(unix)]
         fs::set_permissions(&directory, fs::Permissions::from_mode(0o700)).unwrap();
         directory.join("workspace.db")
+    }
+
+    #[test]
+    fn rejoin_if_idle_is_silent_only_when_nobody_else_holds_the_space() {
+        let store = WorkspaceStorage::in_memory().unwrap();
+        let a = WorkspaceInstanceId::new();
+        let b = WorkspaceInstanceId::new();
+        let (lease_a, space) = store.claim_startup(a, NOW, TTL, true).unwrap();
+        // A's lease expires (system sleep); nobody else came: silent rejoin.
+        let later = NOW + 100;
+        assert!(matches!(
+            store.renew(&lease_a, later, TTL),
+            Err(StoreError::LeaseLost)
+        ));
+        let (rejoined, _) = store.rejoin_if_idle(a, space.id, later, TTL).unwrap();
+        assert_eq!(rejoined.space_id, space.id);
+        store.renew(&rejoined, later, TTL).unwrap();
+
+        // A expires again, B explicitly joins; A must not silently take over.
+        let much_later = later + 100;
+        store.join_space(b, space.id, much_later, TTL).unwrap();
+        assert!(matches!(
+            store.rejoin_if_idle(a, space.id, much_later, TTL),
+            Err(StoreError::SpaceOccupied(id)) if id == space.id
+        ));
+        // The explicit path still works and shares the Space.
+        let (_, joined) = store.join_space(a, space.id, much_later, TTL).unwrap();
+        assert_eq!(joined.participant_count, 2);
+    }
+
+    #[test]
+    fn probe_changes_with_revision_and_catalog_but_not_when_idle() {
+        let store = WorkspaceStorage::in_memory().unwrap();
+        let a = WorkspaceInstanceId::new();
+        let (lease, space) = store.claim_startup(a, NOW, TTL, true).unwrap();
+        let idle = store.probe(space.id, NOW).unwrap();
+        assert_eq!(idle, store.probe(space.id, NOW + 1).unwrap());
+
+        let revision = store
+            .apply_change(
+                &lease,
+                space.revision,
+                WorkspaceChange::RenameSpace { name: "x".into() },
+                NOW,
+            )
+            .unwrap();
+        let renamed = store.probe(space.id, NOW).unwrap();
+        assert_eq!(renamed.revision, revision);
+        assert_ne!(renamed, idle);
+
+        // Another window claiming a different Space changes the catalog part only.
+        store
+            .claim_startup(WorkspaceInstanceId::new(), NOW, TTL, true)
+            .unwrap();
+        let other = store.probe(space.id, NOW).unwrap();
+        assert_eq!(other.revision, renamed.revision);
+        assert_ne!(other.catalog, renamed.catalog);
+        // Lease expiry alone (time passing) is visible too.
+        assert_ne!(store.probe(space.id, NOW + 1000).unwrap(), other);
+        assert!(matches!(
+            store.probe(SpaceId::new(), NOW),
+            Err(StoreError::SpaceNotFound(_))
+        ));
     }
 
     #[test]

@@ -6,7 +6,7 @@ Baseline (WP0): `scripts/check.sh` on unchanged main = green (exit 0).
 |---|---|
 | B-01 | fixed (WP4a+4b, ADR 0023): typed errors; Gone=death, Rejected=notification |
 | B-02 | fixed (WP4b client resend + WP4c oldest-attachment successor) |
-| B-03 | open |
+| B-03 | fixed (WP8b): bounded final sync+release (500ms), quit command releases lease; test-first by design (old detach could not satisfy) |
 | B-04 | open |
 | B-05 | fixed (WP4a, ADR 0023) |
 | B-06 | fixed (WP4c, RESYNC_MAX_DELAY) |
@@ -20,7 +20,7 @@ Baseline (WP0): `scripts/check.sh` on unchanged main = green (exit 0).
 | B-14 | fixed (WP5a): random persist key for untagged sessions; save_in errors on invalid key |
 | B-15 | fixed (WP8a): startup_opens_terminal falls back to schema default |
 | B-16 | fixed (WP8a): open() repairs loose dir/db perms when owned |
-| B-17 | open |
+| B-17 | fixed (WP8b): rejoin_if_idle + SpaceOccupied + explicit Join notification |
 | B-18 | fixed (WP8a): backoff + log throttling |
 | B-19 | fixed (WP5b): restart starts fresh host; ct_eq + Origin check + poison-safe lock (rmcp already checks Host); drag-ghost token; Linux PasteText ctrl-alt-shift-v; registry Mutex locks poison-tolerant (RwLock unwraps remain) |
 | R-01 | fixed (WP7, ADR 0026, session_lifecycle.rs). Close dialog copy for running job still says 'Discard unsaved changes' -> WP11; close_space bulk-close detach-only -> WP8 B-04 |
@@ -60,7 +60,7 @@ Baseline (WP0): `scripts/check.sh` on unchanged main = green (exit 0).
 | C-08 | deferred with Z-03 (recent.rs already routed through persistence.rs and now atomic; placement move pending) |
 | C-09 | open |
 | C-10 | open |
-| F-01 | open |
+| F-01 | fixed (WP8b): storage probe + needs_full_load + dirty/fallback capture |
 | F-02 | closed-no-change (WP8a): reads are plain SELECTs, Immediate only in mutating methods; note read_space SELECTs not in one txn |
 | F-03 | fixed (WP8a): code comment corrected; ADR 0009 '1-4 MB' is accurate |
 | F-04 | deferred: no measurements possible without a real-app run; docs/performance.md has no host baseline (target, not measured) |
