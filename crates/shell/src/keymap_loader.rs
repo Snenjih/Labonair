@@ -39,7 +39,9 @@ fn display_map(effective: &[EffectiveBinding], registry: &CommandDispatcher) -> 
         .map(|descriptor| (descriptor.id, None))
         .collect::<std::collections::HashMap<_, _>>();
     for binding in effective {
-        if let Some(command) = labonair_keymap::runtime::command_for_action(&binding.action) {
+        if let Some(command) = labonair_keymap::runtime::command_for_action(&binding.action)
+            .or_else(|| labonair_keymap::runtime::command_among(&binding.action, registry.iter()))
+        {
             by_command.entry(command).and_modify(|current| {
                 if current.is_none() {
                     *current = Some(binding.keystrokes.clone());

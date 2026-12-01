@@ -238,7 +238,12 @@ pub fn remove_user_binding_override(
         return Ok(source.to_string());
     };
 
-    let target = crate::runtime::command_for_action(action);
+    let canonical = |name: &str| -> String {
+        labonair_command_palette_core::canonical_action_name(name)
+            .unwrap_or(name)
+            .to_owned()
+    };
+    let target = canonical(action);
     let wanted_context = context.map(str::to_string);
     let wanted_context = normalize_context(&wanted_context);
     let default_norm: Vec<String> = default_keystrokes
@@ -279,12 +284,9 @@ pub fn remove_user_binding_override(
             .filter(|prop| {
                 let chord = prop.name.as_str();
                 match &prop.value {
-                    jsonc_parser::ast::Value::StringLit(lit) => match target {
-                        Some(id) => {
-                            crate::runtime::command_for_action(lit.value.as_ref()) == Some(id)
-                        }
-                        None => lit.value.as_ref() == action,
-                    },
+                    jsonc_parser::ast::Value::StringLit(lit) => {
+                        canonical(lit.value.as_ref()) == target
+                    }
                     jsonc_parser::ast::Value::NullKeyword(_) => {
                         default_norm.contains(&normalize_chord(chord))
                     }
@@ -1145,16 +1147,16 @@ mod tests {
         let effective = merge_keymaps(&[(KeybindSource::User, &file)]);
         let bound: Vec<_> = effective
             .iter()
-            .map(|b| crate::runtime::command_for_action(&b.action))
+            .map(|b| labonair_command_palette_core::canonical_action_name(&b.action))
             .collect();
         assert_eq!(
             bound,
             vec![
-                Some(CommandId::EditorAddCursorAbove),
-                Some(CommandId::OpenKeymapJson),
-                Some(CommandId::PreviewImageZoomToFit),
-                Some(CommandId::OpenHosts),
-                Some(CommandId::GitCopySelection),
+                Some("editor::AddCursorAbove"),
+                Some(CommandId::OpenKeymapJson.action_name()),
+                Some(CommandId::PreviewImageZoomToFit.action_name()),
+                Some(CommandId::OpenHosts.action_name()),
+                Some(CommandId::GitCopySelection.action_name()),
             ]
         );
     }

@@ -50,8 +50,10 @@ pub(crate) fn resolve(
     names
         .iter()
         .filter_map(|name| {
+            let canonical =
+                labonair_command_palette_core::canonical_action_name(name).unwrap_or(name.as_str());
             lookup
-                .get(name.as_str())
+                .get(canonical)
                 .copied()
                 .or_else(|| CommandId::from_action_name(name))
         })
@@ -114,10 +116,15 @@ mod tests {
             "connections::OpenHosts",
         ]
         .map(String::from);
+        // Owner ids (`editor::*`) come from the live registry lookup.
+        let lookup = std::collections::HashMap::from([(
+            "editor::AddCursor",
+            CommandId::new("editor::AddCursor"),
+        )]);
         assert_eq!(
-            resolve(&names, &std::collections::HashMap::new()),
+            resolve(&names, &lookup),
             vec![
-                CommandId::EditorAddCursor,
+                CommandId::new("editor::AddCursor"),
                 CommandId::OpenKeymapJson,
                 CommandId::OpenHosts
             ]

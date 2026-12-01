@@ -16,7 +16,6 @@ use gpui::{
     InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement, ScrollHandle,
     SharedString, StatefulInteractiveElement, Styled, Window,
 };
-use labonair_command_palette_core::CommandId;
 use labonair_settings::{Settings as _, WorkspaceSettings};
 use labonair_ui_kit::{
     caret, context_menu_with_exit, divider, floating_tab_strip_styled, icon_button_builder,
@@ -1123,7 +1122,7 @@ impl Workspace {
                                 {
                                     editor.update(cx, |editor, cx| {
                                         let _ = editor.dispatch_registered_command(
-                                            CommandId::EditorToggleReadOnly,
+                                            labonair_editor::command_ids::TOGGLE_READ_ONLY,
                                             cx,
                                         );
                                     });

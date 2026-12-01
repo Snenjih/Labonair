@@ -2133,12 +2133,16 @@ impl EditorView {
         match route {
             EditorCommandRoute::Edit(intent) => {
                 let intent = match (id, intent) {
-                    (CommandId::EditorIndent, EditIntent::Indent { .. }) => EditIntent::Indent {
-                        unit: self.indent_unit(),
-                    },
-                    (CommandId::EditorOutdent, EditIntent::Outdent { .. }) => EditIntent::Outdent {
-                        unit: self.indent_unit(),
-                    },
+                    (labonair_editor::command_ids::INDENT, EditIntent::Indent { .. }) => {
+                        EditIntent::Indent {
+                            unit: self.indent_unit(),
+                        }
+                    }
+                    (labonair_editor::command_ids::OUTDENT, EditIntent::Outdent { .. }) => {
+                        EditIntent::Outdent {
+                            unit: self.indent_unit(),
+                        }
+                    }
                     (_, intent) => intent,
                 };
                 let _ = self.execute_command(EditorCommand::Edit(intent), cx);
@@ -8765,7 +8769,10 @@ impl EditorView {
                 )))
                 .tooltip(|window, cx| Tooltip::new("Go to Line/Column").build(window, cx))
                 .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
-                    let _ = this.dispatch_registered_command(CommandId::EditorGoToLineColumn, cx);
+                    let _ = this.dispatch_registered_command(
+                        labonair_editor::command_ids::GO_TO_LINE_COLUMN,
+                        cx,
+                    );
                 })),
             );
         }
@@ -9210,7 +9217,10 @@ impl EditorView {
                 .tooltip(tip)
                 .render()
                 .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
-                    let _ = this.dispatch_registered_command(CommandId::EditorTogglePreview, cx);
+                    let _ = this.dispatch_registered_command(
+                        labonair_editor::command_ids::TOGGLE_PREVIEW,
+                        cx,
+                    );
                 }));
             actions = actions.child(toggle);
         }
@@ -9223,7 +9233,10 @@ impl EditorView {
             )
             .child("Read only")
             .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
-                let _ = this.dispatch_registered_command(CommandId::EditorToggleReadOnly, cx);
+                let _ = this.dispatch_registered_command(
+                    labonair_editor::command_ids::TOGGLE_READ_ONLY,
+                    cx,
+                );
             }));
             actions = actions.child(toggle);
         }
@@ -9249,7 +9262,10 @@ impl EditorView {
                     .tooltip("Code Actions")
                     .render()
                     .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
-                        let _ = this.dispatch_registered_command(CommandId::EditorCodeAction, cx);
+                        let _ = this.dispatch_registered_command(
+                            labonair_editor::command_ids::CODE_ACTION,
+                            cx,
+                        );
                     }));
             actions = actions.child(trigger);
         }
@@ -9476,46 +9492,86 @@ impl EditorView {
         };
         let items = vec![
             MenuItem::label("Selections"),
-            command_item(CommandId::EditorSelectAll, "Select All", false),
             command_item(
-                CommandId::EditorSelectNextOccurrence,
+                labonair_editor::command_ids::SELECT_ALL,
+                "Select All",
+                false,
+            ),
+            command_item(
+                labonair_editor::command_ids::SELECT_NEXT_OCCURRENCE,
                 "Select Next Occurrence",
                 false,
             ),
             command_item(
-                CommandId::EditorSelectPreviousOccurrence,
+                labonair_editor::command_ids::SELECT_PREVIOUS_OCCURRENCE,
                 "Select Previous Occurrence",
                 false,
             ),
             command_item(
-                CommandId::EditorSelectAllOccurrences,
+                labonair_editor::command_ids::SELECT_ALL_OCCURRENCES,
                 "Select All Occurrences",
                 false,
             ),
-            command_item(CommandId::EditorExpandSelection, "Expand Selection", false),
-            command_item(CommandId::EditorShrinkSelection, "Shrink Selection", false),
-            command_item(CommandId::EditorAddCursorAbove, "Add Cursor Above", false),
-            command_item(CommandId::EditorAddCursor, "Add Cursor Below", false),
+            command_item(
+                labonair_editor::command_ids::EXPAND_SELECTION,
+                "Expand Selection",
+                false,
+            ),
+            command_item(
+                labonair_editor::command_ids::SHRINK_SELECTION,
+                "Shrink Selection",
+                false,
+            ),
+            command_item(
+                labonair_editor::command_ids::ADD_CURSOR_ABOVE,
+                "Add Cursor Above",
+                false,
+            ),
+            command_item(
+                labonair_editor::command_ids::ADD_CURSOR,
+                "Add Cursor Below",
+                false,
+            ),
             MenuItem::separator(),
             MenuItem::label("Navigation and Lines"),
             outline_item,
-            command_item(CommandId::EditorGoToLineColumn, "Go to Line/Column…", false),
-            command_item(CommandId::EditorNextDiagnostic, "Next Problem", false),
             command_item(
-                CommandId::EditorPreviousDiagnostic,
+                labonair_editor::command_ids::GO_TO_LINE_COLUMN,
+                "Go to Line/Column…",
+                false,
+            ),
+            command_item(
+                labonair_editor::command_ids::NEXT_DIAGNOSTIC,
+                "Next Problem",
+                false,
+            ),
+            command_item(
+                labonair_editor::command_ids::PREVIOUS_DIAGNOSTIC,
                 "Previous Problem",
                 false,
             ),
-            command_item(CommandId::EditorNextGitChange, "Next Hunk", !has_git_hunks),
             command_item(
-                CommandId::EditorPreviousGitChange,
+                labonair_editor::command_ids::NEXT_GIT_CHANGE,
+                "Next Hunk",
+                !has_git_hunks,
+            ),
+            command_item(
+                labonair_editor::command_ids::PREVIOUS_GIT_CHANGE,
                 "Previous Hunk",
                 !has_git_hunks,
             ),
-            command_item(CommandId::EditorMoveLinesUp, "Move Line Up", false),
-            command_item(CommandId::EditorMoveLines, "Move Line Down", false),
             command_item(
-                CommandId::EditorDuplicateSelection,
+                labonair_editor::command_ids::MOVE_LINES_UP,
+                "Move Line Up",
+                false,
+            ),
+            command_item(
+                labonair_editor::command_ids::MOVE_LINES,
+                "Move Line Down",
+                false,
+            ),
+            command_item(
+                labonair_editor::command_ids::DUPLICATE_SELECTION,
                 "Duplicate Selection",
                 false,
             ),
@@ -12567,7 +12623,10 @@ mod tests {
         cx.update(|cx| {
             view.update(cx, |this, cx| {
                 assert!(!this.go_to_line_requested);
-                assert!(this.dispatch_registered_command(CommandId::EditorGoToLineColumn, cx));
+                assert!(this.dispatch_registered_command(
+                    labonair_editor::command_ids::GO_TO_LINE_COLUMN,
+                    cx
+                ));
                 assert!(this.go_to_line_requested);
             });
         });
@@ -12579,7 +12638,10 @@ mod tests {
         cx.update(|cx| {
             view.update(cx, |this, cx| {
                 assert!(!this.workspace_symbol_requested);
-                assert!(this.dispatch_registered_command(CommandId::EditorGoToWorkspaceSymbol, cx));
+                assert!(this.dispatch_registered_command(
+                    labonair_editor::command_ids::GO_TO_WORKSPACE_SYMBOL,
+                    cx
+                ));
                 assert!(this.workspace_symbol_requested);
             });
         });
@@ -12592,9 +12654,10 @@ mod tests {
             view.update(cx, |this, cx| {
                 this.doc = Document::from_file("index.html".into(), "ul>li", 1);
                 assert!(!this.emmet_requested);
-                assert!(
-                    this.dispatch_registered_command(CommandId::EditorExpandEmmetAbbreviation, cx)
-                );
+                assert!(this.dispatch_registered_command(
+                    labonair_editor::command_ids::EXPAND_EMMET_ABBREVIATION,
+                    cx
+                ));
                 assert!(this.emmet_requested);
             });
         });
@@ -12635,10 +12698,12 @@ mod tests {
             view.update(cx, |view, cx| {
                 view.doc = Document::from_file("notes.md".into(), "# hi", 1);
                 assert_eq!(view.view_mode(), ViewMode::Source);
-                assert!(view.dispatch_registered_command(CommandId::EditorTogglePreview, cx));
+                assert!(view
+                    .dispatch_registered_command(labonair_editor::command_ids::TOGGLE_PREVIEW, cx));
                 assert_eq!(view.view_mode(), ViewMode::Preview);
                 assert!(view.preview_active());
-                assert!(view.dispatch_registered_command(CommandId::EditorTogglePreview, cx));
+                assert!(view
+                    .dispatch_registered_command(labonair_editor::command_ids::TOGGLE_PREVIEW, cx));
                 assert_eq!(view.view_mode(), ViewMode::Source);
 
                 view.doc = Document::from_file("main.rs".into(), "fn main() {}", 1);
@@ -12745,7 +12810,10 @@ mod tests {
         cx.update(|cx| {
             view.update(cx, |this, cx| {
                 this.doc = Document::from_file("/workspace/current.rs".into(), "fn main() {}", 1);
-                assert!(this.dispatch_registered_command(CommandId::EditorShowDiagnostics, cx));
+                assert!(this.dispatch_registered_command(
+                    labonair_editor::command_ids::SHOW_DIAGNOSTICS,
+                    cx
+                ));
 
                 let rows = this.navigation_results.as_ref().expect("diagnostics list");
                 assert_eq!(this.navigation_results_title, "Project Diagnostics");
@@ -12776,7 +12844,10 @@ mod tests {
         cx.update(|cx| {
             view.update(cx, |this, cx| {
                 this.doc = Document::from_file("main.rs".into(), "fn main() {}", 1);
-                assert!(this.dispatch_registered_command(CommandId::EditorShowIncomingCalls, cx));
+                assert!(this.dispatch_registered_command(
+                    labonair_editor::command_ids::SHOW_INCOMING_CALLS,
+                    cx
+                ));
                 assert!(this.call_hierarchy_open);
                 assert_eq!(
                     this.call_hierarchy_direction,
@@ -13332,7 +13403,10 @@ mod tests {
                 assert!(key_context_matches(&context, "EditorSnippetNext"));
                 assert!(!key_context_matches(&context, "EditorSnippetPrevious"));
 
-                assert!(view.dispatch_registered_command(CommandId::EditorNextSnippetTabstop, cx,));
+                assert!(view.dispatch_registered_command(
+                    labonair_editor::command_ids::NEXT_SNIPPET_TABSTOP,
+                    cx,
+                ));
                 assert_eq!(view.doc.selected_text().as_deref(), Some("value"));
                 assert!(key_context_matches(
                     &view.keymap_context(),
@@ -13343,15 +13417,19 @@ mod tests {
                     "EditorSnippetPrevious"
                 ));
 
-                assert!(view.dispatch_registered_command(CommandId::EditorNextSnippetTabstop, cx,));
+                assert!(view.dispatch_registered_command(
+                    labonair_editor::command_ids::NEXT_SNIPPET_TABSTOP,
+                    cx,
+                ));
                 assert_eq!(view.doc.selected_text(), None);
                 let context = view.keymap_context();
                 assert!(!key_context_matches(&context, "EditorSnippetNext"));
                 assert!(key_context_matches(&context, "EditorSnippetPrevious"));
 
-                assert!(
-                    view.dispatch_registered_command(CommandId::EditorPreviousSnippetTabstop, cx,)
-                );
+                assert!(view.dispatch_registered_command(
+                    labonair_editor::command_ids::PREVIOUS_SNIPPET_TABSTOP,
+                    cx,
+                ));
                 assert_eq!(view.doc.selected_text().as_deref(), Some("value"));
             });
         });
@@ -13510,11 +13588,17 @@ mod tests {
             view.update(cx, |this, cx| {
                 this.doc = Document::from_file("lock.txt".into(), "text", 1);
 
-                assert!(this.dispatch_registered_command(CommandId::EditorToggleReadOnly, cx));
+                assert!(this.dispatch_registered_command(
+                    labonair_editor::command_ids::TOGGLE_READ_ONLY,
+                    cx
+                ));
                 assert!(this.doc.temporary_read_only());
                 assert!(!this.doc.can_edit());
 
-                assert!(this.dispatch_registered_command(CommandId::EditorToggleReadOnly, cx));
+                assert!(this.dispatch_registered_command(
+                    labonair_editor::command_ids::TOGGLE_READ_ONLY,
+                    cx
+                ));
                 assert!(!this.doc.temporary_read_only());
                 assert!(this.doc.can_edit());
             });
@@ -13649,16 +13733,16 @@ mod tests {
                 this.goto_line(5, cx);
                 assert_eq!(this.cursor_position(), Position::new(5, 0));
 
-                assert!(this.dispatch_registered_command(CommandId::EditorGoBack, cx));
+                assert!(this.dispatch_registered_command(labonair_editor::command_ids::GO_BACK, cx));
                 assert_eq!(this.cursor_position(), Position::new(2, 0));
-                assert!(this.dispatch_registered_command(CommandId::EditorGoForward, cx));
+                assert!(this.dispatch_registered_command(labonair_editor::command_ids::GO_FORWARD, cx));
                 assert_eq!(this.cursor_position(), Position::new(5, 0));
 
-                assert!(this.dispatch_registered_command(CommandId::EditorGoBack, cx));
+                assert!(this.dispatch_registered_command(labonair_editor::command_ids::GO_BACK, cx));
                 this.goto_line(7, cx);
-                assert!(this.dispatch_registered_command(CommandId::EditorGoBack, cx));
+                assert!(this.dispatch_registered_command(labonair_editor::command_ids::GO_BACK, cx));
                 assert_eq!(this.cursor_position(), Position::new(2, 0));
-                assert!(this.dispatch_registered_command(CommandId::EditorGoForward, cx));
+                assert!(this.dispatch_registered_command(labonair_editor::command_ids::GO_FORWARD, cx));
                 assert_eq!(this.cursor_position(), Position::new(7, 0));
             });
         });
@@ -13876,9 +13960,15 @@ mod tests {
         cx.update(|cx| {
             view.update(cx, |this, cx| {
                 assert!(!this.inlay_hints_enabled());
-                assert!(this.dispatch_registered_command(CommandId::EditorToggleInlayHints, cx));
+                assert!(this.dispatch_registered_command(
+                    labonair_editor::command_ids::TOGGLE_INLAY_HINTS,
+                    cx
+                ));
                 assert!(this.inlay_hints_enabled());
-                assert!(this.dispatch_registered_command(CommandId::EditorToggleInlayHints, cx));
+                assert!(this.dispatch_registered_command(
+                    labonair_editor::command_ids::TOGGLE_INLAY_HINTS,
+                    cx
+                ));
                 assert!(!this.inlay_hints_enabled());
                 assert!(this
                     .language_service_state
@@ -14281,9 +14371,9 @@ mod tests {
                 this.doc = Document::from_file("test.rs".into(), "line", 1);
                 this.doc.cursor = Position::default();
 
-                assert!(this.dispatch_registered_command(CommandId::EditorIndent, cx));
+                assert!(this.dispatch_registered_command(labonair_editor::command_ids::INDENT, cx));
                 assert_eq!(this.doc.text(), "   line");
-                assert!(this.dispatch_registered_command(CommandId::EditorOutdent, cx));
+                assert!(this.dispatch_registered_command(labonair_editor::command_ids::OUTDENT, cx));
                 assert_eq!(this.doc.text(), "line");
             });
         });
@@ -14296,9 +14386,9 @@ mod tests {
         cx.update(|cx| {
             view.update(cx, |this, cx| {
                 this.apply_prefs(cx);
-                assert!(this.dispatch_registered_command(CommandId::EditorIndent, cx));
+                assert!(this.dispatch_registered_command(labonair_editor::command_ids::INDENT, cx));
                 assert_eq!(this.doc.text(), "\tline");
-                assert!(this.dispatch_registered_command(CommandId::EditorOutdent, cx));
+                assert!(this.dispatch_registered_command(labonair_editor::command_ids::OUTDENT, cx));
                 assert_eq!(this.doc.text(), "line");
             });
         });
@@ -14461,9 +14551,15 @@ mod tests {
         cx.update(|cx| {
             view.update(cx, |this, cx| {
                 assert!(this.breadcrumbs_visible());
-                assert!(this.dispatch_registered_command(CommandId::EditorToggleBreadcrumb, cx));
+                assert!(this.dispatch_registered_command(
+                    labonair_editor::command_ids::TOGGLE_BREADCRUMB,
+                    cx
+                ));
                 assert!(!this.breadcrumbs_visible());
-                assert!(this.dispatch_registered_command(CommandId::EditorToggleBreadcrumb, cx));
+                assert!(this.dispatch_registered_command(
+                    labonair_editor::command_ids::TOGGLE_BREADCRUMB,
+                    cx
+                ));
                 assert!(this.breadcrumbs_visible());
             });
         });
@@ -14537,9 +14633,11 @@ mod tests {
                 this.doc = Document::from_file("test.txt".into(), "one two", 1);
                 this.doc.set_caret(Position::new(0, 4), false);
 
-                assert!(this.dispatch_registered_command(CommandId::EditorKillRingCut, cx));
+                assert!(this
+                    .dispatch_registered_command(labonair_editor::command_ids::KILL_RING_CUT, cx));
                 assert_eq!(this.doc.text(), "one ");
-                assert!(this.dispatch_registered_command(CommandId::EditorKillRingYank, cx));
+                assert!(this
+                    .dispatch_registered_command(labonair_editor::command_ids::KILL_RING_YANK, cx));
                 assert_eq!(this.doc.text(), "one two");
             });
         });
@@ -14554,7 +14652,7 @@ mod tests {
                 this.doc.set_caret(Position::new(0, 1), false);
 
                 assert!(this.dispatch_registered_command(
-                    CommandId::EditorShowCharacterPalette,
+                    labonair_editor::command_ids::SHOW_CHARACTER_PALETTE,
                     cx
                 ));
                 assert!(this.character_palette_open);
@@ -15234,7 +15332,9 @@ mod tests {
         cx.update(|cx| {
             view.update(cx, |this, cx| {
                 this.folds = vec![FoldRange::new(1, 3).expect("fold")];
-                assert!(this.dispatch_registered_command(CommandId::EditorUnfoldAll, cx));
+                assert!(
+                    this.dispatch_registered_command(labonair_editor::command_ids::UNFOLD_ALL, cx)
+                );
                 assert!(this.folds.is_empty());
             });
         });

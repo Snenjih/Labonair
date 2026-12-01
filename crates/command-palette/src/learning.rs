@@ -485,8 +485,8 @@ mod tests {
         let profile = LearningProfile::from_json(raw, 10);
         assert_eq!(profile.commands[0].id, "editor::AddCursor");
         assert_eq!(profile.queries[0].id, "editor::AddCursor");
-        let boosts = profile.boosts(&[CommandId::EditorAddCursor], &[], None, 10);
-        assert!(boosts[CommandId::EditorAddCursor.action_name()] > 0.0);
+        let boosts = profile.boosts(&[CommandId::new("editor::AddCursor")], &[], None, 10);
+        assert!(boosts[CommandId::new("editor::AddCursor").action_name()] > 0.0);
         // Writing emits the new name only.
         assert!(!profile.to_json().unwrap().contains("editor.add-cursor"));
     }

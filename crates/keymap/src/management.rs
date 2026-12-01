@@ -304,7 +304,9 @@ pub fn snapshot<'a>(
                 .effective_bindings
                 .iter()
                 .filter(|binding| {
-                    runtime::command_for_action(&binding.action) == Some(descriptor.id)
+                    labonair_command_palette_core::canonical_action_name(&binding.action)
+                        .unwrap_or(&binding.action)
+                        == descriptor.id.action_name()
                 })
                 .cloned()
                 .collect(),
@@ -501,7 +503,7 @@ mod tests {
     #[test]
     fn snapshot_exposes_binding_contexts_for_editing() {
         let descriptor = CommandDescriptor::new(
-            CommandId::EditorNextSnippetTabstop,
+            CommandId::new("editor::NextSnippetTabstop"),
             "Next Snippet Tabstop",
             "Editor",
         )

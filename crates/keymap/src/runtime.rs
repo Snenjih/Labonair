@@ -14,8 +14,24 @@ use crate::normalize_keystrokes;
 /// Resolve a persisted action name, including migration aliases, at the
 /// keymap boundary. Consumers should use the typed command identity from the
 /// result instead of maintaining their own string tables.
+///
+/// Only built-in ids resolve here; owner-defined ids (ADR 0018, e.g.
+/// `editor::*`) resolve with [`command_among`] against the live registry.
 pub fn command_for_action(name: &str) -> Option<CommandId> {
     CommandId::from_action_name(name)
+}
+
+/// Resolve a persisted action name (current or legacy) against the registered
+/// descriptors, so owner-defined ids behave exactly like built-in ones.
+pub fn command_among<'a>(
+    name: &str,
+    descriptors: impl IntoIterator<Item = &'a CommandDescriptor>,
+) -> Option<CommandId> {
+    let wanted = labonair_command_palette_core::canonical_action_name(name).unwrap_or(name);
+    descriptors
+        .into_iter()
+        .map(|descriptor| descriptor.id)
+        .find(|id| id.action_name() == wanted)
 }
 
 /// Stable textual names for portable command contexts when a default binding
