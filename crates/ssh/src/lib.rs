@@ -73,6 +73,9 @@ pub enum PromptKind {
     HostKey {
         host: String,
         fingerprint: String,
+        /// OpenSSH `SHA256:<base64>` fingerprint; absent from older peers.
+        #[serde(default)]
+        sha256: Option<String>,
         is_mismatch: bool,
     },
     Password,
@@ -127,6 +130,7 @@ pub enum SshConnectionEvent {
         session_id: String,
         prompt_request_id: Option<PromptRequestId>,
         fingerprint: String,
+        sha256: Option<String>,
         host: String,
         is_mismatch: bool,
     },
@@ -330,8 +334,14 @@ pub trait SshHostedAccess: Send + Sync {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SshTestResult {
     Success,
-    UnknownHostKey { fingerprint: String },
-    HostKeyChanged { fingerprint: String },
+    UnknownHostKey {
+        fingerprint: String,
+        sha256: Option<String>,
+    },
+    HostKeyChanged {
+        fingerprint: String,
+        sha256: Option<String>,
+    },
 }
 
 pub trait SshConnectionTester: Send + Sync {
@@ -519,6 +529,23 @@ pub fn split_hop_session_id(id: &str) -> (&str, Option<usize>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn host_key_prompt_without_sha256_still_deserializes() {
+        let k: PromptKind = serde_json::from_str(
+            r#"{"HostKey":{"host":"h","fingerprint":"aa:bb","is_mismatch":false}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            k,
+            PromptKind::HostKey {
+                host: "h".into(),
+                fingerprint: "aa:bb".into(),
+                sha256: None,
+                is_mismatch: false
+            }
+        );
+    }
 
     #[test]
     fn forward_info_helpers() {

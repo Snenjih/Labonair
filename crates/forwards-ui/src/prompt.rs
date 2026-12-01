@@ -133,6 +133,7 @@ impl Render for ForwardPromptDialog {
                 PromptKind::HostKey {
                     host,
                     fingerprint,
+                    sha256,
                     is_mismatch,
                 },
                 _,
@@ -151,7 +152,13 @@ impl Render for ForwardPromptDialog {
                         div()
                             .font(labonair_ui_kit::code_font(cx))
                             .text_size(labonair_ui_kit::ui_text(cx, 12.0))
-                            .child(fingerprint.clone()),
+                            .child(
+                                sha256
+                                    .as_ref()
+                                    .map(|s| format!("{s}\n"))
+                                    .unwrap_or_default()
+                                    + &format!("MD5: {fingerprint}"),
+                            ),
                     );
                 if *is_mismatch {
                     d = d.child(div().text_size(labonair_ui_kit::ui_text(cx, 12.0)).text_color(c.error).child(

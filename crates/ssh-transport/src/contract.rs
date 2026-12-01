@@ -187,6 +187,8 @@ struct KnownHostsWarningPayload {
     #[serde(default)]
     prompt_request_id: Option<labonair_ssh::PromptRequestId>,
     fingerprint: String,
+    #[serde(default)]
+    sha256: Option<String>,
     host: String,
     is_mismatch: bool,
 }
@@ -220,6 +222,7 @@ fn decode_connection_event(raw: &RawEvent) -> Option<SshConnectionEvent> {
                     session_id: payload.session_id,
                     prompt_request_id: payload.prompt_request_id,
                     fingerprint: payload.fingerprint,
+                    sha256: payload.sha256,
                     host: payload.host,
                     is_mismatch: payload.is_mismatch,
                 })
@@ -557,12 +560,20 @@ impl SshConnectionTester for SshConnectionTesterAdapter {
             .await
             .map(|result| match result {
                 client::TestConnectionResult::Success => SshTestResult::Success,
-                client::TestConnectionResult::UnknownHostKey { fingerprint } => {
-                    SshTestResult::UnknownHostKey { fingerprint }
-                }
-                client::TestConnectionResult::HostKeyChanged { fingerprint } => {
-                    SshTestResult::HostKeyChanged { fingerprint }
-                }
+                client::TestConnectionResult::UnknownHostKey {
+                    fingerprint,
+                    sha256,
+                } => SshTestResult::UnknownHostKey {
+                    fingerprint,
+                    sha256,
+                },
+                client::TestConnectionResult::HostKeyChanged {
+                    fingerprint,
+                    sha256,
+                } => SshTestResult::HostKeyChanged {
+                    fingerprint,
+                    sha256,
+                },
             })
         })
     }
@@ -679,5 +690,31 @@ mod forward_adapter_tests {
         assert!(adapter.attach_host("h".into()).await.is_ok());
         assert!(adapter.detach_host("h".into()).await.is_ok());
         assert!(adapter.close(ForwardId("nope".into())).await.is_err());
+    }
+}
+
+#[cfg(test)]
+mod host_key_payload_tests {
+    use super::*;
+
+    #[test]
+    fn known_hosts_warning_without_sha256_still_decodes() {
+        let raw = RawEvent {
+            name: "known_hosts_warning".into(),
+            payload: serde_json::json!({
+                "session_id": "s", "fingerprint": "aa:bb", "host": "h", "is_mismatch": false
+            }),
+        };
+        match decode_connection_event(&raw) {
+            Some(SshConnectionEvent::KnownHostsWarning {
+                fingerprint,
+                sha256,
+                ..
+            }) => {
+                assert_eq!(fingerprint, "aa:bb");
+                assert_eq!(sha256, None);
+            }
+            other => panic!("unexpected {other:?}"),
+        }
     }
 }
