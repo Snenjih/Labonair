@@ -1991,6 +1991,7 @@ mod tests {
         *f.prompt.lock().unwrap() = Some(labonair_ssh::PromptKind::HostKey {
             host: "h".into(),
             fingerprint: "fp".into(),
+            sha256: None,
             is_mismatch: false,
         });
         r.open(req("a", "h", 0, ForwardLifetime::Pinned))

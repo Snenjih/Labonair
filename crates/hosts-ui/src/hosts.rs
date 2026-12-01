@@ -354,6 +354,14 @@ impl HostForm {
     }
 }
 
+/// `SHA256:… / MD5: aa:bb:…` (SHA-256 first; absent from older peers).
+fn fp_display(md5: &str, sha256: Option<&str>) -> String {
+    match sha256 {
+        Some(s) => format!("{s}, MD5: {md5}"),
+        None => format!("MD5: {md5}"),
+    }
+}
+
 fn cycle_conflict(c: ImportConflict) -> ImportConflict {
     match c {
         ImportConflict::Skip => ImportConflict::Overwrite,
@@ -1480,17 +1488,29 @@ impl HostManagerView {
                     Ok(Ok(SshTestResult::Success)) => {
                         this.notify("Test Connection", "Connection OK ✓".to_string(), cx);
                     }
-                    Ok(Ok(SshTestResult::UnknownHostKey { fingerprint })) => {
+                    Ok(Ok(SshTestResult::UnknownHostKey {
+                        fingerprint,
+                        sha256,
+                    })) => {
                         this.notify(
                             "Test Connection",
-                            format!("Unknown host key ({fingerprint}) — connect once to trust it"),
+                            format!(
+                                "Unknown host key ({}) — connect once to trust it",
+                                fp_display(&fingerprint, sha256.as_deref())
+                            ),
                             cx,
                         );
                     }
-                    Ok(Ok(SshTestResult::HostKeyChanged { fingerprint })) => {
+                    Ok(Ok(SshTestResult::HostKeyChanged {
+                        fingerprint,
+                        sha256,
+                    })) => {
                         this.notify_error(
                             "Host key changed",
-                            format!("Host key CHANGED ({fingerprint}) — verify before connecting"),
+                            format!(
+                                "Host key CHANGED ({}) — verify before connecting",
+                                fp_display(&fingerprint, sha256.as_deref())
+                            ),
                             "hosts:test-connection",
                             cx,
                         );

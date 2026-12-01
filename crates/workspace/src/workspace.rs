@@ -6602,6 +6602,7 @@ impl Workspace {
                 session_id,
                 prompt_request_id,
                 fingerprint,
+                sha256,
                 host,
                 is_mismatch,
             } => {
@@ -6609,7 +6610,7 @@ impl Workspace {
                     .0
                     .to_string();
                 self.ssh_connection.update(cx, |s, cx| {
-                    s.set_trust(&session_id, fingerprint.clone(), is_mismatch, cx)
+                    s.set_trust(&session_id, fingerprint.clone(), sha256, is_mismatch, cx)
                 });
                 let _ = (host, fingerprint, is_mismatch);
                 self.ssh_prompt = Some(SshPrompt::Trust {
@@ -6685,12 +6686,14 @@ impl Workspace {
                     labonair_ssh::PromptKind::HostKey {
                         host,
                         fingerprint,
+                        sha256,
                         is_mismatch,
                     } => {
                         let (fp, mm) = (fingerprint.clone(), *is_mismatch);
+                        let sha = sha256.clone();
                         let line = title(&format!("host key for {host}"));
                         self.ssh_connection.update(cx, |s, cx| {
-                            s.set_trust(&ssh_id, fp, mm, cx);
+                            s.set_trust(&ssh_id, fp, sha, mm, cx);
                             s.push_log(&ssh_id, &line, cx);
                         });
                     }
@@ -7133,7 +7136,12 @@ impl Workspace {
                     "Unknown host key".to_string()
                 },
                 format!(
-                    "Fingerprint: {}\n\n{}",
+                    "{}MD5: {}\n\n{}",
+                    entry
+                        .trust_sha256
+                        .as_deref()
+                        .map(|s| format!("{s}\n"))
+                        .unwrap_or_default(),
                     entry.trust_fingerprint.as_deref().unwrap_or("(unknown)"),
                     if entry.trust_mismatch {
                         "The key differs from the one on record. Only continue if you know why."
@@ -8340,6 +8348,7 @@ mod tests {
         let hk = PromptKind::HostKey {
             host: "h".into(),
             fingerprint: "f".into(),
+            sha256: None,
             is_mismatch: false,
         };
         assert_eq!(

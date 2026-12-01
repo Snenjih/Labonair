@@ -115,6 +115,12 @@ fn md5_fingerprint(key_bytes: &[u8]) -> String {
         .join(":")
 }
 
+/// OpenSSH-standard `SHA256:<base64>` fingerprint (what `ssh-keygen -lf`
+/// prints). Shown in addition to the legacy MD5 string; never used for trust.
+fn sha256_fingerprint(key: &russh::keys::PublicKey) -> String {
+    key.fingerprint(russh::keys::HashAlg::Sha256).to_string()
+}
+
 /// Implements `russh::client::Handler` — the host-key verification hook,
 /// plus everything else the trait requires via its no-op defaults. One
 /// instance is constructed per connection attempt (main session or jump
@@ -148,6 +154,7 @@ impl ClientHandler {
     async fn confirm_host_key(
         &self,
         fingerprint: &str,
+        sha256: &str,
         is_mismatch: bool,
     ) -> Result<bool, ClientHandlerError> {
         if let Some(ctx) = &self.interactive_hop {
@@ -155,6 +162,7 @@ impl ClientHandler {
                 .ask(PromptKind::HostKey {
                     host: self.host_address.clone(),
                     fingerprint: fingerprint.to_string(),
+                    sha256: Some(sha256.to_string()),
                     is_mismatch,
                 })
                 .await;
@@ -165,6 +173,7 @@ impl ClientHandler {
                 "known_hosts_warning",
                 serde_json::json!({
                     "session_id": self.session_id, "fingerprint": fingerprint,
+                    "sha256": sha256,
                     "host": self.host_address, "is_mismatch": is_mismatch
                 }),
             )
@@ -186,6 +195,7 @@ impl russh::client::Handler for ClientHandler {
             .to_bytes()
             .map_err(|e| ClientHandlerError::Other(format!("failed to encode host key: {e}")))?;
         let fingerprint = md5_fingerprint(&key_bytes);
+        let sha256 = sha256_fingerprint(server_public_key);
 
         let known_hosts_path = dirs::home_dir().map(|h| h.join(".ssh").join("known_hosts"));
         // Only needed for the mismatch-cleanup path below — the actual
@@ -217,11 +227,11 @@ impl russh::client::Handler for ClientHandler {
                 );
                 if self.fail_fast_untrusted_host && self.interactive_hop.is_none() {
                     return Err(ClientHandlerError::Other(format!(
-                        "host key mismatch for {} — fingerprint: {} — open a terminal tab to this host to verify and trust its new fingerprint",
-                        self.host_address, fingerprint
+                        "host key mismatch for {} — fingerprint: {} — sha256: {} — open a terminal tab to this host to verify and trust its new fingerprint",
+                        self.host_address, fingerprint, sha256
                     )));
                 }
-                if !self.confirm_host_key(&fingerprint, true).await? {
+                if !self.confirm_host_key(&fingerprint, &sha256, true).await? {
                     return Err(ClientHandlerError::Other(
                         if self.interactive_hop.is_some() {
                             "host key rejected"
@@ -256,11 +266,11 @@ impl russh::client::Handler for ClientHandler {
                 );
                 if self.fail_fast_untrusted_host && self.interactive_hop.is_none() {
                     return Err(ClientHandlerError::Other(format!(
-                        "host key not yet trusted for {} — fingerprint: {} — open a terminal tab to this host to verify and trust its fingerprint",
-                        self.host_address, fingerprint
+                        "host key not yet trusted for {} — fingerprint: {} — sha256: {} — open a terminal tab to this host to verify and trust its fingerprint",
+                        self.host_address, fingerprint, sha256
                     )));
                 }
-                if !self.confirm_host_key(&fingerprint, false).await? {
+                if !self.confirm_host_key(&fingerprint, &sha256, false).await? {
                     return Err(ClientHandlerError::Other(
                         if self.interactive_hop.is_some() {
                             "host key rejected"
@@ -1323,9 +1333,15 @@ pub enum TestConnectionResult {
     /// Transport connected and authentication succeeded.
     Success,
     /// First-time connection — this host's key isn't in `known_hosts` yet.
-    UnknownHostKey { fingerprint: String },
+    UnknownHostKey {
+        fingerprint: String,
+        sha256: Option<String>,
+    },
     /// The host's key differs from the one stored in `known_hosts`.
-    HostKeyChanged { fingerprint: String },
+    HostKeyChanged {
+        fingerprint: String,
+        sha256: Option<String>,
+    },
 }
 
 /// Pulls the `fingerprint: <fp>` token out of one of `check_server_key`'s
@@ -1333,7 +1349,16 @@ pub enum TestConnectionResult {
 /// above). The fingerprint itself is colon-separated hex with no whitespace,
 /// so the first whitespace-delimited token after the marker is the value.
 fn extract_fingerprint(msg: &str) -> Option<String> {
-    msg.split("fingerprint: ")
+    extract_token(msg, "fingerprint: ")
+}
+
+/// Same, for the `sha256: <fp>` token (`SHA256:<base64>` has no whitespace).
+fn extract_sha256(msg: &str) -> Option<String> {
+    extract_token(msg, "sha256: ")
+}
+
+fn extract_token(msg: &str, marker: &str) -> Option<String> {
+    msg.split(marker)
         .nth(1)
         .and_then(|rest| rest.split_whitespace().next())
         .map(|s| s.to_string())
@@ -1516,10 +1541,17 @@ pub async fn ssh_test_connection(
         Err(msg) => {
             let lower = msg.to_lowercase();
             let fingerprint = extract_fingerprint(&msg).unwrap_or_default();
+            let sha256 = extract_sha256(&msg);
             if lower.contains("host key mismatch") {
-                Ok(TestConnectionResult::HostKeyChanged { fingerprint })
+                Ok(TestConnectionResult::HostKeyChanged {
+                    fingerprint,
+                    sha256,
+                })
             } else if lower.contains("not yet trusted") {
-                Ok(TestConnectionResult::UnknownHostKey { fingerprint })
+                Ok(TestConnectionResult::UnknownHostKey {
+                    fingerprint,
+                    sha256,
+                })
             } else {
                 Err(classify_ssh_error(msg))
             }
@@ -1936,6 +1968,32 @@ pub async fn ssh_disconnect(session_id: String, state: &super::SshState) -> Resu
 
 #[cfg(test)]
 mod tests {
+    // Public key generated once in a temp dir; expected values from
+    // `ssh-keygen -lf` / `ssh-keygen -E md5 -lf`.
+    const PUB: &str =
+        "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAUf75dRGcmgp9IsLlQkPR7OE7H9zmWgkNmFnFItckpb";
+
+    #[test]
+    fn host_key_fingerprints_match_ssh_keygen() {
+        let key = russh::keys::PublicKey::from_openssh(PUB).unwrap();
+        assert_eq!(
+            sha256_fingerprint(&key),
+            "SHA256:cKrO7FeDBVPJiPJEKaE64Jj81sTEJzF2/m0sH5SFR3s"
+        );
+        assert_eq!(
+            md5_fingerprint(&key.to_bytes().unwrap()),
+            "52:4f:f9:b3:0e:ce:01:8c:8f:7e:91:b4:f0:26:32:c8"
+        );
+    }
+
+    #[test]
+    fn test_connection_message_carries_both_fingerprints() {
+        let m = "host key not yet trusted for h — fingerprint: aa:bb — sha256: SHA256:xy/z — open";
+        assert_eq!(extract_fingerprint(m).as_deref(), Some("aa:bb"));
+        assert_eq!(extract_sha256(m).as_deref(), Some("SHA256:xy/z"));
+        assert_eq!(extract_sha256("fingerprint: aa:bb"), None);
+    }
+
     #[test]
     fn agent_socket_is_the_connection_value_not_the_process_env() {
         assert_eq!(

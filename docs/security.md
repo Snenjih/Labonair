@@ -74,6 +74,11 @@ SSH host-key prompts and transfer conflict decisions are tied to the owning conn
 - Prompt answers (passwords, passphrases, host-key trust) and stored hop secrets are never logged and never stored in `ForwardInfo`, forward JSON or the daemon cache. Prompts expire after 300 s.
 - The in-process e2e test `crates/ssh-transport/tests/forwards_e2e.rs` redirects `HOME` to a temp directory and never touches the real `~/.ssh`.
 
+## Host-key fingerprints
+
+Trust prompts show the OpenSSH `SHA256:<base64>` fingerprint first and the legacy `MD5:` hex-colon string second.
+Only the MD5 string is used for trust and known-hosts comparison; `sha256` travels as an additive optional field (serde default) on prompt payloads, so older peers keep working.
+
 ## Project trust
 
 There is no general Workspace Trust or Restricted Mode today. Project settings are treated as untrusted input in [project settings parser](../crates/settings/src/project.rs), but there is no typed trust gate covering all project-controlled settings, language services, Git, agent tools, and other integrations. Opening a repository does not sandbox its files or tools.

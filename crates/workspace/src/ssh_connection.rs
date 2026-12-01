@@ -126,6 +126,8 @@ pub struct ConnectionEntry {
     pub is_2fa: bool,
     /// Unknown-vs-mismatch host key, for `WaitingTrust` styling.
     pub trust_fingerprint: Option<String>,
+    /// OpenSSH `SHA256:…` fingerprint, display only.
+    pub trust_sha256: Option<String>,
     pub trust_mismatch: bool,
     /// Jump host names, outermost first (empty = direct).
     pub route: Vec<String>,
@@ -157,6 +159,7 @@ impl ConnectionEntry {
             prompt_message: None,
             is_2fa: false,
             trust_fingerprint: None,
+            trust_sha256: None,
             trust_mismatch: false,
             route,
             current_hop: None,
@@ -431,12 +434,14 @@ impl ConnectionStatusStore {
         &mut self,
         session_id: &str,
         fingerprint: String,
+        sha256: Option<String>,
         mismatch: bool,
         cx: &mut Context<Self>,
     ) {
         self.with(session_id, cx, |e| {
             e.state = ConnectionState::WaitingTrust;
             e.trust_fingerprint = Some(fingerprint);
+            e.trust_sha256 = sha256;
             e.trust_mismatch = mismatch;
         });
     }
@@ -710,7 +715,7 @@ mod tests {
                 );
 
                 s.push_log("sess", "TCP connection established.", cx);
-                s.set_trust("sess", "aa:bb".into(), true, cx);
+                s.set_trust("sess", "aa:bb".into(), None, true, cx);
                 assert_eq!(s.get("sess").unwrap().state, ConnectionState::WaitingTrust);
                 assert!(s.get("sess").unwrap().trust_mismatch);
 

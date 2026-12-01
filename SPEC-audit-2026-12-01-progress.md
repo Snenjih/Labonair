@@ -71,7 +71,7 @@ Baseline (WP0): `scripts/check.sh` on unchanged main = green (exit 0).
 | K-01 | fixed (WP10a, ADR 0029): 86 renames to namespace::PascalCase + LEGACY_ALIASES; keymap/recents/learning resolve aliases; defaults use new names. Title/category duplication deferred (spans many cmds, prefix helps flat search) |
 | K-02 | partial (WP10c): space::New/Switch/Join/Rename/Close, session::SaveNow, workspace::ToggleSessionRestore, terminal::KillSession/TakeResizeControl/ReconnectToHost/ShowHostStatus/RemoveExitedBackgroundSessions added by owners. Deferred: space::MoveTabToSpace (no move-tab op exists: new feature), session::ClearSaved (state is shared SQLite; destructive across windows, needs ADR), Open Host Log (no reveal-file contract); terminal::Detach -> WP10d |
 | K-03 | partial (WP10c): background-host group titles + restart confirmation; Recover kept. Deferred: parametrized tab::Select/pane::* (keymap/alias churn, low value), debug gating done in WP10a |
-| K-04 | partial (WP10d): hosted-terminal context menu + tab menu items (Detach, Kill Session, Show in Terminals, Copy Session Info), terminal::Detach with lifecycle-table row. SHA-256 -> WP10e. Space menu extras (Move all tabs/Duplicate) deferred: new features |
+| K-04 | fixed except deferred Space-menu extras (WP10d, WP10e): hosted context menus; SHA-256 host-key fingerprints additive (WP10e) |
 | U-01 | open |
 | U-02 | open |
 | U-03 | open |
@@ -86,7 +86,7 @@ Baseline (WP0): `scripts/check.sh` on unchanged main = green (exit 0).
 | Z-04 | fixed (WP7): terminal.orphanSessions ask|open|ignore |
 | Z-05 | closed-no-bug: code default is 'claude --continue' (terminal/src/resume.rs:16) = ADR 0009; 'claude -c' in settings-content test is a user-override fixture |
 | S-01 | fixed (WP2) |
-| S-02 | open |
-| S-03 | open |
+| S-02 | fixed (WP5b): constant-time bearer compare, Origin check, poison-safe lock; rmcp Host check verified by source |
+| S-03 | fixed (WP10e): SHA256 shown first, MD5 second; trust logic unchanged; tested vs ssh-keygen |
 | S-04 | fixed (WP2) |
-| S-05 | open |
+| S-05 | deferred: accepted risk per spec (same-UID peers, 32 MiB frames); a per-connection memory cap needs protocol/design work and measurements |
