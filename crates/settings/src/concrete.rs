@@ -71,7 +71,7 @@ impl GeneralSettings {
 
     /// Reopen the previous tabs / split layout on the next launch.
     pub fn session_restore(&self) -> bool {
-        self.0.session_restore.unwrap_or(false)
+        self.0.session_restore.unwrap_or(true)
     }
 
     /// What opens on launch when there is no session snapshot to restore.

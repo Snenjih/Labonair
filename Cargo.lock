@@ -5141,6 +5141,7 @@ dependencies = [
 name = "labonair-workspace-storage"
 version = "1.0.0"
 dependencies = [
+ "labonair-util",
  "rusqlite",
  "serde",
  "serde_json",

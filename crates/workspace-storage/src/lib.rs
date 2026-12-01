@@ -265,20 +265,34 @@ impl WorkspaceStorage {
             .filter(|parent| !parent.as_os_str().is_empty())
         {
             let parent_existed = parent.exists();
-            fs::create_dir_all(parent)?;
             #[cfg(unix)]
             if parent_existed {
                 use std::os::unix::fs::MetadataExt;
-                let mode = fs::metadata(parent)?.mode();
-                if mode & 0o077 != 0 {
-                    return Err(StoreError::Invalid(format!(
-                        "workspace database directory {} is accessible by other users",
-                        parent.display()
-                    )));
+                let meta = fs::metadata(parent)?;
+                if meta.mode() & 0o077 != 0 {
+                    // Repair only a directory we own. Compare its owner with
+                    // the owner of a file this process creates (no libc needed).
+                    let mut probe = OpenOptions::new();
+                    probe.write(true).create(true).mode(0o600);
+                    let ours = probe
+                        .open(path)
+                        .and_then(|file| file.metadata())
+                        .is_ok_and(|file| file.uid() == meta.uid());
+                    if !ours {
+                        return Err(StoreError::Invalid(format!(
+                            "workspace database directory {} is accessible by other users and not owned by this user",
+                            parent.display()
+                        )));
+                    }
+                    labonair_util::fs::create_private_dir_all(parent)?;
                 }
-            } else {
-                fs::set_permissions(parent, fs::Permissions::from_mode(0o700))?;
             }
+            #[cfg(unix)]
+            if !parent_existed {
+                labonair_util::fs::create_private_dir_all(parent)?;
+            }
+            #[cfg(not(unix))]
+            fs::create_dir_all(parent)?;
         }
 
         let mut options = OpenOptions::new();
@@ -1721,5 +1735,22 @@ mod tests {
         assert!(!store
             .scrollback_key_referenced_outside("pane-b", space.id, TabId::new())
             .unwrap());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn open_repairs_loose_directory_and_database_permissions() {
+        use std::os::unix::fs::MetadataExt;
+        let db = temp_db();
+        let dir = db.parent().unwrap();
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::write(&db, b"").unwrap();
+        fs::set_permissions(&db, fs::Permissions::from_mode(0o644)).unwrap();
+
+        drop(WorkspaceStorage::open(&db).unwrap());
+
+        assert_eq!(fs::metadata(dir).unwrap().mode() & 0o777, 0o700);
+        assert_eq!(fs::metadata(&db).unwrap().mode() & 0o777, 0o600);
+        fs::remove_dir_all(dir).ok();
     }
 }

@@ -15,7 +15,7 @@
     // empty-workspace surface.
     "defaultStartupTab": "empty",
     "checkForUpdates": true,
-    "sessionRestore": false
+    "sessionRestore": true
   },
 
   "appearance": {
