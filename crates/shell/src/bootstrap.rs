@@ -462,6 +462,16 @@ pub(crate) fn bootstrap(
             WorkspaceEvent::OpenForwardPrompt(id) => {
                 this.open_forward_prompt(id.clone(), _window, cx)
             }
+            WorkspaceEvent::QuitConfirmed { stop_all } => {
+                if *stop_all {
+                    finalize_quit(&this.workspace, _window, cx, false);
+                    this.workspace
+                        .update(cx, |w, cx| w.quit_and_stop_all_sessions(cx));
+                } else {
+                    finalize_quit(&this.workspace, _window, cx, true);
+                    _window.remove_window();
+                }
+            }
             WorkspaceEvent::ManageTerminals => {
                 this.show_command_palette(Some(CommandSubmenu::Terminals), _window, cx)
             }
@@ -953,38 +963,18 @@ pub(crate) fn bootstrap(
 
     // Persist the final window geometry on close (the throttled per-render save
     // covers force-quit within the last second).
-    let quit_confirmed_at: Rc<std::cell::Cell<Option<std::time::Instant>>> =
-        Rc::new(std::cell::Cell::new(None));
     window.on_window_should_close(cx, {
         let workspace = workspace.clone();
         move |window, cx| {
             let confirm_quit = WorkspaceSettings::try_get(cx)
                 .map(|s| s.confirm_quit_with_active_sessions())
                 .unwrap_or(true);
-            if confirm_quit && workspace.read(cx).has_running_shells(cx) {
-                let now = std::time::Instant::now();
-                let recently_confirmed = quit_confirmed_at
-                    .get()
-                    .is_some_and(|t| now.duration_since(t) < std::time::Duration::from_secs(3));
-                if !recently_confirmed {
-                    quit_confirmed_at.set(Some(now));
-                    notification_center(cx).update(cx, |center, cx| {
-                        center.push(
-                            Notification::warning(
-                                "Active sessions running",
-                                "A terminal or SSH shell is still running. Quit again within 3 seconds to close anyway.",
-                            ),
-                            cx,
-                        );
-                    });
-                    return false;
-                }
+            // Vetoes the close and opens the confirmation dialog; its buttons
+            // finish through `WorkspaceEvent::QuitConfirmed`.
+            if workspace.update(cx, |w, cx| w.request_quit(confirm_quit, window, cx)) {
+                return false;
             }
-            if let WindowBounds::Windowed(bounds) = window.window_bounds() {
-                window_state::save(bounds);
-            }
-            workspace.update(cx, |workspace, cx| workspace.release_shared_lease(cx));
-            flush_user_settings_writes();
+            finalize_quit(&workspace, window, cx, true);
             true
         }
     });
@@ -1162,4 +1152,22 @@ pub(crate) fn bootstrap(
     );
     shell.start_onboarding(window, cx);
     shell
+}
+
+/// The one quit finalizer: persist the window geometry, commit the shared
+/// Workspace lease (bounded) and flush queued settings writes. The stop-all
+/// path releases the lease itself after stopping the host.
+pub(crate) fn finalize_quit(
+    workspace: &Entity<Workspace>,
+    window: &Window,
+    cx: &mut App,
+    release_lease: bool,
+) {
+    if let WindowBounds::Windowed(bounds) = window.window_bounds() {
+        window_state::save(bounds);
+    }
+    if release_lease {
+        workspace.update(cx, |workspace, cx| workspace.release_shared_lease(cx));
+    }
+    flush_user_settings_writes();
 }

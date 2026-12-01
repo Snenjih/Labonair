@@ -778,6 +778,10 @@ pub enum WorkspaceEvent {
     OpenForwardPrompt(labonair_ssh::ForwardId),
     /// Ask the shell to open `See / Manage Terminals`.
     ManageTerminals,
+    /// The quit confirmation was accepted: the shell finishes the quit (saves
+    /// the window geometry, flushes settings) and exits. With `stop_all` the
+    /// background host is stopped first.
+    QuitConfirmed { stop_all: bool },
 }
 
 /// The tabbed, split-pane workspace shell.
@@ -976,6 +980,8 @@ pub struct Workspace {
     /// Set while `close_space` is confirming the tabs of that Space: accepted
     /// tabs are not closed one by one, the Space is left as a whole afterwards.
     closing_space: Option<SpaceId>,
+    /// The open quit confirmation (`None` = not asking).
+    pending_quit: Option<crate::session_lifecycle::QuitPrompt>,
     /// Open tab context menu: `(tab id, anchor position)`.
     pub(crate) context_menu: MenuSlot<(u64, gpui::Point<gpui::Pixels>)>,
     /// Anchor position of the open "+" new-tab dropdown, if any.
@@ -1342,6 +1348,7 @@ impl Workspace {
             host_restart_offered: None,
             pending_close: VecDeque::new(),
             closing_space: None,
+            pending_quit: None,
             context_menu: MenuSlot::new(),
             new_tab_menu: MenuSlot::new(),
             tab_strip: Default::default(),
@@ -3924,7 +3931,19 @@ impl Workspace {
         // Unsaved edits are per document: any editor document shown by this
         // tab that no pane outside the tab keeps alive asks first.
         let panes = self.tab_pane_ids(id);
-        let dirty_document = panes.iter().any(|pane| {
+        let dirty_document = self.tab_has_dirty_document(id, cx);
+        dirty_document
+            || (terminal_settings(cx).confirm_close_terminal_tab()
+                && self.tab_has_running_shell(id, cx))
+            || panes
+                .iter()
+                .any(|pane| self.pane_close_ends_foreground_job(*pane, cx))
+    }
+
+    /// An editor document shown by this tab that no pane outside it keeps alive
+    /// has unsaved edits.
+    fn tab_has_dirty_document(&self, id: u64, cx: &App) -> bool {
+        self.tab_pane_ids(id).iter().any(|pane| {
             self.editor_slot_of_pane(*pane).is_some_and(|slot| {
                 self.editors
                     .get(&slot)
@@ -3936,13 +3955,7 @@ impl Workspace {
                         .flat_map(|(_, l)| l.leaves())
                         .any(|p| self.editor_slot_of_pane(p) == Some(slot))
             })
-        });
-        dirty_document
-            || (terminal_settings(cx).confirm_close_terminal_tab()
-                && self.tab_has_running_shell(id, cx))
-            || panes
-                .iter()
-                .any(|pane| self.pane_close_ends_foreground_job(*pane, cx))
+        })
     }
 
     fn request_close_many(&mut self, ids: Vec<u64>, window: &mut Window, cx: &mut Context<Self>) {
@@ -4000,6 +4013,51 @@ impl Workspace {
             !handle.is_hosted()
                 && matches!(handle.status(), labonair_terminal::SessionStatus::Running)
         })
+    }
+
+    /// Whether a live hosted (detached) session is open in this window.
+    fn has_hosted_sessions(&self, cx: &App) -> bool {
+        self.panes.values().any(|entry| {
+            let handle = entry.view.read(cx).handle();
+            handle.is_hosted()
+                && matches!(handle.status(), labonair_terminal::SessionStatus::Running)
+        })
+    }
+
+    /// Window close / quit hook: opens the quit confirmation when
+    /// `confirmQuitWithActiveSessions` asks for one and returns `true` (the
+    /// close is vetoed); `false` means close now.
+    pub fn request_quit(
+        &mut self,
+        confirm_setting: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let kind = crate::session_lifecycle::quit_prompt_kind(
+            terminal_settings(cx).session_host(),
+            self.has_hosted_sessions(cx),
+            self.has_running_shells(cx),
+            confirm_setting,
+        );
+        let Some(kind) = kind else {
+            return false;
+        };
+        self.pending_quit = Some(kind);
+        window.focus(&self.focus_handle);
+        cx.notify();
+        true
+    }
+
+    fn cancel_quit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.pending_quit = None;
+        self.focus_active(window, cx);
+        cx.notify();
+    }
+
+    fn confirm_quit(&mut self, stop_all: bool, cx: &mut Context<Self>) {
+        self.pending_quit = None;
+        cx.emit(WorkspaceEvent::QuitConfirmed { stop_all });
+        cx.notify();
     }
 
     /// Whether a workspace (terminal) tab has at least one local pane whose
@@ -7526,16 +7584,140 @@ impl Workspace {
             }))
     }
 
+    /// Why `id` (a tab or a pane) asks before closing, and the name to show.
+    fn close_reason(&self, id: u64, cx: &App) -> (crate::session_lifecycle::CloseReason, String) {
+        use crate::session_lifecycle::CloseReason;
+        let is_tab = self.tabs.read(cx).get(id).is_some();
+        let label = if is_tab {
+            self.tabs
+                .read(cx)
+                .get(id)
+                .map(Tab::label)
+                .unwrap_or_default()
+        } else {
+            self.pane_meta
+                .get(id)
+                .map(|m| m.display_title().to_string())
+                .unwrap_or_default()
+        };
+        if let Some(space) = self.closing_space {
+            let name = self
+                .spaces
+                .read(cx)
+                .get(space)
+                .map(|s| s.name.clone())
+                .unwrap_or_default();
+            let n = self
+                .tabs
+                .read(cx)
+                .tabs_in_space(space)
+                .iter()
+                .filter(|t| self.close_requires_confirmation(t.id, cx))
+                .count();
+            return (CloseReason::CloseSpace(name, n.max(1)), label);
+        }
+        let dirty = if is_tab {
+            self.tab_has_dirty_document(id, cx)
+        } else {
+            !self.pane_close_ends_foreground_job(id, cx)
+        };
+        let reason = if dirty {
+            CloseReason::DirtyEditor
+        } else {
+            CloseReason::RunningJob
+        };
+        (reason, label)
+    }
+
+    /// The quit confirmation (same overlay pattern as [`Self::render_confirm`]).
+    fn render_quit_confirm(
+        &mut self,
+        kind: crate::session_lifecycle::QuitPrompt,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        use crate::session_lifecycle::QuitPrompt;
+        let theme = self.theme.read(cx);
+        let (card, fg, border) = (theme.card(), theme.foreground(), theme.border());
+        let c = Palette::from_theme(theme);
+        let (message, quit_label) = match kind {
+            QuitPrompt::KeepOrStop => (
+                "Terminal sessions in the background host keep running after you quit; \
+                 shells that are not hosted end. Quit and stop all sessions ends everything.",
+                "Quit (keep sessions running)",
+            ),
+            QuitPrompt::Anyway => (
+                "A terminal or SSH shell is still running. Quitting ends running shells.",
+                "Quit anyway",
+            ),
+        };
+        let mut buttons = div().flex().gap_2().justify_end().child(
+            labonair_ui_kit::button("quit-cancel", c, ButtonVariant::Subtle, ButtonSize::Sm)
+                .child("Cancel")
+                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                    this.cancel_quit(window, cx);
+                })),
+        );
+        if kind == QuitPrompt::KeepOrStop {
+            buttons = buttons.child(
+                labonair_ui_kit::button(
+                    "quit-stop-all",
+                    c,
+                    ButtonVariant::TintedError,
+                    ButtonSize::Sm,
+                )
+                .child("Quit and stop all sessions")
+                .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+                    this.confirm_quit(true, cx);
+                })),
+            );
+        }
+        buttons = buttons.child(
+            labonair_ui_kit::button(
+                "quit-confirm",
+                c,
+                if kind == QuitPrompt::KeepOrStop {
+                    ButtonVariant::Action
+                } else {
+                    ButtonVariant::TintedError
+                },
+                ButtonSize::Sm,
+            )
+            .child(quit_label)
+            .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+                this.confirm_quit(false, cx);
+            })),
+        );
+        div()
+            .absolute()
+            .inset_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(crate::theme::modal_scrim())
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .p_4()
+                    .max_w(px(460.0))
+                    .rounded_lg()
+                    .bg(card)
+                    .border_1()
+                    .border_color(border)
+                    .text_color(fg)
+                    .child("Quit Labonair?")
+                    .child(SharedString::from(message))
+                    .child(buttons),
+            )
+    }
+
     fn render_confirm(&mut self, id: u64, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme.read(cx);
         let (card, fg, border) = (theme.card(), theme.foreground(), theme.border());
         let c = Palette::from_theme(theme);
-        let label = self
-            .tabs
-            .read(cx)
-            .get(id)
-            .map(Tab::label)
-            .unwrap_or_default();
+        let (reason, label) = self.close_reason(id, cx);
+        let (message, confirm_label) = crate::session_lifecycle::close_prompt_text(&reason, &label);
 
         div()
             .absolute()
@@ -7555,9 +7737,7 @@ impl Workspace {
                     .border_1()
                     .border_color(border)
                     .text_color(fg)
-                    .child(SharedString::from(format!(
-                        "Discard unsaved changes to \u{201c}{label}\u{201d}?"
-                    )))
+                    .child(SharedString::from(message))
                     .child(
                         div()
                             .flex()
@@ -7584,7 +7764,7 @@ impl Workspace {
                                     ButtonVariant::TintedError,
                                     ButtonSize::Sm,
                                 )
-                                .child("Discard")
+                                .child(confirm_label)
                                 .on_click(cx.listener(
                                     move |this, _: &ClickEvent, window, cx| {
                                         this.confirm_close(id, window, cx);
@@ -8083,6 +8263,9 @@ impl Render for Workspace {
         let confirm = self
             .confirm_close
             .map(|id| self.render_confirm(id, cx).into_any_element());
+        let quit_confirm = self
+            .pending_quit
+            .map(|kind| self.render_quit_confirm(kind, cx).into_any_element());
         self.tick_menus(window, cx);
         let context_menu = self
             .context_menu
@@ -8178,6 +8361,7 @@ impl Render for Workspace {
             .capture_key_down(cx.listener(Self::cancel_drag_on_escape))
             .child(docked)
             .children(confirm)
+            .children(quit_confirm)
             .children(context_menu)
             .children(new_tab_menu)
             .children(tab_hover)
@@ -8190,7 +8374,10 @@ impl Render for Workspace {
 impl Workspace {
     fn on_key_down(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let ks = &ev.keystroke;
-        if self.confirm_close.is_some() && ks.key == "escape" {
+        if self.pending_quit.is_some() && ks.key == "escape" {
+            self.cancel_quit(window, cx);
+            cx.stop_propagation();
+        } else if self.confirm_close.is_some() && ks.key == "escape" {
             self.cancel_pending_close(window, cx);
             cx.stop_propagation();
         }

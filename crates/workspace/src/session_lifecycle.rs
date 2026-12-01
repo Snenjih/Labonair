@@ -16,6 +16,9 @@
 //! | | no live lease remains | [`SpaceCloseAction::LeaveAndDelete`] (tabs close as above) |
 //! | Quit, crash, window close | | detach ([`QuitAction::DetachAll`]) |
 //! | `Quit and Stop All Sessions` | | [`QuitAction::StopAll`] |
+//! | Quit prompt (`confirmQuitWithActiveSessions`) | setting off, or no running app-bound shell | [`QuitPrompt`] `None` (closes at once) |
+//! | | detached mode and the window holds hosted sessions | [`QuitPrompt::KeepOrStop`] (Quit / Quit and stop all / Cancel) |
+//! | | otherwise | [`QuitPrompt::Anyway`] (Quit anyway / Cancel) |
 //! | Restore a hosted pane | live session carries the pane tag | [`HostRestore::Attach`] |
 //! | | no such session | [`HostRestore::Replay`] |
 //! | Startup, unheld host session | exited | [`OrphanPlan::ack`] |
@@ -28,7 +31,7 @@
 
 use std::collections::HashSet;
 
-use labonair_settings::content::terminal::OrphanSessions;
+use labonair_settings::content::terminal::{OrphanSessions, SessionHostMode};
 use labonair_terminal::BackgroundSession;
 
 /// What is known about a hosted session when one of its views closes.
@@ -131,6 +134,66 @@ pub(crate) fn quit_action(mode: QuitMode) -> QuitAction {
     match mode {
         QuitMode::Normal => QuitAction::DetachAll,
         QuitMode::StopAllSessions => QuitAction::StopAll,
+    }
+}
+
+/// Which confirmation the window-close/quit hook shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QuitPrompt {
+    /// Detached mode with hosted sessions: keep them, stop them, or cancel.
+    KeepOrStop,
+    /// App-bound shells only: they end with the app.
+    Anyway,
+}
+
+/// `has_running_shells` keeps its meaning (a live app-bound shell; hosted ones
+/// never count, ADR 0009), so hosted-only windows still close without asking.
+pub fn quit_prompt_kind(
+    mode: SessionHostMode,
+    has_hosted: bool,
+    has_running_shells: bool,
+    setting: bool,
+) -> Option<QuitPrompt> {
+    if !setting || !has_running_shells {
+        return None;
+    }
+    Some(if mode == SessionHostMode::Detached && has_hosted {
+        QuitPrompt::KeepOrStop
+    } else {
+        QuitPrompt::Anyway
+    })
+}
+
+/// Why a close asks for confirmation; picks the dialog copy.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum CloseReason {
+    DirtyEditor,
+    RunningJob,
+    /// Space name and how many of its tabs ask for confirmation.
+    CloseSpace(String, usize),
+}
+
+/// Dialog message and confirm-button label for a pending close.
+pub(crate) fn close_prompt_text(reason: &CloseReason, label: &str) -> (String, &'static str) {
+    match reason {
+        CloseReason::DirtyEditor => (
+            format!("Discard unsaved changes to \u{201c}{label}\u{201d}?"),
+            "Discard",
+        ),
+        CloseReason::RunningJob => (
+            format!(
+                "End the running process in \u{201c}{label}\u{201d}? The session will be terminated."
+            ),
+            "End process",
+        ),
+        CloseReason::CloseSpace(name, n) => (
+            format!(
+                "Close Space \u{201c}{name}\u{201d}? It is deleted when nobody else is in it; \
+                 unsaved changes in {n} {} are discarded.",
+                if *n == 1 { "tab" } else { "tabs" }
+            ),
+            "Close Space",
+        ),
     }
 }
 
@@ -450,5 +513,52 @@ mod tests {
         assert_eq!(space_close_action(false), SpaceCloseAction::LeaveAndDelete);
         assert_eq!(quit_action(QuitMode::Normal), QuitAction::DetachAll);
         assert_eq!(quit_action(QuitMode::StopAllSessions), QuitAction::StopAll);
+    }
+}
+
+#[cfg(test)]
+mod prompt_tests {
+    use super::*;
+    use SessionHostMode::{App, Detached};
+
+    #[test]
+    fn quit_prompt_table() {
+        assert_eq!(quit_prompt_kind(Detached, true, true, false), None);
+        assert_eq!(quit_prompt_kind(Detached, true, false, true), None);
+        assert_eq!(
+            quit_prompt_kind(Detached, true, true, true),
+            Some(QuitPrompt::KeepOrStop)
+        );
+        assert_eq!(
+            quit_prompt_kind(Detached, false, true, true),
+            Some(QuitPrompt::Anyway)
+        );
+        assert_eq!(
+            quit_prompt_kind(App, true, true, true),
+            Some(QuitPrompt::Anyway)
+        );
+    }
+
+    #[test]
+    fn close_copy_depends_on_reason() {
+        let (m, b) = close_prompt_text(&CloseReason::DirtyEditor, "a.rs");
+        assert_eq!(
+            (m.as_str(), b),
+            (
+                "Discard unsaved changes to \u{201c}a.rs\u{201d}?",
+                "Discard"
+            )
+        );
+        let (m, _) = close_prompt_text(&CloseReason::RunningJob, "zsh");
+        assert!(
+            m.contains("End the running process in \u{201c}zsh\u{201d}")
+                && m.contains("terminated")
+        );
+        let (m, b) = close_prompt_text(&CloseReason::CloseSpace("S".into(), 1), "x");
+        assert!(
+            m.contains("Space \u{201c}S\u{201d}") && m.contains("1 tab are") && b == "Close Space"
+        );
+        let (m, _) = close_prompt_text(&CloseReason::CloseSpace("S".into(), 3), "x");
+        assert!(m.contains("3 tabs are"));
     }
 }
