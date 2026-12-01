@@ -72,16 +72,16 @@ Baseline (WP0): `scripts/check.sh` on unchanged main = green (exit 0).
 | K-02 | partial (WP10c): space::New/Switch/Join/Rename/Close, session::SaveNow, workspace::ToggleSessionRestore, terminal::KillSession/TakeResizeControl/ReconnectToHost/ShowHostStatus/RemoveExitedBackgroundSessions added by owners. Deferred: space::MoveTabToSpace (no move-tab op exists: new feature), session::ClearSaved (state is shared SQLite; destructive across windows, needs ADR), Open Host Log (no reveal-file contract); terminal::Detach -> WP10d |
 | K-03 | partial (WP10c): background-host group titles + restart confirmation; Recover kept. Deferred: parametrized tab::Select/pane::* (keymap/alias churn, low value), debug gating done in WP10a |
 | K-04 | fixed except deferred Space-menu extras (WP10d, WP10e): hosted context menus; SHA-256 host-key fingerprints additive (WP10e) |
-| U-01 | open |
+| U-01 | fixed (WP11b): compact top-right pill; not visually verified |
 | U-02 | fixed (WP11a): confirmation dialog replaces 3s notification; Quit/Quit-and-stop-all/Cancel. Decision for user: hosted-only windows still close without asking (ADR 0009 l.85); Cmd-Q bypasses the hook as before |
 | U-03 | superseded by R-01 (WP7): close now ends unreferenced sessions; explicit 'Detach' (WP10d) keeps them; dialog copy per reason (WP11a) |
 | U-04 | fixed (WP8c): dirty confirmation + explanatory menu label; label width not visually verified |
 | U-05 | partial (WP10c): palette rows show participants/occupied; tab-strip occupied indicator not added (new chrome needs ADR) |
-| U-06 | open |
-| U-07 | open |
-| U-08 | open |
+| U-06 | fixed (WP11b): Retry action on startup failure; not run in app |
+| U-07 | audited (WP11b): no raw colors in scm/diff/sftp; ~86 spacing px(..) duplicate palette.space (panel_scm 55, project_diff 24, git_change_row 3, sftp 4) and row heights 20/22 maybe ListItem; migration deferred as churn, list in progress notes |
+| U-08 | closed (WP11b): docs note only; GPUI 0.2.2 has no a11y API; TODO(a11y) in status_bar.rs:107 |
 | Z-01 | docs in WP12 (defaults sessionRestore=true now, defaultStartupTab=Empty) |
-| Z-02 | partial: scrollback live (B-07, WP5a); sessionHost 'new sessions only' hint -> WP11 |
+| Z-02 | fixed: live scrollback (WP5a); sessionHost hint already present in settings-ui schema.rs:686 |
 | Z-03 | deferred: moving machine-written state out of config_dir needs per-file legacy migration across 5 owner crates + settings migrator v2 reads workspace-layout.json; separate ADR/follow-up |
 | Z-04 | fixed (WP7): terminal.orphanSessions ask|open|ignore |
 | Z-05 | closed-no-bug: code default is 'claude --continue' (terminal/src/resume.rs:16) = ADR 0009; 'claude -c' in settings-content test is a user-override fixture |
