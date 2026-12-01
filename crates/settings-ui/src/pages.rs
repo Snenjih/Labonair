@@ -737,6 +737,7 @@ const TERMINAL_MAIN: &[Group] = &[
         "Sessions",
         &[
             "terminal.resumeOnRestore",
+            "terminal.orphanSessions",
             // The background session host is unix-only.
             #[cfg(unix)]
             ">background-hosts",

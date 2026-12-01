@@ -816,6 +816,25 @@ impl WorkspaceStorage {
         Ok(keys)
     }
 
+    /// Whether a scrollback key (a hosted pane's tag) is referenced by any
+    /// persisted tab other than `tab` of `space`: another Space, or another
+    /// tab. Read-only; the closing tab's own row is ignored because its
+    /// removal is persisted a moment later.
+    pub fn scrollback_key_referenced_outside(
+        &self,
+        key: &str,
+        space: SpaceId,
+        tab: TabId,
+    ) -> StoreResult<bool> {
+        let refs: i64 = self.connection().query_row(
+            "SELECT COUNT(*) FROM scrollback_refs \
+             WHERE scrollback_key = ?1 AND NOT (space_id = ?2 AND tab_id = ?3)",
+            params![key, space.to_string(), tab.to_string()],
+            |row| row.get(0),
+        )?;
+        Ok(refs > 0)
+    }
+
     /// Issue a generation-fenced permit only when a key has no Workspace
     /// references and no live Detached host session owns it. Tombstoning is
     /// atomic with the reference check, so a stale tab write cannot revive it.
@@ -1666,5 +1685,41 @@ mod tests {
         ));
         assert!(store.confirm_gc(&permit).unwrap());
         assert!(!store.confirm_gc(&permit).unwrap());
+    }
+
+    #[test]
+    fn scrollback_key_reference_ignores_only_the_given_tab() {
+        let store = WorkspaceStorage::in_memory().unwrap();
+        let (lease, space) = store
+            .claim_startup(WorkspaceInstanceId::new(), NOW, TTL, true)
+            .unwrap();
+        let mut mine = tab("terminal");
+        mine.scrollback_keys.push("pane-a".into());
+        let mine_id = mine.id;
+        store
+            .apply_change(
+                &lease,
+                0,
+                WorkspaceChange::AddTab {
+                    tab: mine,
+                    position: 0,
+                },
+                NOW,
+            )
+            .unwrap();
+        // Only the tab itself holds the key.
+        assert!(!store
+            .scrollback_key_referenced_outside("pane-a", space.id, mine_id)
+            .unwrap());
+        // Any other tab or Space holding it counts.
+        assert!(store
+            .scrollback_key_referenced_outside("pane-a", space.id, TabId::new())
+            .unwrap());
+        assert!(store
+            .scrollback_key_referenced_outside("pane-a", SpaceId::new(), mine_id)
+            .unwrap());
+        assert!(!store
+            .scrollback_key_referenced_outside("pane-b", space.id, TabId::new())
+            .unwrap());
     }
 }

@@ -7,14 +7,37 @@
 
 use gpui::{App, Context, Window};
 use labonair_notifications::{notification_center, Notification};
-use labonair_settings::content::terminal::SessionHostMode;
-use labonair_terminal::{BackgroundSession, HostControl};
+use labonair_settings::content::terminal::{OrphanSessions, SessionHostMode};
+use labonair_terminal::{BackgroundSession, HostControl, SessionStatus};
+use std::collections::HashSet;
 use std::time::Duration;
 
-use crate::host_restore;
-use crate::pane::WorkspaceLayout;
+use crate::pane::{PaneId, WorkspaceLayout};
 use crate::pane_kind::PaneKind;
+use crate::session_lifecycle::{close_action, orphan_plan, CloseAction, CloseFacts};
+use crate::tabs::Tab;
 use crate::{terminal_settings, PaneEntry, Workspace};
+
+/// Notification actions of the "background sessions found" offer.
+pub(crate) const ORPHANS_OPEN_ACTION: &str = "terminal-orphans-open";
+pub(crate) const ORPHANS_MANAGE_ACTION: &str = "terminal-orphans-manage";
+
+/// The persisted identity of a tab being closed: its Space and itself. Its own
+/// scrollback references do not count as "referenced elsewhere".
+pub(crate) type ClosingTab = (
+    labonair_workspace_storage::SpaceId,
+    labonair_workspace_storage::TabId,
+);
+
+/// A live hosted session whose last local view is closing; the host session
+/// ends unless another Space references it.
+pub(crate) struct HostedEnd {
+    host_id: u64,
+    /// The pane tag persisted Spaces reference it by.
+    key: String,
+    facts: CloseFacts,
+    closing: ClosingTab,
+}
 
 /// The control contract of the background host (ADR 0025): async, never
 /// blocks the UI thread, every call has a hard timeout.
@@ -109,65 +132,188 @@ impl Workspace {
         }
     }
 
-    /// Of the host's `alive` sessions, those no open pane holds: what a crash
-    /// or a closed window left behind.
-    fn recoverable_sessions(
-        &self,
-        alive: &[BackgroundSession],
-        cx: &App,
-    ) -> Vec<BackgroundSession> {
-        let adopted: Vec<u64> = self
-            .panes
+    /// Host ids of every hosted pane this window holds.
+    fn adopted_host_ids(&self, cx: &App) -> Vec<u64> {
+        self.panes
             .values()
             .filter_map(|entry| entry.view.read(cx).handle().host_session_id())
-            .collect();
-        host_restore::orphans(alive, &adopted)
-            .into_iter()
-            .cloned()
             .collect()
     }
 
-    /// Startup: open every unclaimed background session as a tab, no prompt.
-    pub(crate) fn open_background_sessions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn closing_ref(&self, tab: &Tab, cx: &App) -> Option<ClosingTab> {
+        let space = self.spaces.read(cx).get(tab.space_id)?.shared_id;
+        Some((space, tab.shared_id))
+    }
+
+    /// What is known about `pane`'s hosted session; `None` for any other pane.
+    fn hosted_close_facts(&self, pane: PaneId, cx: &App) -> Option<(CloseFacts, u64, String)> {
+        let entry = self.panes.get(&pane)?;
+        let handle = entry.view.read(cx).handle();
+        let host_id = handle.host_session_id()?;
+        let key = self
+            .ssh_tabs
+            .get(&entry.session_id)
+            .map_or_else(|| entry.scrollback_id.clone(), |ssh| ssh.ssh_id.clone());
+        let facts = CloseFacts {
+            hosted: true,
+            exited: matches!(handle.status(), SessionStatus::Exited(_)),
+            attached_count: handle
+                .hosted_attachment_status()
+                .map_or(0, |s| s.attached_count),
+            // Unknown without I/O; `end_hosted_session` asks the store.
+            referenced_by_other_space: false,
+            foreground_running: handle.has_foreground_job(),
+        };
+        Some((facts, host_id, key))
+    }
+
+    /// Whether closing `pane` would kill a foreground job in a hosted session
+    /// (asks first through the existing close confirmation). Assumes nothing
+    /// else references the session: a possible extra prompt, never a missed one.
+    pub(crate) fn pane_close_ends_foreground_job(&self, pane: PaneId, cx: &App) -> bool {
+        self.hosted_close_facts(pane, cx)
+            .is_some_and(|(facts, ..)| close_action(&facts) == CloseAction::EndSessionAfterConfirm)
+    }
+
+    /// The live hosted session of `pane` that closing may end. An exited one
+    /// is acknowledged by its view detaching, so it is not listed here.
+    pub(crate) fn hosted_session_to_end(
+        &self,
+        pane: PaneId,
+        closing: ClosingTab,
+        cx: &App,
+    ) -> Option<HostedEnd> {
+        let (facts, host_id, key) = self.hosted_close_facts(pane, cx)?;
+        (!facts.exited && close_action(&facts) != CloseAction::Detach).then_some(HostedEnd {
+            host_id,
+            key,
+            facts,
+            closing,
+        })
+    }
+
+    /// Ends the host session unless a persisted tab elsewhere still references
+    /// it. The reference lookup runs off the UI thread; a failed lookup keeps
+    /// the session (detach only).
+    pub(crate) fn end_hosted_session(&self, end: HostedEnd, cx: &mut Context<Self>) {
+        let storage = self.shared_storage.clone();
         let control = host_control(cx);
-        cx.spawn_in(window, async move |this, cx| {
-            let alive = control.list().await.unwrap_or_default();
-            this.update_in(cx, |this, window, cx| {
-                for session in this.recoverable_sessions(&alive, cx) {
-                    this.open_adopted_tab(&session, window, cx);
+        cx.spawn(async move |_this, cx| {
+            let referenced = match storage {
+                Some(storage) => {
+                    let (key, (space, tab)) = (end.key.clone(), end.closing);
+                    cx.background_executor()
+                        .spawn(async move {
+                            storage.scrollback_key_referenced_outside(&key, space, tab)
+                        })
+                        .await
+                        .unwrap_or(true)
                 }
-            })
-            .ok();
+                None => false,
+            };
+            let facts = CloseFacts {
+                referenced_by_other_space: referenced,
+                ..end.facts
+            };
+            if close_action(&facts) == CloseAction::Detach {
+                return;
+            }
+            if let Err(error) = control.kill(end.host_id).await {
+                tracing::warn!(%error, "could not end the closed terminal's host session");
+            }
         })
         .detach();
     }
 
-    /// `Terminal: Recover Background Sessions`: open every unclaimed session
-    /// as a new tab.
+    /// Startup: sort the unclaimed background sessions by
+    /// `terminal.orphanSessions` (ADR 0026), never opening them silently
+    /// unless the user chose `open`.
+    pub(crate) fn open_background_sessions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.handle_orphans(terminal_settings(cx).orphan_sessions(), false, window, cx);
+    }
+
+    /// `Terminal: Recover Background Sessions`: open every unclaimed live
+    /// session as a new tab.
     pub fn recover_background_sessions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.handle_orphans(OrphanSessions::Open, true, window, cx);
+    }
+
+    /// `explicit`: a user command, so sessions a Space still references count
+    /// as unclaimed and an empty result is reported.
+    fn handle_orphans(
+        &mut self,
+        mode: OrphanSessions,
+        explicit: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let control = host_control(cx);
+        let storage = self.shared_storage.clone().filter(|_| !explicit);
         cx.spawn_in(window, async move |this, cx| {
             let alive = control.list().await.unwrap_or_default();
-            this.update_in(cx, |this, window, cx| {
-                let found = this.recoverable_sessions(&alive, cx);
-                if found.is_empty() {
-                    notification_center(cx).update(cx, |center, cx| {
-                        center.push(
-                            Notification::info("No background sessions", "Nothing to recover.")
-                                .source("terminal")
-                                .dedupe_key("terminal:no-background-sessions"),
-                            cx,
-                        );
-                    });
-                    return;
+            let space_tags: HashSet<String> = match storage {
+                Some(storage) => cx
+                    .background_executor()
+                    .spawn(async move { storage.referenced_scrollback_keys() })
+                    .await
+                    .unwrap_or_default()
+                    .into_iter()
+                    .collect(),
+                None => HashSet::new(),
+            };
+            let ack = this
+                .update_in(cx, |this, window, cx| {
+                    let plan = orphan_plan(&alive, &this.adopted_host_ids(cx), &space_tags, mode);
+                    if explicit && plan.open.is_empty() && plan.ack.is_empty() {
+                        notification_center(cx).update(cx, |center, cx| {
+                            center.push(
+                                Notification::info("No background sessions", "Nothing to recover.")
+                                    .source("terminal")
+                                    .dedupe_key("terminal:no-background-sessions"),
+                                cx,
+                            );
+                        });
+                    }
+                    for session in &plan.open {
+                        this.open_adopted_tab(session, window, cx);
+                    }
+                    if !plan.offer.is_empty() && this.orphans_offered.is_none() {
+                        this.offer_orphans(plan.offer.len(), cx);
+                    }
+                    plan.ack
+                })
+                .unwrap_or_default();
+            for id in ack {
+                if let Err(error) = control.ack(id).await {
+                    tracing::warn!(%error, "could not clear an ended background session");
                 }
-                for session in found {
-                    this.open_adopted_tab(&session, window, cx);
-                }
-            })
-            .ok();
+            }
         })
         .detach();
+    }
+
+    /// The one actionable notification for live orphans, once per start.
+    fn offer_orphans(&mut self, count: usize, cx: &mut Context<Self>) {
+        let title = if count == 1 {
+            "1 background session found".to_string()
+        } else {
+            format!("{count} background sessions found")
+        };
+        let id = notification_center(cx).update(cx, |center, cx| {
+            center.push(
+                Notification::info(
+                    title,
+                    "Terminals are still running in the background host and no tab shows them.",
+                )
+                .source("terminal")
+                .dedupe_key("terminal:orphan-sessions")
+                .action(ORPHANS_OPEN_ACTION, "Open")
+                .action(ORPHANS_MANAGE_ACTION, "Manage")
+                .toast_for(Duration::from_secs(15)),
+                cx,
+            )
+        });
+        self.orphans_offered = id;
     }
 
     fn open_adopted_tab(

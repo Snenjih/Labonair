@@ -731,7 +731,7 @@ impl crate::Workspace {
             .collect::<Vec<_>>();
         for tab_id in removed_local {
             if let Some(tab) = self.tabs.update(cx, |tabs, cx| tabs.close(tab_id, cx)) {
-                self.retire_tab(&tab, cx);
+                self.retire_closed_tab(&tab, cx);
             }
         }
 

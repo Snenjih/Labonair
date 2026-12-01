@@ -462,6 +462,9 @@ pub(crate) fn bootstrap(
             WorkspaceEvent::OpenForwardPrompt(id) => {
                 this.open_forward_prompt(id.clone(), _window, cx)
             }
+            WorkspaceEvent::ManageTerminals => {
+                this.show_command_palette(Some(CommandSubmenu::Terminals), _window, cx)
+            }
             WorkspaceEvent::DiffCursorFile(_) => {}
         }
     })

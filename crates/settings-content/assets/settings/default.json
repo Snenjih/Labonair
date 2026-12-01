@@ -104,6 +104,10 @@
     "sessionHost": "app",
     // "off" | "ask" | "auto" — re-run the foreground command of a restored terminal.
     "resumeOnRestore": "ask",
+    // "ask" | "open" | "ignore" — background sessions no pane holds at startup:
+    // one notification offers them | open them as tabs | leave them alone.
+    // Exited ones are always acknowledged.
+    "orphanSessions": "ask",
     // Process name -> command to re-run, e.g. { "claude": "claude --continue" }.
     "resumeCommands": {},
     // Scrollback rows the detached session host keeps per session.

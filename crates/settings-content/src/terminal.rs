@@ -86,6 +86,28 @@ impl MergeFrom for ResumeOnRestore {
     }
 }
 
+/// What to do with background sessions no open pane holds at startup
+/// (ADR 0026). Exited ones are always acknowledged.
+#[derive(
+    Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum OrphanSessions {
+    /// One notification offers to open or manage them.
+    #[default]
+    Ask,
+    /// Open every one as a tab.
+    Open,
+    /// Leave them in the background without a prompt.
+    Ignore,
+}
+
+impl MergeFrom for OrphanSessions {
+    fn merge_from(&mut self, other: &Self) {
+        *self = *other;
+    }
+}
+
 #[derive(
     Clone, Debug, Default, PartialEq, Serialize, Deserialize, schemars::JsonSchema, MergeFrom,
 )]
@@ -144,6 +166,9 @@ pub struct TerminalContent {
     /// Re-run the foreground command of a restored terminal: `off`, `ask`
     /// (banner) or `auto`.
     pub resume_on_restore: Option<ResumeOnRestore>,
+    /// Background sessions no pane holds at startup: `ask` (notification),
+    /// `open` (as tabs) or `ignore`.
+    pub orphan_sessions: Option<OrphanSessions>,
     /// User overrides for the resume table: foreground process name -> command
     /// to re-run (e.g. `"claude": "claude --continue"`). Built-in defaults live
     /// in code; an entry here replaces the default for that process.
@@ -225,6 +250,7 @@ impl TerminalContent {
             terminal_shell_args: Some(String::new()),
             session_host: Some(SessionHostMode::App),
             resume_on_restore: Some(ResumeOnRestore::Ask),
+            orphan_sessions: Some(OrphanSessions::Ask),
             resume_commands: Some(BTreeMap::new()),
             detached_scrollback_lines: Some(5_000),
             agent_integrations: Some(true),
@@ -249,6 +275,16 @@ mod tests {
         assert_eq!(d.session_host, Some(SessionHostMode::App));
         assert_eq!(d.resume_on_restore, Some(ResumeOnRestore::Ask));
         assert_eq!(d.detached_scrollback_lines, Some(5_000));
+        assert_eq!(d.orphan_sessions, Some(OrphanSessions::Ask));
+        for (text, mode) in [
+            ("ask", OrphanSessions::Ask),
+            ("open", OrphanSessions::Open),
+            ("ignore", OrphanSessions::Ignore),
+        ] {
+            let parsed: TerminalContent =
+                serde_json::from_str(&format!(r#"{{"orphanSessions":"{text}"}}"#)).unwrap();
+            assert_eq!(parsed.orphan_sessions, Some(mode));
+        }
 
         let parsed: TerminalContent = serde_json::from_str(
             r#"{"sessionHost":"detached","resumeOnRestore":"auto",

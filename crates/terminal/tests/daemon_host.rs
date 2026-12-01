@@ -171,19 +171,11 @@ fn create_echo_detach_reattach_exit_and_tab_close() {
         handle.status() == SessionStatus::Exited(7)
     });
 
-    // Closing the tab detaches only this view. The exited host record remains
-    // available to any other Space that may still reference it.
+    // Closing the last view of an exited session acknowledges it (ADR 0026):
+    // the daemon forgets it without anyone acking by hand.
     let id = handle.id();
     drop(handle);
     registry.close(id);
-    until("exited session detached", || {
-        client
-            .list_sessions()
-            .unwrap()
-            .iter()
-            .any(|s| s.id == host_id && s.status == WireStatus::Exited && !s.attached)
-    });
-    client.ack(host_id);
     until("session acknowledged", || {
         !client
             .list_sessions()

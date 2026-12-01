@@ -239,7 +239,8 @@ fn terminal_subtitle(session: &crate::BackgroundSession, open_here: bool) -> Str
             "open in another window"
         }
     } else {
-        "detached"
+        // No tab of this window and nobody else attached: left behind.
+        "orphaned (background)"
     };
     [
         session.cwd.as_deref(),
@@ -359,6 +360,6 @@ mod terminals_submenu_tests {
         let sub = |attached, exited, here| terminal_subtitle(&session(1, attached, exited), here);
         assert!(sub(false, true, false).ends_with("exited"));
         assert!(sub(true, false, false).ends_with("open in another window"));
-        assert!(sub(false, false, false).ends_with("detached"));
+        assert!(sub(false, false, false).ends_with("orphaned (background)"));
     }
 }
