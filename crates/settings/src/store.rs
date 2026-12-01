@@ -1036,16 +1036,7 @@ fn json_leaf<'a>(value: &'a Value, path: &str) -> Option<&'a Value> {
 }
 
 fn default_user_path() -> PathBuf {
-    #[cfg(not(target_os = "windows"))]
-    let base = dirs::home_dir()
-        .expect("cannot resolve home dir")
-        .join(".config");
-    #[cfg(target_os = "windows")]
-    let base = dirs::config_dir().expect("cannot resolve config dir");
-
-    let dir = base.join("labonair");
-    let _ = std::fs::create_dir_all(&dir);
-    dir.join("config.json")
+    labonair_filesystem::paths::config_dir().join("config.json")
 }
 
 /// The commented scaffold [`ensure_user_settings_file`] writes for a user

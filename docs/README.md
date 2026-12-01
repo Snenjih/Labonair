@@ -48,3 +48,4 @@ Authority order when sources disagree: the user's current decision → these doc
 | [0019](adr/0019-smart-command-palette-search.md) | Smart, personalized command-palette search | Accepted |
 | [0020](adr/0020-agent-driven-keep-awake.md) | Agent-driven keep-awake | Accepted |
 | [0021](adr/0021-shared-util-crate.md) | Shared std-only util crate | Accepted |
+| [0022](adr/0022-single-data-dir-provider.md) | Single data-dir provider | Accepted |

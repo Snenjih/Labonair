@@ -31,7 +31,6 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 rust-embed = { workspace = true }
 tracing = { workspace = true }
-dirs = { workspace = true }
 tokio = { workspace = true }
 labonair-theme = { path = "../theme" }
 labonair-theme-ui = { path = "../theme-ui" }

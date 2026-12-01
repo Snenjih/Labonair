@@ -4131,9 +4131,9 @@ dependencies = [
 name = "labonair"
 version = "1.0.0"
 dependencies = [
- "dirs 6.0.0",
  "gpui",
  "gpui-component",
+ "labonair-filesystem",
  "labonair-shell",
  "labonair-terminal",
  "labonair-theme",
@@ -4450,10 +4450,10 @@ dependencies = [
 name = "labonair-keymap"
 version = "1.0.0"
 dependencies = [
- "dirs 6.0.0",
  "gpui",
  "jsonc-parser",
  "labonair-command-palette-core",
+ "labonair-filesystem",
  "serde_json",
  "tracing",
 ]
@@ -4654,13 +4654,13 @@ dependencies = [
 name = "labonair-settings"
 version = "1.0.0"
 dependencies = [
- "dirs 6.0.0",
  "gpui",
  "inventory",
  "jsonc-parser",
  "jsonschema",
  "labonair-command-palette-core",
  "labonair-command-palette-runtime",
+ "labonair-filesystem",
  "labonair-settings-content",
  "labonair-settings-json",
  "labonair-settings-macros",
@@ -4758,7 +4758,6 @@ dependencies = [
 name = "labonair-shell"
 version = "1.0.0"
 dependencies = [
- "dirs 6.0.0",
  "gpui",
  "gpui-component",
  "labonair-activity-ui",

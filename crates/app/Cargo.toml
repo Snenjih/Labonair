@@ -22,7 +22,7 @@ labonair-shell = { path = "../shell" }
 tokio = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
-dirs = { workspace = true }
+labonair-filesystem = { path = "../filesystem" }
 
 # macOS dock / cmd-tab icon shim (`src/dock_icon.rs`). GPUI 0.2.2 exposes no
 # runtime app-icon API, and an un-bundled `cargo run` binary otherwise shows the

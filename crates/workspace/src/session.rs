@@ -542,10 +542,7 @@ pub fn remap_layout(
 // ─────────────────────────────── storage ─────────────────────────────────
 
 fn snapshot_path() -> PathBuf {
-    dirs::data_dir()
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join("labonair")
-        .join("session.json")
+    labonair_filesystem::paths::data_dir().join("session.json")
 }
 
 /// The persisted snapshot, or `None` if there is none / it is unreadable / its

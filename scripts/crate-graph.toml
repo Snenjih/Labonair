@@ -497,7 +497,7 @@ role = "service"
 layer = "product"
 
 [allowed_edges]
-"labonair" = ["labonair-shell", "labonair-terminal", "labonair-theme"]
+"labonair" = ["labonair-filesystem", "labonair-shell", "labonair-terminal", "labonair-theme"]
 "labonair-activity" = []
 "labonair-activity-ui" = ["labonair-activity", "labonair-panel", "labonair-theme", "labonair-ui-kit"]
 "labonair-ai" = ["labonair-filesystem", "labonair-util"]
@@ -520,7 +520,7 @@ layer = "product"
 "labonair-hosts" = ["labonair-command-palette-core", "labonair-errors", "labonair-persistence", "labonair-secrets", "labonair-util"]
 "labonair-hosts-host" = ["labonair-forwards", "labonair-hosts", "labonair-ssh"]
 "labonair-hosts-ui" = ["labonair-command-palette-core", "labonair-command-palette-runtime", "labonair-credentials", "labonair-errors", "labonair-forwards", "labonair-hosts", "labonair-hosts-host", "labonair-notifications", "labonair-persistence", "labonair-secrets", "labonair-settings", "labonair-snippets", "labonair-ssh", "labonair-theme", "labonair-ui-kit"]
-"labonair-keymap" = ["labonair-command-palette-core"]
+"labonair-keymap" = ["labonair-command-palette-core", "labonair-filesystem"]
 "labonair-keymap-ui" = ["labonair-command-palette-core", "labonair-keymap", "labonair-notifications", "labonair-settings", "labonair-theme", "labonair-ui-kit"]
 "labonair-mcp-core" = []
 "labonair-mcp-server" = ["labonair-errors", "labonair-events", "labonair-hosts", "labonair-mcp-core", "labonair-persistence", "labonair-secrets", "labonair-ssh-transport"]
@@ -535,7 +535,7 @@ layer = "product"
 "labonair-panel-snippets" = ["labonair-command-palette-core", "labonair-command-palette-runtime", "labonair-hosts", "labonair-notifications", "labonair-panel", "labonair-persistence", "labonair-snippets", "labonair-snippets-host", "labonair-theme", "labonair-ui-kit", "labonair-util"]
 "labonair-persistence" = []
 "labonair-secrets" = ["labonair-filesystem"]
-"labonair-settings" = ["labonair-command-palette-core", "labonair-command-palette-runtime", "labonair-settings-content", "labonair-settings-json", "labonair-settings-macros"]
+"labonair-settings" = ["labonair-command-palette-core", "labonair-command-palette-runtime", "labonair-filesystem", "labonair-settings-content", "labonair-settings-json", "labonair-settings-macros"]
 "labonair-settings-content" = ["labonair-settings-macros"]
 "labonair-settings-json" = []
 "labonair-settings-macros" = []

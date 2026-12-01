@@ -20,10 +20,7 @@ use serde::{Deserialize, Serialize};
 const MIN_SIZE: f32 = 200.0;
 
 fn state_path() -> PathBuf {
-    dirs::data_dir()
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join("labonair")
-        .join("window.json")
+    labonair_filesystem::paths::data_dir().join("window.json")
 }
 
 #[derive(Serialize, Deserialize)]

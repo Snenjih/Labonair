@@ -12,7 +12,7 @@ path = "src/lib.rs"
 labonair-command-palette-core = { path = "../command-palette-core" }
 serde_json = { workspace = true }
 jsonc-parser = { version = "0.23", features = ["serde"] }
-dirs = { workspace = true }
+labonair-filesystem = { path = "../filesystem" }
 tracing = { workspace = true }
 
 [dev-dependencies]
