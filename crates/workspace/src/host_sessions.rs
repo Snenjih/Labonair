@@ -17,7 +17,9 @@ const QUIT_SCROLLBACK_TIMEOUT: Duration = Duration::from_secs(2);
 
 use crate::pane::{PaneId, WorkspaceLayout};
 use crate::pane_kind::PaneKind;
-use crate::session_lifecycle::{close_action, orphan_plan, CloseAction, CloseFacts};
+use crate::session_lifecycle::{
+    close_action, orphan_plan, quit_action, CloseAction, CloseFacts, QuitAction, QuitMode,
+};
 use crate::tabs::Tab;
 use crate::{terminal_settings, PaneEntry, Workspace};
 
@@ -428,8 +430,10 @@ impl Workspace {
             if let Some(save) = save {
                 save.await;
             }
-            if let Err(error) = control.stop_all().await {
-                tracing::warn!(%error, "background host not stopped before quit");
+            if quit_action(QuitMode::StopAllSessions) == QuitAction::StopAll {
+                if let Err(error) = control.stop_all().await {
+                    tracing::warn!(%error, "background host not stopped before quit");
+                }
             }
             // Commit the last layout and drop the lease (bounded), as a window
             // close does; `cx.quit()` does not run the window-close hook.

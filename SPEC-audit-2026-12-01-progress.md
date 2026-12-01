@@ -30,7 +30,7 @@ Baseline (WP0): `scripts/check.sh` on unchanged main = green (exit 0).
 | R-05 | fixed (WP8a): active-tab keyed by space uuid, legacy file read as fallback |
 | R-06 | fixed (WP5b): explicit two-step confirm naming all windows; no automatic path replaces a host. Palette 'Restart Host' has no confirm -> WP10 |
 | P-01 | fixed (WP3, ADR 0022) |
-| P-02 | open |
+| P-02 | fixed minimal (WP9): rules in session_lifecycle.rs with one decision table. Recommendation: extract SessionLifecycle/HostSessions component (restore_alive, orphan offer state, async kill/ack via HostControl) and SpaceController (shared-lease transitions, sync poll); route shell window-close via quit_action; one lifecycle at a time with table tests as safety net |
 | P-03 | open |
 | P-04 | fixed (WP6): HostControl in terminal |
 | P-05 | fixed (WP4b, hosted_pane.rs) |

@@ -41,7 +41,6 @@ pub mod file_finder;
 pub(crate) mod forward_attachments;
 pub(crate) mod forward_notify;
 pub mod frame_insets;
-mod host_restore;
 mod host_sessions;
 pub mod layout;
 pub mod live_bridge;

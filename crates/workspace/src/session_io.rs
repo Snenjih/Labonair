@@ -25,11 +25,11 @@ use gpui::{Context, Window};
 use labonair_settings::content::terminal::SessionHostMode;
 use labonair_terminal::SshHostedHost;
 
-use crate::host_restore::{self, HostRestore};
 use crate::pane::{PaneId, WorkspaceLayout};
 use crate::pane_kind::PaneKind;
 use crate::resume::{self, Resume};
 use crate::session::{HostKind, PaneSessionKind, PaneSessionSnapshot, RestoreResult};
+use crate::session_lifecycle::{decide as decide_restore, HostRestore};
 use crate::session_v3::{
     restore_tree, EditorPaneState, PaneGroupSnapshot, PaneState, SerializedTree, SessionSnapshotV3,
     SftpPaneState, SpaceEntryV3, SpacesSnapshotV3,
@@ -373,7 +373,7 @@ impl Workspace {
         if t.host_kind != HostKind::Detached && ts.session_host() != SessionHostMode::Detached {
             return false;
         }
-        let HostRestore::Attach(host_session_id) = host_restore::decide(
+        let HostRestore::Attach(host_session_id) = decide_restore(
             t.host_session_id,
             t.scrollback_id.as_deref(),
             self.restore_alive.as_deref().unwrap_or_default(),
