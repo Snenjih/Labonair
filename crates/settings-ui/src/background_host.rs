@@ -33,12 +33,18 @@ pub(crate) struct HostBlock {
     seen: bool,
     /// A kill / stop / restart is in flight.
     busy: bool,
+    /// "Restart host" was clicked once; the next click confirms (R-06).
+    confirm_restart: bool,
 }
 
 #[derive(Clone, Copy)]
 enum HostAction {
     Kill(u64),
     StopAll,
+    RemoveExited,
+    /// First click on "Restart host": ask for confirmation.
+    ArmRestart,
+    CancelRestart,
     Restart,
 }
 
@@ -76,6 +82,15 @@ pub(crate) fn status_text(snapshot: &BackgroundHostSnapshot) -> String {
             )
         }
     }
+}
+
+/// The confirmation prompt of "Restart host": restarting ends the sessions of
+/// every app window / instance connected to the host, not just this one.
+pub(crate) fn restart_confirm_text(sessions: usize) -> String {
+    format!(
+        "Restarting ends {} in ALL app windows and instances connected to this host. Click again to confirm.",
+        plural(sessions)
+    )
 }
 
 fn last_component(path: &str) -> &str {
@@ -201,6 +216,19 @@ impl SettingsView {
         if self.host.busy {
             return;
         }
+        match action {
+            HostAction::ArmRestart => {
+                self.host.confirm_restart = true;
+                cx.notify();
+                return;
+            }
+            HostAction::CancelRestart => {
+                self.host.confirm_restart = false;
+                cx.notify();
+                return;
+            }
+            _ => self.host.confirm_restart = false,
+        }
         self.host.busy = true;
         cx.notify();
         let tokio = self.tokio.clone();
@@ -208,7 +236,9 @@ impl SettingsView {
             let call = match action {
                 HostAction::Kill(id) => service.kill(id),
                 HostAction::StopAll => service.stop_all(),
+                HostAction::RemoveExited => service.remove_exited(),
                 HostAction::Restart => service.restart(),
+                HostAction::ArmRestart | HostAction::CancelRestart => return,
             };
             let result = tokio.spawn(call).await;
             let snapshot = fetch(service, tokio).await;
@@ -260,12 +290,44 @@ impl SettingsView {
         match item {
             HostItem::Status(snapshot) => {
                 let mut buttons = h_stack().gap(c.space(8.0));
+                let mut description = status_text(snapshot);
                 if let BackgroundHostStatus::Incompatible { sessions, .. } = &snapshot.status {
+                    if self.host.confirm_restart {
+                        description = restart_confirm_text(*sessions as usize);
+                        buttons = buttons
+                            .child(self.host_button(
+                                "settings-host-restart-cancel",
+                                "Cancel".to_string(),
+                                ButtonVariant::OutlinedGhost,
+                                HostAction::CancelRestart,
+                                c,
+                                cx,
+                            ))
+                            .child(self.host_button(
+                                "settings-host-restart-confirm",
+                                format!("Confirm restart ({} end)", plural(*sessions as usize)),
+                                ButtonVariant::TintedError,
+                                HostAction::Restart,
+                                c,
+                                cx,
+                            ));
+                    } else {
+                        buttons = buttons.child(self.host_button(
+                            "settings-host-restart",
+                            format!("Restart host ({} end)", plural(*sessions as usize)),
+                            ButtonVariant::TintedError,
+                            HostAction::ArmRestart,
+                            c,
+                            cx,
+                        ));
+                    }
+                }
+                if snapshot.sessions.iter().any(|s| s.exited) {
                     buttons = buttons.child(self.host_button(
-                        "settings-host-restart",
-                        format!("Restart host ({} end)", plural(*sessions as usize)),
-                        ButtonVariant::TintedError,
-                        HostAction::Restart,
+                        "settings-host-remove-exited",
+                        "Remove all exited sessions".to_string(),
+                        ButtonVariant::OutlinedGhost,
+                        HostAction::RemoveExited,
                         c,
                         cx,
                     ));
@@ -281,7 +343,7 @@ impl SettingsView {
                     ));
                 }
                 settings_row("settings-host-status", *c, "Host status")
-                    .description(status_text(snapshot))
+                    .description(description)
                     .control(buttons)
                     .into_any_element()
             }
@@ -348,6 +410,12 @@ mod tests {
             )),
             "Incompatible (build abc), 2 sessions"
         );
+    }
+
+    #[test]
+    fn restart_confirmation_names_count_and_all_windows() {
+        let text = restart_confirm_text(3);
+        assert!(text.contains("3 sessions") && text.contains("ALL app windows"));
     }
 
     #[test]

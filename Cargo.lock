@@ -4492,6 +4492,7 @@ dependencies = [
  "labonair-persistence",
  "labonair-secrets",
  "labonair-ssh-transport",
+ "labonair-util",
  "log",
  "rand 0.8.8",
  "rmcp",

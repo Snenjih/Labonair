@@ -17,6 +17,7 @@ labonair-mcp-core = { path = "../mcp-core" }
 labonair-persistence = { path = "../persistence" }
 labonair-secrets = { path = "../secrets" }
 labonair-ssh-transport = { path = "../ssh-transport" }
+labonair-util = { path = "../util" }
 log = "0.4"
 rand = { version = "0.8", features = ["getrandom"] }
 rmcp = { version = "2.2.0", features = ["server", "macros", "transport-streamable-http-server"] }

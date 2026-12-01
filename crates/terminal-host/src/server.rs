@@ -82,6 +82,19 @@ pub struct HostPaths {
     pub socket: PathBuf,
 }
 
+/// `host.log` is rotated at daemon start once it exceeds this size (B-10).
+pub const MAX_LOG_BYTES: u64 = 5 * 1024 * 1024;
+
+/// Rename `log` to `<log>.1` (replacing the previous one) when it is larger
+/// than `max_bytes`. Best effort; called once at daemon start.
+pub fn rotate_log(log: &Path, max_bytes: u64) {
+    if std::fs::metadata(log).is_ok_and(|m| m.len() > max_bytes) {
+        let mut rotated = log.as_os_str().to_os_string();
+        rotated.push(".1");
+        let _ = std::fs::rename(log, rotated);
+    }
+}
+
 impl HostPaths {
     pub fn new(data_dir: &Path) -> Self {
         let dir = data_dir.join("host");
@@ -1830,6 +1843,24 @@ async fn idle_loop(state: Arc<State>) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn rotate_log_moves_only_oversized_logs_replacing_the_old_rotation() {
+        let dir = std::env::temp_dir().join(format!("labonair-log-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let log = dir.join("host.log");
+        let rotated = dir.join("host.log.1");
+        std::fs::write(&log, b"small").unwrap();
+        super::rotate_log(&log, 10);
+        assert!(log.exists() && !rotated.exists());
+        std::fs::write(&rotated, b"older").unwrap();
+        std::fs::write(&log, b"this is over ten bytes").unwrap();
+        super::rotate_log(&log, 10);
+        assert!(!log.exists());
+        assert_eq!(std::fs::read(&rotated).unwrap(), b"this is over ten bytes");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     use super::*;
 
     /// B-06: a client whose queue never drains (session Y keeps streaming)

@@ -591,7 +591,7 @@ pub fn ensure_started(access: super::McpServerAccess, mcp_state: McpState, token
 
     let ct = CancellationToken::new();
     {
-        let mut slot = mcp_state.server_shutdown.lock().unwrap();
+        let mut slot = labonair_util::sync::lock(&mcp_state.server_shutdown);
         *slot = Some(ct.clone());
     }
 
@@ -623,15 +623,11 @@ pub fn ensure_started(access: super::McpServerAccess, mcp_state: McpState, token
                     move |req: axum::extract::Request, next: axum::middleware::Next| {
                         let expected = expected_token.clone();
                         async move {
-                            let authorized = req
-                                .headers()
-                                .get(axum::http::header::AUTHORIZATION)
-                                .and_then(|v| v.to_str().ok())
-                                .map(|v| v == format!("Bearer {expected}"))
-                                .unwrap_or(false);
-                            if !authorized {
+                            // rmcp validates `Host` (loopback by default) but not
+                            // `Origin`; browsers always send it (B-19b).
+                            if let Some(status) = reject_status(req.headers(), &expected) {
                                 return axum::response::Response::builder()
-                                    .status(axum::http::StatusCode::UNAUTHORIZED)
+                                    .status(status)
                                     .body(axum::body::Body::empty())
                                     .unwrap();
                             }
@@ -658,12 +654,81 @@ pub fn ensure_started(access: super::McpServerAccess, mcp_state: McpState, token
     });
 }
 
+/// Constant-time byte comparison (length is not secret).
+fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
+fn bearer_matches(header: Option<&str>, token: &str) -> bool {
+    header
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .is_some_and(|v| ct_eq(v.as_bytes(), token.as_bytes()))
+}
+
+fn reject_status(headers: &axum::http::HeaderMap, token: &str) -> Option<axum::http::StatusCode> {
+    use axum::http::{header, StatusCode};
+    let get = |name| headers.get(name).and_then(|v| v.to_str().ok());
+    if headers.contains_key(header::ORIGIN) && !get(header::ORIGIN).is_some_and(origin_is_loopback)
+    {
+        return Some(StatusCode::FORBIDDEN);
+    }
+    (!bearer_matches(get(header::AUTHORIZATION), token)).then_some(StatusCode::UNAUTHORIZED)
+}
+
+/// `Origin` values from loopback hosts only (any port); `null` is rejected.
+fn origin_is_loopback(origin: &str) -> bool {
+    let Some(rest) = origin
+        .strip_prefix("http://")
+        .or_else(|| origin.strip_prefix("https://"))
+    else {
+        return false;
+    };
+    let host = rest.split('/').next().unwrap_or_default();
+    let host = match host.strip_prefix('[') {
+        Some(v6) => v6.split(']').next().unwrap_or_default(),
+        None => host.split(':').next().unwrap_or_default(),
+    };
+    matches!(host, "localhost" | "127.0.0.1" | "::1")
+}
+
 /// Cancels any currently running MCP server task. Safe to call even if
 /// nothing is running.
 pub fn stop(mcp_state: &McpState) {
     if let Ok(mut slot) = mcp_state.server_shutdown.lock() {
         if let Some(ct) = slot.take() {
             ct.cancel();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bearer_requires_exact_token() {
+        assert!(bearer_matches(Some("Bearer s3cret"), "s3cret"));
+        assert!(!bearer_matches(Some("Bearer s3cre"), "s3cret"));
+        assert!(!bearer_matches(Some("s3cret"), "s3cret"));
+        assert!(!bearer_matches(None, "s3cret"));
+    }
+
+    #[test]
+    fn only_loopback_origins_pass() {
+        for ok in [
+            "http://localhost:3000",
+            "http://127.0.0.1",
+            "http://[::1]:80",
+        ] {
+            assert!(origin_is_loopback(ok), "{ok}");
+        }
+        for bad in [
+            "https://evil.com",
+            "http://localhost.evil.com",
+            "null",
+            "http://127.0.0.1.evil.com:1",
+        ] {
+            assert!(!origin_is_loopback(bad), "{bad}");
         }
     }
 }

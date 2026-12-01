@@ -87,6 +87,17 @@ impl BackgroundHostService for DaemonHostService {
         })
     }
 
+    fn remove_exited(&self) -> ServiceFuture<()> {
+        let lines = self.scrollback_lines;
+        blocking(move || {
+            let host = running(lines)?;
+            for session in host.list_sessions()?.into_iter().filter(|s| s.exited) {
+                host.ack_session(session.id);
+            }
+            Ok(())
+        })
+    }
+
     fn stop_all(&self) -> ServiceFuture<()> {
         let lines = self.scrollback_lines;
         blocking(move || {
@@ -98,7 +109,10 @@ impl BackgroundHostService for DaemonHostService {
     fn restart(&self) -> ServiceFuture<()> {
         let lines = self.scrollback_lines;
         blocking(move || {
-            running(lines)?.shutdown();
+            // B-19a: no running host is fine, just start a fresh one.
+            if let Ok(old) = running(lines) {
+                old.shutdown();
+            }
             // The old host may still hold its socket for a moment: retry.
             let deadline = Instant::now() + Duration::from_secs(5);
             loop {

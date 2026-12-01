@@ -133,6 +133,11 @@ mod imp {
             self.client.kill(id);
         }
 
+        /// Acknowledge an exited session so the daemon forgets it.
+        pub fn ack_session(&self, id: u64) {
+            self.client.ack(id);
+        }
+
         /// Kill every session and stop the daemon. Returns once the daemon
         /// closed the connection (or after a short bound), so the caller may
         /// quit right away.
@@ -338,6 +343,7 @@ mod imp {
             HostState::NotRunning
         }
         pub fn kill_session(&self, _: u64) {}
+        pub fn ack_session(&self, _: u64) {}
         pub fn shutdown(&self) {}
     }
 

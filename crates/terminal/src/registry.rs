@@ -42,6 +42,7 @@ use crate::session::{
     SessionOptions, TerminalSession,
 };
 use crate::TerminalColors;
+use labonair_util::sync::lock;
 
 /// The transport backing one registered session: a local PTY, an external
 /// (SSH) transport, or a session hosted by the detached session host. All
@@ -204,7 +205,7 @@ impl SessionHandle {
 
     /// Write user input bytes to the shell.
     pub fn write(&self, bytes: &[u8]) -> Result<(), String> {
-        self.slot.session.lock().unwrap().write(bytes)
+        lock(&self.slot.session).write(bytes)
     }
 
     /// Subscribe to raw output from this session without disturbing the
@@ -213,24 +214,24 @@ impl SessionHandle {
     pub fn subscribe_agent_output(
         &self,
     ) -> Result<tokio::sync::broadcast::Receiver<Vec<u8>>, String> {
-        self.slot.session.lock().unwrap().subscribe_agent_output()
+        lock(&self.slot.session).subscribe_agent_output()
     }
 
     /// Resize the emulator grid and the underlying PTY.
     pub fn resize(&self, dimensions: TermDimensions) -> Result<(), String> {
-        self.slot.session.lock().unwrap().resize(dimensions)
+        lock(&self.slot.session).resize(dimensions)
     }
 
     /// Swap the theme palette (light/dark switch). Also remembered for restart.
     pub fn set_colors(&self, colors: TerminalColors) -> Result<(), String> {
-        *self.slot.colors.lock().unwrap() = colors;
-        self.slot.session.lock().unwrap().set_colors(colors)
+        *lock(&self.slot.colors) = colors;
+        lock(&self.slot.session).set_colors(colors)
     }
 
     /// Run `f` with the locked session (advanced access: selection, scroll,
     /// metadata, `ai_context`, `render`, …).
     pub fn with<R>(&self, f: impl FnOnce(&dyn SessionAccess) -> R) -> R {
-        let guard = self.slot.session.lock().unwrap();
+        let guard = lock(&self.slot.session);
         f(guard.access())
     }
 
@@ -238,14 +239,14 @@ impl SessionHandle {
     /// to [`SessionStatus::Exited`] as a side effect, so a UI poll loop that
     /// already drains events gets shell-exit tracking for free.
     pub fn drain_events(&self) -> Vec<TerminalEvent> {
-        let events = self.slot.session.lock().unwrap().drain_events();
+        let events = lock(&self.slot.session).drain_events();
         for ev in &events {
             match ev {
                 TerminalEvent::ChildExit(code) => {
-                    *self.slot.status.lock().unwrap() = SessionStatus::Exited(*code);
+                    *lock(&self.slot.status) = SessionStatus::Exited(*code);
                 }
                 TerminalEvent::Exit => {
-                    let mut s = self.slot.status.lock().unwrap();
+                    let mut s = lock(&self.slot.status);
                     if *s == SessionStatus::Running {
                         *s = SessionStatus::Exited(0);
                     }
@@ -267,33 +268,29 @@ impl SessionHandle {
     /// session persistence (T14-002). `None` for a remote session, an
     /// alt-screen buffer, or an empty grid.
     pub fn serialize_scrollback(&self, max_lines: Option<usize>) -> Option<String> {
-        self.slot
-            .session
-            .lock()
-            .unwrap()
-            .serialize_scrollback(max_lines)
+        lock(&self.slot.session).serialize_scrollback(max_lines)
     }
 
     /// Current lifecycle state of the shell.
     pub fn status(&self) -> SessionStatus {
-        *self.slot.status.lock().unwrap()
+        *lock(&self.slot.status)
     }
 
     /// Whether a foreground job other than the shell owns the tty (drives the
     /// close-confirmation prompt).
     pub fn has_foreground_job(&self) -> bool {
-        self.slot.session.lock().unwrap().has_foreground_job()
+        lock(&self.slot.session).has_foreground_job()
     }
 
     /// The foreground job (other than the shell) and its process name, for
     /// local and hosted sessions — remote (SSH) sessions report `None`.
     pub fn foreground_process(&self) -> Option<ForegroundProcess> {
-        self.slot.session.lock().unwrap().foreground_process()
+        lock(&self.slot.session).foreground_process()
     }
 
     /// The daemon's id of this session, when it is hosted.
     pub fn host_session_id(&self) -> Option<u64> {
-        match &*self.slot.session.lock().unwrap() {
+        match &*lock(&self.slot.session) {
             SessionBackend::Hosted(s) => Some(s.control.host_session_id()),
             _ => None,
         }
@@ -301,15 +298,12 @@ impl SessionHandle {
 
     /// Whether the session lives in the detached session host.
     pub fn is_hosted(&self) -> bool {
-        matches!(
-            &*self.slot.session.lock().unwrap(),
-            SessionBackend::Hosted(_)
-        )
+        matches!(&*lock(&self.slot.session), SessionBackend::Hosted(_))
     }
 
     /// Link state of a hosted session (`None` for every other kind).
     pub fn hosted_link(&self) -> Option<HostedLink> {
-        match &*self.slot.session.lock().unwrap() {
+        match &*lock(&self.slot.session) {
             SessionBackend::Hosted(s) => Some(s.control.link()),
             _ => None,
         }
@@ -318,7 +312,7 @@ impl SessionHandle {
     /// Number of views attached to this hosted session and whether this view
     /// owns its resize-control lease.
     pub fn hosted_attachment_status(&self) -> Option<crate::HostedAttachmentStatus> {
-        match &*self.slot.session.lock().unwrap() {
+        match &*lock(&self.slot.session) {
             SessionBackend::Hosted(s) => s.control.attachment_status(),
             _ => None,
         }
@@ -326,7 +320,7 @@ impl SessionHandle {
 
     /// Drain the user-visible notices of a hosted session (refused requests).
     pub fn take_host_notices(&self) -> Vec<String> {
-        match &*self.slot.session.lock().unwrap() {
+        match &*lock(&self.slot.session) {
             SessionBackend::Hosted(s) => s.control.take_notices(),
             _ => Vec::new(),
         }
@@ -334,7 +328,7 @@ impl SessionHandle {
 
     /// Ask the host to make this view the sole owner of PTY resize control.
     pub fn request_host_resize_control(&self) -> Result<(), String> {
-        match &*self.slot.session.lock().unwrap() {
+        match &*lock(&self.slot.session) {
             SessionBackend::Hosted(s) => s.control.request_resize_control(),
             _ => Err("terminal is not hosted".into()),
         }
@@ -342,7 +336,7 @@ impl SessionHandle {
 
     /// Reattach a hosted session after [`HostedLink::HostLost`].
     pub fn reattach(&self) -> Result<(), String> {
-        let control = match &*self.slot.session.lock().unwrap() {
+        let control = match &*lock(&self.slot.session) {
             SessionBackend::Hosted(s) => Arc::clone(&s.control),
             _ => return Err("not a hosted session".to_string()),
         };
@@ -355,14 +349,14 @@ impl SessionHandle {
     /// [`SessionId`], so the owning tab is untouched. Errors if the session is
     /// still running.
     pub fn restart(&self, dimensions: TermDimensions) -> Result<(), String> {
-        let mut session = self.slot.session.lock().unwrap();
+        let mut session = lock(&self.slot.session);
         if !matches!(&*session, SessionBackend::Local(_)) {
             return Err("cannot restart a remote session".to_string());
         }
-        if !matches!(*self.slot.status.lock().unwrap(), SessionStatus::Exited(_)) {
+        if !matches!(*lock(&self.slot.status), SessionStatus::Exited(_)) {
             return Err("session is still running".to_string());
         }
-        let colors = *self.slot.colors.lock().unwrap();
+        let colors = *lock(&self.slot.colors);
         let fresh = TerminalSession::spawn_with_notifier(
             colors,
             dimensions,
@@ -371,7 +365,7 @@ impl SessionHandle {
         )?;
         session.terminate();
         *session = SessionBackend::Local(fresh);
-        *self.slot.status.lock().unwrap() = SessionStatus::Running;
+        *lock(&self.slot.status) = SessionStatus::Running;
         self.slot.event_notify.notify_one();
         Ok(())
     }
@@ -502,7 +496,7 @@ impl TerminalRegistry {
     pub fn close(&self, id: SessionId) {
         let slot = self.sessions.write().unwrap().remove(&id);
         if let Some(slot) = slot {
-            slot.session.lock().unwrap().close_view();
+            lock(&slot.session).close_view();
             // `slot` (and the inner `TerminalSession`) drops here.
         }
     }
@@ -512,7 +506,7 @@ impl TerminalRegistry {
     pub fn kill(&self, id: SessionId) {
         let slot = self.sessions.write().unwrap().remove(&id);
         if let Some(slot) = slot {
-            slot.session.lock().unwrap().terminate();
+            lock(&slot.session).terminate();
         }
     }
 
@@ -527,7 +521,7 @@ impl TerminalRegistry {
             .map(|(_, slot)| slot)
             .collect();
         for slot in slots {
-            slot.session.lock().unwrap().release();
+            lock(&slot.session).release();
         }
     }
 }

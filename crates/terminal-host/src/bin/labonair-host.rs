@@ -9,7 +9,7 @@
 #[cfg(unix)]
 fn main() -> std::process::ExitCode {
     use labonair_terminal_host::server::{
-        ensure_private_dir, ExitReason, HostPaths, Server, ServerConfig, ServerError,
+        ensure_private_dir, rotate_log, ExitReason, HostPaths, Server, ServerConfig, ServerError,
     };
     use std::process::ExitCode;
 
@@ -33,6 +33,7 @@ fn main() -> std::process::ExitCode {
     if ensure_private_dir(&paths.dir).is_err() {
         return ExitCode::from(1);
     }
+    rotate_log(&paths.log, labonair_terminal_host::server::MAX_LOG_BYTES);
     redirect_stdio(&paths.log);
     let log = std::fs::OpenOptions::new()
         .create(true)
