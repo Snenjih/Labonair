@@ -96,6 +96,10 @@ pub trait HostedControl: Send + Sync {
     fn request_resize_control(&self) -> Result<(), String> {
         Err("terminal resize control is unavailable".into())
     }
+    /// Refused-request messages (once each) the user should see; drained.
+    fn take_notices(&self) -> Vec<String> {
+        Vec::new()
+    }
     /// Reconnect to the daemon if needed and attach again.
     fn reattach(&self) -> Result<(), String>;
     /// The foreground job other than the shell (cached, no per-call IPC).

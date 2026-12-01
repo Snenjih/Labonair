@@ -324,6 +324,14 @@ impl SessionHandle {
         }
     }
 
+    /// Drain the user-visible notices of a hosted session (refused requests).
+    pub fn take_host_notices(&self) -> Vec<String> {
+        match &*self.slot.session.lock().unwrap() {
+            SessionBackend::Hosted(s) => s.control.take_notices(),
+            _ => Vec::new(),
+        }
+    }
+
     /// Ask the host to make this view the sole owner of PTY resize control.
     pub fn request_host_resize_control(&self) -> Result<(), String> {
         match &*self.slot.session.lock().unwrap() {

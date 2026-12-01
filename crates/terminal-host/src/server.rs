@@ -249,6 +249,14 @@ impl ServerHandle {
     pub fn session_count(&self) -> usize {
         lock(&self.state.sessions).len()
     }
+
+    /// Number of retained per-attachment input sequences (leak check).
+    #[doc(hidden)]
+    pub fn input_sequence_count(&self, session: SessionId) -> Option<usize> {
+        let session = self.state.session(session)?;
+        let count = lock(&session.attachments).input_sequences.len();
+        Some(count)
+    }
 }
 
 // ── Outbox: bounded per-client frame queue ───────────────────────────────────
@@ -265,8 +273,15 @@ struct OutInner {
     frames: VecDeque<QFrame>,
     output_bytes: usize,
     resync: Vec<SessionId>,
+    /// When the oldest pending resync was queued.
+    resync_since: Option<Instant>,
     closed: bool,
 }
+
+/// A pending resync is handed out after at most this long even if the queue
+/// never empties (another session keeps streaming). It only replaces the
+/// dropped output of its own session, so it cannot reorder other sessions.
+const RESYNC_MAX_DELAY: Duration = Duration::from_millis(200);
 
 enum Taken {
     Frames(Vec<QFrame>),
@@ -342,6 +357,7 @@ impl Outbox {
             if !inner.resync.contains(&session) {
                 inner.resync.push(session);
             }
+            inner.resync_since.get_or_insert_with(Instant::now);
             drop(inner);
             self.notify.notify_one();
             return false;
@@ -357,15 +373,19 @@ impl Outbox {
         true
     }
 
-    /// Next unit of work for the writer. Resyncs are only handed out once the
-    /// queue is empty, i.e. the client has caught up.
+    /// Next unit of work for the writer. Resyncs are handed out once the
+    /// queue is empty (the client has caught up) or after `RESYNC_MAX_DELAY`.
     fn take(&self) -> Taken {
         let mut inner = lock(&self.inner);
-        if !inner.frames.is_empty() {
+        let overdue = inner
+            .resync_since
+            .is_some_and(|since| since.elapsed() >= RESYNC_MAX_DELAY);
+        if !inner.frames.is_empty() && !overdue {
             inner.output_bytes = 0;
             return Taken::Frames(inner.frames.drain(..).collect());
         }
         if !inner.resync.is_empty() {
+            inner.resync_since = None;
             return Taken::Resync(std::mem::take(&mut inner.resync));
         }
         if inner.closed {
@@ -423,6 +443,8 @@ struct AttachmentTarget {
     proto_version: u32,
     outbox: Arc<Outbox>,
     overflowed: bool,
+    /// Per-session attach order; the lowest remaining one inherits resize control.
+    seq: u64,
 }
 
 impl AttachmentTarget {
@@ -451,7 +473,17 @@ struct Attachments {
     /// after disconnect so reconnect retries can be deduplicated.
     input_sequences: HashMap<TerminalAttachmentId, u64>,
     resize_controller: Option<TerminalAttachmentId>,
+    next_seq: u64,
+    /// Detached attachments whose input sequence is still retained, oldest
+    /// first. Bounded by `MAX_RETAINED_SEQUENCES`.
+    retired: VecDeque<TerminalAttachmentId>,
 }
+
+/// ADR 0010 §8: an attachment id is stable across reconnects and the host
+/// keeps its input sequence to dedupe retries, so a detached attachment's
+/// entry must survive a socket drop. To stop the map growing for the session
+/// lifetime, only this many detached entries are kept (oldest evicted).
+const MAX_RETAINED_SEQUENCES: usize = 32;
 
 enum Status {
     Running,
@@ -581,6 +613,9 @@ impl Session {
                     emulator.resize(requested_dims);
                     resize_pty(requested_dims);
                 }
+                attachments.retired.retain(|id| *id != attachment_id);
+                attachments.next_seq += 1;
+                let seq = attachments.next_seq;
                 attachments.clients.insert(
                     attachment_id,
                     AttachmentTarget {
@@ -589,6 +624,7 @@ impl Session {
                         proto_version,
                         outbox: Arc::clone(outbox),
                         overflowed: false,
+                        seq,
                     },
                 );
                 (
@@ -683,15 +719,33 @@ impl Session {
         let state = {
             let mut attachments = lock(&self.attachments);
             let original_count = attachments.clients.len();
-            attachments.clients.retain(|_, target| target.conn != conn);
+            let Attachments {
+                clients, retired, ..
+            } = &mut *attachments;
+            clients.retain(|id, target| {
+                let keep = target.conn != conn;
+                if !keep {
+                    retired.push_back(*id);
+                }
+                keep
+            });
             if original_count == attachments.clients.len() {
                 return;
+            }
+            while attachments.retired.len() > MAX_RETAINED_SEQUENCES {
+                if let Some(old) = attachments.retired.pop_front() {
+                    attachments.input_sequences.remove(&old);
+                }
             }
             if attachments
                 .resize_controller
                 .is_some_and(|id| !attachments.clients.contains_key(&id))
             {
-                attachments.resize_controller = attachments.clients.keys().min().copied();
+                attachments.resize_controller = attachments
+                    .clients
+                    .values()
+                    .min_by_key(|target| target.seq)
+                    .map(|target| target.id);
             }
             Message::AttachmentState {
                 session: self.id,
@@ -1036,6 +1090,9 @@ fn map_event(event: TerminalEvent) -> Option<SessionEvent> {
     })
 }
 
+/// Max wait for the exit status after PTY EOF: 200 polls x 25 ms = 5 s.
+const EXIT_STATUS_POLLS: u32 = 200;
+
 /// Per-session task: drains the emulator's event channel (the reader blocks on
 /// a full channel) and turns the end of the PTY into `Exited`.
 async fn session_task(state: Arc<State>, session: Arc<Session>) {
@@ -1062,9 +1119,10 @@ async fn session_task(state: Arc<State>, session: Arc<Session>) {
         if !exited {
             continue;
         }
-        // EOF can arrive a moment before the child is reapable.
+        // EOF can arrive a moment before the child is reapable; wait (async,
+        // the runtime is never blocked) for the real status before giving up.
         let mut code = None;
-        for _ in 0..40 {
+        for _ in 0..EXIT_STATUS_POLLS {
             code = lock(term).try_exit_code();
             if code.is_some() {
                 break;
@@ -1748,6 +1806,33 @@ async fn idle_loop(state: Arc<State>) {
                 }
             }
             None => state.changed.notified().await,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// B-06: a client whose queue never drains (session Y keeps streaming)
+    /// must still receive the pending resync of session X.
+    #[test]
+    fn resync_is_delivered_while_another_session_keeps_streaming() {
+        let outbox = Outbox::new(100);
+        assert!(outbox.push_output(1, &[0; 60]));
+        assert!(!outbox.push_output(1, &[0; 60])); // X overflows
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            outbox.push_output(2, b"y"); // Y never lets the queue go empty
+            match outbox.take() {
+                Taken::Resync(sessions) => {
+                    assert_eq!(sessions, [1]);
+                    return;
+                }
+                Taken::Frames(_) => std::thread::sleep(Duration::from_millis(10)),
+                _ => {}
+            }
+            assert!(Instant::now() < deadline, "resync starved");
         }
     }
 }

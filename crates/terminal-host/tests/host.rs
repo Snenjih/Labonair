@@ -1006,3 +1006,102 @@ async fn throughput_sanity() {
     eprintln!("3M lines (~22 MB) via host in {elapsed:?}");
     host.shutdown().await;
 }
+
+/// B-02: when the controller leaves, the oldest remaining attachment takes
+/// over (not the smallest random attachment id). Repeated so a lucky id
+/// ordering cannot pass by accident.
+#[tokio::test]
+async fn controller_detach_hands_over_to_the_oldest_remaining_attachment() {
+    let host = Harness::start().await;
+    for round in 0..24 {
+        let mut a = host.client().await;
+        let id = a.create(sh()).await;
+        a.attach(id, 80, 24).await;
+        let mut b = host.client().await;
+        let Message::Attached {
+            attachment_id: Some(b_att),
+            ..
+        } = b.attach(id, 80, 24).await
+        else {
+            panic!("b attach");
+        };
+        let mut c = host.client().await;
+        c.attach(id, 80, 24).await;
+
+        a.send(Message::Detach { session: id }).await;
+        let want = |m: &Message| matches!(m, Message::AttachmentState { resize_controller: Some(r), attached_count: 2, .. } if *r == b_att);
+        b.wait_msg(want).await;
+        c.wait_msg(want).await;
+        assert!(round < 24);
+
+        // Explicit hand-over: c asks for control, b is told c has it.
+        let c_att = c.attachment_ids[&id];
+        c.send(Message::RequestResizeControl { session: id }).await;
+        b.wait_msg(|m| {
+            matches!(m, Message::AttachmentState { resize_controller: Some(r), .. } if *r == c_att)
+        })
+        .await;
+        c.send(Message::Kill { session: id }).await;
+    }
+    host.shutdown().await;
+}
+
+/// B-13: retained per-attachment input sequences are bounded (detached
+/// entries are kept for reconnect dedupe, ADR 0010 §8, but not forever).
+#[tokio::test]
+async fn retained_input_sequences_stay_bounded_across_attach_cycles() {
+    let host = Harness::start().await;
+    let mut a = host.client().await;
+    let id = a.create(sh()).await;
+    for _ in 0..100 {
+        let mut c = host.client().await;
+        let Message::Attached {
+            attachment_id: Some(att),
+            ..
+        } = c.attach(id, 80, 24).await
+        else {
+            panic!("attach");
+        };
+        c.sequenced_input(id, att, 1, "true\n").await;
+        c.send(Message::Detach { session: id }).await;
+        c.send(Message::ListSessions { req_id: None }).await;
+        c.wait_msg(|m| matches!(m, Message::Sessions { .. })).await;
+    }
+    let count = host.handle.input_sequence_count(id).unwrap();
+    assert!(count <= 32, "{count} sequences retained");
+    host.shutdown().await;
+}
+
+/// B-11: the real exit status is reported, also for many children exiting at
+/// once.
+#[tokio::test]
+async fn nonzero_exit_status_is_reported_for_a_burst_of_exits() {
+    let host = Harness::start().await;
+    let mut client = host.client().await;
+    let mut ids = Vec::new();
+    for _ in 0..24 {
+        ids.push(
+            client
+                .create(CreateOptions {
+                    startup_command: Some("exit 7".into()),
+                    ..sh()
+                })
+                .await,
+        );
+    }
+    timeout(WAIT, async {
+        loop {
+            let sessions = client.list().await;
+            if sessions.iter().all(|s| s.status == SessionStatus::Exited) {
+                for s in &sessions {
+                    assert_eq!(s.exit_code, Some(7), "session {:?}", s.id);
+                }
+                return;
+            }
+            sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("all sessions exit");
+    host.shutdown().await;
+}

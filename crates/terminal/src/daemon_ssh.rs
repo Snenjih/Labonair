@@ -32,19 +32,18 @@ pub struct HostedSshSession {
 #[cfg(unix)]
 mod imp {
     use std::path::Path;
-    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex};
 
-    use labonair_terminal_host::client::SessionSink;
-    use labonair_terminal_host::protocol::{DetachReason, ErrorKind, WireColors};
+    use labonair_terminal_host::protocol::WireColors;
     use labonair_terminal_host::proxy::DaemonServices;
     use labonair_util::sync::lock;
     use tokio::sync::Notify;
 
-    use crate::host::{HostedControl, HostedLink, HostedSession, SessionHost};
+    use crate::host::SessionHost;
+    use crate::hosted_pane::{Pane, PaneTransport};
     use crate::registry::SessionBackend;
-    use crate::session::{ForegroundProcess, RemoteFeed, RemoteSession};
-    use crate::{SessionOptions, TermDimensions, TerminalColors};
+    use crate::session::RemoteFeed;
+    use crate::{EmulatorConfig, SessionOptions, TermDimensions, TerminalColors};
 
     fn grid(dimensions: TermDimensions) -> (u16, u16) {
         (
@@ -124,22 +123,6 @@ mod imp {
         }
     }
 
-    struct Shared {
-        services: DaemonServices,
-        ssh_id: String,
-        feed: RemoteFeed,
-        link: Mutex<HostedLink>,
-        dims: Mutex<(u16, u16)>,
-        finished: AtomicBool,
-    }
-
-    impl Shared {
-        fn set_link(&self, link: HostedLink) {
-            *lock(&self.link) = link;
-            self.feed.notify_changed();
-        }
-    }
-
     impl SessionHost for SshHostedHost {
         fn create_session(
             &self,
@@ -149,33 +132,19 @@ mod imp {
             event_notify: Arc<Notify>,
         ) -> Result<SessionBackend, String> {
             let (cols, rows) = grid(dimensions);
-            let late: Arc<Mutex<Option<Arc<Shared>>>> = Arc::new(Mutex::new(None));
-            let writer = {
-                let (services, ssh_id) = (self.services.clone(), self.ssh_id.clone());
-                Arc::new(move |bytes: Vec<u8>| services.input(&ssh_id, &bytes))
-            };
-            let resizer = {
-                let late = Arc::clone(&late);
-                Arc::new(move |cols: u16, rows: u16| {
-                    if let Some(shared) = lock(&late).as_ref() {
-                        *lock(&shared.dims) = (cols, rows);
-                        shared.services.resize(&shared.ssh_id, cols, rows);
-                    }
-                })
-            };
-            let (remote, feed) =
-                RemoteSession::new_with_notifier(colors, dimensions, writer, resizer, event_notify);
-            *lock(&self.feed) = Some(feed.clone());
-            let shared = Arc::new(Shared {
-                services: self.services.clone(),
-                ssh_id: self.ssh_id.clone(),
-                feed,
-                link: Mutex::new(HostedLink::Live),
-                dims: Mutex::new((cols, rows)),
-                finished: AtomicBool::new(false),
-            });
-            *lock(&late) = Some(Arc::clone(&shared));
-            let sink = Arc::new(Sink(Arc::clone(&shared)));
+            let pane = Pane::new(
+                SshTransport {
+                    services: self.services.clone(),
+                    ssh_id: self.ssh_id.clone(),
+                },
+                colors,
+                dimensions,
+                (cols, rows),
+                EmulatorConfig::default(),
+                event_notify,
+            );
+            *lock(&self.feed) = Some(pane.shared.feed.clone());
+            let sink = pane.sink();
             match self.adopt {
                 Some(wire) => {
                     self.services
@@ -189,115 +158,44 @@ mod imp {
                     sink,
                 ),
             }
-            Ok(SessionBackend::Hosted(HostedSession::new(
-                remote,
-                Arc::new(Control(shared)),
-            )))
+            Ok(SessionBackend::Hosted(pane.session()))
         }
     }
 
-    /// Daemon -> pane.
-    struct Sink(Arc<Shared>);
-
-    impl SessionSink for Sink {
-        fn attached(&self, cols: u16, rows: u16) {
-            self.0
-                .feed
-                .resize_emulator(TermDimensions::new(cols.into(), rows.into()));
-            self.0.set_link(HostedLink::Live);
-        }
-
-        fn snapshot(&self, data: &[u8], resync: bool) {
-            self.0.feed.feed_hosted(data, true);
-            if !resync {
-                // The pane was resized while the attach was in flight.
-                let want = *lock(&self.0.dims);
-                self.0
-                    .feed
-                    .resize_emulator(TermDimensions::new(want.0.into(), want.1.into()));
-            }
-        }
-
-        fn output(&self, data: &[u8]) {
-            self.0.feed.feed_hosted(data, false);
-        }
-
-        fn exited(&self, exit_code: Option<i32>) {
-            self.0.feed.mark_exited(exit_code.unwrap_or(0));
-        }
-
-        fn detached(&self, reason: DetachReason) {
-            match reason {
-                DetachReason::Stolen | DetachReason::Shutdown => {
-                    self.0.set_link(HostedLink::HostLost)
-                }
-                _ => {}
-            }
-        }
-
-        fn error(&self, kind: ErrorKind, message: &str) {
-            if kind != ErrorKind::Gone {
-                // Refused request, session still alive (surfaced by a later WP).
-                tracing::warn!(?kind, %message, "terminal host rejected a request");
-                return;
-            }
-            // The daemon no longer knows the session (it was restarted).
-            self.0.feed.mark_disconnected();
-        }
-
-        fn disconnected(&self) {
-            self.0.set_link(HostedLink::HostLost);
-        }
-
-        fn connection_lost(&self, reason: &str) {
-            // The pane's existing "connection lost" state, with the cause.
-            self.0.feed.feed_hosted(
-                format!("\r\n\x1b[31mConnection lost: {reason}\x1b[0m\r\n").as_bytes(),
-                false,
-            );
-            self.0.feed.mark_disconnected();
-        }
+    /// A pane whose session is the daemon-hosted SSH connection `ssh_id`.
+    struct SshTransport {
+        services: DaemonServices,
+        ssh_id: String,
     }
 
-    /// Registry -> daemon.
-    struct Control(Arc<Shared>);
-
-    impl HostedControl for Control {
-        fn host_session_id(&self) -> u64 {
-            self.0.services.wire_id(&self.0.ssh_id).unwrap_or(0)
+    impl PaneTransport for SshTransport {
+        fn wire_id(&self) -> u64 {
+            self.services.wire_id(&self.ssh_id).unwrap_or(0)
         }
 
-        fn link(&self) -> HostedLink {
-            *lock(&self.0.link)
+        fn input(&self, bytes: &[u8]) {
+            self.services.input(&self.ssh_id, bytes);
         }
 
-        fn reattach(&self) -> Result<(), String> {
-            self.0.services.reattach(&self.0.ssh_id)?;
-            self.0.set_link(HostedLink::Live);
-            Ok(())
+        fn resize(&self, cols: u16, rows: u16) {
+            self.services.resize(&self.ssh_id, cols, rows);
         }
 
-        fn foreground(&self) -> Option<ForegroundProcess> {
-            None
+        fn reattach(&self, _: (u16, u16)) -> Result<(), String> {
+            self.services.reattach(&self.ssh_id)
         }
 
-        fn kill(&self) {
-            if !self.0.finished.swap(true, Ordering::SeqCst) {
-                self.0.services.close_pane(&self.0.ssh_id);
-            }
+        fn request_resize_control(&self) -> Result<(), String> {
+            self.services.request_resize_control(&self.ssh_id)
         }
 
         fn detach(&self) {
-            if !self.0.finished.swap(true, Ordering::SeqCst) {
-                self.0.services.detach_pane(&self.0.ssh_id);
-            }
+            self.services.detach_pane(&self.ssh_id);
         }
-    }
 
-    impl Drop for Control {
-        /// Dropping a handle without closing the tab (app quit) only detaches.
-        fn drop(&mut self) {
-            self.detach();
+        fn kill(&self, _exited: bool) {
+            // `close_pane` acknowledges a lost connection by itself.
+            self.services.close_pane(&self.ssh_id);
         }
     }
 }
