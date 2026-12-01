@@ -4904,6 +4904,7 @@ dependencies = [
  "labonair-theme",
  "labonair-util",
  "tokio",
+ "tracing",
  "uuid",
 ]
 

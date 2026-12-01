@@ -273,12 +273,12 @@ impl Client {
     }
 
     async fn list(&mut self) -> Vec<SessionInfo> {
-        self.send(Message::ListSessions).await;
+        self.send(Message::ListSessions { req_id: None }).await;
         match self
             .wait_msg(|m| matches!(m, Message::Sessions { .. }))
             .await
         {
-            Message::Sessions { sessions } => sessions,
+            Message::Sessions { sessions, .. } => sessions,
             _ => unreachable!(),
         }
     }
@@ -833,6 +833,118 @@ async fn shutdown_message_kills_everything() {
 }
 
 #[tokio::test]
+async fn errors_are_typed_gone_for_unknown_sessions_and_list_echoes_req_id() {
+    let host = Harness::start().await;
+    let mut client = host.client().await;
+    client
+        .send(Message::Attach {
+            session: 987_654,
+            cols: 80,
+            rows: 24,
+            attachment_id: None,
+        })
+        .await;
+    let error = client
+        .wait_msg(|m| matches!(m, Message::Error { .. }))
+        .await;
+    assert!(
+        matches!(
+            error,
+            Message::Error {
+                kind: ErrorKind::Gone,
+                session: Some(987_654),
+                ..
+            }
+        ),
+        "{error:?}"
+    );
+    client
+        .send(Message::ListSessions { req_id: Some(41) })
+        .await;
+    let listed = client
+        .wait_msg(|m| matches!(m, Message::Sessions { .. }))
+        .await;
+    assert!(matches!(
+        listed,
+        Message::Sessions {
+            req_id: Some(41),
+            ..
+        }
+    ));
+    // A v3 client sends no id and must get none back.
+    assert!(client.list().await.is_empty());
+    host.shutdown().await;
+}
+
+/// B-05: a timed-out `list_sessions` must not shift later answers.
+#[test]
+fn timed_out_list_does_not_shift_the_next_answer() {
+    use labonair_terminal_host::client::{HostClient, REQUEST_TIMEOUT};
+    use std::io::{Read, Write};
+
+    fn raw_frame(value: &serde_json::Value) -> Vec<u8> {
+        let json = serde_json::to_vec(value).unwrap();
+        let mut out = vec![0x80];
+        out.extend_from_slice(&(json.len() as u32).to_le_bytes());
+        out.extend_from_slice(&json);
+        out
+    }
+    fn read_control(stream: &mut std::os::unix::net::UnixStream) -> serde_json::Value {
+        let mut header = [0u8; 5];
+        stream.read_exact(&mut header).unwrap();
+        let mut body = vec![0u8; u32::from_le_bytes(header[1..].try_into().unwrap()) as usize];
+        stream.read_exact(&mut body).unwrap();
+        serde_json::from_slice(&body).unwrap()
+    }
+
+    let dir = PathBuf::from(format!(
+        "/tmp/lh-fake-{}-{}",
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::SeqCst)
+    ));
+    let _cleanup = DirGuard(dir.clone());
+    let paths = HostPaths::new(&dir);
+    std::fs::create_dir_all(&paths.dir).unwrap();
+    let listener = std::os::unix::net::UnixListener::bind(&paths.socket).unwrap();
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        assert_eq!(read_control(&mut stream)["type"], "hello");
+        let ack = serde_json::json!({"type": "hello_ack", "proto_version": PROTO_VERSION,
+            "min_compat": 1, "build_id": "fake", "pid": 1, "compatible": true,
+            "session_count": 0});
+        stream.write_all(&raw_frame(&ack)).unwrap();
+        // First list: swallowed (the client times out). Second: answered.
+        let mut lists = 0;
+        loop {
+            let message = read_control(&mut stream);
+            if message["type"] != "list_sessions" {
+                continue;
+            }
+            lists += 1;
+            if lists == 2 {
+                let mut reply = serde_json::json!({"type": "sessions", "sessions": []});
+                if let Some(id) = message.get("req_id") {
+                    reply["req_id"] = id.clone();
+                }
+                stream.write_all(&raw_frame(&reply)).unwrap();
+                return;
+            }
+        }
+    });
+
+    let client = HostClient::new(dir.clone(), Hello::current("test", None));
+    client.reconnect().unwrap();
+    assert!(client.list_sessions().is_err(), "first list times out");
+    let started = Instant::now();
+    assert!(
+        client.list_sessions().is_ok(),
+        "the second list got the first one's slot"
+    );
+    assert!(started.elapsed() < REQUEST_TIMEOUT);
+    server.join().unwrap();
+}
+
+#[tokio::test]
 async fn incompatible_peer_only_gets_the_recovery_requests() {
     let host = Harness::start().await;
     let mut good = host.client().await;
@@ -869,7 +981,7 @@ async fn garbage_and_missing_hello_do_not_take_the_host_down() {
         .await
         .unwrap();
     let mut no_hello = Client::connect_raw(&host.socket).await;
-    no_hello.send(Message::ListSessions).await;
+    no_hello.send(Message::ListSessions { req_id: None }).await;
     // Both connections are dropped; a proper client still works.
     let mut client = host.client().await;
     assert!(client.list().await.is_empty());

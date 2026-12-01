@@ -29,8 +29,8 @@ use labonair_util::sync::lock;
 
 use crate::protocol::{
     control_frame, read_frame_blocking, sequenced_input_frame, CreateOptions, DataKind,
-    DetachReason, Frame, Hello, HelloAck, Message, RpcCall, RpcValue, SessionEvent, SessionId,
-    SessionInfo, TerminalAttachmentId, WireColors, WireError,
+    DetachReason, ErrorKind, Frame, Hello, HelloAck, Message, RpcCall, RpcValue, SessionEvent,
+    SessionId, SessionInfo, TerminalAttachmentId, WireColors, WireError,
 };
 use crate::server::HostPaths;
 
@@ -52,8 +52,10 @@ pub trait SessionSink: Send + Sync {
     fn exited(&self, exit_code: Option<i32>);
     /// The daemon stopped sending output to this client.
     fn detached(&self, reason: DetachReason);
-    /// The daemon rejected a request for this session (e.g. it is gone).
-    fn error(&self, message: &str);
+    /// The daemon (or this client) refused a request for this session.
+    /// Only [`ErrorKind::Gone`] means the session no longer exists; other
+    /// kinds leave it alive.
+    fn error(&self, kind: ErrorKind, message: &str);
     /// The connection to the daemon was lost.
     fn disconnected(&self);
     /// Semantic event mirrored from the daemon's shadow emulator. The app's
@@ -163,7 +165,8 @@ struct State {
     sinks: HashMap<SessionId, Arc<dyn SessionSink>>,
     attachments: HashMap<SessionId, ClientAttachment>,
     creates: HashMap<u64, SyncSender<Result<SessionId, String>>>,
-    lists: VecDeque<SyncSender<Vec<SessionInfo>>>,
+    /// Outstanding [`HostClient::list_sessions`] calls by request id.
+    lists: VecDeque<(u64, SyncSender<Vec<SessionInfo>>)>,
     cached: Option<(Instant, Vec<SessionInfo>)>,
     /// Outstanding [`HostClient::rpc`] calls. Answers may arrive in any order.
     rpcs: HashMap<u64, RpcReply>,
@@ -345,7 +348,7 @@ impl HostClient {
                 attachment_id: Some(attachment_id),
             }) {
                 if let Some(sink) = sink_for(&self.inner, session) {
-                    sink.error(&error.to_string());
+                    sink.error(ErrorKind::Rejected, &error.to_string());
                 }
             }
         }
@@ -471,12 +474,24 @@ impl HostClient {
     /// All sessions the daemon knows. Works against an incompatible daemon too
     /// (the app needs the count to offer a restart).
     pub fn list_sessions(&self) -> Result<Vec<SessionInfo>, ClientError> {
+        let req_id = self.inner.next_req.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = mpsc::sync_channel(1);
-        lock(&self.inner.state).lists.push_back(tx);
-        self.send(&Message::ListSessions)?;
+        lock(&self.inner.state).lists.push_back((req_id, tx));
+        // Whatever happens, this call's waiter must not outlive it: a stale
+        // one would take the next answer of a v<4 daemon (ADR 0023).
+        let forget = |inner: &Inner| lock(&inner.state).lists.retain(|(id, _)| *id != req_id);
+        if let Err(error) = self.send(&Message::ListSessions {
+            req_id: Some(req_id),
+        }) {
+            forget(&self.inner);
+            return Err(error);
+        }
         match rx.recv_timeout(REQUEST_TIMEOUT) {
             Ok(sessions) => Ok(sessions),
-            Err(mpsc::RecvTimeoutError::Timeout) => Err(ClientError::Timeout),
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                forget(&self.inner);
+                Err(ClientError::Timeout)
+            }
             Err(mpsc::RecvTimeoutError::Disconnected) => Err(ClientError::NotConnected),
         }
     }
@@ -554,14 +569,20 @@ impl HostClient {
             else {
                 drop(state);
                 if let Some(sink) = sink_for(&self.inner, session) {
-                    sink.error("input was not sent because this view is detached");
+                    sink.error(
+                        ErrorKind::Rejected,
+                        "input was not sent because this view is detached",
+                    );
                 }
                 return;
             };
             if attachment.pending_bytes.saturating_add(bytes.len()) > 1024 * 1024 {
                 drop(state);
                 if let Some(sink) = sink_for(&self.inner, session) {
-                    sink.error("input queue is full; reconnect before sending more input");
+                    sink.error(
+                        ErrorKind::Rejected,
+                        "input queue is full; reconnect before sending more input",
+                    );
                 }
                 return;
             }
@@ -569,7 +590,10 @@ impl HostClient {
             let Some(next) = sequence.checked_add(1) else {
                 drop(state);
                 if let Some(sink) = sink_for(&self.inner, session) {
-                    sink.error("input sequence exhausted; reconnect the terminal session");
+                    sink.error(
+                        ErrorKind::Rejected,
+                        "input sequence exhausted; reconnect the terminal session",
+                    );
                 }
                 return;
             };
@@ -580,7 +604,7 @@ impl HostClient {
         };
         if let Err(error) = self.send_raw(frame) {
             if let Some(sink) = sink_for(&self.inner, session) {
-                sink.error(&error.to_string());
+                sink.error(ErrorKind::Rejected, &error.to_string());
             }
         }
     }
@@ -699,23 +723,40 @@ fn dispatch(inner: &Inner, frame: Frame) {
             }
             Message::Error {
                 session: Some(session),
+                kind,
                 message,
                 ..
             } => {
+                // v<4 daemons do not classify errors and every one of theirs
+                // meant "session gone". Remove with CLIENT_MIN_COMPAT >= 4
+                // (ADR 0023).
+                let kind = if kind == ErrorKind::Unknown && lock(&inner.state).daemon_proto < 4 {
+                    ErrorKind::Gone
+                } else {
+                    kind
+                };
                 if let Some(sink) = sink_for(inner, session) {
-                    sink.error(&message);
+                    sink.error(kind, &message);
                 }
             }
             Message::Error { message, .. } => {
                 tracing::warn!(%message, "background host reported an error");
             }
-            Message::Sessions { sessions } => {
+            Message::Sessions { req_id, sessions } => {
                 let waiter = {
                     let mut state = lock(&inner.state);
                     state.cached = Some((Instant::now(), sessions.clone()));
-                    state.lists.pop_front()
+                    match req_id {
+                        Some(id) => state
+                            .lists
+                            .iter()
+                            .position(|(waiting, _)| *waiting == id)
+                            .and_then(|i| state.lists.remove(i)),
+                        // v<4 daemon: answers come back in request order.
+                        None => state.lists.pop_front(),
+                    }
                 };
-                if let Some(tx) = waiter {
+                if let Some((_, tx)) = waiter {
                     let _ = tx.send(sessions);
                 }
             }
@@ -755,7 +796,7 @@ fn dispatch(inner: &Inner, frame: Frame) {
                     let frame = sequenced_input_frame(session, local_attachment, sequence, &bytes);
                     if let Err(error) = send_inner(inner, frame) {
                         if let Some(sink) = sink_for(inner, session) {
-                            sink.error(&error.to_string());
+                            sink.error(ErrorKind::Rejected, &error.to_string());
                         }
                         break;
                     }
@@ -797,7 +838,10 @@ fn dispatch(inner: &Inner, frame: Frame) {
                     .is_some_and(|attachment| attachment.id == attachment_id);
                 if matches_attachment {
                     if let Some(sink) = sink_for(inner, session) {
-                        sink.error(&format!("input {sequence} was rejected: {reason}"));
+                        sink.error(
+                            ErrorKind::Rejected,
+                            &format!("input {sequence} was rejected: {reason}"),
+                        );
                     }
                 }
             }

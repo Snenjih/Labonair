@@ -36,7 +36,7 @@ mod imp {
     use std::sync::{Arc, Mutex};
 
     use labonair_terminal_host::client::SessionSink;
-    use labonair_terminal_host::protocol::{DetachReason, WireColors};
+    use labonair_terminal_host::protocol::{DetachReason, ErrorKind, WireColors};
     use labonair_terminal_host::proxy::DaemonServices;
     use labonair_util::sync::lock;
     use tokio::sync::Notify;
@@ -235,7 +235,12 @@ mod imp {
             }
         }
 
-        fn error(&self, _message: &str) {
+        fn error(&self, kind: ErrorKind, message: &str) {
+            if kind != ErrorKind::Gone {
+                // Refused request, session still alive (surfaced by a later WP).
+                tracing::warn!(?kind, %message, "terminal host rejected a request");
+                return;
+            }
             // The daemon no longer knows the session (it was restarted).
             self.0.feed.mark_disconnected();
         }

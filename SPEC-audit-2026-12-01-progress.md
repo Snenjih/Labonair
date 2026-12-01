@@ -4,11 +4,11 @@ Baseline (WP0): `scripts/check.sh` on unchanged main = green (exit 0).
 
 | ID | Status |
 |---|---|
-| B-01 | open |
+| B-01 | partial: protocol+typed errors (WP4a); sink behaviour in WP4b |
 | B-02 | open |
 | B-03 | open |
 | B-04 | open |
-| B-05 | open |
+| B-05 | fixed (WP4a, ADR 0023) |
 | B-06 | open |
 | B-07 | open |
 | B-08 | open |
@@ -29,7 +29,7 @@ Baseline (WP0): `scripts/check.sh` on unchanged main = green (exit 0).
 | R-04 | open |
 | R-05 | open |
 | R-06 | open |
-| P-01 | open |
+| P-01 | fixed (WP3, ADR 0022) |
 | P-02 | open |
 | P-03 | open |
 | P-04 | open |
@@ -56,8 +56,8 @@ Baseline (WP0): `scripts/check.sh` on unchanged main = green (exit 0).
 | C-04 | fixed (WP2) |
 | C-05 | open |
 | C-06 | open |
-| C-07 | open |
-| C-08 | open |
+| C-07 | fixed (WP3) |
+| C-08 | deferred with Z-03 (recent.rs already routed through persistence.rs and now atomic; placement move pending) |
 | C-09 | open |
 | C-10 | open |
 | F-01 | open |
@@ -66,7 +66,7 @@ Baseline (WP0): `scripts/check.sh` on unchanged main = green (exit 0).
 | F-04 | open |
 | F-05 | open |
 | F-06 | open |
-| F-07 | open |
+| F-07 | fixed (WP4a, ADR 0023) |
 | F-08 | open |
 | K-01 | open |
 | K-02 | open |
@@ -82,7 +82,7 @@ Baseline (WP0): `scripts/check.sh` on unchanged main = green (exit 0).
 | U-08 | open |
 | Z-01 | open |
 | Z-02 | open |
-| Z-03 | open |
+| Z-03 | deferred: moving machine-written state out of config_dir needs per-file legacy migration across 5 owner crates + settings migrator v2 reads workspace-layout.json; separate ADR/follow-up |
 | Z-04 | open |
 | Z-05 | open |
 | S-01 | fixed (WP2) |

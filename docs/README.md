@@ -49,3 +49,4 @@ Authority order when sources disagree: the user's current decision → these doc
 | [0020](adr/0020-agent-driven-keep-awake.md) | Agent-driven keep-awake | Accepted |
 | [0021](adr/0021-shared-util-crate.md) | Shared std-only util crate | Accepted |
 | [0022](adr/0022-single-data-dir-provider.md) | Single data-dir provider | Accepted |
+| [0023](adr/0023-protocol-v4-typed-errors-and-list-ids.md) | Protocol v4: typed session errors and ListSessions request ids | Accepted |

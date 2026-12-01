@@ -30,7 +30,7 @@ mod imp {
 
     use labonair_terminal_host::client::{HostClient, HostStatus, SessionSink};
     use labonair_terminal_host::protocol::{
-        CreateOptions, DetachReason, SessionId, SessionInfo, SessionStatus, WireColors,
+        CreateOptions, DetachReason, ErrorKind, SessionId, SessionInfo, SessionStatus, WireColors,
     };
     use labonair_terminal_host::spawn::shared_client;
     use labonair_util::sync::lock;
@@ -381,7 +381,12 @@ mod imp {
             }
         }
 
-        fn error(&self, _message: &str) {
+        fn error(&self, kind: ErrorKind, message: &str) {
+            if kind != ErrorKind::Gone {
+                // Refused request, session still alive (surfaced by a later WP).
+                tracing::warn!(?kind, %message, "terminal host rejected a request");
+                return;
+            }
             // The daemon no longer knows the session (e.g. it was restarted).
             self.0.exited.store(true, Ordering::SeqCst);
             self.0.feed.mark_disconnected();

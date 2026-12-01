@@ -26,7 +26,7 @@ use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncReadExt};
 
 /// Protocol version this build speaks.
-pub const PROTO_VERSION: u32 = 3;
+pub const PROTO_VERSION: u32 = 4;
 /// Oldest peer version this build still understands.
 pub const MIN_COMPAT: u32 = 1;
 /// Version floor required by this app build. The daemon keeps `MIN_COMPAT`
@@ -405,7 +405,11 @@ pub enum Message {
     Kill {
         session: SessionId,
     },
-    ListSessions,
+    /// v4 clients set `req_id`; the daemon echoes it in [`Message::Sessions`].
+    ListSessions {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        req_id: Option<u64>,
+    },
     /// Acknowledge an exited session so the daemon forgets it.
     Ack {
         session: SessionId,
@@ -453,6 +457,9 @@ pub enum Message {
         reason: String,
     },
     Sessions {
+        /// Echo of [`Message::ListSessions::req_id`] (absent for v<4 peers).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        req_id: Option<u64>,
         sessions: Vec<SessionInfo>,
     },
     Event {
@@ -474,6 +481,9 @@ pub enum Message {
         req_id: Option<u64>,
         #[serde(default)]
         session: Option<SessionId>,
+        /// v4: what the error means. Absent (`Unknown`) from older daemons.
+        #[serde(default, skip_serializing_if = "ErrorKind::is_unknown")]
+        kind: ErrorKind,
         message: String,
     },
 
@@ -521,6 +531,26 @@ pub enum Message {
     /// A message from a newer peer that this build does not know. Ignore it.
     #[serde(other)]
     Unknown,
+}
+
+/// Meaning of a [`Message::Error`] (ADR 0023).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ErrorKind {
+    /// Not classified (every error from a v<4 daemon).
+    #[default]
+    Unknown,
+    /// The daemon does not know the session: it is gone.
+    Gone,
+    /// The request was refused (no resize lease, queue full, not attached,
+    /// session still running ...); the session itself is fine.
+    Rejected,
+}
+
+impl ErrorKind {
+    fn is_unknown(&self) -> bool {
+        *self == Self::Unknown
+    }
 }
 
 /// Version handshake sent by the client.
@@ -1264,6 +1294,7 @@ mod tests {
                 reason: "sequence gap".into(),
             },
             Message::Sessions {
+                req_id: None,
                 sessions: vec![SessionInfo {
                     id: 1,
                     pane_tag: Some("p".into()),
@@ -1290,6 +1321,13 @@ mod tests {
                 reason: DetachReason::Stolen,
             },
             Message::Shutdown,
+            Message::ListSessions { req_id: Some(3) },
+            Message::Error {
+                req_id: None,
+                session: Some(1),
+                kind: ErrorKind::Rejected,
+                message: "no resize control".into(),
+            },
             Message::Rpc {
                 req_id: 9,
                 call: RpcCall::SshConnect(connect_params()),
@@ -1681,5 +1719,75 @@ mod tests {
         let colors = labonair_terminal_core::TerminalColors::xterm_default();
         let wire = WireColors::from(&colors);
         assert_eq!(labonair_terminal_core::TerminalColors::from(&wire), colors);
+    }
+
+    /// Payloads as v1..v3 peers see and send them (ADR 0023).
+    #[test]
+    fn v4_additions_are_wire_compatible_both_ways() {
+        // Old frames, no `kind` / `req_id`: new decoders default them.
+        let old_error = br#"{"type":"error","session":4,"message":"no such session"}"#;
+        assert!(matches!(
+            parse_control(old_error).unwrap(),
+            Message::Error {
+                kind: ErrorKind::Unknown,
+                session: Some(4),
+                ..
+            }
+        ));
+        assert_eq!(
+            parse_control(br#"{"type":"list_sessions"}"#).unwrap(),
+            Message::ListSessions { req_id: None }
+        );
+        assert!(matches!(
+            parse_control(br#"{"type":"sessions","sessions":[]}"#).unwrap(),
+            Message::Sessions { req_id: None, .. }
+        ));
+        // Old requests omit the new fields instead of sending nulls.
+        let json = serde_json::to_string(&Message::ListSessions { req_id: None }).unwrap();
+        assert_eq!(json, r#"{"type":"list_sessions"}"#);
+
+        // A v3 decoder (unit `ListSessions`, no `kind`/`req_id`) accepts new frames.
+        #[derive(Deserialize)]
+        #[serde(tag = "type", rename_all = "snake_case")]
+        #[allow(dead_code)]
+        enum V3 {
+            ListSessions,
+            Sessions {
+                sessions: Vec<SessionInfo>,
+            },
+            Error {
+                req_id: Option<u64>,
+                session: Option<SessionId>,
+                message: String,
+            },
+            #[serde(other)]
+            Unknown,
+        }
+        for message in [
+            Message::ListSessions { req_id: Some(8) },
+            Message::Sessions {
+                req_id: Some(8),
+                sessions: vec![],
+            },
+            Message::Error {
+                req_id: None,
+                session: Some(1),
+                kind: ErrorKind::Gone,
+                message: "x".into(),
+            },
+        ] {
+            let json = serde_json::to_vec(&message).unwrap();
+            assert!(
+                !matches!(serde_json::from_slice::<V3>(&json).unwrap(), V3::Unknown),
+                "{message:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn proto_v4_keeps_the_compat_floors() {
+        assert_eq!(PROTO_VERSION, 4);
+        assert_eq!(MIN_COMPAT, 1);
+        assert_eq!(CLIENT_MIN_COMPAT, 2);
     }
 }
