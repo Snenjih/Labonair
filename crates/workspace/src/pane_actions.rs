@@ -219,6 +219,9 @@ impl Workspace {
     /// An editor pane asks first only when it is the last view of a dirty
     /// document: closing one of several panes never loses edits.
     pub(crate) fn pane_close_needs_confirmation(&self, pane: PaneId, cx: &gpui::App) -> bool {
+        if self.pane_close_ends_foreground_job(pane, cx) {
+            return true;
+        }
         if self.pane_kind(pane, cx) != PaneKind::Editor {
             return false;
         }
@@ -277,7 +280,13 @@ impl Workspace {
             CloseOutcome::LastPane => self.request_close(tab, window, cx),
             CloseOutcome::Closed { new_active } => {
                 self.zoom.clear(tab);
-                self.retire_any_pane(pane, cx);
+                let closing = self
+                    .tabs
+                    .read(cx)
+                    .get(tab)
+                    .cloned()
+                    .and_then(|t| self.closing_ref(&t, cx));
+                self.retire_any_pane(pane, closing, cx);
                 if let Some(layout) = self.layouts.get_mut(&tab) {
                     layout.set_active(preferred.unwrap_or(new_active));
                 }

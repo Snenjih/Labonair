@@ -702,6 +702,13 @@ pub fn all_fields() -> Vec<AnyField> {
             "Re-run the program that was in the foreground (for example claude or codex) when a terminal is restored. Ask shows a one-click banner in the pane."
         ),
         field!(
+            terminal.orphan_sessions,
+            "orphanSessions",
+            Segmented(&[("ask", "Ask"), ("open", "Open"), ("ignore", "Ignore")]),
+            "Background sessions at startup",
+            "What to do with sessions in the background host that no open terminal holds. Ask shows one notification to open or manage them; Open adds them as tabs; Ignore leaves them. Ended sessions are always cleared."
+        ),
+        field!(
             terminal.agent_integrations,
             "agentIntegrations",
             Switch,

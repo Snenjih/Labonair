@@ -444,6 +444,7 @@ fn terminal_from(p: &Preferences) -> TerminalContent {
         terminal_shell_args: TerminalContent::defaults().terminal_shell_args,
         session_host: None,
         resume_on_restore: None,
+        orphan_sessions: None,
         resume_commands: None,
         detached_scrollback_lines: None,
         agent_integrations: None,

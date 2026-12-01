@@ -339,9 +339,17 @@ impl Workspace {
 
     /// Tear down everything one pane owns (session, view, document binding,
     /// SFTP / SSH connection). Does not touch the layout or the tab.
-    pub(crate) fn retire_any_pane(&mut self, pane: PaneId, cx: &mut Context<Self>) {
+    ///
+    /// `closing` is `Some` when the pane's tab was closed (not moved away or
+    /// switched out): a hosted session nothing else holds then ends with it.
+    pub(crate) fn retire_any_pane(
+        &mut self,
+        pane: PaneId,
+        closing: Option<crate::host_sessions::ClosingTab>,
+        cx: &mut Context<Self>,
+    ) {
         self.zoom.pane_closed(pane);
-        self.retire_terminal_pane(pane, cx);
+        self.retire_terminal_pane(pane, closing, cx);
         self.retire_editor_pane(pane, cx);
         self.retire_sftp_pane(pane, cx);
         self.pane_meta.remove(pane);

@@ -135,11 +135,20 @@ impl Workspace {
     }
 
     /// Close the session and drop the view of a terminal pane.
-    pub(super) fn retire_terminal_pane(&mut self, pane: PaneId, cx: &mut Context<Self>) {
+    pub(super) fn retire_terminal_pane(
+        &mut self,
+        pane: PaneId,
+        closing: Option<crate::host_sessions::ClosingTab>,
+        cx: &mut Context<Self>,
+    ) {
         let session = self.panes.get(&pane).map(|e| e.session_id);
+        let ends = closing.and_then(|closing| self.hosted_session_to_end(pane, closing, cx));
         self.retire_pane(pane);
         if let Some(session) = session {
             self.disconnect_ssh_session(session, cx);
+        }
+        if let Some(ends) = ends {
+            self.end_hosted_session(ends, cx);
         }
     }
 }

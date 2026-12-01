@@ -68,6 +68,7 @@ mod resume;
 pub mod search_overlay;
 pub mod session;
 pub mod session_io;
+mod session_lifecycle;
 pub mod session_v3;
 mod shared_session;
 mod shared_workspace;
@@ -775,6 +776,8 @@ pub enum WorkspaceEvent {
     ManageForwards,
     /// Ask the shell to present the prompt dialog of an `AwaitingInput` forward.
     OpenForwardPrompt(labonair_ssh::ForwardId),
+    /// Ask the shell to open `See / Manage Terminals`.
+    ManageTerminals,
 }
 
 /// The tabbed, split-pane workspace shell.
@@ -956,6 +959,9 @@ pub struct Workspace {
     pub(crate) pending_open: Vec<PendingOpen>,
     /// Tab id whose close is awaiting unsaved-changes confirmation.
     pub(crate) confirm_close: Option<u64>,
+    /// The "background sessions found" notification of this start, offered
+    /// once (ADR 0026).
+    orphans_offered: Option<u64>,
     /// Remaining tabs in a confirmed close-left/right/others/all operation.
     pub(crate) pending_close: VecDeque<u64>,
     /// Open tab context menu: `(tab id, anchor position)`.
@@ -1317,6 +1323,7 @@ impl Workspace {
             pending_sftp: Vec::new(),
             pending_open: Vec::new(),
             confirm_close: None,
+            orphans_offered: None,
             pending_close: VecDeque::new(),
             context_menu: MenuSlot::new(),
             new_tab_menu: MenuSlot::new(),
@@ -1450,6 +1457,16 @@ impl Workspace {
                     cx.emit(WorkspaceEvent::OpenForwardPrompt(labonair_ssh::ForwardId(
                         id.to_string(),
                     )));
+                } else if this.orphans_offered == Some(event.notification_id) {
+                    match event.action_id.as_str() {
+                        host_sessions::ORPHANS_OPEN_ACTION => {
+                            this.recover_background_sessions(window, cx)
+                        }
+                        host_sessions::ORPHANS_MANAGE_ACTION => {
+                            cx.emit(WorkspaceEvent::ManageTerminals)
+                        }
+                        _ => {}
+                    }
                 } else if event.action_id == agent_integration::OPEN_RESULT_ACTION {
                     this.open_agent_result(event.notification_id, window, cx);
                 }
@@ -3886,6 +3903,9 @@ impl Workspace {
         dirty_document
             || (terminal_settings(cx).confirm_close_terminal_tab()
                 && self.tab_has_running_shell(id, cx))
+            || panes
+                .iter()
+                .any(|pane| self.pane_close_ends_foreground_job(*pane, cx))
     }
 
     fn request_close_many(&mut self, ids: Vec<u64>, window: &mut Window, cx: &mut Context<Self>) {
@@ -3972,7 +3992,7 @@ impl Workspace {
             self.confirm_close = None;
         }
         if let Some(removed) = self.tabs.update(cx, |s, cx| s.close(id, cx)) {
-            self.retire_tab(&removed, cx);
+            self.retire_closed_tab(&removed, cx);
         }
         self.focus_active(window, cx);
     }
@@ -5461,6 +5481,22 @@ impl Workspace {
     /// Tear down a removed tab's whole pane tree: every pane retires its own
     /// session, view, document binding and connection.
     fn retire_tab(&mut self, tab: &Tab, cx: &mut Context<Self>) {
+        self.retire_tab_inner(tab, None, cx);
+    }
+
+    /// `retire_tab` for a tab the user (or a peer) closed: hosted sessions
+    /// nothing else references end with it (ADR 0026).
+    pub(crate) fn retire_closed_tab(&mut self, tab: &Tab, cx: &mut Context<Self>) {
+        let closing = self.closing_ref(tab, cx);
+        self.retire_tab_inner(tab, closing, cx);
+    }
+
+    fn retire_tab_inner(
+        &mut self,
+        tab: &Tab,
+        closing: Option<host_sessions::ClosingTab>,
+        cx: &mut Context<Self>,
+    ) {
         self.revoke_tab_grant(tab.id, cx);
         self.shared_pane_ids
             .retain(|(local_tab, _), _| *local_tab != tab.id);
@@ -5471,7 +5507,7 @@ impl Workspace {
             .map(|layout| layout.leaves())
             .unwrap_or_else(|| vec![tab.id]);
         for pane in panes {
-            self.retire_any_pane(pane, cx);
+            self.retire_any_pane(pane, closing, cx);
         }
     }
 

@@ -364,7 +364,14 @@ impl<T: PaneTransport> HostedControl for Control<T> {
 
     fn detach(&self) {
         if !self.0.finished.swap(true, Ordering::SeqCst) {
-            self.0.transport.detach();
+            // An exited session nobody else views has nothing left to resume:
+            // the last view leaving acknowledges it (ADR 0026).
+            let exited = self.0.exited.load(Ordering::SeqCst);
+            if exited && self.0.attached_count.load(Ordering::SeqCst) <= 1 {
+                self.0.transport.kill(true);
+            } else {
+                self.0.transport.detach();
+            }
         }
     }
 }
@@ -384,6 +391,8 @@ mod tests {
     #[derive(Default)]
     struct Fake {
         resizes: Mutex<Vec<(u16, u16)>>,
+        /// `detach` / `kill(exited)` calls, in order.
+        calls: Mutex<Vec<&'static str>>,
     }
 
     impl PaneTransport for Arc<Fake> {
@@ -400,8 +409,12 @@ mod tests {
         fn request_resize_control(&self) -> Result<(), String> {
             Ok(())
         }
-        fn detach(&self) {}
-        fn kill(&self, _: bool) {}
+        fn detach(&self) {
+            lock(&self.calls).push("detach");
+        }
+        fn kill(&self, exited: bool) {
+            lock(&self.calls).push(if exited { "ack" } else { "kill" });
+        }
     }
 
     fn pane() -> (Arc<Fake>, Pane<Arc<Fake>>) {
@@ -439,6 +452,27 @@ mod tests {
             })
             .collect();
         assert_eq!(codes, [-1, 7]);
+    }
+
+    #[test]
+    fn detach_acknowledges_an_exited_session_only_when_it_is_the_last_view() {
+        let calls = |attached: Option<u32>, exited: bool| {
+            let (fake, pane) = pane();
+            let sink = pane.sink();
+            if let Some(n) = attached {
+                sink.attachment_state(n, true);
+            }
+            if exited {
+                sink.exited(Some(0));
+            }
+            Control(Arc::clone(&pane.shared)).detach();
+            let calls = lock(&fake.calls).clone();
+            calls
+        };
+        assert_eq!(calls(Some(1), true), ["ack"]);
+        assert_eq!(calls(None, true), ["ack"]);
+        assert_eq!(calls(Some(2), true), ["detach"]);
+        assert_eq!(calls(Some(1), false), ["detach"]);
     }
 
     #[test]

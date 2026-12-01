@@ -23,8 +23,8 @@ use labonair_settings_content::{
     file_manager::{default_sftp_columns, FileManagerContent, SftpColumn},
     general::{GeneralContent, StartupTab, ThemePref},
     terminal::{
-        CursorStyle, FastScrollModifier, ResumeOnRestore, SessionHostMode, TerminalContent,
-        DEFAULT_WORD_SEPARATOR,
+        CursorStyle, FastScrollModifier, OrphanSessions, ResumeOnRestore, SessionHostMode,
+        TerminalContent, DEFAULT_WORD_SEPARATOR,
     },
     typography::FontConfig,
     workspace::{PaletteSearchMode, WorkspaceContent},
@@ -373,6 +373,11 @@ impl TerminalSettings {
     /// Whether a restored terminal re-runs its former foreground command.
     pub fn resume_on_restore(&self) -> ResumeOnRestore {
         self.0.resume_on_restore.unwrap_or_default()
+    }
+
+    /// What to do with background sessions no pane holds at startup.
+    pub fn orphan_sessions(&self) -> OrphanSessions {
+        self.0.orphan_sessions.unwrap_or_default()
     }
 
     /// User overrides of the foreground-process -> resume-command table.
@@ -1347,6 +1352,7 @@ mod tests {
         let base = TerminalSettings::from_settings(&SettingsContent::default());
         assert_eq!(base.session_host(), SessionHostMode::App);
         assert_eq!(base.resume_on_restore(), ResumeOnRestore::Ask);
+        assert_eq!(base.orphan_sessions(), OrphanSessions::Ask);
         assert!(base.resume_commands().is_empty());
         assert_eq!(base.detached_scrollback_lines(), 5_000);
 

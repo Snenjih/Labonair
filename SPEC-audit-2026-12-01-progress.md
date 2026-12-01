@@ -23,7 +23,7 @@ Baseline (WP0): `scripts/check.sh` on unchanged main = green (exit 0).
 | B-17 | open |
 | B-18 | open |
 | B-19 | fixed (WP5b): restart starts fresh host; ct_eq + Origin check + poison-safe lock (rmcp already checks Host); drag-ghost token; Linux PasteText ctrl-alt-shift-v; registry Mutex locks poison-tolerant (RwLock unwraps remain) |
-| R-01 | open |
+| R-01 | fixed (WP7, ADR 0026, session_lifecycle.rs). Close dialog copy for running job still says 'Discard unsaved changes' -> WP11; close_space bulk-close detach-only -> WP8 B-04 |
 | R-02 | fixed (WP6, ADR 0025) except pane creation start=true + restore_hosted_ssh_pane per-pane list: deferred, recorded in ADR 0025 with removal condition |
 | R-03 | partial (WP5b): 'Remove all exited sessions' added. Deferred: daemon version/uptime/PID display (needs client plumbing + uptime protocol field), Open host log (no reveal-file contract), SFTP-only orphan UI (needs ADR; out of scope) |
 | R-04 | open |
@@ -37,7 +37,7 @@ Baseline (WP0): `scripts/check.sh` on unchanged main = green (exit 0).
 | P-06 | open |
 | P-07 | open |
 | D-01 | fixed (WP1) |
-| D-02 | open |
+| D-02 | code now matches ADR 0009 dec. 8 (offer); doc edits in WP12 |
 | D-03 | open |
 | D-04 | open |
 | D-05 | fixed (WP1) |
@@ -83,7 +83,7 @@ Baseline (WP0): `scripts/check.sh` on unchanged main = green (exit 0).
 | Z-01 | open |
 | Z-02 | open |
 | Z-03 | deferred: moving machine-written state out of config_dir needs per-file legacy migration across 5 owner crates + settings migrator v2 reads workspace-layout.json; separate ADR/follow-up |
-| Z-04 | open |
+| Z-04 | fixed (WP7): terminal.orphanSessions ask|open|ignore |
 | Z-05 | open |
 | S-01 | fixed (WP2) |
 | S-02 | open |
