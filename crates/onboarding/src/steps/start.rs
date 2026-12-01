@@ -59,7 +59,7 @@ impl Render for StartView {
         let c = Palette::from_theme(self.theme.read(cx));
         let (tab, restore) = GeneralSettings::try_get(cx)
             .map(|s| (s.default_startup_tab(), s.session_restore()))
-            .unwrap_or_default();
+            .unwrap_or((StartupTab::default(), true));
 
         let tab_control = segmented_control(
             "onboarding-startup-tab",

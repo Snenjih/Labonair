@@ -1226,3 +1226,49 @@ async fn untagged_sessions_of_two_daemon_lifetimes_persist_under_different_keys(
         "second lifetime overwrote the first: {files:?}"
     );
 }
+
+/// F-05: shutdown with several sessions whose shells ignore SIGHUP must retire
+/// them concurrently (~2 s grace once), not one after another (~2 s each), and
+/// dropping the runtime (as `labonair-host` main does) waits for that to finish.
+#[test]
+fn shutdown_retires_stubborn_sessions_in_parallel() {
+    use std::os::unix::fs::PermissionsExt;
+    const SESSIONS: usize = 4;
+    let script = PathBuf::from(format!(
+        "/tmp/lh-stubborn-{}-{}.sh",
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::SeqCst)
+    ));
+    std::fs::write(
+        &script,
+        "#!/bin/sh\ntrap '' HUP TERM\nwhile :; do sleep 1; done\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let host = Harness::start().await;
+        let mut client = host.client().await;
+        for _ in 0..SESSIONS {
+            let mut options = sh();
+            options.shell = Some(script.to_string_lossy().into_owned());
+            client.create(options).await;
+        }
+        sleep(Duration::from_millis(500)).await; // let every shell install its trap
+        host.shutdown().await;
+    });
+    let started = Instant::now();
+    drop(runtime);
+    let elapsed = started.elapsed();
+    std::fs::remove_file(&script).ok();
+    eprintln!("runtime drop took {elapsed:?} for {SESSIONS} stubborn sessions");
+    assert!(
+        elapsed < Duration::from_millis(3500),
+        "serial retire would take ~{}s, took {elapsed:?}",
+        SESSIONS * 2
+    );
+}

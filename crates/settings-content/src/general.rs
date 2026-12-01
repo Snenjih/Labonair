@@ -66,7 +66,7 @@ impl GeneralContent {
             restore_window_state: Some(true),
             default_startup_tab: Some(StartupTab::Empty),
             check_for_updates: Some(true),
-            session_restore: Some(false),
+            session_restore: Some(true),
         }
     }
 }

@@ -21,15 +21,34 @@ use crate::shared_session::SharedTabPayload;
 const LEASE_TTL: Duration = Duration::from_secs(15);
 const SYNC_INTERVAL: Duration = Duration::from_millis(200);
 const LEASE_RENEW_INTERVAL: Duration = Duration::from_secs(5);
+/// Upper bound of the poll delay while synchronization keeps failing.
+const SYNC_ERROR_MAX_DELAY: Duration = Duration::from_secs(5);
+/// After the first occurrence, a repeated identical error is logged every Nth time.
+const SYNC_ERROR_LOG_EVERY: u32 = 50;
 
-/// The tab that was active when the app last ran, per window rather than per
-/// shared Space, so it lives in a tiny local file: `"<space id> <tab id>"`.
-fn active_tab_file(data_dir: &std::path::Path) -> std::path::PathBuf {
-    data_dir.join("workspace").join("active-tab")
+/// Poll delay after `consecutive_errors` failed syncs: doubles per error from
+/// `SYNC_INTERVAL`, capped at `SYNC_ERROR_MAX_DELAY`; 0 errors = normal cadence.
+fn next_delay(consecutive_errors: u32) -> Duration {
+    SYNC_INTERVAL
+        .saturating_mul(1u32 << consecutive_errors.min(16))
+        .min(SYNC_ERROR_MAX_DELAY)
+}
+
+/// The tab that was active when the Space was last shown. A Space is leased to
+/// one window at a time, so a file per Space cannot collide between windows:
+/// `workspace/active-tab-<space id>` holds the tab id. The pre-keyed single
+/// file `workspace/active-tab` (`"<space id> <tab id>"`) is read as fallback.
+fn active_tab_file(data_dir: &std::path::Path, space: SpaceId) -> std::path::PathBuf {
+    data_dir
+        .join("workspace")
+        .join(format!("active-tab-{space}"))
 }
 
 fn read_active_tab(data_dir: &std::path::Path, space: SpaceId) -> Option<TabId> {
-    let text = std::fs::read_to_string(active_tab_file(data_dir)).ok()?;
+    if let Ok(text) = std::fs::read_to_string(active_tab_file(data_dir, space)) {
+        return text.trim().parse().ok();
+    }
+    let text = std::fs::read_to_string(data_dir.join("workspace").join("active-tab")).ok()?;
     let (saved_space, tab) = text.trim().split_once(' ')?;
     (saved_space.parse::<SpaceId>().ok()? == space)
         .then(|| tab.parse().ok())
@@ -38,12 +57,22 @@ fn read_active_tab(data_dir: &std::path::Path, space: SpaceId) -> Option<TabId> 
 
 fn write_active_tab(data_dir: &std::path::Path, space: SpaceId, tab: TabId) {
     if let Err(error) = labonair_util::fs::atomic_write(
-        &active_tab_file(data_dir),
-        format!("{space} {tab}").as_bytes(),
+        &active_tab_file(data_dir, space),
+        tab.to_string().as_bytes(),
         None,
     ) {
         tracing::warn!(%error, "could not persist the active tab");
     }
+}
+
+/// Whether the startup tab setting asks for a terminal. Missing settings use
+/// `StartupTab::default()` (`Empty`), the same default as the settings schema.
+fn startup_opens_terminal(cx: &gpui::App) -> bool {
+    use labonair_settings::content::general::StartupTab;
+    labonair_settings::GeneralSettings::try_get(cx)
+        .map(|settings| settings.default_startup_tab())
+        .unwrap_or_default()
+        == StartupTab::Terminal
 }
 
 pub(crate) struct BootstrapState {
@@ -188,13 +217,7 @@ impl crate::Workspace {
         });
         if let Some(id) = last_active.or_else(|| restored.first().copied()) {
             self.select_tab(id, window, cx);
-        } else if labonair_settings::GeneralSettings::try_get(cx)
-            .map(|settings| {
-                settings.default_startup_tab()
-                    == labonair_settings::content::general::StartupTab::Terminal
-            })
-            .unwrap_or(true)
-        {
+        } else if startup_opens_terminal(cx) {
             self.open_terminal_tab(window, cx);
         }
 
@@ -225,14 +248,7 @@ impl crate::Workspace {
                 cx,
             );
         });
-        if !was_ready
-            && labonair_settings::GeneralSettings::try_get(cx)
-                .map(|settings| {
-                    settings.default_startup_tab()
-                        == labonair_settings::content::general::StartupTab::Terminal
-                })
-                .unwrap_or(true)
-        {
+        if !was_ready && startup_opens_terminal(cx) {
             self.open_terminal_tab(window, cx);
         }
     }
@@ -425,8 +441,12 @@ impl crate::Workspace {
     fn start_shared_sync(&mut self, cx: &mut gpui::Context<Self>) {
         let mut last_lease_renew = Instant::now();
         let mut persisted_active: Option<(SpaceId, TabId)> = None;
+        let mut consecutive_errors = 0u32;
+        let mut last_error = String::new();
         cx.spawn(async move |this, cx| loop {
-            cx.background_executor().timer(SYNC_INTERVAL).await;
+            cx.background_executor()
+                .timer(next_delay(consecutive_errors))
+                .await;
             if let Ok(Some(active)) = this.update(cx, |this, cx| this.active_shared_tab(cx)) {
                 if persisted_active != Some(active) {
                     persisted_active = Some(active);
@@ -458,6 +478,8 @@ impl crate::Workspace {
                 .await;
             match result {
                 Ok(result) => {
+                    consecutive_errors = 0;
+                    last_error.clear();
                     if renew_requested {
                         last_lease_renew = Instant::now();
                     }
@@ -499,7 +521,13 @@ impl crate::Workspace {
                     // Keep the local base unchanged and retry next poll.
                 }
                 Err(error) => {
-                    tracing::warn!(%error, "shared Workspace synchronization failed");
+                    consecutive_errors = consecutive_errors.saturating_add(1);
+                    let message = error.to_string();
+                    // Log a new message at once, an unchanged one every Nth time.
+                    if message != last_error || consecutive_errors.is_multiple_of(SYNC_ERROR_LOG_EVERY) {
+                        tracing::warn!(%error, consecutive_errors, "shared Workspace synchronization failed");
+                        last_error = message;
+                    }
                 }
             }
         })
@@ -1338,5 +1366,39 @@ mod tests {
         // Another Space must not pick up this Space's tab.
         assert_eq!(read_active_tab(&dir, SpaceId::new()), None);
         std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn active_tab_of_two_spaces_does_not_collide_and_legacy_file_is_read() {
+        let dir = std::env::temp_dir().join(format!("labonair-active-tab-{}", TabId::new()));
+        std::fs::create_dir_all(dir.join("workspace")).unwrap();
+        let (a, b, tab_a, tab_b) = (SpaceId::new(), SpaceId::new(), TabId::new(), TabId::new());
+        write_active_tab(&dir, a, tab_a);
+        write_active_tab(&dir, b, tab_b);
+        assert_eq!(read_active_tab(&dir, a), Some(tab_a));
+        assert_eq!(read_active_tab(&dir, b), Some(tab_b));
+
+        let legacy = SpaceId::new();
+        std::fs::write(
+            dir.join("workspace/active-tab"),
+            format!("{legacy} {tab_a}"),
+        )
+        .unwrap();
+        assert_eq!(read_active_tab(&dir, legacy), Some(tab_a));
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn next_delay_backs_off_and_is_capped() {
+        assert_eq!(next_delay(0), SYNC_INTERVAL);
+        assert_eq!(next_delay(1), SYNC_INTERVAL * 2);
+        assert_eq!(next_delay(2), SYNC_INTERVAL * 4);
+        assert_eq!(next_delay(10), SYNC_ERROR_MAX_DELAY);
+        assert_eq!(next_delay(u32::MAX), SYNC_ERROR_MAX_DELAY);
+    }
+
+    #[gpui::test]
+    fn missing_settings_do_not_open_a_startup_terminal(cx: &mut gpui::TestAppContext) {
+        assert!(!cx.update(|cx| startup_opens_terminal(cx)));
     }
 }

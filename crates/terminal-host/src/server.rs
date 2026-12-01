@@ -206,7 +206,9 @@ pub struct ServerConfig {
     pub idle_timeout: Duration,
     /// An exited session is forgotten after this long if nobody acks it.
     pub exited_ttl: Duration,
-    /// Per-client bound on queued live output (bytes).
+    /// Per-client bound on queued live output (bytes). Not the total memory
+    /// per client: `Outbox::take` hands the whole queue to the writer and
+    /// restarts the count, so up to ~2x this is in flight (queued + being written).
     pub queue_limit: usize,
     /// Default scrollback lines (overridden by `Hello`/`CreateOptions`).
     pub scrollback_lines: usize,

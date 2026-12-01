@@ -292,7 +292,7 @@ impl Default for Preferences {
             credential_encryption: false,
             confirm_quit_with_ssh: true,
             check_for_updates: true,
-            session_restore: false,
+            session_restore: true,
 
             app_theme: "default".to_string(),
             icon_theme: "default".to_string(),
@@ -560,8 +560,8 @@ mod tests {
         assert!(!p.editor_vim_mode);
         assert!(!p.editor_relative_line_numbers);
         assert!(
-            !p.session_restore,
-            "session restore is off by default (ref parity)"
+            p.session_restore,
+            "session restore is on by default (matches GeneralContent::defaults)"
         );
         assert!(p.zen_mode_show_header, "header shown by default");
         assert!(p.zen_mode_show_statusbar, "status bar shown by default");
