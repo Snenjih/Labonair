@@ -83,7 +83,7 @@ The workspace has the crates below (verify with `ls crates/` and `scripts/crate-
 | `labonair-gpui-ext` | GPUI helpers and small shared primitives. |
 | `labonair-theme-tokens` | Design tokens (`Theme`, `RadiusScale`, `ThemeMetrics`, `ActiveTheme`, colour structs, `IconThemeContent`) and the `UiTheme` accessor contract. Leaf below `ui-kit`; `labonair-theme` depends on it, not the reverse. |
 | `labonair-ui-kit` | Reusable components: buttons, inputs, lists, dropdowns, dialogs, icons, badges, disclosure, sliders, tabs (classic and floating), empty states, motion engine and exit-state helper, generic pane bar/frame, grouped Settings widgets. See [`design-system.md`](design-system.md). |
-| `labonair-filesystem` | Local filesystem abstractions and watchers. |
+| `labonair-filesystem` | Local filesystem abstractions and watchers; the only provider of `paths::data_dir()` (`<data_local_dir>/Labonair`) and `paths::config_dir()` ([ADR 0022](adr/0022-single-data-dir-provider.md)). |
 | `labonair-power` | Platform sleep-prevention request handle; currently implemented on macOS. |
 | `labonair-errors` | Structured, UI-free domain error contract and recovery metadata. |
 | `labonair-events` | UI-free in-process transport primitives for adapter-level events. Owns no product event vocabulary or state; SSH, MCP, and Transfers translate raw events into their own typed contracts. No feature semantics or second global event registry may be added. |

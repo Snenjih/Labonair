@@ -34,7 +34,7 @@ notify = "6"
 notify-debouncer-mini = "0.4"
 # Compile-time `Settings` registration (`#[derive(RegisterSetting)]` +
 inventory = "0.3"
-dirs = { workspace = true }
+labonair-filesystem = { path = "../filesystem" }
 tracing = { workspace = true }
 log = "0.4"
 labonair-command-palette-core = { path = "../command-palette-core" }

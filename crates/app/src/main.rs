@@ -31,9 +31,13 @@ fn main() {
     let tokio_handle = runtime.handle().clone();
     let guard = runtime.enter();
 
-    let data_dir = dirs::data_dir()
-        .unwrap_or_else(|| std::path::PathBuf::from("."))
-        .join("labonair");
+    // ADR 0022: fold the legacy `labonair` data dir into `Labonair` before
+    // anything resolves `data_dir()`.
+    match labonair_filesystem::paths::migrate_legacy_data_dir() {
+        Ok(outcome) => tracing::info!("data dir migration: {outcome:?}"),
+        Err(e) => tracing::warn!("data dir migration failed: {e}"),
+    }
+    let data_dir = labonair_filesystem::paths::data_dir();
     let composition =
         AppComposition::new(&data_dir).expect("failed to initialize application state");
     composition.spawn_workers();

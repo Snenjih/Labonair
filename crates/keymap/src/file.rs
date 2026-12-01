@@ -654,13 +654,7 @@ pub fn default_asset() -> &'static str {
 
 /// Where the user's `keymap.json` lives (`~/.config/labonair/keymap.json`).
 pub fn user_keymap_path() -> PathBuf {
-    #[cfg(not(target_os = "windows"))]
-    let base = dirs::home_dir()
-        .expect("cannot resolve home dir")
-        .join(".config");
-    #[cfg(target_os = "windows")]
-    let base = dirs::config_dir().expect("cannot resolve config dir");
-    base.join("labonair").join("keymap.json")
+    labonair_filesystem::paths::config_dir().join("keymap.json")
 }
 
 /// Create the user `keymap.json` with an empty-array scaffold if it doesn't

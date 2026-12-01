@@ -157,7 +157,7 @@ target behavior below is already implemented.
   `labonair-persistence::initialize_database`; `Database` wraps a process-local
   `Arc<Mutex<Connection>>`, and the foundation crate initializes the shared
   Hosts, Credentials, and Snippets schema. Workspace's legacy snapshot instead
-  lives at `data_dir/labonair/session.json`. The target therefore uses a
+  lives at `data_dir/session.json`. The target therefore uses a
   separate Workspace-owned `workspace.db` alongside that snapshot, opened and
   migrated by `labonair-workspace-storage`; this avoids adding Workspace
   schema lifecycle to the shared foundation crate. See

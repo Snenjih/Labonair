@@ -76,10 +76,7 @@ impl RecentProjectsList {
 // ─────────────────────────────── storage ─────────────────────────────────
 
 fn store_path() -> PathBuf {
-    dirs::data_dir()
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join("labonair")
-        .join("recent_projects.json")
+    labonair_filesystem::paths::data_dir().join("recent_projects.json")
 }
 
 /// The persisted list, or an empty one if there is none / it is unreadable.
