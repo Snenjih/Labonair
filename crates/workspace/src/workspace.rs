@@ -634,12 +634,14 @@ struct SessionCapture {
 
 fn persist_scrollback_captures(data_dir: &Path, captures: Vec<ScrollbackCapture>) {
     for capture in captures {
-        let _ = labonair_terminal::scrollback::save(
+        if let Err(error) = labonair_terminal::scrollback::save(
             data_dir,
             &capture.session_id,
             &capture.ansi,
             capture.max_bytes,
-        );
+        ) {
+            tracing::warn!(session = %capture.session_id, %error, "persisting scrollback failed");
+        }
     }
 }
 
@@ -6268,6 +6270,7 @@ impl Workspace {
                     keepalive_interval_secs: Some(keepalive_interval_secs),
                     keepalive_max_failures: Some(keepalive_max_failures),
                     route_override,
+                    auth_sock: None,
                 },
                 event_sink,
             )

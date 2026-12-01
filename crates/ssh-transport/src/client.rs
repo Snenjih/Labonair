@@ -1806,6 +1806,30 @@ async fn tcp_connect_async(
     tokio::net::TcpStream::from_std(std_tcp).map_err(|e| e.to_string())
 }
 
+tokio::task_local! {
+    /// Agent socket of the connection being established (per connect, never
+    /// process-global; ADR 0024). Everything inside `ssh_connect` runs on the
+    /// scoped task, jump hops included.
+    static AGENT_SOCK: Option<String>;
+}
+
+/// Run `connect` with `auth_sock` as the ssh-agent socket of this connection.
+pub(crate) async fn with_agent_sock<F: std::future::Future>(
+    auth_sock: Option<String>,
+    connect: F,
+) -> F::Output {
+    AGENT_SOCK.scope(auth_sock, connect).await
+}
+
+/// Agent socket for one connection: the per-connection value when present and
+/// non-empty, else the process environment's.
+fn agent_sock_path(param: Option<&str>, env: Option<&str>) -> Option<String> {
+    param
+        .filter(|p| !p.is_empty())
+        .or(env.filter(|e| !e.is_empty()))
+        .map(str::to_owned)
+}
+
 /// Tries to authenticate via the running ssh-agent (SSH_AUTH_SOCK).
 /// Returns true if authentication succeeded, false if agent unavailable or all
 /// identities were rejected — never panics. Certificates offered by the agent
@@ -1818,10 +1842,14 @@ async fn try_agent_auth(
     session_id: &str,
     events: &EventBus,
 ) -> bool {
-    if std::env::var("SSH_AUTH_SOCK").is_err() {
+    let scoped = AGENT_SOCK.try_with(Clone::clone).ok().flatten();
+    let Some(sock) = agent_sock_path(
+        scoped.as_deref(),
+        std::env::var("SSH_AUTH_SOCK").ok().as_deref(),
+    ) else {
         return false;
-    }
-    let mut agent = match russh::keys::agent::client::AgentClient::connect_env().await {
+    };
+    let mut agent = match russh::keys::agent::client::AgentClient::connect_uds(sock).await {
         Ok(a) => a,
         Err(_) => return false,
     };
@@ -1908,6 +1936,36 @@ pub async fn ssh_disconnect(session_id: String, state: &super::SshState) -> Resu
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn agent_socket_is_the_connection_value_not_the_process_env() {
+        assert_eq!(
+            agent_sock_path(Some("/app/agent"), Some("/daemon/agent")).as_deref(),
+            Some("/app/agent")
+        );
+        assert_eq!(
+            agent_sock_path(None, Some("/daemon/agent")).as_deref(),
+            Some("/daemon/agent")
+        );
+        assert_eq!(
+            agent_sock_path(Some(""), Some("/daemon/agent")).as_deref(),
+            Some("/daemon/agent")
+        );
+        assert_eq!(agent_sock_path(None, None), None);
+    }
+
+    #[tokio::test]
+    async fn concurrent_connections_keep_their_own_agent_socket() {
+        let a = with_agent_sock(Some("/a".into()), async {
+            tokio::task::yield_now().await;
+            AGENT_SOCK.try_with(Clone::clone).ok().flatten()
+        });
+        let b = with_agent_sock(Some("/b".into()), async {
+            AGENT_SOCK.try_with(Clone::clone).ok().flatten()
+        });
+        let (a, b) = tokio::join!(a, b);
+        assert_eq!((a.as_deref(), b.as_deref()), (Some("/a"), Some("/b")));
+        assert_eq!(AGENT_SOCK.try_with(Clone::clone).ok().flatten(), None);
+    }
 
     fn parents(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
         let m: std::collections::HashMap<String, String> = pairs

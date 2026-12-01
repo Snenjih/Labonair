@@ -62,6 +62,8 @@ mod imp {
         client: HostClient,
         pane_tag: Option<String>,
         adopt: Option<SessionId>,
+        /// `detachedScrollbackLines` at connect time, sent with every new session.
+        scrollback: Option<u32>,
     }
 
     impl DaemonHost {
@@ -78,6 +80,7 @@ mod imp {
                 client,
                 pane_tag: None,
                 adopt: None,
+                scrollback: Some(scrollback_lines),
             })
         }
 
@@ -87,6 +90,7 @@ mod imp {
                 client,
                 pane_tag: None,
                 adopt: None,
+                scrollback: None,
             }
         }
 
@@ -199,6 +203,7 @@ mod imp {
                         pane_tag: self.pane_tag.clone(),
                         persist_key: self.pane_tag.clone(),
                         blocks: options.blocks,
+                        scrollback: self.scrollback,
                         replay_scrollback: options.replay_scrollback,
                         ..CreateOptions::default()
                     };

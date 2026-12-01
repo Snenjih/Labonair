@@ -10,14 +10,14 @@ Baseline (WP0): `scripts/check.sh` on unchanged main = green (exit 0).
 | B-04 | open |
 | B-05 | fixed (WP4a, ADR 0023) |
 | B-06 | fixed (WP4c, RESYNC_MAX_DELAY) |
-| B-07 | open |
-| B-08 | open |
+| B-07 | fixed (WP5a, ADR 0024): app now sends live scrollback per session; later Hello no longer overrides; clamped |
+| B-08 | fixed (WP5a, ADR 0024): per-connection auth_sock |
 | B-09 | open |
 | B-10 | open |
 | B-11 | fixed (WP4c: wait up to 5s; unknown -> -1 not 0). Server-side slow-reaper not reproducible; defensive |
 | B-12 | fixed (WP4b) |
 | B-13 | fixed differently (WP4c): bounded retention (32) because ADR 0010 §8 needs retained sequences across reconnect |
-| B-14 | open |
+| B-14 | fixed (WP5a): random persist key for untagged sessions; save_in errors on invalid key |
 | B-15 | open |
 | B-16 | open |
 | B-17 | open |

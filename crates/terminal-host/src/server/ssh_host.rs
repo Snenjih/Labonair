@@ -977,13 +977,7 @@ impl State {
             Some(id) => id,
             None => self.next_id.fetch_add(1, Ordering::SeqCst),
         };
-        let scrollback_lines = params
-            .scrollback
-            .map_or_else(
-                || self.scrollback_lines.load(Ordering::SeqCst),
-                |n| n as usize,
-            )
-            .max(1);
+        let scrollback_lines = self.session_scrollback(params.scrollback);
         let colors = params
             .colors
             .as_ref()
@@ -1012,7 +1006,7 @@ impl State {
             persist_key: params
                 .persist_key
                 .clone()
-                .unwrap_or_else(|| super::persist_key_for(id)),
+                .unwrap_or_else(super::untagged_persist_key),
             scrollback_lines,
             source: Source::Ssh(Box::new(SshSource {
                 emulator: Mutex::new(emulator),
@@ -1101,6 +1095,7 @@ async fn connect(
             .keepalive_max_failures
             .or(Some(DEFAULT_KEEPALIVE_MAX_FAILURES)),
         route_override: params.route_override,
+        auth_sock: params.auth_sock,
     };
     drop(session);
     match runtime.services.connection.connect(request, sink).await {

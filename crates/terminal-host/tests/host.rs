@@ -50,6 +50,21 @@ impl Harness {
         Self::start_with(|_| {}).await
     }
 
+    /// A host on an explicit data dir (a later daemon lifetime of the same dir).
+    async fn start_in(dir: PathBuf) -> Self {
+        let server = Server::bind(ServerConfig::new(&dir)).expect("bind");
+        let socket = server.paths().socket.clone();
+        let handle = server.handle();
+        let task = tokio::spawn(server.run());
+        Self {
+            _cleanup: DirGuard(dir.clone()),
+            dir,
+            socket,
+            handle,
+            task,
+        }
+    }
+
     async fn start_with(tweak: impl FnOnce(&mut ServerConfig)) -> Self {
         let dir = PathBuf::from(format!(
             "/tmp/lh-{}-{}",
@@ -1104,4 +1119,110 @@ async fn nonzero_exit_status_is_reported_for_a_burst_of_exits() {
     .await
     .expect("all sessions exit");
     host.shutdown().await;
+}
+
+// ── ADR 0024: per-session scrollback, collision-free persist keys ───────────
+
+async fn print_400(client: &mut Client, id: SessionId) {
+    client.attach(id, 80, 24).await;
+    client.input(id, "seq 1 400\n").await;
+    client.wait_text("\n400").await;
+}
+
+#[tokio::test]
+async fn sessions_keep_their_own_scrollback_length() {
+    let host = Harness::start().await;
+    let mut client = host.client().await;
+    let (ka, kb) = (
+        "00000000-0000-0000-0000-0000000000a1",
+        "00000000-0000-0000-0000-0000000000b1",
+    );
+    let a = client
+        .create(CreateOptions {
+            scrollback: Some(20),
+            persist_key: Some(ka.into()),
+            ..sh()
+        })
+        .await;
+    let b = client
+        .create(CreateOptions {
+            scrollback: Some(300),
+            persist_key: Some(kb.into()),
+            ..sh()
+        })
+        .await;
+    print_400(&mut client, a).await;
+    print_400(&mut client, b).await;
+    let dir = host.dir.clone();
+    host.handle.stop(ExitReason::Signal);
+    timeout(WAIT, host.task).await.unwrap().unwrap();
+    let lines = |k| scrollback::load(&dir, k, None).unwrap().lines().count();
+    let (la, lb) = (lines(ka), lines(kb));
+    assert!(la < 80, "session a kept {la} lines");
+    assert!(lb >= 300, "session b kept {lb} lines");
+}
+
+#[tokio::test]
+async fn a_later_hello_does_not_change_the_default_or_existing_sessions() {
+    let host = Harness::start().await;
+    let hello = |lines| Message::Hello(Hello::current("test", Some(lines)));
+    let mut first = Client::connect_raw(&host.socket).await;
+    first.send(hello(30)).await;
+    first.wait_msg(|m| matches!(m, Message::HelloAck(_))).await;
+    let (kx, ky) = (
+        "00000000-0000-0000-0000-0000000000c1",
+        "00000000-0000-0000-0000-0000000000d1",
+    );
+    let x = first
+        .create(CreateOptions {
+            persist_key: Some(kx.into()),
+            ..sh()
+        })
+        .await;
+    let mut second = Client::connect_raw(&host.socket).await;
+    second.send(hello(500)).await;
+    second.wait_msg(|m| matches!(m, Message::HelloAck(_))).await;
+    let y = second
+        .create(CreateOptions {
+            persist_key: Some(ky.into()),
+            ..sh()
+        })
+        .await;
+    print_400(&mut first, x).await;
+    print_400(&mut second, y).await;
+    let dir = host.dir.clone();
+    host.handle.stop(ExitReason::Signal);
+    timeout(WAIT, host.task).await.unwrap().unwrap();
+    let lines = |k| scrollback::load(&dir, k, None).unwrap().lines().count();
+    let (lx, ly) = (lines(kx), lines(ky));
+    assert!(lx < 100, "existing session changed: {lx} lines");
+    assert!(ly < 100, "later hello changed the default: {ly} lines");
+}
+
+#[tokio::test]
+async fn untagged_sessions_of_two_daemon_lifetimes_persist_under_different_keys() {
+    let dir = PathBuf::from(format!("/tmp/lh-{}-keys", std::process::id()));
+    let mut files = Vec::new();
+    let mut guards = Vec::new(); // the dir must outlive the first lifetime
+    for text in ["FIRST-LIFETIME", "SECOND-LIFETIME"] {
+        let host = Harness::start_in(dir.clone()).await;
+        let mut client = host.client().await;
+        let id = client.create(sh()).await;
+        client.attach(id, 80, 24).await;
+        client.input(id, &format!("echo {text}\n")).await;
+        client.wait_text(text).await;
+        host.handle.stop(ExitReason::Signal);
+        timeout(WAIT, host.task).await.unwrap().unwrap();
+        guards.push(host._cleanup);
+        files = std::fs::read_dir(dir.join("scrollback"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(
+        files.len(),
+        2,
+        "second lifetime overwrote the first: {files:?}"
+    );
 }

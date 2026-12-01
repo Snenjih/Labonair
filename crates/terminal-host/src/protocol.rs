@@ -591,6 +591,15 @@ pub struct HelloAck {
     pub session_count: u32,
 }
 
+/// Upper bound for daemon-side scrollback per session; equals the maximum of
+/// the `terminal.detachedScrollbackLines` setting (ADR 0024).
+pub const MAX_SCROLLBACK_LINES: u32 = 200_000;
+
+/// Clamp a requested scrollback to `1..=MAX_SCROLLBACK_LINES`.
+pub fn clamp_scrollback(lines: u32) -> usize {
+    lines.clamp(1, MAX_SCROLLBACK_LINES) as usize
+}
+
 /// Everything needed to spawn a session. The environment is exactly `env`:
 /// the daemon never passes its own on.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
@@ -860,6 +869,10 @@ pub struct SshConnectParams {
     pub persist_key: Option<String>,
     /// Palette for the shadow emulator; xterm defaults when `None`.
     pub colors: Option<WireColors>,
+    /// The app's `SSH_AUTH_SOCK` at connect time; the daemon authenticates
+    /// with this agent instead of its own environment (ADR 0024). `None` =
+    /// fall back to the daemon's environment (older clients).
+    pub auth_sock: Option<String>,
 }
 
 impl std::fmt::Debug for SshConnectParams {
@@ -1245,6 +1258,19 @@ impl From<labonair_errors::LabonairError> for WireError {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn scrollback_is_clamped_to_the_documented_range() {
+        assert_eq!(clamp_scrollback(0), 1);
+        assert_eq!(clamp_scrollback(5_000), 5_000);
+        assert_eq!(clamp_scrollback(u32::MAX), MAX_SCROLLBACK_LINES as usize);
+    }
+
+    #[test]
+    fn connect_params_without_auth_sock_still_decode() {
+        let params: SshConnectParams = serde_json::from_str(r#"{"session_id":"t"}"#).unwrap();
+        assert_eq!(params.auth_sock, None);
+    }
+
     use super::*;
 
     fn sample_messages() -> Vec<Message> {

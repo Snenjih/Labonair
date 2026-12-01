@@ -51,9 +51,10 @@ use tokio::sync::{watch, Notify};
 use tokio::task::JoinSet;
 
 use crate::protocol::{
-    control_frame, data_frame, decode_sequenced_input, read_frame, CreateOptions, DataKind,
-    DetachReason, ErrorKind, Frame, Hello, HelloAck, Message, SessionEvent, SessionId, SessionInfo,
-    SessionStatus, TerminalAttachmentId, WireColors, MIN_COMPAT, PROTO_VERSION,
+    clamp_scrollback, control_frame, data_frame, decode_sequenced_input, read_frame, CreateOptions,
+    DataKind, DetachReason, ErrorKind, Frame, Hello, HelloAck, Message, SessionEvent, SessionId,
+    SessionInfo, SessionStatus, TerminalAttachmentId, WireColors, MAX_SCROLLBACK_LINES, MIN_COMPAT,
+    PROTO_VERSION,
 };
 
 mod ssh_host;
@@ -548,13 +549,11 @@ fn mirror_output(attachments: &Mutex<Attachments>, id: SessionId, bytes: &[u8]) 
     }
 }
 
-fn persist_key_for(id: SessionId) -> String {
-    format!(
-        "{:08x}-{:04x}-0000-{:04x}-000000000000",
-        (id >> 32) as u32,
-        (id >> 16) & 0xffff,
-        id & 0xffff
-    )
+/// Persist key of a session created without a pane tag. Wire ids restart at 1
+/// with every daemon lifetime, so an id-derived key would let a new lifetime
+/// overwrite an older session's persisted scrollback (ADR 0024).
+fn untagged_persist_key() -> String {
+    uuid::Uuid::new_v4().to_string()
 }
 
 impl Session {
@@ -1178,7 +1177,10 @@ struct State {
     next_id: AtomicU64,
     next_conn: AtomicU64,
     conns: AtomicUsize,
+    /// Default scrollback for sessions that send none (see `Conn::hello`).
     scrollback_lines: AtomicUsize,
+    /// Set once the first `Hello` that carried a scrollback has set the default.
+    scrollback_default_set: AtomicBool,
     /// The SSH / SFTP / transfer stack, when the host was configured with one.
     ssh: Option<Arc<ssh_host::SshRuntime>>,
     /// SSH session id (the app's tab id) -> wire id of its hosted session.
@@ -1194,6 +1196,19 @@ struct State {
 impl State {
     fn session(&self, id: SessionId) -> Option<Arc<Session>> {
         lock(&self.sessions).get(&id).cloned()
+    }
+
+    /// Scrollback of a new session: its own request, else the daemon default,
+    /// clamped to `1..=MAX_SCROLLBACK_LINES`.
+    pub(crate) fn session_scrollback(&self, requested: Option<u32>) -> usize {
+        requested.map_or_else(
+            || {
+                self.scrollback_lines
+                    .load(Ordering::SeqCst)
+                    .clamp(1, MAX_SCROLLBACK_LINES as usize)
+            },
+            clamp_scrollback,
+        )
     }
 
     fn create_session(
@@ -1219,17 +1234,11 @@ impl State {
             Some(id) => id,
             None => self.next_id.fetch_add(1, Ordering::SeqCst),
         };
-        let scrollback_lines = options
-            .scrollback
-            .map_or_else(
-                || self.scrollback_lines.load(Ordering::SeqCst),
-                |n| n as usize,
-            )
-            .max(1);
+        let scrollback_lines = self.session_scrollback(options.scrollback);
         let persist_key = options
             .persist_key
             .clone()
-            .unwrap_or_else(|| persist_key_for(id));
+            .unwrap_or_else(untagged_persist_key);
         let colors = colors
             .as_ref()
             .map_or_else(TerminalColors::xterm_default, Into::into);
@@ -1349,10 +1358,18 @@ impl Conn {
     fn hello(&mut self, hello: Hello) {
         self.proto_version = hello.proto_version;
         self.compatible = hello.proto_version >= MIN_COMPAT && PROTO_VERSION >= hello.min_compat;
+        // Only the first Hello sets the default; later connections must not
+        // change what other clients' sessions get (ADR 0024).
         if let Some(lines) = hello.scrollback_lines {
-            self.state
-                .scrollback_lines
-                .store((lines as usize).max(1), Ordering::SeqCst);
+            if !self
+                .state
+                .scrollback_default_set
+                .swap(true, Ordering::SeqCst)
+            {
+                self.state
+                    .scrollback_lines
+                    .store(clamp_scrollback(lines), Ordering::SeqCst);
+            }
         }
         self.outbox.push_control(&Message::HelloAck(HelloAck {
             proto_version: PROTO_VERSION,
@@ -1672,6 +1689,7 @@ impl Server {
         let (closing_tx, _) = watch::channel(false);
         let state = Arc::new(State {
             scrollback_lines: AtomicUsize::new(cfg.scrollback_lines),
+            scrollback_default_set: AtomicBool::new(false),
             ssh,
             ssh_index: Mutex::new(HashMap::new()),
             cfg,
