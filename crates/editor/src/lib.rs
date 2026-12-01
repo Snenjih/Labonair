@@ -12,6 +12,7 @@
 
 pub mod breadcrumbs;
 pub mod buffer;
+pub mod command_ids;
 pub mod command_provider;
 pub mod conflict;
 pub mod diagnostics;

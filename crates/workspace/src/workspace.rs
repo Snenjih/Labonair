@@ -3566,9 +3566,9 @@ impl Workspace {
             editor_id.and_then(|id| self.editors.get(&self.editor_slot_for_tab(id)).cloned())
         {
             let command = if forward {
-                CommandId::EditorGoForward
+                labonair_editor::command_ids::GO_FORWARD
             } else {
-                CommandId::EditorGoBack
+                labonair_editor::command_ids::GO_BACK
             };
             editor.update(cx, |editor, cx| {
                 editor.dispatch_registered_command(command, cx);

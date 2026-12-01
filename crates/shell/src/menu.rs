@@ -257,7 +257,8 @@ fn action_for(
     name: &str,
     commands: &crate::commands::CommandDispatcher,
 ) -> Option<Box<dyn Action>> {
-    let command = labonair_keymap::runtime::command_for_action(name)?;
+    let command = labonair_keymap::runtime::command_for_action(name)
+        .or_else(|| labonair_keymap::runtime::command_among(name, commands.iter()))?;
     Some(match command {
         CommandId::OpenCommandPalette => Box::new(CommandPalette),
         CommandId::OpenKeymapJson => Box::new(OpenKeymapJson),
@@ -619,14 +620,29 @@ mod tests {
         let loaded = bindings_from_keymap(&effective, &commands);
         assert_eq!(loaded.len(), effective.len());
 
-        let action = action_for(CommandId::EditorSelectLine.action_name(), &commands)
-            .expect("registered command action");
+        let action = action_for(
+            labonair_editor::command_ids::SELECT_LINE.action_name(),
+            &commands,
+        )
+        .expect("registered command action");
         assert_eq!(action.name(), RunRegisteredCommand::name_for_type());
         assert!(action_for(
-            CommandId::EditorSelectLine.action_name(),
+            labonair_editor::command_ids::SELECT_LINE.action_name(),
             &crate::commands::CommandDispatcher::default()
         )
         .is_none());
+    }
+
+    #[test]
+    fn legacy_and_current_editor_names_bind_through_the_registry() {
+        let commands = crate::commands::register_builtin_commands();
+        for name in ["editor::SelectLine", "editor.select-line"] {
+            assert_eq!(
+                labonair_keymap::runtime::command_among(name, commands.iter()),
+                Some(labonair_editor::command_ids::SELECT_LINE),
+                "{name} unresolved"
+            );
+        }
     }
 
     #[test]

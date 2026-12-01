@@ -31,7 +31,7 @@ Baseline (WP0): `scripts/check.sh` on unchanged main = green (exit 0).
 | R-06 | fixed (WP5b): explicit two-step confirm naming all windows; no automatic path replaces a host. Palette 'Restart Host' has no confirm -> WP10 |
 | P-01 | fixed (WP3, ADR 0022) |
 | P-02 | fixed minimal (WP9): rules in session_lifecycle.rs with one decision table. Recommendation: extract SessionLifecycle/HostSessions component (restore_alive, orphan offer state, async kill/ack via HostControl) and SpaceController (shared-lease transitions, sync poll); route shell window-close via quit_action; one lifecycle at a time with table tests as safety net |
-| P-03 | open |
+| P-03 | partial (WP10b): 80 editor ids moved to labonair-editor::command_ids, core 238->158 with ratchet test; remaining owners (terminal, pane, tab, git, view, settings, forwards, ...) staged per ADR 0018, plan in docs/registries.md; blocked on by-name fallback in shell/menu.rs action_for + default-keymap validation |
 | P-04 | fixed (WP6): HostControl in terminal |
 | P-05 | fixed (WP4b, hosted_pane.rs) |
 | P-06 | fixed (WP8c, ADR 0027): local ids keyed by shared id |

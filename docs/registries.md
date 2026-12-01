@@ -63,6 +63,8 @@ Port forwards ([ADR 0016](adr/0016-multi-hop-jump-routes-and-port-forwards.md)) 
 
 ## Activity registry
 
+**ADR 0018 migration status (audit P-03).** Built-in `CommandId` constants in `labonair-command-palette-core` are a shrinking compatibility block guarded by a ratchet test (`builtin_constant_count_only_decreases`; ADR 0018/0030). Owner-defined ids resolve by action name against the live registry (`labonair_keymap::runtime::command_among`, legacy names first through `canonical_action_name`), never through a core table. Migrated: `labonair-editor::command_ids` (the 80 ids its provider owns). Remaining in core, by id namespace: `editor::` (29: workspace-owned diff/preview/mode toggles, `OpenFile`, `GoToSymbol`), `terminal::` (27), `pane::` (23), `tab::` (20), `git::` (18), `view::` (14), `settings::` (5), `forwards::` (5), `debug::` (3), `workspace::`, `snippets::`, `search::`, `connections::`, `app::` (2 each), and `sidebar::`, `keymap::`, `command_palette::` (1 each). Migrate one owner at a time and lower the ratchet in the same change.
+
 `labonair-activity::ActivityRegistry` is the sole owner of "work is running" state shown in the statusbar. A feature announces work with `ActivityCenter::begin` and clears it with `finish`; a failure with no other surface begins as `ActivityKind::Failure` and stays until dismissed. Entries may carry a `key` (one language server shared by many editors announces once), a `show_after` delay (short runs never flash the bar), progress, and data-only cancel/click action ids interpreted by the owner via `ActivityActionEvent`; closures are never stored. Failures that already publish a notification do not also publish an activity. Transfers are excluded and keep their badge.
 
 ## Notification center

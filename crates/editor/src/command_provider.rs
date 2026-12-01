@@ -3,6 +3,7 @@
 
 //! Editor-owned command metadata.
 
+use crate::command_ids;
 use crate::editing::{DeleteTarget, EditIntent};
 use crate::language::Language;
 use crate::language_services::{Diagnostic, DiagnosticSeverity};
@@ -178,7 +179,7 @@ pub fn language_submenu(picker: Option<EditorLanguagePicker>) -> SubmenuSnapshot
                 SubmenuItem::new(
                     "server-restart",
                     format!("{restart} Language Server"),
-                    SubmenuAction::RunCommand(CommandId::EditorRestartLanguageServer),
+                    SubmenuAction::RunCommand(command_ids::RESTART_LANGUAGE_SERVER),
                 )
                 .with_subtitle(format!("{} \u{b7} {}", server.name, server.status))
                 .with_section("Language Server")
@@ -189,7 +190,7 @@ pub fn language_submenu(picker: Option<EditorLanguagePicker>) -> SubmenuSnapshot
                     SubmenuItem::new(
                         "server-stop",
                         "Stop Language Server",
-                        SubmenuAction::RunCommand(CommandId::EditorStopLanguageServer),
+                        SubmenuAction::RunCommand(command_ids::STOP_LANGUAGE_SERVER),
                     )
                     .with_subtitle(server.name.clone())
                     .with_section("Language Server")
@@ -239,172 +240,158 @@ pub fn language_submenu(picker: Option<EditorLanguagePicker>) -> SubmenuSnapshot
 /// editor behavior.
 pub fn route_for_command(id: CommandId) -> Option<EditorCommandRoute> {
     let route = match id {
-        CommandId::EditorAddCursor => EditorCommandRoute::Edit(EditIntent::AddCursorBelow),
-        CommandId::EditorAddCursorAbove => EditorCommandRoute::Edit(EditIntent::AddCursorAbove),
-        CommandId::EditorSelectNextOccurrence => {
+        command_ids::ADD_CURSOR => EditorCommandRoute::Edit(EditIntent::AddCursorBelow),
+        command_ids::ADD_CURSOR_ABOVE => EditorCommandRoute::Edit(EditIntent::AddCursorAbove),
+        command_ids::SELECT_NEXT_OCCURRENCE => {
             EditorCommandRoute::Edit(EditIntent::SelectNextOccurrence)
         }
-        CommandId::EditorSelectPreviousOccurrence => {
+        command_ids::SELECT_PREVIOUS_OCCURRENCE => {
             EditorCommandRoute::Edit(EditIntent::SelectPreviousOccurrence)
         }
-        CommandId::EditorSelectAllOccurrences => {
+        command_ids::SELECT_ALL_OCCURRENCES => {
             EditorCommandRoute::Edit(EditIntent::SelectAllOccurrences)
         }
-        CommandId::EditorSelectLine => EditorCommandRoute::Edit(EditIntent::SelectLine),
-        CommandId::EditorSelectAll => EditorCommandRoute::Edit(EditIntent::SelectAll),
-        CommandId::EditorDuplicateSelection => {
+        command_ids::SELECT_LINE => EditorCommandRoute::Edit(EditIntent::SelectLine),
+        command_ids::SELECT_ALL => EditorCommandRoute::Edit(EditIntent::SelectAll),
+        command_ids::DUPLICATE_SELECTION => {
             EditorCommandRoute::Edit(EditIntent::DuplicateSelection)
         }
-        CommandId::EditorUndoSelection => EditorCommandRoute::Edit(EditIntent::UndoSelection),
-        CommandId::EditorRedoSelection => EditorCommandRoute::Edit(EditIntent::RedoSelection),
-        CommandId::EditorNextSnippetTabstop => {
+        command_ids::UNDO_SELECTION => EditorCommandRoute::Edit(EditIntent::UndoSelection),
+        command_ids::REDO_SELECTION => EditorCommandRoute::Edit(EditIntent::RedoSelection),
+        command_ids::NEXT_SNIPPET_TABSTOP => {
             EditorCommandRoute::Ui(EditorUiCommand::NextSnippetTabstop)
         }
-        CommandId::EditorPreviousSnippetTabstop => {
+        command_ids::PREVIOUS_SNIPPET_TABSTOP => {
             EditorCommandRoute::Ui(EditorUiCommand::PreviousSnippetTabstop)
         }
-        CommandId::EditorGoToLineColumn => EditorCommandRoute::Ui(EditorUiCommand::GoToLineColumn),
-        CommandId::EditorGoToWorkspaceSymbol => {
+        command_ids::GO_TO_LINE_COLUMN => EditorCommandRoute::Ui(EditorUiCommand::GoToLineColumn),
+        command_ids::GO_TO_WORKSPACE_SYMBOL => {
             EditorCommandRoute::Ui(EditorUiCommand::GoToWorkspaceSymbol)
         }
-        CommandId::EditorExpandEmmetAbbreviation => {
+        command_ids::EXPAND_EMMET_ABBREVIATION => {
             EditorCommandRoute::Ui(EditorUiCommand::ExpandEmmetAbbreviation)
         }
-        CommandId::EditorGoBack => EditorCommandRoute::Ui(EditorUiCommand::GoBack),
-        CommandId::EditorGoForward => EditorCommandRoute::Ui(EditorUiCommand::GoForward),
+        command_ids::GO_BACK => EditorCommandRoute::Ui(EditorUiCommand::GoBack),
+        command_ids::GO_FORWARD => EditorCommandRoute::Ui(EditorUiCommand::GoForward),
         CommandId::SearchToggleSelection => {
             EditorCommandRoute::Ui(EditorUiCommand::ToggleSearchSelection)
         }
-        CommandId::EditorToggleReadOnly => EditorCommandRoute::Ui(EditorUiCommand::ToggleReadOnly),
-        CommandId::EditorTogglePreview => EditorCommandRoute::Ui(EditorUiCommand::TogglePreview),
-        CommandId::EditorToggleBreadcrumb => {
-            EditorCommandRoute::Ui(EditorUiCommand::ToggleBreadcrumb)
-        }
-        CommandId::EditorToggleInlayHints => {
+        command_ids::TOGGLE_READ_ONLY => EditorCommandRoute::Ui(EditorUiCommand::ToggleReadOnly),
+        command_ids::TOGGLE_PREVIEW => EditorCommandRoute::Ui(EditorUiCommand::TogglePreview),
+        command_ids::TOGGLE_BREADCRUMB => EditorCommandRoute::Ui(EditorUiCommand::ToggleBreadcrumb),
+        command_ids::TOGGLE_INLAY_HINTS => {
             EditorCommandRoute::Ui(EditorUiCommand::ToggleInlayHints)
         }
-        CommandId::EditorDeleteLine => EditorCommandRoute::Edit(EditIntent::DeleteLine),
-        CommandId::EditorJoinLines => EditorCommandRoute::Edit(EditIntent::JoinLines),
-        CommandId::EditorRewrap => EditorCommandRoute::Ui(EditorUiCommand::Rewrap),
-        CommandId::EditorDeleteToBeginningOfLine => {
+        command_ids::DELETE_LINE => EditorCommandRoute::Edit(EditIntent::DeleteLine),
+        command_ids::JOIN_LINES => EditorCommandRoute::Edit(EditIntent::JoinLines),
+        command_ids::REWRAP => EditorCommandRoute::Ui(EditorUiCommand::Rewrap),
+        command_ids::DELETE_TO_BEGINNING_OF_LINE => {
             EditorCommandRoute::Edit(EditIntent::DeleteTo(DeleteTarget::LineStart))
         }
-        CommandId::EditorDeleteToEndOfLine => {
+        command_ids::DELETE_TO_END_OF_LINE => {
             EditorCommandRoute::Edit(EditIntent::DeleteTo(DeleteTarget::LineEnd))
         }
-        CommandId::EditorDeleteToNextWordEnd => {
+        command_ids::DELETE_TO_NEXT_WORD_END => {
             EditorCommandRoute::Edit(EditIntent::DeleteTo(DeleteTarget::NextWordEnd))
         }
-        CommandId::EditorDeleteToPreviousWordStart => {
+        command_ids::DELETE_TO_PREVIOUS_WORD_START => {
             EditorCommandRoute::Edit(EditIntent::DeleteTo(DeleteTarget::PreviousWordStart))
         }
-        CommandId::EditorDeleteToNextSubwordEnd => {
+        command_ids::DELETE_TO_NEXT_SUBWORD_END => {
             EditorCommandRoute::Edit(EditIntent::DeleteTo(DeleteTarget::NextSubwordEnd))
         }
-        CommandId::EditorDeleteToPreviousSubwordStart => {
+        command_ids::DELETE_TO_PREVIOUS_SUBWORD_START => {
             EditorCommandRoute::Edit(EditIntent::DeleteTo(DeleteTarget::PreviousSubwordStart))
         }
-        CommandId::EditorKillRingCut => EditorCommandRoute::Ui(EditorUiCommand::KillRingCut),
-        CommandId::EditorKillRingYank => EditorCommandRoute::Ui(EditorUiCommand::KillRingYank),
-        CommandId::EditorShowCharacterPalette => {
+        command_ids::KILL_RING_CUT => EditorCommandRoute::Ui(EditorUiCommand::KillRingCut),
+        command_ids::KILL_RING_YANK => EditorCommandRoute::Ui(EditorUiCommand::KillRingYank),
+        command_ids::SHOW_CHARACTER_PALETTE => {
             EditorCommandRoute::Ui(EditorUiCommand::ShowCharacterPalette)
         }
-        CommandId::EditorFold => EditorCommandRoute::Ui(EditorUiCommand::Fold),
-        CommandId::EditorFoldAll => EditorCommandRoute::Ui(EditorUiCommand::FoldAll),
-        CommandId::EditorFoldAtLevel1 => EditorCommandRoute::Ui(EditorUiCommand::FoldAtLevel(1)),
-        CommandId::EditorFoldAtLevel2 => EditorCommandRoute::Ui(EditorUiCommand::FoldAtLevel(2)),
-        CommandId::EditorFoldAtLevel3 => EditorCommandRoute::Ui(EditorUiCommand::FoldAtLevel(3)),
-        CommandId::EditorFoldAtLevel4 => EditorCommandRoute::Ui(EditorUiCommand::FoldAtLevel(4)),
-        CommandId::EditorFoldAtLevel5 => EditorCommandRoute::Ui(EditorUiCommand::FoldAtLevel(5)),
-        CommandId::EditorFoldAtLevel6 => EditorCommandRoute::Ui(EditorUiCommand::FoldAtLevel(6)),
-        CommandId::EditorFoldAtLevel7 => EditorCommandRoute::Ui(EditorUiCommand::FoldAtLevel(7)),
-        CommandId::EditorFoldAtLevel8 => EditorCommandRoute::Ui(EditorUiCommand::FoldAtLevel(8)),
-        CommandId::EditorFoldAtLevel9 => EditorCommandRoute::Ui(EditorUiCommand::FoldAtLevel(9)),
-        CommandId::EditorFoldRecursive => EditorCommandRoute::Ui(EditorUiCommand::FoldRecursive),
-        CommandId::EditorUnfoldAll => EditorCommandRoute::Ui(EditorUiCommand::UnfoldAll),
-        CommandId::EditorUnfoldLines => EditorCommandRoute::Ui(EditorUiCommand::UnfoldLines),
-        CommandId::EditorUnfoldRecursive => {
-            EditorCommandRoute::Ui(EditorUiCommand::UnfoldRecursive)
-        }
-        CommandId::EditorExpandSelection => EditorCommandRoute::Edit(EditIntent::ExpandSelection),
-        CommandId::EditorShrinkSelection => EditorCommandRoute::Edit(EditIntent::ShrinkSelection),
-        CommandId::EditorDuplicateLines => EditorCommandRoute::Edit(EditIntent::DuplicateLines),
-        CommandId::EditorMoveLines => {
-            EditorCommandRoute::Edit(EditIntent::MoveLines { down: true })
-        }
-        CommandId::EditorMoveLinesUp => {
+        command_ids::FOLD => EditorCommandRoute::Ui(EditorUiCommand::Fold),
+        command_ids::FOLD_ALL => EditorCommandRoute::Ui(EditorUiCommand::FoldAll),
+        command_ids::FOLD_AT_LEVEL_1 => EditorCommandRoute::Ui(EditorUiCommand::FoldAtLevel(1)),
+        command_ids::FOLD_AT_LEVEL_2 => EditorCommandRoute::Ui(EditorUiCommand::FoldAtLevel(2)),
+        command_ids::FOLD_AT_LEVEL_3 => EditorCommandRoute::Ui(EditorUiCommand::FoldAtLevel(3)),
+        command_ids::FOLD_AT_LEVEL_4 => EditorCommandRoute::Ui(EditorUiCommand::FoldAtLevel(4)),
+        command_ids::FOLD_AT_LEVEL_5 => EditorCommandRoute::Ui(EditorUiCommand::FoldAtLevel(5)),
+        command_ids::FOLD_AT_LEVEL_6 => EditorCommandRoute::Ui(EditorUiCommand::FoldAtLevel(6)),
+        command_ids::FOLD_AT_LEVEL_7 => EditorCommandRoute::Ui(EditorUiCommand::FoldAtLevel(7)),
+        command_ids::FOLD_AT_LEVEL_8 => EditorCommandRoute::Ui(EditorUiCommand::FoldAtLevel(8)),
+        command_ids::FOLD_AT_LEVEL_9 => EditorCommandRoute::Ui(EditorUiCommand::FoldAtLevel(9)),
+        command_ids::FOLD_RECURSIVE => EditorCommandRoute::Ui(EditorUiCommand::FoldRecursive),
+        command_ids::UNFOLD_ALL => EditorCommandRoute::Ui(EditorUiCommand::UnfoldAll),
+        command_ids::UNFOLD_LINES => EditorCommandRoute::Ui(EditorUiCommand::UnfoldLines),
+        command_ids::UNFOLD_RECURSIVE => EditorCommandRoute::Ui(EditorUiCommand::UnfoldRecursive),
+        command_ids::EXPAND_SELECTION => EditorCommandRoute::Edit(EditIntent::ExpandSelection),
+        command_ids::SHRINK_SELECTION => EditorCommandRoute::Edit(EditIntent::ShrinkSelection),
+        command_ids::DUPLICATE_LINES => EditorCommandRoute::Edit(EditIntent::DuplicateLines),
+        command_ids::MOVE_LINES => EditorCommandRoute::Edit(EditIntent::MoveLines { down: true }),
+        command_ids::MOVE_LINES_UP => {
             EditorCommandRoute::Edit(EditIntent::MoveLines { down: false })
         }
-        CommandId::EditorIndent => {
-            EditorCommandRoute::Edit(EditIntent::Indent { unit: "  ".into() })
-        }
-        CommandId::EditorOutdent => {
-            EditorCommandRoute::Edit(EditIntent::Outdent { unit: "  ".into() })
-        }
-        CommandId::EditorToggleComment => EditorCommandRoute::Edit(EditIntent::ToggleComment),
-        CommandId::EditorTranspose => EditorCommandRoute::Edit(EditIntent::Transpose),
-        CommandId::EditorTriggerCompletion => {
+        command_ids::INDENT => EditorCommandRoute::Edit(EditIntent::Indent { unit: "  ".into() }),
+        command_ids::OUTDENT => EditorCommandRoute::Edit(EditIntent::Outdent { unit: "  ".into() }),
+        command_ids::TOGGLE_COMMENT => EditorCommandRoute::Edit(EditIntent::ToggleComment),
+        command_ids::TRANSPOSE => EditorCommandRoute::Edit(EditIntent::Transpose),
+        command_ids::TRIGGER_COMPLETION => {
             EditorCommandRoute::Language(EditorLanguageCommand::TriggerCompletion)
         }
-        CommandId::EditorGoToDefinition => {
+        command_ids::GO_TO_DEFINITION => {
             EditorCommandRoute::Language(EditorLanguageCommand::GoToDefinition)
         }
-        CommandId::EditorGoToDeclaration => {
+        command_ids::GO_TO_DECLARATION => {
             EditorCommandRoute::Language(EditorLanguageCommand::GoToDeclaration)
         }
-        CommandId::EditorGoToReferences => {
+        command_ids::GO_TO_REFERENCES => {
             EditorCommandRoute::Language(EditorLanguageCommand::GoToReferences)
         }
-        CommandId::EditorShowIncomingCalls => {
+        command_ids::SHOW_INCOMING_CALLS => {
             EditorCommandRoute::Language(EditorLanguageCommand::ShowIncomingCalls)
         }
-        CommandId::EditorToggleCallHierarchyDirection => {
+        command_ids::TOGGLE_CALL_HIERARCHY_DIRECTION => {
             EditorCommandRoute::Language(EditorLanguageCommand::ToggleCallHierarchyDirection)
         }
-        CommandId::EditorGoToImplementation => {
+        command_ids::GO_TO_IMPLEMENTATION => {
             EditorCommandRoute::Language(EditorLanguageCommand::GoToImplementation)
         }
-        CommandId::EditorGoToTypeDefinition => {
+        command_ids::GO_TO_TYPE_DEFINITION => {
             EditorCommandRoute::Language(EditorLanguageCommand::GoToTypeDefinition)
         }
-        CommandId::EditorPeekDefinition => {
+        command_ids::PEEK_DEFINITION => {
             EditorCommandRoute::Language(EditorLanguageCommand::PeekDefinition)
         }
-        CommandId::EditorRenameSymbol => {
-            EditorCommandRoute::Language(EditorLanguageCommand::Rename)
-        }
-        CommandId::EditorCodeAction => {
-            EditorCommandRoute::Language(EditorLanguageCommand::CodeAction)
-        }
-        CommandId::EditorFormatDocument => {
+        command_ids::RENAME_SYMBOL => EditorCommandRoute::Language(EditorLanguageCommand::Rename),
+        command_ids::CODE_ACTION => EditorCommandRoute::Language(EditorLanguageCommand::CodeAction),
+        command_ids::FORMAT_DOCUMENT => {
             EditorCommandRoute::Language(EditorLanguageCommand::FormatDocument)
         }
-        CommandId::EditorFormatSelection => {
+        command_ids::FORMAT_SELECTION => {
             EditorCommandRoute::Language(EditorLanguageCommand::FormatSelection)
         }
-        CommandId::EditorOrganizeImports => {
+        command_ids::ORGANIZE_IMPORTS => {
             EditorCommandRoute::Language(EditorLanguageCommand::OrganizeImports)
         }
-        CommandId::EditorRestartLanguageServer => {
+        command_ids::RESTART_LANGUAGE_SERVER => {
             EditorCommandRoute::Language(EditorLanguageCommand::RestartLanguageServer)
         }
-        CommandId::EditorStopLanguageServer => {
+        command_ids::STOP_LANGUAGE_SERVER => {
             EditorCommandRoute::Language(EditorLanguageCommand::StopLanguageServer)
         }
-        CommandId::EditorShowDiagnostics => {
+        command_ids::SHOW_DIAGNOSTICS => {
             EditorCommandRoute::Language(EditorLanguageCommand::ShowDiagnostics)
         }
-        CommandId::EditorNextDiagnostic => {
+        command_ids::NEXT_DIAGNOSTIC => {
             EditorCommandRoute::Language(EditorLanguageCommand::NextDiagnostic)
         }
-        CommandId::EditorPreviousDiagnostic => {
+        command_ids::PREVIOUS_DIAGNOSTIC => {
             EditorCommandRoute::Language(EditorLanguageCommand::PreviousDiagnostic)
         }
-        CommandId::EditorNextGitChange => EditorCommandRoute::Git(GitEditorCommand::NextChange),
-        CommandId::EditorPreviousGitChange => {
+        command_ids::NEXT_GIT_CHANGE => EditorCommandRoute::Git(GitEditorCommand::NextChange),
+        command_ids::PREVIOUS_GIT_CHANGE => {
             EditorCommandRoute::Git(GitEditorCommand::PreviousChange)
         }
-        CommandId::EditorOpenProjectDiff => {
+        command_ids::OPEN_PROJECT_DIFF => {
             EditorCommandRoute::Git(GitEditorCommand::OpenProjectDiff)
         }
         _ => return None,
@@ -419,86 +406,86 @@ pub struct EditorCommandProvider;
 /// composition boundary. Keeping this list next to the owner metadata avoids
 /// a second, drifting command inventory in the shell.
 pub const EXECUTABLE_EDITOR_COMMAND_IDS: &[CommandId] = &[
-    CommandId::EditorAddCursor,
-    CommandId::EditorAddCursorAbove,
-    CommandId::EditorSelectNextOccurrence,
-    CommandId::EditorSelectPreviousOccurrence,
-    CommandId::EditorSelectAllOccurrences,
-    CommandId::EditorSelectLine,
-    CommandId::EditorSelectAll,
-    CommandId::EditorUndoSelection,
-    CommandId::EditorRedoSelection,
-    CommandId::EditorNextSnippetTabstop,
-    CommandId::EditorPreviousSnippetTabstop,
-    CommandId::EditorGoToLineColumn,
-    CommandId::EditorGoToWorkspaceSymbol,
-    CommandId::EditorExpandEmmetAbbreviation,
-    CommandId::EditorGoBack,
-    CommandId::EditorGoForward,
+    command_ids::ADD_CURSOR,
+    command_ids::ADD_CURSOR_ABOVE,
+    command_ids::SELECT_NEXT_OCCURRENCE,
+    command_ids::SELECT_PREVIOUS_OCCURRENCE,
+    command_ids::SELECT_ALL_OCCURRENCES,
+    command_ids::SELECT_LINE,
+    command_ids::SELECT_ALL,
+    command_ids::UNDO_SELECTION,
+    command_ids::REDO_SELECTION,
+    command_ids::NEXT_SNIPPET_TABSTOP,
+    command_ids::PREVIOUS_SNIPPET_TABSTOP,
+    command_ids::GO_TO_LINE_COLUMN,
+    command_ids::GO_TO_WORKSPACE_SYMBOL,
+    command_ids::EXPAND_EMMET_ABBREVIATION,
+    command_ids::GO_BACK,
+    command_ids::GO_FORWARD,
     CommandId::SearchToggleSelection,
-    CommandId::EditorToggleReadOnly,
-    CommandId::EditorTogglePreview,
-    CommandId::EditorToggleBreadcrumb,
-    CommandId::EditorToggleInlayHints,
-    CommandId::EditorDeleteLine,
-    CommandId::EditorJoinLines,
-    CommandId::EditorRewrap,
-    CommandId::EditorDeleteToBeginningOfLine,
-    CommandId::EditorDeleteToEndOfLine,
-    CommandId::EditorDeleteToNextWordEnd,
-    CommandId::EditorDeleteToPreviousWordStart,
-    CommandId::EditorDeleteToNextSubwordEnd,
-    CommandId::EditorDeleteToPreviousSubwordStart,
-    CommandId::EditorKillRingCut,
-    CommandId::EditorKillRingYank,
-    CommandId::EditorShowCharacterPalette,
-    CommandId::EditorFold,
-    CommandId::EditorFoldAll,
-    CommandId::EditorFoldAtLevel1,
-    CommandId::EditorFoldAtLevel2,
-    CommandId::EditorFoldAtLevel3,
-    CommandId::EditorFoldAtLevel4,
-    CommandId::EditorFoldAtLevel5,
-    CommandId::EditorFoldAtLevel6,
-    CommandId::EditorFoldAtLevel7,
-    CommandId::EditorFoldAtLevel8,
-    CommandId::EditorFoldAtLevel9,
-    CommandId::EditorFoldRecursive,
-    CommandId::EditorUnfoldAll,
-    CommandId::EditorUnfoldLines,
-    CommandId::EditorUnfoldRecursive,
-    CommandId::EditorExpandSelection,
-    CommandId::EditorShrinkSelection,
-    CommandId::EditorDuplicateLines,
-    CommandId::EditorDuplicateSelection,
-    CommandId::EditorMoveLines,
-    CommandId::EditorMoveLinesUp,
-    CommandId::EditorIndent,
-    CommandId::EditorOutdent,
-    CommandId::EditorToggleComment,
-    CommandId::EditorTranspose,
-    CommandId::EditorTriggerCompletion,
-    CommandId::EditorGoToDefinition,
-    CommandId::EditorGoToDeclaration,
-    CommandId::EditorGoToReferences,
-    CommandId::EditorShowIncomingCalls,
-    CommandId::EditorToggleCallHierarchyDirection,
-    CommandId::EditorGoToImplementation,
-    CommandId::EditorGoToTypeDefinition,
-    CommandId::EditorPeekDefinition,
-    CommandId::EditorRenameSymbol,
-    CommandId::EditorCodeAction,
-    CommandId::EditorFormatDocument,
-    CommandId::EditorFormatSelection,
-    CommandId::EditorOrganizeImports,
-    CommandId::EditorRestartLanguageServer,
-    CommandId::EditorStopLanguageServer,
-    CommandId::EditorShowDiagnostics,
-    CommandId::EditorNextDiagnostic,
-    CommandId::EditorPreviousDiagnostic,
-    CommandId::EditorNextGitChange,
-    CommandId::EditorPreviousGitChange,
-    CommandId::EditorOpenProjectDiff,
+    command_ids::TOGGLE_READ_ONLY,
+    command_ids::TOGGLE_PREVIEW,
+    command_ids::TOGGLE_BREADCRUMB,
+    command_ids::TOGGLE_INLAY_HINTS,
+    command_ids::DELETE_LINE,
+    command_ids::JOIN_LINES,
+    command_ids::REWRAP,
+    command_ids::DELETE_TO_BEGINNING_OF_LINE,
+    command_ids::DELETE_TO_END_OF_LINE,
+    command_ids::DELETE_TO_NEXT_WORD_END,
+    command_ids::DELETE_TO_PREVIOUS_WORD_START,
+    command_ids::DELETE_TO_NEXT_SUBWORD_END,
+    command_ids::DELETE_TO_PREVIOUS_SUBWORD_START,
+    command_ids::KILL_RING_CUT,
+    command_ids::KILL_RING_YANK,
+    command_ids::SHOW_CHARACTER_PALETTE,
+    command_ids::FOLD,
+    command_ids::FOLD_ALL,
+    command_ids::FOLD_AT_LEVEL_1,
+    command_ids::FOLD_AT_LEVEL_2,
+    command_ids::FOLD_AT_LEVEL_3,
+    command_ids::FOLD_AT_LEVEL_4,
+    command_ids::FOLD_AT_LEVEL_5,
+    command_ids::FOLD_AT_LEVEL_6,
+    command_ids::FOLD_AT_LEVEL_7,
+    command_ids::FOLD_AT_LEVEL_8,
+    command_ids::FOLD_AT_LEVEL_9,
+    command_ids::FOLD_RECURSIVE,
+    command_ids::UNFOLD_ALL,
+    command_ids::UNFOLD_LINES,
+    command_ids::UNFOLD_RECURSIVE,
+    command_ids::EXPAND_SELECTION,
+    command_ids::SHRINK_SELECTION,
+    command_ids::DUPLICATE_LINES,
+    command_ids::DUPLICATE_SELECTION,
+    command_ids::MOVE_LINES,
+    command_ids::MOVE_LINES_UP,
+    command_ids::INDENT,
+    command_ids::OUTDENT,
+    command_ids::TOGGLE_COMMENT,
+    command_ids::TRANSPOSE,
+    command_ids::TRIGGER_COMPLETION,
+    command_ids::GO_TO_DEFINITION,
+    command_ids::GO_TO_DECLARATION,
+    command_ids::GO_TO_REFERENCES,
+    command_ids::SHOW_INCOMING_CALLS,
+    command_ids::TOGGLE_CALL_HIERARCHY_DIRECTION,
+    command_ids::GO_TO_IMPLEMENTATION,
+    command_ids::GO_TO_TYPE_DEFINITION,
+    command_ids::PEEK_DEFINITION,
+    command_ids::RENAME_SYMBOL,
+    command_ids::CODE_ACTION,
+    command_ids::FORMAT_DOCUMENT,
+    command_ids::FORMAT_SELECTION,
+    command_ids::ORGANIZE_IMPORTS,
+    command_ids::RESTART_LANGUAGE_SERVER,
+    command_ids::STOP_LANGUAGE_SERVER,
+    command_ids::SHOW_DIAGNOSTICS,
+    command_ids::NEXT_DIAGNOSTIC,
+    command_ids::PREVIOUS_DIAGNOSTIC,
+    command_ids::NEXT_GIT_CHANGE,
+    command_ids::PREVIOUS_GIT_CHANGE,
+    command_ids::OPEN_PROJECT_DIFF,
 ];
 
 pub fn outline_submenu(rows: impl IntoIterator<Item = EditorSymbolPickerRow>) -> SubmenuSnapshot {
@@ -592,14 +579,10 @@ impl CommandProvider for EditorCommandProvider {
             )
             .with_contexts(&[CommandContext::Editor])
             .with_default_binding("cmd-alt-l", Some(CommandContext::Editor)),
+            CommandDescriptor::new(command_ids::TOGGLE_READ_ONLY, "Toggle Read Only", "Editor")
+                .with_contexts(&[CommandContext::Editor]),
             CommandDescriptor::new(
-                CommandId::EditorToggleReadOnly,
-                "Toggle Read Only",
-                "Editor",
-            )
-            .with_contexts(&[CommandContext::Editor]),
-            CommandDescriptor::new(
-                CommandId::EditorTogglePreview,
+                command_ids::TOGGLE_PREVIEW,
                 "Toggle Source / Preview",
                 "Editor",
             )
@@ -608,7 +591,7 @@ impl CommandProvider for EditorCommandProvider {
             .with_search_terms(&["render preview", "document preview"])
             .with_default_binding("cmd-shift-v", Some(CommandContext::Editor)),
             CommandDescriptor::new(
-                CommandId::EditorChangeLanguage,
+                command_ids::CHANGE_LANGUAGE,
                 "Change Language Mode…",
                 "Editor",
             )
@@ -621,128 +604,124 @@ impl CommandProvider for EditorCommandProvider {
                 .with_search_terms(&["symbol search", "function", "method", "outline"])
                 .with_icon(CommandIcon::FileCode)
                 .with_submenu(CommandSubmenu::Outline),
-            CommandDescriptor::new(CommandId::EditorAddCursor, "Add Cursor Below", "Editor")
+            CommandDescriptor::new(command_ids::ADD_CURSOR, "Add Cursor Below", "Editor")
                 .with_contexts(&[CommandContext::Editor])
                 .with_default_binding("cmd-alt-down", Some(CommandContext::Editor))
                 .with_default_binding("cmd-ctrl-n", Some(CommandContext::Editor)),
+            CommandDescriptor::new(command_ids::ADD_CURSOR_ABOVE, "Add Cursor Above", "Editor")
+                .with_contexts(&[CommandContext::Editor])
+                .with_default_binding("cmd-alt-up", Some(CommandContext::Editor))
+                .with_default_binding("cmd-ctrl-p", Some(CommandContext::Editor)),
             CommandDescriptor::new(
-                CommandId::EditorAddCursorAbove,
-                "Add Cursor Above",
-                "Editor",
-            )
-            .with_contexts(&[CommandContext::Editor])
-            .with_default_binding("cmd-alt-up", Some(CommandContext::Editor))
-            .with_default_binding("cmd-ctrl-p", Some(CommandContext::Editor)),
-            CommandDescriptor::new(
-                CommandId::EditorSelectNextOccurrence,
+                command_ids::SELECT_NEXT_OCCURRENCE,
                 "Select Next Occurrence",
                 "Editor",
             )
             .with_contexts(&[CommandContext::Editor])
             .with_default_binding("cmd-d", Some(CommandContext::Editor)),
             CommandDescriptor::new(
-                CommandId::EditorSelectPreviousOccurrence,
+                command_ids::SELECT_PREVIOUS_OCCURRENCE,
                 "Select Previous Occurrence",
                 "Editor",
             )
             .with_contexts(&[CommandContext::Editor])
             .with_default_binding("ctrl-cmd-d", Some(CommandContext::Editor)),
             CommandDescriptor::new(
-                CommandId::EditorSelectAllOccurrences,
+                command_ids::SELECT_ALL_OCCURRENCES,
                 "Select All Occurrences",
                 "Editor",
             )
             .with_contexts(&[CommandContext::Editor])
             .with_default_binding("cmd-shift-l", Some(CommandContext::Editor)),
-            CommandDescriptor::new(CommandId::EditorSelectAll, "Select All", "Editor")
+            CommandDescriptor::new(command_ids::SELECT_ALL, "Select All", "Editor")
                 .with_contexts(&[CommandContext::Editor])
                 .with_default_binding("cmd-a", Some(CommandContext::Editor)),
-            CommandDescriptor::new(CommandId::EditorSelectLine, "Select Line", "Editor")
+            CommandDescriptor::new(command_ids::SELECT_LINE, "Select Line", "Editor")
                 .with_contexts(&[CommandContext::Editor])
                 .with_default_binding("cmd-l", Some(CommandContext::Editor)),
-            CommandDescriptor::new(CommandId::EditorUndoSelection, "Undo Selection", "Editor")
+            CommandDescriptor::new(command_ids::UNDO_SELECTION, "Undo Selection", "Editor")
                 .with_contexts(&[CommandContext::Editor])
                 .with_default_binding("cmd-u", Some(CommandContext::Editor)),
-            CommandDescriptor::new(CommandId::EditorRedoSelection, "Redo Selection", "Editor")
+            CommandDescriptor::new(command_ids::REDO_SELECTION, "Redo Selection", "Editor")
                 .with_contexts(&[CommandContext::Editor])
                 .with_default_binding("cmd-shift-u", Some(CommandContext::Editor)),
             CommandDescriptor::new(
-                CommandId::EditorNextSnippetTabstop,
+                command_ids::NEXT_SNIPPET_TABSTOP,
                 "Next Snippet Tabstop",
                 "Editor",
             )
             .with_contexts(&[CommandContext::Editor])
             .with_default_binding("tab", Some(CommandContext::EditorSnippetNext)),
             CommandDescriptor::new(
-                CommandId::EditorPreviousSnippetTabstop,
+                command_ids::PREVIOUS_SNIPPET_TABSTOP,
                 "Previous Snippet Tabstop",
                 "Editor",
             )
             .with_contexts(&[CommandContext::Editor])
             .with_default_binding("shift-tab", Some(CommandContext::EditorSnippetPrevious)),
             CommandDescriptor::new(
-                CommandId::EditorGoToLineColumn,
+                command_ids::GO_TO_LINE_COLUMN,
                 "Go to Line/Column…",
                 "Editor",
             )
             .with_contexts(&[CommandContext::Editor]),
             CommandDescriptor::new(
-                CommandId::EditorGoToWorkspaceSymbol,
+                command_ids::GO_TO_WORKSPACE_SYMBOL,
                 "Go to Workspace Symbol…",
                 "Editor",
             )
             .with_contexts(&[CommandContext::Editor]),
             CommandDescriptor::new(
-                CommandId::EditorExpandEmmetAbbreviation,
+                command_ids::EXPAND_EMMET_ABBREVIATION,
                 "Expand Emmet Abbreviation…",
                 "Editor",
             )
             .with_contexts(&[CommandContext::Editor]),
-            CommandDescriptor::new(CommandId::EditorGoBack, "Go Back", "Editor")
+            CommandDescriptor::new(command_ids::GO_BACK, "Go Back", "Editor")
                 .with_contexts(&[CommandContext::Editor])
                 .with_default_binding("ctrl-alt-left", Some(CommandContext::Editor)),
-            CommandDescriptor::new(CommandId::EditorGoForward, "Go Forward", "Editor")
+            CommandDescriptor::new(command_ids::GO_FORWARD, "Go Forward", "Editor")
                 .with_contexts(&[CommandContext::Editor])
                 .with_default_binding("ctrl-alt-right", Some(CommandContext::Editor)),
             CommandDescriptor::new(
-                CommandId::EditorToggleBreadcrumb,
+                command_ids::TOGGLE_BREADCRUMB,
                 "Toggle Breadcrumbs",
                 "Editor",
             )
             .with_contexts(&[CommandContext::Editor]),
             CommandDescriptor::new(
-                CommandId::EditorToggleInlayHints,
+                command_ids::TOGGLE_INLAY_HINTS,
                 "Toggle Inlay Hints",
                 "Editor",
             )
             .with_contexts(&[CommandContext::Editor])
             .with_default_binding("ctrl-:", Some(CommandContext::Editor)),
-            CommandDescriptor::new(CommandId::EditorDeleteLine, "Delete Line", "Editor")
+            CommandDescriptor::new(command_ids::DELETE_LINE, "Delete Line", "Editor")
                 .with_contexts(&[CommandContext::Editor])
                 .with_default_binding("cmd-shift-k", Some(CommandContext::Editor)),
             CommandDescriptor::new(
-                CommandId::EditorDeleteToBeginningOfLine,
+                command_ids::DELETE_TO_BEGINNING_OF_LINE,
                 "Delete to Beginning of Line",
                 "Editor",
             )
             .with_contexts(&[CommandContext::Editor])
             .with_default_binding("cmd-backspace", Some(CommandContext::Editor)),
             CommandDescriptor::new(
-                CommandId::EditorDeleteToEndOfLine,
+                command_ids::DELETE_TO_END_OF_LINE,
                 "Delete to End of Line",
                 "Editor",
             )
             .with_contexts(&[CommandContext::Editor])
             .with_default_binding("cmd-delete", Some(CommandContext::Editor)),
             CommandDescriptor::new(
-                CommandId::EditorDeleteToNextWordEnd,
+                command_ids::DELETE_TO_NEXT_WORD_END,
                 "Delete to Next Word End",
                 "Editor",
             )
             .with_contexts(&[CommandContext::Editor])
             .with_default_binding("alt-delete", Some(CommandContext::Editor)),
             CommandDescriptor::new(
-                CommandId::EditorDeleteToPreviousWordStart,
+                command_ids::DELETE_TO_PREVIOUS_WORD_START,
                 "Delete to Previous Word Start",
                 "Editor",
             )
@@ -750,7 +729,7 @@ impl CommandProvider for EditorCommandProvider {
             .with_default_binding("alt-backspace", Some(CommandContext::Editor))
             .with_default_binding("ctrl-w", Some(CommandContext::Editor)),
             CommandDescriptor::new(
-                CommandId::EditorDeleteToNextSubwordEnd,
+                command_ids::DELETE_TO_NEXT_SUBWORD_END,
                 "Delete to Next Subword End",
                 "Editor",
             )
@@ -758,238 +737,210 @@ impl CommandProvider for EditorCommandProvider {
             .with_default_binding("ctrl-alt-delete", Some(CommandContext::Editor))
             .with_default_binding("ctrl-alt-d", Some(CommandContext::Editor)),
             CommandDescriptor::new(
-                CommandId::EditorDeleteToPreviousSubwordStart,
+                command_ids::DELETE_TO_PREVIOUS_SUBWORD_START,
                 "Delete to Previous Subword Start",
                 "Editor",
             )
             .with_contexts(&[CommandContext::Editor])
             .with_default_binding("ctrl-alt-backspace", Some(CommandContext::Editor))
             .with_default_binding("ctrl-alt-h", Some(CommandContext::Editor)),
-            CommandDescriptor::new(CommandId::EditorKillRingCut, "Kill Ring Cut", "Editor")
+            CommandDescriptor::new(command_ids::KILL_RING_CUT, "Kill Ring Cut", "Editor")
                 .with_contexts(&[CommandContext::Editor])
                 .with_default_binding("ctrl-k", Some(CommandContext::Editor)),
-            CommandDescriptor::new(CommandId::EditorKillRingYank, "Kill Ring Yank", "Editor")
+            CommandDescriptor::new(command_ids::KILL_RING_YANK, "Kill Ring Yank", "Editor")
                 .with_contexts(&[CommandContext::Editor])
                 .with_default_binding("ctrl-y", Some(CommandContext::Editor)),
             CommandDescriptor::new(
-                CommandId::EditorShowCharacterPalette,
+                command_ids::SHOW_CHARACTER_PALETTE,
                 "Show Character Palette",
                 "Editor",
             )
             .with_contexts(&[CommandContext::Editor])
             .with_default_binding("ctrl-cmd-space", Some(CommandContext::Editor)),
-            CommandDescriptor::new(CommandId::EditorJoinLines, "Join Lines", "Editor")
+            CommandDescriptor::new(command_ids::JOIN_LINES, "Join Lines", "Editor")
                 .with_contexts(&[CommandContext::Editor])
                 .with_default_binding("ctrl-j", Some(CommandContext::Editor)),
-            CommandDescriptor::new(CommandId::EditorRewrap, "Rewrap Paragraphs", "Editor")
+            CommandDescriptor::new(command_ids::REWRAP, "Rewrap Paragraphs", "Editor")
                 .with_contexts(&[CommandContext::Editor])
                 .with_default_binding("cmd-k cmd-q", Some(CommandContext::Editor))
                 .with_default_binding("cmd-k q", Some(CommandContext::Editor)),
-            CommandDescriptor::new(
-                CommandId::EditorExpandSelection,
-                "Expand Selection",
-                "Editor",
-            )
-            .with_contexts(&[CommandContext::Editor])
-            .with_default_binding("ctrl-shift-right", Some(CommandContext::Editor)),
-            CommandDescriptor::new(
-                CommandId::EditorShrinkSelection,
-                "Shrink Selection",
-                "Editor",
-            )
-            .with_contexts(&[CommandContext::Editor])
-            .with_default_binding("ctrl-shift-left", Some(CommandContext::Editor)),
-            CommandDescriptor::new(CommandId::EditorDuplicateLines, "Duplicate Lines", "Editor")
+            CommandDescriptor::new(command_ids::EXPAND_SELECTION, "Expand Selection", "Editor")
+                .with_contexts(&[CommandContext::Editor])
+                .with_default_binding("ctrl-shift-right", Some(CommandContext::Editor)),
+            CommandDescriptor::new(command_ids::SHRINK_SELECTION, "Shrink Selection", "Editor")
+                .with_contexts(&[CommandContext::Editor])
+                .with_default_binding("ctrl-shift-left", Some(CommandContext::Editor)),
+            CommandDescriptor::new(command_ids::DUPLICATE_LINES, "Duplicate Lines", "Editor")
                 .with_contexts(&[CommandContext::Editor])
                 .with_default_binding("cmd-shift-d", Some(CommandContext::Editor)),
             CommandDescriptor::new(
-                CommandId::EditorDuplicateSelection,
+                command_ids::DUPLICATE_SELECTION,
                 "Duplicate Selection",
                 "Editor",
             )
             .with_contexts(&[CommandContext::Editor]),
-            CommandDescriptor::new(CommandId::EditorMoveLinesUp, "Move Line Up", "Editor")
+            CommandDescriptor::new(command_ids::MOVE_LINES_UP, "Move Line Up", "Editor")
                 .with_contexts(&[CommandContext::Editor])
                 .with_default_binding("alt-up", Some(CommandContext::Editor)),
-            CommandDescriptor::new(CommandId::EditorMoveLines, "Move Line Down", "Editor")
+            CommandDescriptor::new(command_ids::MOVE_LINES, "Move Line Down", "Editor")
                 .with_contexts(&[CommandContext::Editor])
                 .with_default_binding("alt-down", Some(CommandContext::Editor)),
-            CommandDescriptor::new(CommandId::EditorIndent, "Indent", "Editor")
+            CommandDescriptor::new(command_ids::INDENT, "Indent", "Editor")
                 .with_contexts(&[CommandContext::Editor])
                 .with_default_binding("cmd-]", Some(CommandContext::Editor)),
-            CommandDescriptor::new(CommandId::EditorOutdent, "Outdent", "Editor")
+            CommandDescriptor::new(command_ids::OUTDENT, "Outdent", "Editor")
                 .with_contexts(&[CommandContext::Editor])
                 .with_default_binding("cmd-[", Some(CommandContext::Editor)),
-            CommandDescriptor::new(CommandId::EditorToggleComment, "Toggle Comment", "Editor")
+            CommandDescriptor::new(command_ids::TOGGLE_COMMENT, "Toggle Comment", "Editor")
                 .with_contexts(&[CommandContext::Editor])
                 .with_default_binding("cmd-/", Some(CommandContext::Editor)),
-            CommandDescriptor::new(CommandId::EditorTranspose, "Transpose Characters", "Editor")
+            CommandDescriptor::new(command_ids::TRANSPOSE, "Transpose Characters", "Editor")
                 .with_contexts(&[CommandContext::Editor]),
             CommandDescriptor::new(
-                CommandId::EditorTriggerCompletion,
+                command_ids::TRIGGER_COMPLETION,
                 "Trigger Completion",
                 "Editor",
             )
             .with_contexts(&[CommandContext::Editor])
             .with_default_binding("ctrl-space", Some(CommandContext::Editor)),
+            CommandDescriptor::new(command_ids::GO_TO_DEFINITION, "Go to Definition", "Editor")
+                .with_contexts(&[CommandContext::Editor])
+                .with_default_binding("f12", Some(CommandContext::Editor)),
             CommandDescriptor::new(
-                CommandId::EditorGoToDefinition,
-                "Go to Definition",
-                "Editor",
-            )
-            .with_contexts(&[CommandContext::Editor])
-            .with_default_binding("f12", Some(CommandContext::Editor)),
-            CommandDescriptor::new(
-                CommandId::EditorGoToDeclaration,
+                command_ids::GO_TO_DECLARATION,
                 "Go to Declaration",
                 "Editor",
             )
             .with_contexts(&[CommandContext::Editor]),
+            CommandDescriptor::new(command_ids::GO_TO_REFERENCES, "Go to References", "Editor")
+                .with_contexts(&[CommandContext::Editor]),
             CommandDescriptor::new(
-                CommandId::EditorGoToReferences,
-                "Go to References",
-                "Editor",
-            )
-            .with_contexts(&[CommandContext::Editor]),
-            CommandDescriptor::new(
-                CommandId::EditorShowIncomingCalls,
+                command_ids::SHOW_INCOMING_CALLS,
                 "Show Incoming Calls",
                 "Editor",
             )
             .with_contexts(&[CommandContext::Editor])
             .with_default_binding("cmd-k cmd-h", Some(CommandContext::Editor)),
             CommandDescriptor::new(
-                CommandId::EditorToggleCallHierarchyDirection,
+                command_ids::TOGGLE_CALL_HIERARCHY_DIRECTION,
                 "Toggle Call Hierarchy Direction",
                 "Editor",
             )
             .with_contexts(&[CommandContext::Editor, CommandContext::CallHierarchyPicker])
             .with_default_binding("cmd-k cmd-h", Some(CommandContext::CallHierarchyPicker)),
             CommandDescriptor::new(
-                CommandId::EditorGoToImplementation,
+                command_ids::GO_TO_IMPLEMENTATION,
                 "Go to Implementation",
                 "Editor",
             )
             .with_contexts(&[CommandContext::Editor]),
             CommandDescriptor::new(
-                CommandId::EditorGoToTypeDefinition,
+                command_ids::GO_TO_TYPE_DEFINITION,
                 "Go to Type Definition",
                 "Editor",
             )
             .with_contexts(&[CommandContext::Editor]),
-            CommandDescriptor::new(CommandId::EditorPeekDefinition, "Peek Definition", "Editor")
+            CommandDescriptor::new(command_ids::PEEK_DEFINITION, "Peek Definition", "Editor")
                 .with_contexts(&[CommandContext::Editor]),
-            CommandDescriptor::new(CommandId::EditorRenameSymbol, "Rename Symbol", "Editor")
+            CommandDescriptor::new(command_ids::RENAME_SYMBOL, "Rename Symbol", "Editor")
                 .with_contexts(&[CommandContext::Editor])
                 .with_default_binding("f2", Some(CommandContext::Editor)),
-            CommandDescriptor::new(CommandId::EditorCodeAction, "Code Action", "Editor")
+            CommandDescriptor::new(command_ids::CODE_ACTION, "Code Action", "Editor")
                 .with_contexts(&[CommandContext::Editor])
                 .with_default_binding("cmd-.", Some(CommandContext::Editor)),
-            CommandDescriptor::new(CommandId::EditorFormatDocument, "Format Document", "Editor")
+            CommandDescriptor::new(command_ids::FORMAT_DOCUMENT, "Format Document", "Editor")
                 .with_search_terms(&["format code", "formatter"])
                 .with_contexts(&[CommandContext::Editor])
                 .with_default_binding("shift-alt-f", Some(CommandContext::Editor)),
+            CommandDescriptor::new(command_ids::FORMAT_SELECTION, "Format Selection", "Editor")
+                .with_contexts(&[CommandContext::Editor]),
+            CommandDescriptor::new(command_ids::ORGANIZE_IMPORTS, "Organize Imports", "Editor")
+                .with_contexts(&[CommandContext::Editor]),
             CommandDescriptor::new(
-                CommandId::EditorFormatSelection,
-                "Format Selection",
-                "Editor",
-            )
-            .with_contexts(&[CommandContext::Editor]),
-            CommandDescriptor::new(
-                CommandId::EditorOrganizeImports,
-                "Organize Imports",
-                "Editor",
-            )
-            .with_contexts(&[CommandContext::Editor]),
-            CommandDescriptor::new(
-                CommandId::EditorRestartLanguageServer,
+                command_ids::RESTART_LANGUAGE_SERVER,
                 "Restart Language Server",
                 "Editor",
             )
             .with_contexts(&[CommandContext::Editor]),
             CommandDescriptor::new(
-                CommandId::EditorStopLanguageServer,
+                command_ids::STOP_LANGUAGE_SERVER,
                 "Stop Language Server",
                 "Editor",
             )
             .with_contexts(&[CommandContext::Editor]),
-            CommandDescriptor::new(
-                CommandId::EditorShowDiagnostics,
-                "Show Diagnostics",
-                "Editor",
-            )
-            .with_contexts(&[CommandContext::Editor])
-            .with_submenu(CommandSubmenu::Diagnostics),
-            CommandDescriptor::new(CommandId::EditorNextDiagnostic, "Next Diagnostic", "Editor")
+            CommandDescriptor::new(command_ids::SHOW_DIAGNOSTICS, "Show Diagnostics", "Editor")
+                .with_contexts(&[CommandContext::Editor])
+                .with_submenu(CommandSubmenu::Diagnostics),
+            CommandDescriptor::new(command_ids::NEXT_DIAGNOSTIC, "Next Diagnostic", "Editor")
                 .with_contexts(&[CommandContext::Editor])
                 .with_default_binding("f8", Some(CommandContext::Editor)),
             CommandDescriptor::new(
-                CommandId::EditorPreviousDiagnostic,
+                command_ids::PREVIOUS_DIAGNOSTIC,
                 "Previous Diagnostic",
                 "Editor",
             )
             .with_contexts(&[CommandContext::Editor])
             .with_default_binding("shift-f8", Some(CommandContext::Editor)),
-            CommandDescriptor::new(CommandId::EditorNextGitChange, "Next Git Change", "Editor")
+            CommandDescriptor::new(command_ids::NEXT_GIT_CHANGE, "Next Git Change", "Editor")
                 .with_contexts(&[CommandContext::Editor])
                 .with_default_binding("cmd-f8", Some(CommandContext::Editor)),
             CommandDescriptor::new(
-                CommandId::EditorPreviousGitChange,
+                command_ids::PREVIOUS_GIT_CHANGE,
                 "Previous Git Change",
                 "Editor",
             )
             .with_contexts(&[CommandContext::Editor])
             .with_default_binding("cmd-shift-f8", Some(CommandContext::Editor)),
             CommandDescriptor::new(
-                CommandId::EditorOpenProjectDiff,
+                command_ids::OPEN_PROJECT_DIFF,
                 "Open Project Diff",
                 "Editor",
             )
             .with_contexts(&[CommandContext::Editor]),
-            CommandDescriptor::new(CommandId::EditorFold, "Fold Region", "Editor")
+            CommandDescriptor::new(command_ids::FOLD, "Fold Region", "Editor")
                 .with_contexts(&[CommandContext::Editor])
                 .with_default_binding("cmd-alt-[", Some(CommandContext::Editor)),
-            CommandDescriptor::new(CommandId::EditorFoldAll, "Fold All", "Editor")
+            CommandDescriptor::new(command_ids::FOLD_ALL, "Fold All", "Editor")
                 .with_contexts(&[CommandContext::Editor])
                 .with_default_binding("cmd-k cmd-0", Some(CommandContext::Editor)),
-            CommandDescriptor::new(CommandId::EditorFoldAtLevel1, "Fold at Level 1", "Editor")
+            CommandDescriptor::new(command_ids::FOLD_AT_LEVEL_1, "Fold at Level 1", "Editor")
                 .with_contexts(&[CommandContext::Editor])
                 .with_default_binding("cmd-k cmd-1", Some(CommandContext::Editor)),
-            CommandDescriptor::new(CommandId::EditorFoldAtLevel2, "Fold at Level 2", "Editor")
+            CommandDescriptor::new(command_ids::FOLD_AT_LEVEL_2, "Fold at Level 2", "Editor")
                 .with_contexts(&[CommandContext::Editor])
                 .with_default_binding("cmd-k cmd-2", Some(CommandContext::Editor)),
-            CommandDescriptor::new(CommandId::EditorFoldAtLevel3, "Fold at Level 3", "Editor")
+            CommandDescriptor::new(command_ids::FOLD_AT_LEVEL_3, "Fold at Level 3", "Editor")
                 .with_contexts(&[CommandContext::Editor])
                 .with_default_binding("cmd-k cmd-3", Some(CommandContext::Editor)),
-            CommandDescriptor::new(CommandId::EditorFoldAtLevel4, "Fold at Level 4", "Editor")
+            CommandDescriptor::new(command_ids::FOLD_AT_LEVEL_4, "Fold at Level 4", "Editor")
                 .with_contexts(&[CommandContext::Editor])
                 .with_default_binding("cmd-k cmd-4", Some(CommandContext::Editor)),
-            CommandDescriptor::new(CommandId::EditorFoldAtLevel5, "Fold at Level 5", "Editor")
+            CommandDescriptor::new(command_ids::FOLD_AT_LEVEL_5, "Fold at Level 5", "Editor")
                 .with_contexts(&[CommandContext::Editor])
                 .with_default_binding("cmd-k cmd-5", Some(CommandContext::Editor)),
-            CommandDescriptor::new(CommandId::EditorFoldAtLevel6, "Fold at Level 6", "Editor")
+            CommandDescriptor::new(command_ids::FOLD_AT_LEVEL_6, "Fold at Level 6", "Editor")
                 .with_contexts(&[CommandContext::Editor])
                 .with_default_binding("cmd-k cmd-6", Some(CommandContext::Editor)),
-            CommandDescriptor::new(CommandId::EditorFoldAtLevel7, "Fold at Level 7", "Editor")
+            CommandDescriptor::new(command_ids::FOLD_AT_LEVEL_7, "Fold at Level 7", "Editor")
                 .with_contexts(&[CommandContext::Editor])
                 .with_default_binding("cmd-k cmd-7", Some(CommandContext::Editor)),
-            CommandDescriptor::new(CommandId::EditorFoldAtLevel8, "Fold at Level 8", "Editor")
+            CommandDescriptor::new(command_ids::FOLD_AT_LEVEL_8, "Fold at Level 8", "Editor")
                 .with_contexts(&[CommandContext::Editor])
                 .with_default_binding("cmd-k cmd-8", Some(CommandContext::Editor)),
-            CommandDescriptor::new(CommandId::EditorFoldAtLevel9, "Fold at Level 9", "Editor")
+            CommandDescriptor::new(command_ids::FOLD_AT_LEVEL_9, "Fold at Level 9", "Editor")
                 .with_contexts(&[CommandContext::Editor])
                 .with_default_binding("cmd-k cmd-9", Some(CommandContext::Editor)),
-            CommandDescriptor::new(CommandId::EditorFoldRecursive, "Fold Recursively", "Editor")
+            CommandDescriptor::new(command_ids::FOLD_RECURSIVE, "Fold Recursively", "Editor")
                 .with_contexts(&[CommandContext::Editor])
                 .with_default_binding("cmd-k cmd-[", Some(CommandContext::Editor)),
-            CommandDescriptor::new(CommandId::EditorUnfoldAll, "Unfold All", "Editor")
+            CommandDescriptor::new(command_ids::UNFOLD_ALL, "Unfold All", "Editor")
                 .with_contexts(&[CommandContext::Editor])
                 .with_default_binding("cmd-k cmd-j", Some(CommandContext::Editor)),
-            CommandDescriptor::new(CommandId::EditorUnfoldLines, "Unfold Lines", "Editor")
+            CommandDescriptor::new(command_ids::UNFOLD_LINES, "Unfold Lines", "Editor")
                 .with_contexts(&[CommandContext::Editor])
                 .with_default_binding("cmd-alt-]", Some(CommandContext::Editor)),
             CommandDescriptor::new(
-                CommandId::EditorUnfoldRecursive,
+                command_ids::UNFOLD_RECURSIVE,
                 "Unfold Recursively",
                 "Editor",
             )
@@ -1002,6 +953,39 @@ impl CommandProvider for EditorCommandProvider {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use labonair_command_palette_core::{canonical_action_name, compatibility_action_names};
+
+    /// Owner ids resolve by name through the registry path (ADR 0018): every
+    /// `command_ids` constant is registered, and each legacy `editor.*` alias
+    /// canonicalizes to a registered editor id.
+    #[test]
+    fn editor_ids_and_legacy_aliases_resolve_to_registered_commands() {
+        let registered: Vec<CommandId> = EditorCommandProvider
+            .commands()
+            .iter()
+            .map(|d| d.id)
+            .collect();
+        for id in [
+            command_ids::ADD_CURSOR,
+            command_ids::SELECT_LINE,
+            command_ids::FOLD_AT_LEVEL_3,
+            command_ids::GO_TO_LINE_COLUMN,
+        ] {
+            assert!(registered.contains(&id), "{id} not registered");
+        }
+        let legacy: Vec<_> = compatibility_action_names()
+            .into_iter()
+            .filter(|n| n.starts_with("editor."))
+            .collect();
+        assert!(!legacy.is_empty());
+        for old in legacy {
+            let new = canonical_action_name(old).expect("alias resolves");
+            assert!(
+                registered.iter().any(|id| id.action_name() == new),
+                "alias {old} -> {new} targets an unregistered editor command"
+            );
+        }
+    }
 
     #[test]
     fn language_submenu_lists_server_controls_then_every_language() {
@@ -1022,8 +1006,8 @@ mod tests {
         assert_eq!(
             actions[..2],
             [
-                SubmenuAction::RunCommand(CommandId::EditorRestartLanguageServer),
-                SubmenuAction::RunCommand(CommandId::EditorStopLanguageServer),
+                SubmenuAction::RunCommand(command_ids::RESTART_LANGUAGE_SERVER),
+                SubmenuAction::RunCommand(command_ids::STOP_LANGUAGE_SERVER),
             ]
         );
         assert_eq!(snapshot.items.len(), 2 + 1 + Language::ALL.len());
@@ -1110,8 +1094,8 @@ mod tests {
     fn diagnostic_navigation_commands_use_the_standard_editor_bindings() {
         let commands = EditorCommandProvider.commands();
         for (id, binding) in [
-            (CommandId::EditorNextDiagnostic, "f8"),
-            (CommandId::EditorPreviousDiagnostic, "shift-f8"),
+            (command_ids::NEXT_DIAGNOSTIC, "f8"),
+            (command_ids::PREVIOUS_DIAGNOSTIC, "shift-f8"),
         ] {
             let command = commands
                 .iter()
@@ -1132,14 +1116,14 @@ mod tests {
         let command = EditorCommandProvider
             .commands()
             .into_iter()
-            .find(|command| command.id == CommandId::EditorExpandEmmetAbbreviation)
+            .find(|command| command.id == command_ids::EXPAND_EMMET_ABBREVIATION)
             .expect("Emmet command descriptor");
 
         assert_eq!(command.title, "Expand Emmet Abbreviation…");
         assert_eq!(command.contexts, vec![CommandContext::Editor]);
         assert!(command.default_bindings.is_empty());
         assert_eq!(
-            route_for_command(CommandId::EditorExpandEmmetAbbreviation),
+            route_for_command(command_ids::EXPAND_EMMET_ABBREVIATION),
             Some(EditorCommandRoute::Ui(
                 EditorUiCommand::ExpandEmmetAbbreviation
             ))
@@ -1150,8 +1134,8 @@ mod tests {
     fn git_change_navigation_commands_use_the_standard_editor_bindings() {
         let commands = EditorCommandProvider.commands();
         for (id, binding) in [
-            (CommandId::EditorNextGitChange, "cmd-f8"),
-            (CommandId::EditorPreviousGitChange, "cmd-shift-f8"),
+            (command_ids::NEXT_GIT_CHANGE, "cmd-f8"),
+            (command_ids::PREVIOUS_GIT_CHANGE, "cmd-shift-f8"),
         ] {
             let command = commands
                 .iter()
@@ -1192,7 +1176,7 @@ mod tests {
             );
         }
         assert_eq!(
-            route_for_command(CommandId::EditorSelectNextOccurrence),
+            route_for_command(command_ids::SELECT_NEXT_OCCURRENCE),
             Some(EditorCommandRoute::Edit(EditIntent::SelectNextOccurrence))
         );
         assert_eq!(
@@ -1202,55 +1186,55 @@ mod tests {
             ))
         );
         assert_eq!(
-            route_for_command(CommandId::EditorGoBack),
+            route_for_command(command_ids::GO_BACK),
             Some(EditorCommandRoute::Ui(EditorUiCommand::GoBack))
         );
         assert_eq!(
-            route_for_command(CommandId::EditorGoToWorkspaceSymbol),
+            route_for_command(command_ids::GO_TO_WORKSPACE_SYMBOL),
             Some(EditorCommandRoute::Ui(EditorUiCommand::GoToWorkspaceSymbol))
         );
         assert_eq!(
-            route_for_command(CommandId::EditorGoForward),
+            route_for_command(command_ids::GO_FORWARD),
             Some(EditorCommandRoute::Ui(EditorUiCommand::GoForward))
         );
         assert_eq!(
-            route_for_command(CommandId::EditorAddCursorAbove),
+            route_for_command(command_ids::ADD_CURSOR_ABOVE),
             Some(EditorCommandRoute::Edit(EditIntent::AddCursorAbove))
         );
         assert_eq!(
-            route_for_command(CommandId::EditorSelectPreviousOccurrence),
+            route_for_command(command_ids::SELECT_PREVIOUS_OCCURRENCE),
             Some(EditorCommandRoute::Edit(
                 EditIntent::SelectPreviousOccurrence
             ))
         );
         assert_eq!(
-            route_for_command(CommandId::EditorUndoSelection),
+            route_for_command(command_ids::UNDO_SELECTION),
             Some(EditorCommandRoute::Edit(EditIntent::UndoSelection))
         );
         assert_eq!(
-            route_for_command(CommandId::EditorNextGitChange),
+            route_for_command(command_ids::NEXT_GIT_CHANGE),
             Some(EditorCommandRoute::Git(GitEditorCommand::NextChange))
         );
         assert_eq!(
-            route_for_command(CommandId::EditorGoToTypeDefinition),
+            route_for_command(command_ids::GO_TO_TYPE_DEFINITION),
             Some(EditorCommandRoute::Language(
                 EditorLanguageCommand::GoToTypeDefinition
             ))
         );
         assert_eq!(
-            route_for_command(CommandId::EditorToggleInlayHints),
+            route_for_command(command_ids::TOGGLE_INLAY_HINTS),
             Some(EditorCommandRoute::Ui(EditorUiCommand::ToggleInlayHints))
         );
         let inlay_command = EditorCommandProvider
             .commands()
             .into_iter()
-            .find(|command| command.id == CommandId::EditorToggleInlayHints)
+            .find(|command| command.id == command_ids::TOGGLE_INLAY_HINTS)
             .expect("Toggle Inlay Hints descriptor");
         assert_eq!(inlay_command.default_bindings[0].keystrokes, "ctrl-:");
         assert!(EditorCommandProvider
             .commands()
             .iter()
-            .any(|command| command.id == CommandId::EditorGoToTypeDefinition
+            .any(|command| command.id == command_ids::GO_TO_TYPE_DEFINITION
                 && command.title == "Go to Type Definition"));
     }
 
@@ -1277,7 +1261,7 @@ mod tests {
         let command = EditorCommandProvider
             .commands()
             .into_iter()
-            .find(|command| command.id == CommandId::EditorTogglePreview)
+            .find(|command| command.id == command_ids::TOGGLE_PREVIEW)
             .expect("Toggle Preview descriptor");
 
         assert_eq!(command.title, "Toggle Source / Preview");
@@ -1288,7 +1272,7 @@ mod tests {
             Some(CommandContext::Editor)
         );
         assert_eq!(
-            route_for_command(CommandId::EditorTogglePreview),
+            route_for_command(command_ids::TOGGLE_PREVIEW),
             Some(EditorCommandRoute::Ui(EditorUiCommand::TogglePreview))
         );
     }
@@ -1307,22 +1291,19 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         assert_eq!(
-            bindings(CommandId::EditorAddCursorAbove),
+            bindings(command_ids::ADD_CURSOR_ABOVE),
             vec!["cmd-alt-up", "cmd-ctrl-p"]
         );
         assert_eq!(
-            bindings(CommandId::EditorAddCursor),
+            bindings(command_ids::ADD_CURSOR),
             vec!["cmd-alt-down", "cmd-ctrl-n"]
         );
         assert_eq!(
-            bindings(CommandId::EditorSelectPreviousOccurrence),
+            bindings(command_ids::SELECT_PREVIOUS_OCCURRENCE),
             vec!["ctrl-cmd-d"]
         );
-        assert_eq!(bindings(CommandId::EditorUndoSelection), vec!["cmd-u"]);
-        assert_eq!(
-            bindings(CommandId::EditorRedoSelection),
-            vec!["cmd-shift-u"]
-        );
+        assert_eq!(bindings(command_ids::UNDO_SELECTION), vec!["cmd-u"]);
+        assert_eq!(bindings(command_ids::REDO_SELECTION), vec!["cmd-shift-u"]);
     }
 
     #[test]
@@ -1330,11 +1311,11 @@ mod tests {
         let commands = EditorCommandProvider.commands();
         let next = commands
             .iter()
-            .find(|command| command.id == CommandId::EditorNextSnippetTabstop)
+            .find(|command| command.id == command_ids::NEXT_SNIPPET_TABSTOP)
             .expect("next snippet tabstop command");
         let previous = commands
             .iter()
-            .find(|command| command.id == CommandId::EditorPreviousSnippetTabstop)
+            .find(|command| command.id == command_ids::PREVIOUS_SNIPPET_TABSTOP)
             .expect("previous snippet tabstop command");
 
         assert_eq!(next.default_bindings[0].keystrokes, "tab");
@@ -1348,7 +1329,7 @@ mod tests {
             Some(CommandContext::EditorSnippetPrevious)
         );
         assert_eq!(
-            route_for_command(CommandId::EditorNextSnippetTabstop),
+            route_for_command(command_ids::NEXT_SNIPPET_TABSTOP),
             Some(EditorCommandRoute::Ui(EditorUiCommand::NextSnippetTabstop))
         );
     }
@@ -1357,8 +1338,8 @@ mod tests {
     fn navigation_history_commands_have_editor_scoped_shortcuts() {
         let commands = EditorCommandProvider.commands();
         for (id, binding) in [
-            (CommandId::EditorGoBack, "ctrl-alt-left"),
-            (CommandId::EditorGoForward, "ctrl-alt-right"),
+            (command_ids::GO_BACK, "ctrl-alt-left"),
+            (command_ids::GO_FORWARD, "ctrl-alt-right"),
         ] {
             let command = commands.iter().find(|command| command.id == id).unwrap();
             assert_eq!(command.default_bindings.len(), 1);
@@ -1375,13 +1356,13 @@ mod tests {
         let command = EditorCommandProvider
             .commands()
             .into_iter()
-            .find(|command| command.id == CommandId::EditorDeleteLine)
+            .find(|command| command.id == command_ids::DELETE_LINE)
             .expect("Delete Line descriptor");
         assert_eq!(command.id.action_name(), "editor::DeleteLine");
         assert_eq!(command.default_bindings.len(), 1);
         assert_eq!(command.default_bindings[0].keystrokes, "cmd-shift-k");
         assert_eq!(
-            route_for_command(CommandId::EditorDeleteLine),
+            route_for_command(command_ids::DELETE_LINE),
             Some(EditorCommandRoute::Edit(EditIntent::DeleteLine))
         );
     }
@@ -1391,13 +1372,13 @@ mod tests {
         let command = EditorCommandProvider
             .commands()
             .into_iter()
-            .find(|command| command.id == CommandId::EditorJoinLines)
+            .find(|command| command.id == command_ids::JOIN_LINES)
             .expect("Join Lines descriptor");
         assert_eq!(command.id.action_name(), "editor::JoinLines");
         assert_eq!(command.default_bindings.len(), 1);
         assert_eq!(command.default_bindings[0].keystrokes, "ctrl-j");
         assert_eq!(
-            route_for_command(CommandId::EditorJoinLines),
+            route_for_command(command_ids::JOIN_LINES),
             Some(EditorCommandRoute::Edit(EditIntent::JoinLines))
         );
     }
@@ -1407,7 +1388,7 @@ mod tests {
         let command = EditorCommandProvider
             .commands()
             .into_iter()
-            .find(|command| command.id == CommandId::EditorRewrap)
+            .find(|command| command.id == command_ids::REWRAP)
             .expect("Rewrap descriptor");
         assert_eq!(command.id.action_name(), "editor::Rewrap");
         assert_eq!(
@@ -1419,7 +1400,7 @@ mod tests {
             vec!["cmd-k cmd-q", "cmd-k q"]
         );
         assert_eq!(
-            route_for_command(CommandId::EditorRewrap),
+            route_for_command(command_ids::REWRAP),
             Some(EditorCommandRoute::Ui(EditorUiCommand::Rewrap))
         );
     }
@@ -1429,32 +1410,32 @@ mod tests {
         let commands = EditorCommandProvider.commands();
         let cases = [
             (
-                CommandId::EditorDeleteToBeginningOfLine,
+                command_ids::DELETE_TO_BEGINNING_OF_LINE,
                 "cmd-backspace",
                 DeleteTarget::LineStart,
             ),
             (
-                CommandId::EditorDeleteToEndOfLine,
+                command_ids::DELETE_TO_END_OF_LINE,
                 "cmd-delete",
                 DeleteTarget::LineEnd,
             ),
             (
-                CommandId::EditorDeleteToNextWordEnd,
+                command_ids::DELETE_TO_NEXT_WORD_END,
                 "alt-delete",
                 DeleteTarget::NextWordEnd,
             ),
             (
-                CommandId::EditorDeleteToPreviousWordStart,
+                command_ids::DELETE_TO_PREVIOUS_WORD_START,
                 "alt-backspace",
                 DeleteTarget::PreviousWordStart,
             ),
             (
-                CommandId::EditorDeleteToNextSubwordEnd,
+                command_ids::DELETE_TO_NEXT_SUBWORD_END,
                 "ctrl-alt-delete",
                 DeleteTarget::NextSubwordEnd,
             ),
             (
-                CommandId::EditorDeleteToPreviousSubwordStart,
+                command_ids::DELETE_TO_PREVIOUS_SUBWORD_START,
                 "ctrl-alt-backspace",
                 DeleteTarget::PreviousSubwordStart,
             ),
@@ -1477,12 +1458,12 @@ mod tests {
         let command = EditorCommandProvider
             .commands()
             .into_iter()
-            .find(|command| command.id == CommandId::EditorSelectLine)
+            .find(|command| command.id == command_ids::SELECT_LINE)
             .expect("Select Line descriptor");
         assert_eq!(command.id.action_name(), "editor::SelectLine");
         assert_eq!(command.default_bindings[0].keystrokes, "cmd-l");
         assert_eq!(
-            route_for_command(CommandId::EditorSelectLine),
+            route_for_command(command_ids::SELECT_LINE),
             Some(EditorCommandRoute::Edit(EditIntent::SelectLine))
         );
     }
@@ -1492,12 +1473,12 @@ mod tests {
         let commands = EditorCommandProvider.commands();
         for (id, binding, route) in [
             (
-                CommandId::EditorKillRingCut,
+                command_ids::KILL_RING_CUT,
                 "ctrl-k",
                 EditorUiCommand::KillRingCut,
             ),
             (
-                CommandId::EditorKillRingYank,
+                command_ids::KILL_RING_YANK,
                 "ctrl-y",
                 EditorUiCommand::KillRingYank,
             ),
@@ -1516,7 +1497,7 @@ mod tests {
         let command = EditorCommandProvider
             .commands()
             .into_iter()
-            .find(|command| command.id == CommandId::EditorShowCharacterPalette)
+            .find(|command| command.id == command_ids::SHOW_CHARACTER_PALETTE)
             .expect("Character Palette descriptor");
         assert_eq!(command.id.action_name(), "editor::ShowCharacterPalette");
         assert_eq!(command.default_bindings[0].keystrokes, "ctrl-cmd-space");
@@ -1525,12 +1506,12 @@ mod tests {
             Some(CommandContext::Editor)
         );
         assert_eq!(
-            route_for_command(CommandId::EditorShowCharacterPalette),
+            route_for_command(command_ids::SHOW_CHARACTER_PALETTE),
             Some(EditorCommandRoute::Ui(
                 EditorUiCommand::ShowCharacterPalette
             ))
         );
-        assert!(EXECUTABLE_EDITOR_COMMAND_IDS.contains(&CommandId::EditorShowCharacterPalette));
+        assert!(EXECUTABLE_EDITOR_COMMAND_IDS.contains(&command_ids::SHOW_CHARACTER_PALETTE));
     }
 
     #[test]
@@ -1538,7 +1519,7 @@ mod tests {
         let commands = EditorCommandProvider.commands();
         let incoming = commands
             .iter()
-            .find(|command| command.id == CommandId::EditorShowIncomingCalls)
+            .find(|command| command.id == command_ids::SHOW_INCOMING_CALLS)
             .expect("incoming calls command");
         assert_eq!(incoming.default_bindings[0].keystrokes, "cmd-k cmd-h");
         assert_eq!(
@@ -1546,7 +1527,7 @@ mod tests {
             Some(CommandContext::Editor)
         );
         assert_eq!(
-            route_for_command(CommandId::EditorShowIncomingCalls),
+            route_for_command(command_ids::SHOW_INCOMING_CALLS),
             Some(EditorCommandRoute::Language(
                 EditorLanguageCommand::ShowIncomingCalls
             ))
@@ -1554,7 +1535,7 @@ mod tests {
 
         let toggle = commands
             .iter()
-            .find(|command| command.id == CommandId::EditorToggleCallHierarchyDirection)
+            .find(|command| command.id == command_ids::TOGGLE_CALL_HIERARCHY_DIRECTION)
             .expect("call hierarchy direction command");
         assert_eq!(toggle.default_bindings[0].keystrokes, "cmd-k cmd-h");
         assert_eq!(
@@ -1563,10 +1544,10 @@ mod tests {
         );
         assert!(toggle.contexts.contains(&CommandContext::Editor));
         assert!(
-            EXECUTABLE_EDITOR_COMMAND_IDS.contains(&CommandId::EditorToggleCallHierarchyDirection)
+            EXECUTABLE_EDITOR_COMMAND_IDS.contains(&command_ids::TOGGLE_CALL_HIERARCHY_DIRECTION)
         );
         assert_eq!(
-            route_for_command(CommandId::EditorToggleCallHierarchyDirection),
+            route_for_command(command_ids::TOGGLE_CALL_HIERARCHY_DIRECTION),
             Some(EditorCommandRoute::Language(
                 EditorLanguageCommand::ToggleCallHierarchyDirection
             ))
@@ -1577,21 +1558,21 @@ mod tests {
     fn fold_and_unfold_commands_are_editor_owned_with_spec_bindings() {
         let commands = EditorCommandProvider.commands();
         let cases = [
-            (CommandId::EditorFold, "cmd-alt-["),
-            (CommandId::EditorFoldAll, "cmd-k cmd-0"),
-            (CommandId::EditorFoldAtLevel1, "cmd-k cmd-1"),
-            (CommandId::EditorFoldAtLevel2, "cmd-k cmd-2"),
-            (CommandId::EditorFoldAtLevel3, "cmd-k cmd-3"),
-            (CommandId::EditorFoldAtLevel4, "cmd-k cmd-4"),
-            (CommandId::EditorFoldAtLevel5, "cmd-k cmd-5"),
-            (CommandId::EditorFoldAtLevel6, "cmd-k cmd-6"),
-            (CommandId::EditorFoldAtLevel7, "cmd-k cmd-7"),
-            (CommandId::EditorFoldAtLevel8, "cmd-k cmd-8"),
-            (CommandId::EditorFoldAtLevel9, "cmd-k cmd-9"),
-            (CommandId::EditorFoldRecursive, "cmd-k cmd-["),
-            (CommandId::EditorUnfoldAll, "cmd-k cmd-j"),
-            (CommandId::EditorUnfoldLines, "cmd-alt-]"),
-            (CommandId::EditorUnfoldRecursive, "cmd-k cmd-]"),
+            (command_ids::FOLD, "cmd-alt-["),
+            (command_ids::FOLD_ALL, "cmd-k cmd-0"),
+            (command_ids::FOLD_AT_LEVEL_1, "cmd-k cmd-1"),
+            (command_ids::FOLD_AT_LEVEL_2, "cmd-k cmd-2"),
+            (command_ids::FOLD_AT_LEVEL_3, "cmd-k cmd-3"),
+            (command_ids::FOLD_AT_LEVEL_4, "cmd-k cmd-4"),
+            (command_ids::FOLD_AT_LEVEL_5, "cmd-k cmd-5"),
+            (command_ids::FOLD_AT_LEVEL_6, "cmd-k cmd-6"),
+            (command_ids::FOLD_AT_LEVEL_7, "cmd-k cmd-7"),
+            (command_ids::FOLD_AT_LEVEL_8, "cmd-k cmd-8"),
+            (command_ids::FOLD_AT_LEVEL_9, "cmd-k cmd-9"),
+            (command_ids::FOLD_RECURSIVE, "cmd-k cmd-["),
+            (command_ids::UNFOLD_ALL, "cmd-k cmd-j"),
+            (command_ids::UNFOLD_LINES, "cmd-alt-]"),
+            (command_ids::UNFOLD_RECURSIVE, "cmd-k cmd-]"),
         ];
         for (id, binding) in cases {
             let command = commands
