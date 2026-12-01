@@ -507,7 +507,7 @@ fn ssh_route_title(host_label: &str, route: &[String]) -> String {
 /// add `.on_click(..)`.
 fn loading_btn(
     id: &'static str,
-    label: &'static str,
+    label: impl Into<gpui::SharedString>,
     c: Palette,
     primary: bool,
 ) -> gpui::Stateful<gpui::Div> {
@@ -516,7 +516,7 @@ fn loading_btn(
     } else {
         ButtonVariant::Outlined
     };
-    labonair_ui_kit::button(id, c, variant, ButtonSize::Xs).child(label)
+    labonair_ui_kit::button(id, c, variant, ButtonSize::Xs).child(label.into())
 }
 
 /// A blocking prompt raised mid-connect by the SSH backend.
@@ -1053,6 +1053,8 @@ pub struct Workspace {
     route_overrides: HashMap<String, Vec<String>>,
     /// The active connect prompt (trust / password / passphrase), if any.
     pub(crate) ssh_prompt: Option<SshPrompt>,
+    /// Loading screen whose `Restart host` awaits confirmation: `(ssh_id, session count)`.
+    host_restart_confirm: Option<(String, Option<usize>)>,
     pub(crate) prompt_focus: FocusHandle,
     pub(crate) prompt_shown: bool,
     /// Per-session connection state machine + stage progress + live log,
@@ -1425,6 +1427,7 @@ impl Workspace {
             pending_connect: Vec::new(),
             route_overrides: HashMap::new(),
             ssh_prompt: None,
+            host_restart_confirm: None,
             prompt_focus: cx.focus_handle(),
             prompt_shown: false,
             ssh_connection: cx.new(|_| ConnectionStatusStore::new()),
@@ -7308,16 +7311,60 @@ impl Workspace {
                         )),
                     )
                     .when(host_incompatible, |d| {
+                        let confirming = self
+                            .host_restart_confirm
+                            .as_ref()
+                            .filter(|(id, _)| *id == ssh_id)
+                            .map(|(_, n)| *n);
+                        let label = match confirming {
+                            Some(n) => crate::host_sessions::restart_confirm_label(n),
+                            None => "Restart host".to_string(),
+                        };
                         let ssh_id = ssh_id.clone();
-                        d.child(
-                            loading_btn("ssh-l-restart-host", "Restart host", c, false).on_click(
+                        d.when(confirming.is_some(), |d| {
+                            d.child(
+                                loading_btn("ssh-l-restart-cancel", "Cancel", c, false).on_click(
+                                    cx.listener(|this, _: &ClickEvent, _w, cx| {
+                                        this.host_restart_confirm = None;
+                                        cx.notify();
+                                    }),
+                                ),
+                            )
+                        })
+                        .child(
+                            loading_btn("ssh-l-restart-host", label, c, false).on_click(
                                 cx.listener(move |this, _: &ClickEvent, _w, cx| {
-                                    this.restart_background_host(
-                                        ssh_id.clone(),
-                                        is_sftp,
-                                        tab_id,
-                                        cx,
-                                    )
+                                    if this.host_restart_confirm.as_ref().map(|(id, _)| id)
+                                        == Some(&ssh_id)
+                                    {
+                                        this.host_restart_confirm = None;
+                                        this.restart_background_host(
+                                            ssh_id.clone(),
+                                            is_sftp,
+                                            tab_id,
+                                            cx,
+                                        );
+                                    } else {
+                                        this.host_restart_confirm = Some((ssh_id.clone(), None));
+                                        cx.notify();
+                                        let control = crate::host_sessions::host_control(cx);
+                                        let id = ssh_id.clone();
+                                        cx.spawn(async move |this, cx| {
+                                            let n = control.list().await.ok().map(|l| l.len());
+                                            this.update(cx, |this, cx| {
+                                                if let Some((cur, slot)) =
+                                                    &mut this.host_restart_confirm
+                                                {
+                                                    if *cur == id {
+                                                        *slot = n;
+                                                        cx.notify();
+                                                    }
+                                                }
+                                            })
+                                            .ok();
+                                        })
+                                        .detach();
+                                    }
                                 }),
                             ),
                         )

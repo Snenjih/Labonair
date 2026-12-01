@@ -230,7 +230,7 @@ Initialization is explicit and ordered:
 6. workspace and shell;
 7. optional feature workers.
 
-I/O is asynchronous. The GPUI foreground thread only performs bounded state updates and rendering; no startup or render path does blocking filesystem, network, process, or database work (use async tasks or `spawn_blocking`, return descriptive errors for predictable failures).
+I/O is asynchronous. The GPUI foreground thread only performs bounded state updates and rendering. The target rule is that no startup or render path does blocking filesystem, network, process, or database work (use async tasks or `spawn_blocking`, return descriptive errors for predictable failures). Current state ([ADR 0025](adr/0025-async-host-control-contract.md)): detached-host control (status, list, kill, ack, stop, restart) is exposed only through the asynchronous `HostControl` (`crates/terminal/src/host_control.rs`) with hard timeouts, and restore fetches the host session list once per pass off the UI thread, except for the SSH case below. Known blocking spots that still violate the target, listed in ADR 0025: pane creation with `start = true` (`create_registry_session` and `adopt_hosted_session` in `crates/workspace/src/workspace.rs`; `DaemonHost::connect` may start the daemon and performs a socket round trip), and SSH pane restore (`restore_hosted_ssh_pane` in `crates/workspace/src/session_io.rs`), which lists sessions per pane. Their removal condition is an asynchronous pane-creation flow.
 
 A feature is integrated only when traceable through these states:
 

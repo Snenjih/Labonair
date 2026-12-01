@@ -40,6 +40,14 @@ pub(crate) fn restart_prompt(sessions: usize) -> String {
     format!("Restarting ends {what} in ALL app windows and instances connected to this host.")
 }
 
+/// Inline confirm label on the SSH loading screen (`None` = count unknown).
+pub(crate) fn restart_confirm_label(sessions: Option<usize>) -> String {
+    match sessions {
+        Some(n) => format!("Confirm: end {n} sessions in all windows"),
+        None => "Confirm restart (ends sessions in all windows)".to_string(),
+    }
+}
+
 /// Context-menu actions on a hosted session (K-04); the same operations as
 /// the `terminal::Detach` / `KillSession` commands and Manage Terminals.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -768,6 +776,12 @@ mod tests {
             "Host session: 7\nLabel: Ciel\nCwd: /work/Ciel\nAttached views: 2\nState: running"
         );
         assert!(session_info_text(1, "x", None, 1, "exited (0)").contains("Cwd: -"));
+    }
+
+    #[test]
+    fn restart_confirm_label_covers_known_and_unknown_count() {
+        assert!(restart_confirm_label(Some(3)).contains("end 3 sessions in all windows"));
+        assert!(restart_confirm_label(None).contains("all windows"));
     }
 
     #[test]

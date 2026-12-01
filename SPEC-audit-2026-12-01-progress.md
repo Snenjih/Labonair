@@ -37,19 +37,19 @@ Baseline (WP0): `scripts/check.sh` on unchanged main = green (exit 0).
 | P-06 | fixed (WP8c, ADR 0027): local ids keyed by shared id |
 | P-07 | open |
 | D-01 | fixed (WP1) |
-| D-02 | code now matches ADR 0009 dec. 8 (offer); doc edits in WP12 |
-| D-03 | open |
-| D-04 | open |
+| D-02 | fixed (WP12): Update note in ADR 0009 listing sentences superseded by ADR 0026 |
+| D-03 | fixed (WP12): Update note in ADR 0009 with the actual env/log state (ADR 0024) |
+| D-04 | fixed (WP12): ADR 0010 Update note (implemented; protocol v4) + README index row |
 | D-05 | fixed (WP1) |
 | D-06 | fixed (WP1) |
-| D-07 | open |
-| D-08 | open |
-| D-09 | open |
+| D-07 | fixed (WP12): performance.md quit path now describes bounded sync (500 ms) |
+| D-08 | fixed (WP12): architecture §8 states target + remaining blocking spots (ADR 0025) |
+| D-09 | fixed (WP12): security.md lists exactly which dirs are 0700/files 0600 |
 | D-10 | fixed wording (WP1) |
-| D-11 | open |
+| D-11 | fixed (WP12): sessionRestore default + purge documented |
 | D-12 | fixed (WP1) |
-| D-13 | open |
-| D-14 | open |
+| D-13 | fixed (WP12) + code gap closed: SSH loading-screen Restart host now needs confirmation |
+| D-14 | fixed (WP12): docs/host-protocol.md reference |
 | C-01 | fixed (WP2) |
 | C-02 | fixed (WP2) |
 | C-03 | fixed (WP2) |

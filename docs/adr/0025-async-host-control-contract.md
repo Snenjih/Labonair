@@ -6,6 +6,8 @@ Accepted
 
 Relates to: [0009](0009-detached-session-host.md), [0010](0010-shared-workspaces-and-multi-client-detached-sessions.md), [0023](0023-protocol-v4-typed-errors-and-list-ids.md)
 
+> **Update (2026-12-01):** a factual name change, not a decision change. The restore decision named `host_restore::decide` in the Restore bullet below; it now lives in `crates/workspace/src/session_lifecycle.rs` (`decide`, with the orphan rules of [ADR 0026](0026-session-lifecycle-close-quit-orphans.md)). The former `host_restore` module no longer exists.
+
 ## Context
 
 Control of the detached session host (list, kill, ack, stop, restart) was spread over the UI crates and did blocking socket I/O on the GPUI foreground thread (audit R-02, P-04, C-05, F-06):
