@@ -35,7 +35,7 @@ Baseline (WP0): `scripts/check.sh` on unchanged main = green (exit 0).
 | P-04 | fixed (WP6): HostControl in terminal |
 | P-05 | fixed (WP4b, hosted_pane.rs) |
 | P-06 | fixed (WP8c, ADR 0027): local ids keyed by shared id |
-| P-07 | open |
+| P-07 | fixed handling only (WP13): updater 404 = 'no update' (manifest_from_response); endpoint unchanged per owner |
 | D-01 | fixed (WP1) |
 | D-02 | fixed (WP12): Update note in ADR 0009 listing sentences superseded by ADR 0026 |
 | D-03 | fixed (WP12): Update note in ADR 0009 with the actual env/log state (ADR 0024) |
@@ -58,8 +58,8 @@ Baseline (WP0): `scripts/check.sh` on unchanged main = green (exit 0).
 | C-06 | fixed (WP4b) |
 | C-07 | fixed (WP3) |
 | C-08 | deferred with Z-03 (recent.rs already routed through persistence.rs and now atomic; placement move pending) |
-| C-09 | open |
-| C-10 | open |
+| C-09 | fixed (WP13): host_sessions_notices.rs typed helpers |
+| C-10 | fixed (WP13): all Mutex/RwLock unwraps poison-tolerant; infallible leftovers listed in report |
 | F-01 | fixed (WP8b): storage probe + needs_full_load + dirty/fallback capture |
 | F-02 | closed-no-change (WP8a): reads are plain SELECTs, Immediate only in mutating methods; note read_space SELECTs not in one txn |
 | F-03 | fixed (WP8a): code comment corrected; ADR 0009 '1-4 MB' is accurate |
@@ -90,3 +90,7 @@ Baseline (WP0): `scripts/check.sh` on unchanged main = green (exit 0).
 | S-03 | fixed (WP10e): SHA256 shown first, MD5 second; trust logic unchanged; tested vs ssh-keygen |
 | S-04 | fixed (WP2) |
 | S-05 | deferred: accepted risk per spec (same-UID peers, 32 MiB frames); a per-connection memory cap needs protocol/design work and measurements |
+
+## Notes
+- Open product decisions for the owner: hosted-only windows close without quit prompt (ADR 0009 l.85); `workspace.rs:1087` sessionRestore fallback when settings missing still false; `crates/workspace/src/orkspace.rs` is a tracked empty file (typo) - not touched.
+- U-07 px(..) classification: panel_scm 55 spacing hits, project_diff 24, git_change_row 3, sftp 4 duplicate palette.space; row heights 20/22 may duplicate ListItem.

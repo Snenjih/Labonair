@@ -427,7 +427,10 @@ impl TerminalRegistry {
             status: Mutex::new(SessionStatus::Running),
             event_notify,
         });
-        self.sessions.write().unwrap().insert(id, slot);
+        self.sessions
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(id, slot);
         Ok(id)
     }
 
@@ -458,7 +461,10 @@ impl TerminalRegistry {
             status: Mutex::new(SessionStatus::Running),
             event_notify,
         });
-        self.sessions.write().unwrap().insert(id, slot);
+        self.sessions
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(id, slot);
         (id, feed)
     }
 
@@ -466,7 +472,7 @@ impl TerminalRegistry {
     pub fn handle(&self, id: SessionId) -> Option<SessionHandle> {
         self.sessions
             .read()
-            .unwrap()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(&id)
             .map(|slot| SessionHandle {
                 id,
@@ -476,25 +482,41 @@ impl TerminalRegistry {
 
     /// Ids of all live sessions, ascending.
     pub fn ids(&self) -> Vec<SessionId> {
-        let mut ids: Vec<SessionId> = self.sessions.read().unwrap().keys().copied().collect();
+        let mut ids: Vec<SessionId> = self
+            .sessions
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .keys()
+            .copied()
+            .collect();
         ids.sort_unstable();
         ids
     }
 
     /// Number of registered sessions.
     pub fn len(&self) -> usize {
-        self.sessions.read().unwrap().len()
+        self.sessions
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .len()
     }
 
     /// Whether the registry has no sessions.
     pub fn is_empty(&self) -> bool {
-        self.sessions.read().unwrap().is_empty()
+        self.sessions
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_empty()
     }
 
     /// Close one tab view and unregister its process-local session. Local
     /// PTYs are terminated; a Detached host session is only detached.
     pub fn close(&self, id: SessionId) {
-        let slot = self.sessions.write().unwrap().remove(&id);
+        let slot = self
+            .sessions
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&id);
         if let Some(slot) = slot {
             lock(&slot.session).close_view();
             // `slot` (and the inner `TerminalSession`) drops here.
@@ -504,7 +526,11 @@ impl TerminalRegistry {
     /// Explicitly kill and unregister a hosted session. Ordinary tab closure
     /// must use [`Self::close`] so other attached processes keep running.
     pub fn kill(&self, id: SessionId) {
-        let slot = self.sessions.write().unwrap().remove(&id);
+        let slot = self
+            .sessions
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&id);
         if let Some(slot) = slot {
             lock(&slot.session).terminate();
         }
@@ -516,7 +542,7 @@ impl TerminalRegistry {
         let slots: Vec<_> = self
             .sessions
             .write()
-            .unwrap()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .drain()
             .map(|(_, slot)| slot)
             .collect();

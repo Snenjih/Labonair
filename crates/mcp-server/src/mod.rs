@@ -148,14 +148,14 @@ impl McpState {
     /// Per-`session_id` mutex serializing `run_command` calls against a
     /// single tab — lazily created on first use.
     fn lock_for(&self, session_id: &str) -> Arc<tokio::sync::Mutex<()>> {
-        let mut map = self.command_locks.lock().unwrap();
+        let mut map = labonair_util::sync::lock(&self.command_locks);
         map.entry(session_id.to_string())
             .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
             .clone()
     }
 
     fn grant_for_session(&self, session_id: &str) -> Option<SessionGrant> {
-        let map = self.grants.lock().unwrap();
+        let map = labonair_util::sync::lock(&self.grants);
         map.values()
             .find(|g| g.session_id == session_id && g.granted)
             .cloned()
@@ -165,10 +165,7 @@ impl McpState {
     /// consider it stale. Called on grant and on every tool call that
     /// touches a session.
     fn touch(&self, tab_id: &str) {
-        self.last_used
-            .lock()
-            .unwrap()
-            .insert(tab_id.to_string(), Instant::now());
+        labonair_util::sync::lock(&self.last_used).insert(tab_id.to_string(), Instant::now());
     }
 
     fn max_command_timeout_ms(&self) -> u64 {
@@ -395,7 +392,7 @@ pub fn spawn_auto_revoke_sweeper(events: EventBus, state: McpState) {
             let cutoff = Duration::from_secs(minutes as u64 * 60);
             let now = Instant::now();
             let expired: Vec<String> = {
-                let last_used = state.last_used.lock().unwrap();
+                let last_used = labonair_util::sync::lock(&state.last_used);
                 last_used
                     .iter()
                     .filter(|(_, t)| now.duration_since(**t) > cutoff)
@@ -406,8 +403,8 @@ pub fn spawn_auto_revoke_sweeper(events: EventBus, state: McpState) {
                 continue;
             }
             {
-                let mut grants = state.grants.lock().unwrap();
-                let mut last_used = state.last_used.lock().unwrap();
+                let mut grants = labonair_util::sync::lock(&state.grants);
+                let mut last_used = labonair_util::sync::lock(&state.last_used);
                 for tab_id in &expired {
                     grants.remove(tab_id);
                     last_used.remove(tab_id);

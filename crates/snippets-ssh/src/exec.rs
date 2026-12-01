@@ -81,20 +81,34 @@ impl SshCommandExecutor for SshSnippetExecutor {
 /// The standalone local runner owns its process registry and signals the
 /// process directly by PID. This adapter only selects the local or SSH path.
 pub async fn snippet_run_cancel(run_id: String, state: &SnippetRunState) -> Result<(), String> {
-    if state.hosted.read().unwrap().contains(&run_id) {
+    if state
+        .hosted
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .contains(&run_id)
+    {
         return Err(
             "This snippet runs on a session in the background host and cannot be cancelled"
                 .to_string(),
         );
     }
-    let ssh_write_half = state.ssh.read().unwrap().get(&run_id).cloned();
+    let ssh_write_half = state
+        .ssh
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(&run_id)
+        .cloned();
     if let Some(write_half) = ssh_write_half {
         // Same natural-completion race as the local path: only mark
         // cancelled if this call is the one that actually closed the
         // channel, not one that raced a channel already closed by the
         // command finishing on its own.
         write_half.close().await.map_err(|e| e.to_string())?;
-        state.cancelled.write().unwrap().insert(run_id);
+        state
+            .cancelled
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(run_id);
         return Ok(());
     }
 
@@ -183,7 +197,7 @@ async fn run_ssh_with_sink(
     run_state
         .ssh
         .write()
-        .unwrap()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
         .insert(run_id.clone(), Arc::new(write_half));
 
     let mut exit_code: i32 = -1;
@@ -207,8 +221,16 @@ async fn run_ssh_with_sink(
         }
     }
 
-    run_state.ssh.write().unwrap().remove(&run_id);
-    let cancelled = run_state.cancelled.write().unwrap().remove(&run_id);
+    run_state
+        .ssh
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .remove(&run_id);
+    let cancelled = run_state
+        .cancelled
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .remove(&run_id);
     sink(SnippetRunEvent::Done {
         run_id,
         exit_code,
@@ -226,9 +248,17 @@ async fn run_hosted_with_sink(
     run_state: Arc<SnippetRunState>,
     sink: SnippetRunEventSink,
 ) -> Result<(), String> {
-    run_state.hosted.write().unwrap().insert(run_id.clone());
+    run_state
+        .hosted
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(run_id.clone());
     let result = labonair_ssh_transport::hosted::try_exec(&session_id, command, None).await;
-    run_state.hosted.write().unwrap().remove(&run_id);
+    run_state
+        .hosted
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .remove(&run_id);
     let (stdout, stderr, exit_code) =
         result.ok_or_else(|| "the SSH session is no longer hosted".to_string())??;
     for (data, stream) in [
