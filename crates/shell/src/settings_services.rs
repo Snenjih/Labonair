@@ -124,6 +124,7 @@ pub(crate) fn settings_services(
                 shell.update(cx, |shell, cx| {
                     shell.dispatch_command(
                         labonair_command_palette_core::CommandId::CheckForUpdates,
+                        labonair_command_palette_core::CommandOrigin::Menu,
                         window,
                         cx,
                     );

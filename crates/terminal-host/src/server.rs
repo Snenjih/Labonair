@@ -38,6 +38,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use labonair_terminal_core::TerminalNotification;
 use labonair_terminal_core::{
     resize_wiggle_sizes, scrollback, OutputTap, SessionOptions, SnapshotOptions, TermDimensions,
     TerminalColors, TerminalEmulator, TerminalEvent, TerminalSession,
@@ -603,6 +604,22 @@ impl Session {
         }
     }
 
+    /// Forward a program notification to the resize-lease holder only, so
+    /// several views never raise it twice (ADR 0031).
+    fn send_notification(&self, notification: TerminalNotification) {
+        let attachments = lock(&self.attachments);
+        if let Some(target) = attachments
+            .resize_controller
+            .and_then(|id| attachments.clients.get(&id))
+        {
+            target.push_control(&Message::TerminalNotification {
+                session: self.id,
+                title: notification.title,
+                body: notification.body,
+            });
+        }
+    }
+
     /// Resize the PTY and the shadow emulator, send the snapshot and start the
     /// live stream, all under the emulator lock.
     fn attach(
@@ -954,7 +971,9 @@ impl Session {
         // would block the emulator (see `send_event`).
         events.extend(lock(&ssh.events).try_iter());
         for event in events {
-            if let Some(event) = map_event(event) {
+            if let TerminalEvent::Notification(notification) = event {
+                self.send_notification(notification);
+            } else if let Some(event) = map_event(event) {
                 self.send_control(&Message::Event {
                     session: self.id,
                     event,
@@ -1123,6 +1142,8 @@ async fn session_task(state: Arc<State>, session: Arc<Session>) {
         for event in events {
             if matches!(event, TerminalEvent::Exit | TerminalEvent::ChildExit(_)) {
                 exited = true;
+            } else if let TerminalEvent::Notification(notification) = event {
+                session.send_notification(notification);
             } else if let Some(event) = map_event(event) {
                 session.send_control(&Message::Event {
                     session: session.id,
@@ -1393,6 +1414,7 @@ impl Conn {
             pid: std::process::id(),
             compatible: self.compatible,
             session_count: lock(&self.state.sessions).len() as u32,
+            terminal_notifications: true,
         }));
     }
 

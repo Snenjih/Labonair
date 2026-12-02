@@ -43,6 +43,7 @@ use gpui_component::input::InputEvent;
 use crate::icon::IconName;
 use crate::palette::Palette;
 use crate::popover::anchored_popup;
+use crate::popup_presence::popup_marker;
 use crate::presence::{closing_guard, enter_or_popup};
 use crate::search_field::{search_field, search_input};
 use crate::text_field::InputState;
@@ -314,6 +315,7 @@ fn popup_shell(
             .border_color(c.border)
             .shadow(c.popover_shadow())
             .child(body)
+            .child(popup_marker())
             .on_mouse_down_out(move |_, window, cx| outside_dismiss(window, cx))
             .when(closing, |card| card.child(closing_guard())),
         "select-fade",

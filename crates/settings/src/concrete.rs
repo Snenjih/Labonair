@@ -233,6 +233,22 @@ impl ThemeSettings {
 #[derive(Clone, Debug, PartialEq, RegisterSetting)]
 pub struct TerminalSettings(TerminalContent);
 
+/// An agent status that can raise alerts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AgentAlertStatus {
+    NeedsInput,
+    Done,
+}
+
+/// Effective alert channels of one [`AgentAlertStatus`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AgentAlertChannels {
+    pub tab_badge: bool,
+    pub notification: bool,
+    pub dock_badge: bool,
+    pub sound: bool,
+}
+
 impl Settings for TerminalSettings {
     fn from_settings(content: &SettingsContent) -> Self {
         let mut merged = TerminalContent::defaults();
@@ -286,6 +302,44 @@ impl TerminalSettings {
     /// Cursor shape.
     pub fn cursor_style(&self) -> CursorStyle {
         self.0.terminal_cursor_style.unwrap_or(CursorStyle::Bar)
+    }
+
+    /// Whether programs' cursor-shape requests (DECSCUSR) are ignored.
+    pub fn notifications(&self) -> bool {
+        self.0.terminal_notifications.unwrap_or(true)
+    }
+    pub fn cursor_force_style(&self) -> bool {
+        self.0.terminal_cursor_force_style.unwrap_or(false)
+    }
+
+    /// User fallback families for terminal glyphs, normalized (trimmed, no
+    /// blanks or repeats) and in configured order.
+    pub fn font_fallbacks(&self) -> Vec<String> {
+        labonair_settings_content::terminal::normalize_font_fallbacks(
+            self.0
+                .terminal_font_fallbacks
+                .as_deref()
+                .unwrap_or_default(),
+        )
+    }
+
+    /// Horizontal terminal padding in pixels before density scaling, within
+    /// -1..=64; `-1` = automatic.
+    pub fn padding_x(&self) -> i32 {
+        self.0.terminal_padding_x.unwrap_or(-1).clamp(-1, 64)
+    }
+
+    /// Vertical terminal padding; like [`Self::padding_x`].
+    pub fn padding_y(&self) -> i32 {
+        self.0.terminal_padding_y.unwrap_or(-1).clamp(-1, 64)
+    }
+
+    /// Minimum text contrast ratio, within 1.0..=21.0; `1.0` = off.
+    pub fn minimum_contrast(&self) -> f32 {
+        self.0
+            .terminal_minimum_contrast
+            .filter(|ratio| ratio.is_finite())
+            .map_or(1.0, |ratio| ratio.clamp(1.0, 21.0))
     }
 
     pub fn cursor_blink(&self) -> bool {
@@ -404,9 +458,31 @@ impl TerminalSettings {
             .unwrap_or(true)
     }
 
-    /// Native notification when an agent finishes.
-    pub fn agent_integration_notify(&self) -> bool {
-        self.0.agent_integration_notify.unwrap_or(true)
+    /// Alert channels for an agent that entered `status`.
+    pub fn agent_alerts(&self, status: AgentAlertStatus) -> AgentAlertChannels {
+        let alerts = self.0.agent_status_alerts.as_ref();
+        let (content, notification) = match status {
+            AgentAlertStatus::NeedsInput => (alerts.and_then(|a| a.needs_input.as_ref()), false),
+            AgentAlertStatus::Done => (
+                alerts.and_then(|a| a.done.as_ref()),
+                // Migration input, see `agent_integration_notify`.
+                self.0.agent_integration_notify.unwrap_or(true),
+            ),
+        };
+        AgentAlertChannels {
+            tab_badge: content.and_then(|c| c.tab_badge).unwrap_or(true),
+            notification: content.and_then(|c| c.notification).unwrap_or(notification),
+            dock_badge: content.and_then(|c| c.dock_badge).unwrap_or(false),
+            sound: content.and_then(|c| c.sound).unwrap_or(false),
+        }
+    }
+
+    /// Loudness of agent alert sounds, within 0.0..=1.0.
+    pub fn agent_alert_volume(&self) -> f32 {
+        self.0
+            .agent_alert_volume
+            .filter(|volume| volume.is_finite())
+            .map_or(0.5, |volume| volume.clamp(0.0, 1.0))
     }
 
     /// Whether unfinished detected agents prevent idle system sleep.
@@ -1052,6 +1128,21 @@ impl WorkspaceSettings {
         self.0.show_editor_tab_diagnostics.unwrap_or(false)
     }
 
+    /// Pointing at a pane focuses it.
+    pub fn focus_follows_mouse(&self) -> bool {
+        self.0.focus_follows_mouse.unwrap_or(false)
+    }
+
+    /// List the continuations of a pending key chord.
+    pub fn show_key_sequence_hints(&self) -> bool {
+        self.0.show_key_sequence_hints.unwrap_or(true)
+    }
+
+    /// Equalise pane sizes when a pane opens or closes.
+    pub fn autobalance_splits(&self) -> bool {
+        self.0.autobalance_splits.unwrap_or(false)
+    }
+
     /// Block the first quit attempt while a terminal/SSH shell is running.
     pub fn confirm_quit_with_active_sessions(&self) -> bool {
         self.0.confirm_quit_with_active_sessions.unwrap_or(true)
@@ -1315,6 +1406,120 @@ mod tests {
             PaletteSearchMode::Fuzzy
         );
         assert!(!settings.command_palette_personalize_search());
+    }
+
+    #[test]
+    fn agent_alerts_default_migrate_and_bound() {
+        use AgentAlertStatus::{Done, NeedsInput};
+        let read = |json: &str| {
+            let content = SettingsContent {
+                terminal: serde_json::from_str(json).unwrap(),
+                ..Default::default()
+            };
+            TerminalSettings::from_settings(&content)
+        };
+        let channels = |tab_badge, notification, dock_badge, sound| AgentAlertChannels {
+            tab_badge,
+            notification,
+            dock_badge,
+            sound,
+        };
+        let defaults = read("{}");
+        assert_eq!(
+            defaults.agent_alerts(NeedsInput),
+            channels(true, false, false, false)
+        );
+        assert_eq!(
+            defaults.agent_alerts(Done),
+            channels(true, true, false, false)
+        );
+        assert_eq!(defaults.agent_alert_volume(), 0.5);
+
+        let legacy = read(r#"{"agentIntegrationNotify":false}"#);
+        assert!(!legacy.agent_alerts(Done).notification);
+        let explicit = read(
+            r#"{"agentIntegrationNotify":false,"agentStatusAlerts":{"done":{"notification":true,"sound":true}}}"#,
+        );
+        assert_eq!(
+            explicit.agent_alerts(Done),
+            channels(true, true, false, true)
+        );
+        assert_eq!(
+            explicit.agent_alerts(NeedsInput),
+            channels(true, false, false, false)
+        );
+
+        assert_eq!(
+            read(r#"{"agentAlertVolume":7.0}"#).agent_alert_volume(),
+            1.0
+        );
+        assert_eq!(
+            read(r#"{"agentAlertVolume":-1.0}"#).agent_alert_volume(),
+            0.0
+        );
+    }
+
+    #[test]
+    fn terminal_padding_and_minimum_contrast_are_defaulted_and_bounded() {
+        let defaults = TerminalSettings::from_settings(&SettingsContent::default());
+        assert_eq!((defaults.padding_x(), defaults.padding_y()), (-1, -1));
+        assert_eq!(defaults.minimum_contrast(), 1.0);
+
+        let read = |padding: i32, contrast: f32| {
+            let mut content = SettingsContent::default();
+            content.terminal.terminal_padding_x = Some(padding);
+            content.terminal.terminal_padding_y = Some(padding);
+            content.terminal.terminal_minimum_contrast = Some(contrast);
+            let s = TerminalSettings::from_settings(&content);
+            (s.padding_x(), s.padding_y(), s.minimum_contrast())
+        };
+        assert_eq!(read(12, 4.5), (12, 12, 4.5));
+        assert_eq!(read(-40, 0.2), (-1, -1, 1.0));
+        assert_eq!(read(900, 90.0), (64, 64, 21.0));
+        assert_eq!(read(0, f32::NAN), (0, 0, 1.0));
+    }
+
+    #[test]
+    fn terminal_cursor_force_style_and_font_fallbacks_defaults_and_overrides() {
+        let defaults = TerminalSettings::from_settings(&SettingsContent::default());
+        assert!(!defaults.cursor_force_style());
+        assert!(defaults.notifications());
+        assert!(defaults.font_fallbacks().is_empty());
+
+        let mut content = SettingsContent::default();
+        content.terminal.terminal_cursor_force_style = Some(true);
+        content.terminal.terminal_notifications = Some(false);
+        content.terminal.terminal_font_fallbacks = Some(vec![
+            " Symbols Nerd Font ".into(),
+            String::new(),
+            "Menlo".into(),
+            "Symbols Nerd Font".into(),
+        ]);
+        let settings = TerminalSettings::from_settings(&content);
+        assert!(settings.cursor_force_style());
+        assert!(!settings.notifications());
+        assert_eq!(
+            settings.font_fallbacks(),
+            ["Symbols Nerd Font", "Menlo"],
+            "blank and repeated names are dropped, order is kept"
+        );
+    }
+
+    #[test]
+    fn workspace_pane_behaviour_defaults_off_and_can_be_enabled() {
+        let defaults = WorkspaceSettings::from_settings(&SettingsContent::default());
+        assert!(!defaults.focus_follows_mouse());
+        assert!(!defaults.autobalance_splits());
+        assert!(defaults.show_key_sequence_hints());
+
+        let mut content = SettingsContent::default();
+        content.workspace.focus_follows_mouse = Some(true);
+        content.workspace.autobalance_splits = Some(true);
+        content.workspace.show_key_sequence_hints = Some(false);
+        let settings = WorkspaceSettings::from_settings(&content);
+        assert!(settings.focus_follows_mouse());
+        assert!(settings.autobalance_splits());
+        assert!(!settings.show_key_sequence_hints());
     }
 
     #[test]

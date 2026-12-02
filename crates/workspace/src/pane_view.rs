@@ -17,8 +17,8 @@ use std::time::Instant;
 use gpui::prelude::FluentBuilder;
 use gpui::{
     canvas, div, px, AnyElement, AppContext, ClickEvent, Context, DragMoveEvent,
-    InteractiveElement, IntoElement, MouseDownEvent, ParentElement, Pixels, Point, Render,
-    SharedString, StatefulInteractiveElement, Styled, Window,
+    InteractiveElement, IntoElement, MouseDownEvent, MouseMoveEvent, ParentElement, Pixels, Point,
+    Render, SharedString, StatefulInteractiveElement, Styled, Window,
 };
 use labonair_settings::Settings as _;
 use labonair_ui_kit::{
@@ -190,15 +190,23 @@ impl Workspace {
         }
         if !multi {
             let pane = root.first_leaf();
+            let on_pointer = cx.listener(move |this, ev: &MouseMoveEvent, window, cx| {
+                this.pointer_over_pane(tab_id, pane, ev, window, cx);
+            });
             let body = self.pane_body(pane, window, cx);
             let body = Self::pane_context(body);
             let body = if self.pane_kind(pane, cx) == crate::pane_kind::PaneKind::Terminal {
-                Self::pad_terminal(body.into_any_element(), &c, style)
+                Self::pad_terminal(body.into_any_element(), &c, style, cx)
             } else {
                 body.into_any_element()
             };
             if !style.is_framed() {
-                let area = div().relative().size_full().child(probe).child(body);
+                let area = div()
+                    .relative()
+                    .size_full()
+                    .on_mouse_move(on_pointer)
+                    .child(probe)
+                    .child(body);
                 return self.with_pane_dnd(area, tab_id, cx).into_any_element();
             }
             // A single pane is a floating card too (no bar: there is nothing
@@ -217,7 +225,12 @@ impl Workspace {
                         .p(inset)
                         .child(body),
                 );
-            let area = div().relative().size_full().child(probe).child(card);
+            let area = div()
+                .relative()
+                .size_full()
+                .on_mouse_move(on_pointer)
+                .child(probe)
+                .child(card);
             let area = self.with_pane_dnd(area, tab_id, cx);
             return Self::pane_area(style, metrics.gap)
                 .child(area)
@@ -351,15 +364,29 @@ impl Workspace {
             .pb(px(i.bottom))
     }
 
-    /// Terminal bodies in framed panes get a safety margin on every side. The
-    /// terminal measures its own (inner) bounds, so the PTY grid already
-    /// excludes it.
-    fn pad_terminal(body: AnyElement, c: &Palette, style: PaneLayoutStyle) -> AnyElement {
-        let pad = frame_insets::terminal_padding(style.is_framed(), c.density);
-        if pad == 0.0 {
+    /// Space around a terminal body (`frame_insets::terminal_padding`). The
+    /// terminal measures its own (inner) bounds, so the PTY grid and mouse
+    /// positions already exclude it.
+    fn pad_terminal(
+        body: AnyElement,
+        c: &Palette,
+        style: PaneLayoutStyle,
+        cx: &gpui::App,
+    ) -> AnyElement {
+        let (x, y) = labonair_settings::TerminalSettings::try_get(cx)
+            .map_or((-1, -1), |s| (s.padding_x(), s.padding_y()));
+        let pad = frame_insets::terminal_padding(style.is_framed(), c.density, x, y);
+        if pad == frame_insets::Insets::default() {
             return body;
         }
-        div().size_full().p(px(pad)).child(body).into_any_element()
+        div()
+            .size_full()
+            .pl(px(pad.left))
+            .pr(px(pad.right))
+            .pt(px(pad.top))
+            .pb(px(pad.bottom))
+            .child(body)
+            .into_any_element()
     }
 
     /// Divider drag: re-solve the tree against the measured area and turn the
@@ -519,7 +546,7 @@ impl Workspace {
         // Comfortable (framed) panes: a small breathing margin around the
         // terminal grid on every side.
         let body = if self.pane_kind(pane, cx) == crate::pane_kind::PaneKind::Terminal {
-            Self::pad_terminal(body, &c, ctx.style)
+            Self::pad_terminal(body, &c, ctx.style, cx)
         } else {
             body
         };
@@ -623,6 +650,9 @@ impl Workspace {
                 if this.focused_pane(tab_id) != pane {
                     this.activate_pane(pane, window, cx);
                 }
+            }))
+            .on_mouse_move(cx.listener(move |this, ev: &MouseMoveEvent, window, cx| {
+                this.pointer_over_pane(tab_id, pane, ev, window, cx);
             }))
             .child(bar)
             .child(body)

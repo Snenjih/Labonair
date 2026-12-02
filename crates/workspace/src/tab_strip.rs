@@ -105,7 +105,7 @@ pub(crate) fn tab_display(tab: &Tab, workspace: &Workspace, cx: &App) -> TabDisp
     let tiles = workspace.tab_tiles(tab, &panes, cx);
     TabDisplay {
         tiles,
-        agent_status: agent.and_then(|a| a.status),
+        agent_status: workspace.tab_agent_badge(tab.id, cx),
         tooltip: label.clone(),
         label,
         icon: group.map_or_else(

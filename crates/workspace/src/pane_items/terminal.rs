@@ -3,6 +3,7 @@
 
 //! Terminal pane adapter: a local shell or an SSH shell.
 
+use crate::command_args::{PaneLaunch, Program};
 use gpui::{AnyElement, App, Context, IntoElement, SharedString, Styled, Window};
 
 use super::{PaneSpec, SplitCloneError};
@@ -91,9 +92,11 @@ impl Workspace {
         &mut self,
         source: PaneId,
         new_id: PaneId,
+        launch: Option<&PaneLaunch>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<(), SplitCloneError> {
+        let program = launch.and_then(|l| l.program.as_ref());
         let ssh_host = self
             .panes
             .get(&source)
@@ -107,20 +110,34 @@ impl Workspace {
                         "The SSH session for the new pane could not be created.".to_string(),
                     )
                 })?;
+            if let Some(Program::Input(input)) = program {
+                self.pending_input_ssh.insert(ssh_id.clone(), input.clone());
+            }
             self.attach_ssh_terminal(
                 host_id, ssh_id, session_id, feed, handle, new_id, tab_id, window, cx,
             );
             return Ok(());
         }
-        let cwd = self
-            .panes
-            .get(&source)
-            .and_then(|entry| entry.view.read(cx).cwd())
+        let cwd = launch
+            .and_then(|l| l.cwd.clone())
+            .or_else(|| {
+                self.panes
+                    .get(&source)
+                    .and_then(|entry| entry.view.read(cx).cwd())
+            })
             .or_else(|| self.terminal_spawn_cwd(cx));
-        let (session_id, handle, scrollback_id) =
-            self.spawn_session(cwd, None, cx).ok_or_else(|| {
+        let argv = match program {
+            Some(Program::Argv(argv)) => Some(argv.as_slice()),
+            _ => None,
+        };
+        let (session_id, handle, scrollback_id) = self
+            .spawn_session_with(cwd, None, None, argv, cx)
+            .ok_or_else(|| {
                 SplitCloneError::Failed("The shell could not be started.".to_string())
             })?;
+        if let Some(Program::Input(input)) = program {
+            let _ = handle.write(input.as_bytes());
+        }
         let view = self.new_terminal_view(handle, window, cx);
         self.panes.insert(
             new_id,

@@ -59,7 +59,7 @@ impl Workspace {
     }
 
     /// Whether any workspace-owned menu is still on screen (open or fading).
-    fn any_menu_mounted(&self) -> bool {
+    pub(crate) fn any_menu_mounted(&self) -> bool {
         self.spaces_menu.mounted().is_some()
             || self.space_actions_menu.mounted().is_some()
             || self.context_menu.mounted().is_some()

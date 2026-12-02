@@ -62,6 +62,9 @@ pub trait SessionSink: Send + Sync {
     /// own emulator derives the same from the byte stream, so the default is
     /// to ignore it.
     fn event(&self, _event: SessionEvent) {}
+    /// A program notification forwarded to this view as lease holder
+    /// (ADR 0031).
+    fn notification(&self, _title: Option<String>, _body: String) {}
     /// Number of active views and whether this view owns the shared PTY's
     /// resize lease.
     fn attachment_state(&self, _attached_count: u32, _controls_resize: bool) {}
@@ -175,6 +178,7 @@ struct State {
     events_wanted: bool,
     /// Protocol version the daemon announced in its handshake (0 = none yet).
     daemon_proto: u32,
+    daemon_notifications: bool,
 }
 
 struct ClientAttachment {
@@ -255,6 +259,7 @@ impl HostClient {
                     bus: None,
                     events_wanted: false,
                     daemon_proto: 0,
+                    daemon_notifications: false,
                 }),
             }),
         }
@@ -265,6 +270,10 @@ impl HostClient {
     }
 
     /// The daemon's protocol version from the last handshake (0 before one).
+    pub fn forwards_notifications(&self) -> bool {
+        lock(&self.inner.state).daemon_notifications
+    }
+
     pub fn daemon_proto_version(&self) -> u32 {
         lock(&self.inner.state).daemon_proto
     }
@@ -312,6 +321,7 @@ impl HostClient {
                 }
             };
             state.daemon_proto = ack.proto_version;
+            state.daemon_notifications = ack.terminal_notifications;
             state.conn = Some(Conn { tx, stream });
             state.generation
         };
@@ -843,6 +853,15 @@ fn dispatch(inner: &Inner, frame: Frame) {
                             &format!("input {sequence} was rejected: {reason}"),
                         );
                     }
+                }
+            }
+            Message::TerminalNotification {
+                session,
+                title,
+                body,
+            } => {
+                if let Some(sink) = sink_for(inner, session) {
+                    sink.notification(title, body);
                 }
             }
             Message::Event { session, event } => {

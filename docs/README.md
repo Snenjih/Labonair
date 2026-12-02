@@ -56,3 +56,8 @@ Authority order when sources disagree: the user's current decision → these doc
 | [0026](adr/0026-session-lifecycle-close-quit-orphans.md) | Session lifecycle: close, quit and orphans | Accepted |
 | [0027](adr/0027-space-lifecycle-leave-and-delete.md) | Space lifecycle: leave and delete | Accepted |
 | [0029](adr/0029-command-id-naming-and-legacy-aliases.md) | Command id naming and legacy aliases | Accepted |
+| [0030](adr/0030-terminal-cursor-force-style-and-font-fallbacks.md) | Terminal cursor force style and user font fallbacks | Accepted (extends 0017) |
+| [0031](adr/0031-terminal-program-notifications.md) | Terminal program notifications and their forwarding through the detached host | Accepted |
+| [0032](adr/0032-agent-status-alert-channels.md) | Agent status alert channels and macOS attention adapters | Accepted |
+| [0033](adr/0033-key-modes-in-keymap-file.md) | Key modes in the keymap file format | Accepted |
+| [0034](adr/0034-typed-commands-and-public-ids.md) | Typed command arguments, explicit targets, results and public ids | Accepted |

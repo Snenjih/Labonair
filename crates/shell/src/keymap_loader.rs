@@ -12,6 +12,7 @@
 
 use gpui::App;
 use labonair_command_palette::KeybindDisplay;
+use labonair_command_palette_runtime::RuntimeCommands;
 use labonair_keymap::file::{self, EffectiveBinding, ValidationIssue};
 
 use crate::commands::CommandDispatcher;
@@ -38,7 +39,11 @@ fn display_map(effective: &[EffectiveBinding], registry: &CommandDispatcher) -> 
         .iter()
         .map(|descriptor| (descriptor.id, None))
         .collect::<std::collections::HashMap<_, _>>();
-    for binding in effective {
+    // A mode-only key is not a shortcut the palette or tooltips can promise.
+    for binding in effective
+        .iter()
+        .filter(|binding| binding.mode.is_none() && binding.params.is_none())
+    {
         if let Some(command) = labonair_keymap::runtime::command_for_action(&binding.action)
             .or_else(|| labonair_keymap::runtime::command_among(&binding.action, registry.iter()))
         {
@@ -55,15 +60,20 @@ fn display_map(effective: &[EffectiveBinding], registry: &CommandDispatcher) -> 
 /// Load, merge, bind and publish the display global — the single entry point
 /// called at startup and on live-reload.
 pub(crate) fn reload_and_apply(cx: &mut App, registry: &CommandDispatcher) {
+    let registry = &registry.with_runtime(cx);
     let snapshot = labonair_keymap::adapter::load_descriptors(registry.iter());
     let effective = snapshot.effective_bindings;
     crate::menu::apply_keymap(cx, &effective, registry);
     cx.set_global(display_map(&effective, registry));
 }
 
-/// Start the live fs-watch on `keymap.json` (T19-008 Anweisung #6). Call once
-/// at startup, after the first [`reload_and_apply`].
-pub(crate) fn watch(cx: &App, registry: CommandDispatcher) {
+/// Start the live fs-watch on `keymap.json` (T19-008 Anweisung #6) and reload
+/// when runtime commands change. Call once at startup, after the first
+/// [`reload_and_apply`].
+pub(crate) fn watch(cx: &mut App, registry: CommandDispatcher) {
+    let runtime_registry = registry.clone();
+    cx.observe_global::<RuntimeCommands>(move |cx| reload_and_apply(cx, &runtime_registry))
+        .detach();
     labonair_settings::watch_file(cx, file::user_keymap_path(), move |cx| {
         reload_and_apply(cx, &registry);
     });

@@ -71,6 +71,16 @@
     // Vertical line spacing as a multiple of the font size.
     "terminalLineHeight": 1.05,
     "terminalFontLigatures": true,
+    // Fallback families for terminal glyphs, tried in order before the built-in
+    // ones. Names that are not installed are skipped and marked in Settings.
+    "terminalFontFallbacks": [],
+    // Space around the terminal text in pixels, scaled with the UI density
+    // (-1 to 64). -1 = automatic: the pane layout decides.
+    "terminalPaddingX": -1,
+    "terminalPaddingY": -1,
+    // Minimum contrast ratio of terminal text against its background
+    // (1.0 to 21.0). Text below it is lightened or darkened; 1.0 = off.
+    "terminalMinimumContrast": 1.0,
     "terminalScrollback": 5000,
     // Rows of scrollback replayed on the next launch; 0 = persist all.
     "sessionScrollbackLines": 1000,
@@ -78,6 +88,9 @@
     // 0 = keep the persisted scrollback file until the pane/session goes away.
     "scrollbackRetentionDays": 0,
     "terminalCursorStyle": "bar",
+    // Ignore programs that change the cursor shape or blinking (DECSCUSR);
+    // the cursor style and blink settings always apply.
+    "terminalCursorForceStyle": false,
     "terminalCursorBlink": true,
     // Cursor blink half-period, in milliseconds.
     "terminalCursorBlinkInterval": 1000,
@@ -91,6 +104,8 @@
     // "none" | "alt" | "ctrl" | "shift" — held, multiplies the scroll step by 5.
     "terminalFastScrollModifier": "alt",
     "terminalBell": false,
+    // Let programs, also remote ones, raise notifications (OSC 9 / OSC 777).
+    "terminalNotifications": true,
     // Ask before closing a terminal tab whose shell is still running.
     "confirmCloseTerminalTab": false,
     // Whole-pane background opacity in percent; 100 = fully opaque.
@@ -119,7 +134,15 @@
     "agentIntegrationCodex": true,
     "agentIntegrationPi": true,
     "agentIntegrationOpenCode": true,
+    // Legacy: used for agentStatusAlerts.done.notification while that is unset.
     "agentIntegrationNotify": true,
+    // Alert channels per agent status. dockBadge and sound work on macOS only.
+    "agentStatusAlerts": {
+      "needsInput": { "tabBadge": true, "notification": false, "dockBadge": false, "sound": false },
+      "done": { "tabBadge": true, "dockBadge": false, "sound": false },
+    },
+    // Loudness of agent alert sounds, 0.0 to 1.0.
+    "agentAlertVolume": 0.5,
     "agentIntegrationKeepAwake": false,
     "agentIntegrationKeepAwakeCooldownMinutes": 10,
   },
@@ -288,6 +311,12 @@
     "showTabBarButtons": true,
     "showEditorTabGitStatus": true,
     "showEditorTabDiagnostics": false,
+    // Pointing at a pane focuses it.
+    "focusFollowsMouse": false,
+    // Equalise pane sizes when a pane opens or closes; dragged dividers stay.
+    "autobalanceSplits": false,
+    // After the first key of a chord, list the possible continuations.
+    "showKeySequenceHints": true,
     // Block the first quit attempt while a terminal/SSH shell is running.
     "confirmQuitWithActiveSessions": true
   },

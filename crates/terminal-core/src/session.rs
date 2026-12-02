@@ -58,6 +58,9 @@ pub struct SessionOptions {
     pub cursor_shape: Option<crate::CursorShape>,
     /// Whether the default cursor blinks (T13-003).
     pub cursor_blink: Option<bool>,
+    /// Ignore program requests for the cursor shape and blinking
+    /// (`terminalCursorForceStyle`). Default `false`.
+    pub cursor_force_style: bool,
     /// Characters that terminate a double-click word selection. `None`/empty →
     /// `alacritty_terminal`'s built-in default set.
     pub word_separators: Option<String>,
@@ -78,6 +81,7 @@ impl SessionOptions {
         if let Some(blink) = self.cursor_blink {
             cfg.cursor_blink = blink;
         }
+        cfg.force_cursor_style = self.cursor_force_style;
         if let Some(seps) = self.word_separators.clone() {
             cfg.word_separators = seps;
         }
@@ -754,6 +758,22 @@ impl RemoteFeed {
     /// `replay` (a snapshot or resync) the prompt/command events the sniffer
     /// recovers describe history, not activity, and are not forwarded.
     pub fn feed_hosted(&self, bytes: &[u8], replay: bool) {
+        self.feed_hosted_filtered(bytes, replay, false);
+    }
+
+    /// Live hosted output. `notifications` is false when this view must not
+    /// raise the notifications found in the byte stream (ADR 0031).
+    pub fn feed_hosted_live(&self, bytes: &[u8], notifications: bool) {
+        self.feed_hosted_filtered(bytes, false, notifications);
+    }
+
+    /// A notification the detached host forwarded to this view.
+    pub fn post_notification(&self, notification: crate::TerminalNotification) {
+        send_event(&self.events, TerminalEvent::Notification(notification));
+        self.event_notify.notify_one();
+    }
+
+    fn feed_hosted_filtered(&self, bytes: &[u8], replay: bool, notifications: bool) {
         let Ok(mut guard) = self.emulator.lock() else {
             return;
         };
@@ -766,6 +786,9 @@ impl RemoteFeed {
             let _ = self.agent_tap.send(bytes.to_vec());
         }
         for ev in extra {
+            if !notifications && matches!(ev, TerminalEvent::Notification(_)) {
+                continue;
+            }
             if !replay || matches!(ev, TerminalEvent::Wakeup) {
                 send_event(&self.events, ev);
             }

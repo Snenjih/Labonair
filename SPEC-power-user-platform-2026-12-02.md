@@ -1,6 +1,8 @@
 # SPEC 2026-12-02: Power-User Platform (Settings, CLI, Lua, Session and Agent Restore, Extensions)
 
-Written against `main` @ `58df15e`. Produced by reading code and docs plus external research. **Nothing in this spec has been implemented, built, tested or launched.**
+Written against `main` @ `58df15e`. Produced by reading code and docs plus external research. When it was written, nothing in it had been implemented.
+
+**Implementation status (2026-12-02):** WP0 to WP4 are implemented and gate-tested; WP5 to WP11 are open; work is paused. Native visual and macOS behaviour is unverified. [`SPEC-power-user-platform-2026-12-02-progress.md`](SPEC-power-user-platform-2026-12-02-progress.md) is authoritative for status and deviations. Sections 4 and 6.4 describe the state before implementation.
 
 This document is self-contained: an agent with no prior conversation context should be able to work from it, together with the repository's `CLAUDE.md` and `docs/`.
 
@@ -267,7 +269,7 @@ Do not create empty crates ahead of need. Every new edge goes into `scripts/crat
 
 ### 6.4 ADRs to write
 
-Next free number is 0030 (check `docs/adr/` first).
+Next free number is 0035 (check `docs/adr/` first). Written so far: A is [0034](docs/adr/0034-typed-commands-and-public-ids.md), F is [0033](docs/adr/0033-key-modes-in-keymap-file.md); WP1 additionally needed [0030](docs/adr/0030-terminal-cursor-force-style-and-font-fallbacks.md), [0031](docs/adr/0031-terminal-program-notifications.md) and [0032](docs/adr/0032-agent-status-alert-channels.md). B to E are open.
 
 | ADR | Topic | Before |
 |---|---|---|
@@ -300,6 +302,8 @@ WP0 -> WP1 (settings P1)
 
 ### WP0: Baseline and decisions
 
+> Status: done (see the progress file for deviations and open verification).
+
 - Run `scripts/check.sh` on the unchanged tree; record the result in the progress file.
 - Ask the owner about D2 (runtime) and D5a to D7 if they are available; otherwise proceed with the defaults.
 - Update `docs/product.md` (local Lua extensions are a product decision; marketplace is not) and mark `docs/ideas/extensions-system.md` as superseded in its code-execution direction.
@@ -310,6 +314,8 @@ Done when: baseline recorded, docs updated, no code change needed.
 ---
 
 ### WP1: Settings, priority 1
+
+> Status: done (see the progress file for deviations and open verification).
 
 All keys follow the recipe in 4.1, live-apply, and are visible in the settings UI. Names are proposals; keep them consistent with existing camelCase keys.
 
@@ -333,6 +339,8 @@ Acceptance: each key has default, validation, live reload, UI row, test; `docs/s
 
 ### WP2: Agent resume quick fixes
 
+> Status: done (see the progress file for deviations and open verification).
+
 1. Use the detected agent identity (the same detection the tab badge uses) to pick the resume entry, so node/bun-wrapped Claude Code gets a resume command. Write the failing test first.
 2. Add default resume commands for Pi and OpenCode **only** after confirming the exact flags with the installed CLI's help or official docs [verify]. Do not guess. Without confirmation, leave them out and record it.
 3. When several panes of one space would resume the same agent in the same directory with a "continue latest" command, never auto-run more than one: downgrade the others to `Offer` with an explanatory banner. This is a stopgap; WP8 solves it.
@@ -342,6 +350,8 @@ Acceptance: unit tests for each case; existing behaviour for user `resumeCommand
 ---
 
 ### WP3: Key modes and sequence hints
+
+> Status: done (see the progress file for deviations and open verification).
 
 - Key modes in `keymap.json`: add an optional `"mode": "resize"` to a block; actions `keymap::EnterMode {name, once?}`, `keymap::ExitMode`, `keymap::ExitAllModes`; per-mode option `exclusive` (unbound keys are swallowed). Escape exits unless bound in the mode. Modes nest; the most recent is checked first. Mode name `^[a-z0-9_-]+$`.
 - Check in `vendor/gpui` how key context predicates and pending multi-stroke input work before designing; record findings in `docs/gotchas.md`.
@@ -355,6 +365,8 @@ Acceptance: parser, merge and conflict tests; a documented example (resize mode)
 ---
 
 ### WP4: Typed command arguments, targets, results
+
+> Status: done (see the progress file for deviations and open verification).
 
 This is the foundation for CLI and Lua.
 

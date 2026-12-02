@@ -26,6 +26,7 @@ use alacritty_terminal::term::search::{RegexIter, RegexSearch};
 use alacritty_terminal::term::{Config, Term, TermMode};
 use alacritty_terminal::vte::ansi::{Color as AnsiColor, CursorShape, NamedColor, Processor, Rgb};
 
+use crate::notification::{RateLimiter, TerminalNotification};
 use crate::TerminalColors;
 
 /// Default scrollback depth (lines kept above the viewport). Mirrors the
@@ -121,6 +122,9 @@ pub enum TerminalEvent {
     /// OSC 52: a program (tmux, zellij, vim over SSH, …) asked to put this
     /// already-decoded text on the system clipboard.
     ClipboardStore(String),
+    /// OSC 9 / OSC 777: a program asked to raise a notification (sanitised and
+    /// rate-limited, ADR 0031).
+    Notification(TerminalNotification),
 }
 
 /// Send a terminal event without allowing a burst of repaint notifications to
@@ -418,6 +422,8 @@ enum OscUpdate {
     CommandStart(Option<String>),
     /// OSC 133;D — optional exit code.
     CommandFinished(Option<i32>),
+    /// OSC 9 / OSC 777;notify.
+    Notification(TerminalNotification),
 }
 
 /// Sniffs OSC 7 (cwd), OSC 133 A/B/C/D (shell integration) and OSC 0/1/2
@@ -525,6 +531,10 @@ impl OscSniffer {
                     _ => {}
                 }
             }
+            b"9" => out.extend(TerminalNotification::from_osc9(rest).map(OscUpdate::Notification)),
+            b"777" => {
+                out.extend(TerminalNotification::from_osc777(rest).map(OscUpdate::Notification))
+            }
             _ => {}
         }
     }
@@ -581,6 +591,7 @@ pub struct TerminalEmulator {
     colors: TerminalColors,
     dimensions: TermDimensions,
     sniffer: OscSniffer,
+    notification_rate: RateLimiter,
     pty_out: Arc<Mutex<Vec<u8>>>,
     metadata: SessionMetadata,
     search: SearchState,
@@ -590,6 +601,8 @@ pub struct TerminalEmulator {
     /// Cursor style the config implies; a different live style was set by the
     /// program (DECSCUSR) and must be part of a snapshot.
     default_cursor_style: alacritty_terminal::vte::ansi::CursorStyle,
+    /// Mirror of [`EmulatorConfig::force_cursor_style`], applied at render time.
+    force_cursor_style: bool,
 }
 
 /// Literal (non-regex) scrollback search state (T18-002). `matches` hold
@@ -634,6 +647,11 @@ pub struct EmulatorConfig {
     pub cursor_shape: CursorShape,
     /// Whether the default cursor blinks.
     pub cursor_blink: bool,
+    /// Ignore program requests for the cursor shape and blinking (DECSCUSR,
+    /// mode 12): the configured shape and blink are rendered instead. A hidden
+    /// cursor stays hidden. The emulator still records the requests, so
+    /// terminal reports stay accurate.
+    pub force_cursor_style: bool,
     /// Characters that terminate a double-click word selection. Empty = keep
     /// `alacritty_terminal`'s built-in default set.
     pub word_separators: String,
@@ -645,6 +663,7 @@ impl Default for EmulatorConfig {
             scrollback: DEFAULT_SCROLLBACK_LINES,
             cursor_shape: CursorShape::Block,
             cursor_blink: false,
+            force_cursor_style: false,
             word_separators: String::new(),
         }
     }
@@ -693,6 +712,7 @@ impl TerminalEmulator {
         let pty_out = Arc::new(Mutex::new(Vec::new()));
         let proxy = EventProxy::new(event_tx, Arc::clone(&pty_out));
         let default_cursor_style = config.default_cursor_style;
+        let force_cursor_style = cfg.force_cursor_style;
         let term = Term::new(config, &dimensions, proxy);
         Self {
             term,
@@ -700,11 +720,13 @@ impl TerminalEmulator {
             colors,
             dimensions,
             sniffer: OscSniffer::default(),
+            notification_rate: RateLimiter::default(),
             pty_out,
             metadata: SessionMetadata::default(),
             search: SearchState::default(),
             tracker: snapshot::StateTracker::new(dimensions.columns, dimensions.screen_lines),
             default_cursor_style,
+            force_cursor_style,
         }
     }
 
@@ -775,6 +797,11 @@ impl TerminalEmulator {
                     self.metadata.prompt_phase = PromptPhase::Unknown;
                     self.metadata.last_exit_code = code;
                     extra.push(TerminalEvent::CommandFinished(code));
+                }
+                OscUpdate::Notification(notification) => {
+                    if self.notification_rate.allow(Instant::now()) {
+                        extra.push(TerminalEvent::Notification(notification));
+                    }
                 }
             }
         }
@@ -938,6 +965,7 @@ impl TerminalEmulator {
     pub fn apply_config(&mut self, cfg: &EmulatorConfig) {
         let config = cfg.to_alac_config();
         self.default_cursor_style = config.default_cursor_style;
+        self.force_cursor_style = cfg.force_cursor_style;
         self.term.set_options(config);
     }
 
@@ -1074,14 +1102,22 @@ impl TerminalEmulator {
     /// Build an immutable snapshot of the visible grid with theme-resolved
     /// colors.
     pub fn render(&self) -> RenderableScreen {
-        let blinking = self.term.cursor_style().blinking;
         let content = self.term.renderable_content();
         let display_offset = content.display_offset;
         let selection_range = content.selection;
+        let forced = self.force_cursor_style && content.cursor.shape != CursorShape::Hidden;
+        let (shape, blinking) = if forced {
+            (
+                self.default_cursor_style.shape,
+                self.default_cursor_style.blinking,
+            )
+        } else {
+            (content.cursor.shape, self.term.cursor_style().blinking)
+        };
         let cursor = RenderableCursor {
             line: content.cursor.point.line.0,
             column: content.cursor.point.column.0,
-            shape: content.cursor.shape,
+            shape,
             blinking,
         };
 
@@ -1336,6 +1372,58 @@ mod tests {
             term.feed(b"line\r\n");
         }
         assert!(term.history_len() <= 3, "history {}", term.history_len());
+    }
+
+    #[test]
+    fn force_cursor_style_ignores_program_cursor_requests() {
+        let (tx, _rx) = sync_channel(256);
+        let mut term = TerminalEmulator::new_with(
+            TerminalColors::xterm_default(),
+            TermDimensions::new(20, 5),
+            tx,
+            EmulatorConfig {
+                cursor_shape: CursorShape::Beam,
+                cursor_blink: false,
+                force_cursor_style: true,
+                ..EmulatorConfig::default()
+            },
+        );
+        term.feed(b"\x1b[2 q"); // DECSCUSR: steady block
+        let cursor = term.render().cursor;
+        assert_eq!(cursor.shape, CursorShape::Beam);
+        assert!(!cursor.blinking);
+        term.feed(b"\x1b[5 q"); // DECSCUSR: blinking underline
+        assert_eq!(term.render().cursor.shape, CursorShape::Beam);
+        term.feed(b"\x1b[?12h"); // mode 12: start blinking
+        assert!(!term.render().cursor.blinking);
+        term.feed(b"\x1b[?25l"); // DECTCEM: hide the cursor
+        assert_eq!(term.render().cursor.shape, CursorShape::Hidden);
+    }
+
+    #[test]
+    fn program_cursor_requests_apply_until_forced_and_the_switch_is_live() {
+        let (mut term, _rx) = emulator(20, 5);
+        term.apply_config(&EmulatorConfig {
+            cursor_shape: CursorShape::Beam,
+            ..EmulatorConfig::default()
+        });
+        term.feed(b"\x1b[2 q");
+        assert_eq!(term.render().cursor.shape, CursorShape::Block);
+
+        term.apply_config(&EmulatorConfig {
+            cursor_shape: CursorShape::Beam,
+            force_cursor_style: true,
+            ..EmulatorConfig::default()
+        });
+        assert_eq!(term.render().cursor.shape, CursorShape::Beam);
+
+        // The program's request was only hidden, not discarded: turning the
+        // setting off shows it again.
+        term.apply_config(&EmulatorConfig {
+            cursor_shape: CursorShape::Beam,
+            ..EmulatorConfig::default()
+        });
+        assert_eq!(term.render().cursor.shape, CursorShape::Block);
     }
 
     #[test]

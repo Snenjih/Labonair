@@ -55,6 +55,7 @@ pub use input::{
     key_to_bytes, mouse_report, paste_payload, wheel_action, Key, KeyInput, Modifiers, MouseButton,
     MouseEventKind, MouseInput, NamedKey, WheelAction, WheelInput,
 };
+pub use labonair_terminal_core::TerminalNotification;
 pub use labonair_terminal_core::{CursorShape, Rgb, Scroll};
 pub use palette::{ansi_self_test, TerminalColors, TerminalColorsExt};
 pub use registry::{SessionBackend, SessionHandle, SessionId, SessionStatus, TerminalRegistry};

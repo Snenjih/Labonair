@@ -60,6 +60,7 @@ impl FontRole {
             weight: 400,
             line_height,
             ligatures: true,
+            fallbacks: Vec::new(),
         }
     }
 
@@ -103,6 +104,10 @@ pub struct FontInput {
     /// Line height as a multiple of the font size.
     pub line_height: f32,
     pub ligatures: bool,
+    /// User fallback families, tried in order after the chosen family and
+    /// before the role's built-in glyph fallbacks. Names that are not installed
+    /// are skipped and reported in [`FontSpec::missing_fallbacks`].
+    pub fallbacks: Vec<String>,
 }
 
 /// The three roles' configured typography.
@@ -128,7 +133,8 @@ impl Default for TypographyInput {
 pub struct FontSpec {
     /// One concrete family (installed or bundled).
     pub family: String,
-    /// Glyph-level fallbacks, in order.
+    /// Glyph-level fallbacks, in order: the user's installed fallbacks, the
+    /// other installed families of the stack, then the role's built-in ones.
     pub fallbacks: Vec<String>,
     pub size: f32,
     /// CSS weight, 100–900.
@@ -139,6 +145,9 @@ pub struct FontSpec {
     /// The configured family that was not installed and was replaced; `None`
     /// when the configured family (or the role default) is in use.
     pub missing_family: Option<String>,
+    /// The configured [`FontInput::fallbacks`] that are not installed, in
+    /// configured order. Empty when every configured fallback is available.
+    pub missing_fallbacks: Vec<String>,
 }
 
 impl FontSpec {
@@ -253,6 +262,21 @@ fn generic_family(role: FontRole, name: &str) -> Option<&'static str> {
     }
 }
 
+/// The name to look up for a requested family, and whether it was a CSS
+/// generic. A generic maps to a concrete name, a legacy name to its bundled
+/// replacement, anything else stands for itself.
+fn lookup_name(role: FontRole, requested: &str) -> (&str, bool) {
+    if let Some(generic) = generic_family(role, requested) {
+        return (generic, true);
+    }
+    let name = FAMILY_ALIASES
+        .iter()
+        .find(|(from, _)| from.eq_ignore_ascii_case(requested))
+        .map(|(_, to)| *to)
+        .unwrap_or(requested);
+    (name, false)
+}
+
 /// Resolve one role. `installed(name)` returns the canonical installed
 /// spelling of a family (case-insensitive match) or `None`.
 pub fn resolve(
@@ -270,17 +294,9 @@ pub fn resolve(
     let mut missing_family: Option<String> = None;
     let mut seen_concrete = false;
     for requested in &stack {
-        let generic = generic_family(role, requested);
-        let name = generic
-            .or_else(|| {
-                FAMILY_ALIASES
-                    .iter()
-                    .find(|(from, _)| from.eq_ignore_ascii_case(requested))
-                    .map(|(_, to)| *to)
-            })
-            .unwrap_or(requested.as_str());
+        let (name, generic) = lookup_name(role, requested);
         let found = installed(name);
-        if generic.is_none() && !seen_concrete {
+        if !generic && !seen_concrete {
             seen_concrete = true;
             if found.is_none() {
                 missing_family = Some(requested.clone());
@@ -296,11 +312,24 @@ pub fn resolve(
         }
     }
 
+    let mut user: Vec<String> = Vec::new();
+    let mut missing_fallbacks: Vec<String> = Vec::new();
+    for requested in input.fallbacks.iter().map(|name| name.trim()) {
+        if requested.is_empty() {
+            continue;
+        }
+        match installed(lookup_name(role, requested).0) {
+            Some(found) => user.push(found),
+            None => missing_fallbacks.push(requested.to_string()),
+        }
+    }
+
     let family = chosen.unwrap_or_else(|| role.default_family().to_string());
-    let mut fallbacks = extra;
-    for name in role.glyph_fallbacks() {
-        if !fallbacks.iter().any(|f| f == name) && *name != family {
-            fallbacks.push((*name).to_string());
+    let mut fallbacks: Vec<String> = Vec::new();
+    let built_in = role.glyph_fallbacks().iter().map(|name| name.to_string());
+    for name in user.into_iter().chain(extra).chain(built_in) {
+        if name != family && !fallbacks.contains(&name) {
+            fallbacks.push(name);
         }
     }
 
@@ -314,6 +343,7 @@ pub fn resolve(
             .clamp(limits.line_height.0, limits.line_height.1),
         ligatures: input.ligatures,
         missing_family,
+        missing_fallbacks,
     }
 }
 
@@ -434,6 +464,7 @@ mod tests {
                 weight: 5,
                 line_height: 0.1,
                 ligatures: false,
+                fallbacks: Vec::new(),
             },
             &installed(&[]),
         );
@@ -460,6 +491,80 @@ mod tests {
             assert!(t.get(role).ligatures);
             assert_eq!(t.get(role).missing_family, None);
         }
+    }
+
+    fn with_fallbacks(family: &str, fallbacks: &[&str]) -> FontInput {
+        FontInput {
+            fallbacks: fallbacks.iter().map(|name| name.to_string()).collect(),
+            ..input(family)
+        }
+    }
+
+    #[test]
+    fn user_fallbacks_come_before_the_built_in_glyph_fallbacks() {
+        let spec = resolve(
+            FontRole::Terminal,
+            &with_fallbacks("JetBrains Mono", &["Symbols Nerd Font", "Menlo"]),
+            &installed(&[
+                "JetBrains Mono",
+                "Symbols Nerd Font",
+                "Menlo",
+                "SFMono-Regular",
+            ]),
+        );
+        assert_eq!(
+            spec.fallbacks,
+            ["Symbols Nerd Font", "Menlo", "SFMono-Regular"],
+            "user order first, built-in Menlo is not repeated"
+        );
+        assert!(spec.missing_fallbacks.is_empty());
+    }
+
+    #[test]
+    fn uninstalled_user_fallbacks_are_skipped_and_reported_in_order() {
+        let spec = resolve(
+            FontRole::Terminal,
+            &with_fallbacks(
+                "JetBrains Mono",
+                &["Not Installed A", "Menlo", "Not Installed B"],
+            ),
+            &installed(&["JetBrains Mono", "Menlo"]),
+        );
+        assert!(!spec
+            .fallbacks
+            .iter()
+            .any(|f| f.starts_with("Not Installed")));
+        assert_eq!(spec.fallbacks, ["Menlo", "SFMono-Regular"]);
+        assert_eq!(
+            spec.missing_fallbacks,
+            ["Not Installed A", "Not Installed B"]
+        );
+    }
+
+    #[test]
+    fn user_fallbacks_match_case_insensitively_and_never_repeat_the_family() {
+        let spec = resolve(
+            FontRole::Editor,
+            &with_fallbacks("JetBrains Mono", &["jetbrains mono", "menlo", "  "]),
+            &installed(&["JetBrains Mono", "Menlo"]),
+        );
+        assert_eq!(spec.family, "JetBrains Mono");
+        assert_eq!(spec.fallbacks, ["Menlo", "SFMono-Regular"]);
+        assert!(
+            spec.missing_fallbacks.is_empty(),
+            "blank entries are ignored"
+        );
+    }
+
+    #[test]
+    fn empty_user_fallbacks_keep_the_built_in_chain() {
+        let spec = resolve(
+            FontRole::Terminal,
+            &input("JetBrains Mono"),
+            &installed(&["JetBrains Mono", "Menlo"]),
+        );
+        assert_eq!(spec.fallbacks, ["SFMono-Regular", "Menlo"]);
+        assert!(spec.missing_fallbacks.is_empty());
     }
 
     #[test]

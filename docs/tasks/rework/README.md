@@ -18,5 +18,10 @@ This is a backlog, not a gate: a direct user request always takes precedence. St
 | R09-007 editor E6 persistence/polish | Partial | Persistence, save policies, autosave exist; need failure/conflict tests, P2 deferral list |
 | R10-001 Ciel design system | Partial | Light theme + Gallery visual check, view sweep, gates |
 | R10-002 UI overhaul | Partial | workspace tests, `check-crate-deps.sh`, `git diff --check` boxes |
+| R14-001 power-user platform WP0 baseline and decisions | Done | Nothing; baseline and decisions are in `SPEC-power-user-platform-2026-12-02-progress.md` |
+| R14-002 power-user platform WP1 settings priority 1 | Done | WP1.1–1.9 (ADR 0030–0032); visual and macOS checks open (headless Linux) |
+| R14-003 power-user platform WP2 agent resume quick fixes | Done | Gate-tested; native check of the held-back banner note open (headless Linux) |
+| R14-004 power-user platform WP3 key modes and sequence hints | Done | Gate-tested (ADR 0033); visual check open (headless Linux) |
+| R14-005 power-user platform WP4 typed commands | Done | Visual verification open (headless); targets for further pane commands not migrated |
 
 New work: copy [`TASK-TEMPLATE.md`](TASK-TEMPLATE.md).

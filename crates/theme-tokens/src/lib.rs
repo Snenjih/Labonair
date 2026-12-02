@@ -25,7 +25,7 @@ pub mod typography;
 pub mod ui_theme;
 
 pub use color::{oklch, oklch_a, parse_color, to_hex, to_rgb8, transparent};
-pub use contrast::{composite_over, contrast_ratio, relative_luminance};
+pub use contrast::{composite_over, contrast_ratio, ensure_contrast, relative_luminance};
 pub use font_families::{MONO_FONT_FAMILY, UI_FONT_FAMILY};
 pub use icons::{
     ChevronIcons, DirectoryIcons, Glyph, IconDefinition, IconThemeContent, BUILTIN_GLYPHS,

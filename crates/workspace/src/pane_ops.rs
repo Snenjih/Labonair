@@ -908,6 +908,7 @@ mod tests {
             axis: SplitAxis::Horizontal,
             members: vec![Member::Pane(1), Member::Axis(inner)],
             flexes: vec![0.5, 0.5],
+            pinned: Vec::new(),
         };
         let mut g = PaneGroup {
             root: Some(Member::Axis(outer)),
@@ -931,12 +932,14 @@ mod tests {
             axis: SplitAxis::Vertical,
             members: vec![Member::Pane(1), Member::Pane(2)],
             flexes: vec![f32::NAN, 3.0],
+            pinned: Vec::new(),
         };
         let single = PaneAxis {
             id: 20,
             axis: SplitAxis::Horizontal,
             members: vec![Member::Axis(bad)],
             flexes: vec![1.0],
+            pinned: Vec::new(),
         };
         let mut g = PaneGroup {
             root: Some(Member::Axis(single)),
@@ -951,6 +954,7 @@ mod tests {
                 axis: SplitAxis::Vertical,
                 members: Vec::new(),
                 flexes: Vec::new(),
+                pinned: Vec::new(),
             })),
         };
         empty.normalize();

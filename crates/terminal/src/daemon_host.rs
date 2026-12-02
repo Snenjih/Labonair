@@ -290,6 +290,10 @@ mod imp {
             }
         }
 
+        fn host_forwards_notifications(&self) -> bool {
+            self.client.forwards_notifications()
+        }
+
         fn tracks_foreground(&self) -> bool {
             true
         }

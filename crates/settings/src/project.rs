@@ -279,6 +279,11 @@ mod tests {
         assert!(!is_project_setting_allowed(
             "workspace.commandPalettePersonalizeSearch"
         ));
+        assert!(!is_project_setting_allowed("workspace.focusFollowsMouse"));
+        assert!(!is_project_setting_allowed("workspace.autobalanceSplits"));
+        assert!(!is_project_setting_allowed(
+            "workspace.showKeySequenceHints"
+        ));
         assert!(!is_project_setting_allowed("general"));
     }
 

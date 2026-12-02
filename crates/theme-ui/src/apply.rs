@@ -28,6 +28,7 @@ fn font_input(config: FontConfig) -> FontInput {
         weight: config.weight,
         line_height: config.line_height,
         ligatures: config.ligatures,
+        fallbacks: Vec::new(),
     }
 }
 
@@ -44,7 +45,10 @@ pub fn typography_from_settings(cx: &App) -> Typography {
         input.editor = font_input(s.font());
     }
     if let Some(s) = TerminalSettings::try_get(cx) {
-        input.terminal = font_input(s.font());
+        input.terminal = FontInput {
+            fallbacks: s.font_fallbacks(),
+            ..font_input(s.font())
+        };
     }
     match labonair_theme::font_catalog(cx) {
         Some(catalog) => Typography::resolve(&input, &|name| catalog.installed(name)),

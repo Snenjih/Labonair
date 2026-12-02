@@ -3,7 +3,7 @@
 
 //! Module-owned keymap runtime: default/user layer composition, context-aware
 //! resolution, conflict detection, and the lossless keymap-file editor model.
-//! See [`adapter`], [`file`], [`runtime`], and [`management`].
+//! See [`adapter`], [`file`], [`modes`], [`runtime`], and [`management`].
 //!
 //! This root keeps only two pure keystroke-string helpers shared across the
 //! runtime and the keymap UI. The pre-migration `ShortcutId` / `SHORTCUTS`
@@ -14,6 +14,7 @@ pub mod adapter;
 pub mod command_provider;
 pub mod file;
 pub mod management;
+pub mod modes;
 pub mod runtime;
 
 /// Canonicalise a keystroke string so equivalent bindings compare equal

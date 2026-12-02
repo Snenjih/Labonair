@@ -410,6 +410,9 @@ fn workspace_from(p: &Preferences, has_legacy_search_mode: bool) -> WorkspaceCon
         show_editor_tab_git_status: WorkspaceContent::defaults().show_editor_tab_git_status,
         show_editor_tab_diagnostics: WorkspaceContent::defaults().show_editor_tab_diagnostics,
         // No v1 `Preferences` equivalent — inherits the shipped default.
+        focus_follows_mouse: None,
+        autobalance_splits: None,
+        show_key_sequence_hints: None,
         confirm_quit_with_active_sessions: WorkspaceContent::defaults()
             .confirm_quit_with_active_sessions,
     }
@@ -423,11 +426,17 @@ fn terminal_from(p: &Preferences) -> TerminalContent {
         terminal_font_weight: Some(terminal_font_weight(&p.terminal_font_weight)),
         terminal_line_height: Some(p.terminal_line_height),
         terminal_font_ligatures: None,
+        terminal_font_fallbacks: None,
+        terminal_padding_x: None,
+        terminal_padding_y: None,
+        terminal_minimum_contrast: None,
         terminal_scrollback: Some(p.terminal_scrollback),
         session_scrollback_lines: Some(p.session_scrollback_lines),
         scrollback_max_size_mb: Some(p.scrollback_max_size_mb),
         scrollback_retention_days: Some(p.scrollback_retention_days),
         terminal_cursor_style: Some(cursor_style(p.terminal_cursor_style)),
+        terminal_cursor_force_style: None,
+        terminal_notifications: None,
         terminal_cursor_blink: Some(p.terminal_cursor_blink),
         terminal_cursor_blink_interval: Some(p.terminal_cursor_blink_interval),
         terminal_copy_on_select: Some(p.terminal_copy_on_select),
@@ -453,6 +462,8 @@ fn terminal_from(p: &Preferences) -> TerminalContent {
         agent_integration_pi: None,
         agent_integration_open_code: None,
         agent_integration_notify: None,
+        agent_status_alerts: None,
+        agent_alert_volume: None,
         agent_integration_keep_awake: None,
         agent_integration_keep_awake_cooldown_minutes: None,
     }

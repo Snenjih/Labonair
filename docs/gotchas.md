@@ -103,3 +103,15 @@ Index: [GPUI](#gpui) · [Terminal and alacritty_terminal](#terminal-and-alacritt
 ## gpui-component typography
 
 - **`gpui_component::Theme` carries its own `font_family` / `mono_font_family` / `font_size`** (defaults `.SystemUIFont`, Menlo, 16 px). `Root`, `Tooltip`, input search/context popovers and the dialog/notification layers read them directly and render outside `themed_root`, so they ignored the typography settings. `sync_gpui_component_theme` mirrors the Ui family into `font_family` and the Editor spec into `mono_*`. `font_size` stays untouched: `Root` turns it into the window rem size (ADR 0017 §7), so tooltips keep the default 16 px text.
+
+## GPUI key dispatch, contexts and pending chords
+
+- **Binding precedence is context depth, then registration order** (`vendor/gpui/src/keymap.rs`). A binding without a context counts as the deepest, so a flag on the window root's key context cannot take precedence over view or global bindings, and nothing swallows unbound keys. Key modes therefore resolve in `App::intercept_keystrokes` against private `gpui::Keymap`s (ADR 0033).
+- **A pending chord lives in the window** (`Window::pending_input_keystrokes`, `Context::observe_pending_input`): while a longer binding can match, the key is held for 1 s, then replayed. Replayed keys do not pass interceptors. Interceptors run before the new stroke is taken, so `has_pending_keystrokes` is true there during a chord.
+- **`stop_propagation` in an interceptor prevents actions, bubble key listeners and text input.** Releasing a lone modifier is dispatched as a keystroke named after it.
+- **A status item that was not drawn is not invalidated by `notify`;** call `refresh_windows` when it may become non-empty.
+
+## GPUI pointer motion and popups
+
+- **A ui-kit menu's dismiss backdrop does not block the window.** `context_menu` / `popover_menu` backdrops are laid out relative to the (possibly tiny) opener, and only the card occludes, so `on_mouse_move` on views elsewhere still fires while a menu is open. Code that must stand still then asks `labonair_ui_kit::take_popup_on_screen`: popups paint a marker whose `window.on_mouse_event` capture listener lives exactly as long as the popup and runs before bubble-phase `on_mouse_move` handlers.
+- **`Hitbox::is_hovered` honours `occlude`, and file drops arrive as `MouseMove` with `pressed_button: Some(Left)` plus an active drag** (`vendor/gpui/src/window.rs`).

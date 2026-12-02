@@ -292,6 +292,18 @@ impl TabStore {
 
     /// Open a new tab and activate it. Returns its id.
     pub fn open(&mut self, kind: TabKind, data: TabData, cx: &mut Context<Self>) -> u64 {
+        let id = self.open_in_background(kind, data, cx);
+        self.set_active(id, cx);
+        id
+    }
+
+    /// [`Self::open`] without changing the active tab.
+    pub fn open_in_background(
+        &mut self,
+        kind: TabKind,
+        data: TabData,
+        cx: &mut Context<Self>,
+    ) -> u64 {
         let id = crate::pane::next_id();
         self.tabs.push(Tab {
             id,
@@ -307,7 +319,6 @@ impl TabStore {
             data,
             space_id: self.current_space,
         });
-        self.set_active(id, cx);
         cx.notify();
         id
     }

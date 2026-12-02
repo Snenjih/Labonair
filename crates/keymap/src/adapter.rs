@@ -44,10 +44,11 @@ pub fn load_descriptors<'a>(
         .collect::<BTreeSet<_>>();
     known_actions.extend(compatibility_action_names());
     known_actions.extend(file::ARGUMENT_ACTIONS);
+    known_actions.extend(crate::modes::MODE_ACTIONS);
 
     let owner_defaults = crate::runtime::defaults_from_descriptors(descriptors.iter());
     let effective_bindings =
-        file::effective_bindings_with_defaults(&known_actions, &owner_defaults);
+        file::effective_bindings_with_defaults(&known_actions, &owner_defaults, &descriptors);
     let issues = file::last_issues();
 
     KeymapSnapshot {

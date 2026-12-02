@@ -9,8 +9,8 @@ use crate::language::Language;
 use crate::language_services::{Diagnostic, DiagnosticSeverity};
 use crate::symbols::DocumentSymbol;
 use labonair_command_palette_core::{
-    CommandContext, CommandDescriptor, CommandIcon, CommandId, CommandProvider, CommandSubmenu,
-    PaletteAction, SubmenuAction, SubmenuDescriptor, SubmenuItem, SubmenuSnapshot,
+    ArgKind, ArgSpec, CommandContext, CommandDescriptor, CommandIcon, CommandId, CommandProvider,
+    CommandSubmenu, PaletteAction, SubmenuAction, SubmenuDescriptor, SubmenuItem, SubmenuSnapshot,
 };
 
 /// Palette action owner name of the editor capability.
@@ -565,6 +565,11 @@ impl CommandProvider for EditorCommandProvider {
     fn commands(&self) -> Vec<CommandDescriptor> {
         vec![
             CommandDescriptor::new(CommandId::OpenFile, "Open File…", "Editor")
+                .with_arg(ArgSpec::optional(
+                    "path",
+                    ArgKind::String,
+                    "Absolute file path; absent opens the file finder",
+                ))
                 .with_search_terms(&["browse files", "file picker", "find file"])
                 .with_default_binding("cmd-shift-o", None)
                 .with_icon(CommandIcon::File),
