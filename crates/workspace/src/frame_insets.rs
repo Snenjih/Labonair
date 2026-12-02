@@ -60,15 +60,29 @@ pub fn dock_margins(framed: bool, gap: f32, edge: DockEdge) -> Insets {
     }
 }
 
-/// Safety margin between a terminal pane's edge and its text (Comfortable
-/// only; scales with the UI density).
+/// Automatic margin between a terminal pane's edge and its text (Comfortable
+/// only; Compact has none).
 pub const TERMINAL_PADDING: f32 = 9.0;
 
-pub fn terminal_padding(framed: bool, density: f32) -> f32 {
-    if framed {
-        TERMINAL_PADDING * density
-    } else {
-        0.0
+/// Space around the terminal text. `x` and `y` are `terminalPaddingX` /
+/// `terminalPaddingY`: negative = automatic for that axis, otherwise pixels in
+/// either layout. Both scale with the UI density.
+pub fn terminal_padding(framed: bool, density: f32, x: i32, y: i32) -> Insets {
+    let automatic = if framed { TERMINAL_PADDING } else { 0.0 };
+    let resolve = |configured: i32| {
+        let base = if configured < 0 {
+            automatic
+        } else {
+            configured as f32
+        };
+        base * density
+    };
+    let (x, y) = (resolve(x), resolve(y));
+    Insets {
+        top: y,
+        right: x,
+        bottom: y,
+        left: x,
     }
 }
 
@@ -106,10 +120,38 @@ mod tests {
         assert_eq!(pane_area_insets(false, 8.0), Insets::default());
     }
 
+    fn uniform(value: f32) -> Insets {
+        Insets {
+            top: value,
+            right: value,
+            bottom: value,
+            left: value,
+        }
+    }
+
     #[test]
-    fn terminal_padding_is_comfortable_only_and_density_scaled() {
-        assert_eq!(terminal_padding(false, 1.15), 0.0);
-        assert!((8.0..=10.0).contains(&terminal_padding(true, 1.0)));
-        assert!(terminal_padding(true, 1.15) > terminal_padding(true, 0.85));
+    fn automatic_terminal_padding_is_comfortable_only_and_density_scaled() {
+        assert_eq!(terminal_padding(false, 1.15, -1, -1), Insets::default());
+        assert_eq!(
+            terminal_padding(true, 1.0, -1, -1),
+            uniform(TERMINAL_PADDING)
+        );
+        assert_eq!(
+            terminal_padding(true, 1.15, -1, -1),
+            uniform(TERMINAL_PADDING * 1.15)
+        );
+    }
+
+    #[test]
+    fn configured_terminal_padding_applies_per_axis_in_both_layouts() {
+        for framed in [false, true] {
+            assert_eq!(terminal_padding(framed, 1.0, 0, 0), Insets::default());
+            let p = terminal_padding(framed, 0.5, 20, 4);
+            assert_eq!((p.left, p.right, p.top, p.bottom), (10.0, 10.0, 2.0, 2.0));
+        }
+        let mixed = terminal_padding(true, 1.0, 20, -1);
+        assert_eq!((mixed.left, mixed.top), (20.0, TERMINAL_PADDING));
+        let mixed = terminal_padding(false, 1.0, -1, 6);
+        assert_eq!((mixed.left, mixed.top), (0.0, 6.0));
     }
 }

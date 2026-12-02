@@ -402,6 +402,11 @@ const GENERAL_GROUPS: &[Group] = &[
         paths!("general": "defaultStartupTab", "restoreWindowState", "sessionRestore"),
     ),
     ("Updates", paths!("general": "checkForUpdates")),
+    (
+        "Panes",
+        paths!("workspace": "focusFollowsMouse", "autobalanceSplits"),
+    ),
+    ("Keyboard", paths!("workspace": "showKeySequenceHints")),
     ("Quit", paths!("workspace": "confirmQuitWithActiveSessions")),
     ("Command Palette", &[">command-palette"]),
 ];
@@ -710,13 +715,15 @@ const TERMINAL_MAIN: &[Group] = &[
             "terminalFontSize",
             "terminalFontWeight",
             "terminalLineHeight",
-            "terminalFontLigatures"
+            "terminalFontLigatures",
+            "terminalFontFallbacks"
         ),
     ),
     (
         "Cursor",
         paths!("terminal":
             "terminalCursorStyle",
+            "terminalCursorForceStyle",
             "terminalCursorBlink",
             "terminalCursorBlinkInterval"
         ),
@@ -743,8 +750,19 @@ const TERMINAL_MAIN: &[Group] = &[
             ">background-hosts",
         ],
     ),
-    ("Bell", paths!("terminal": "terminalBell")),
-    ("Appearance", paths!("terminal": "terminalOpacity")),
+    (
+        "Bell",
+        paths!("terminal": "terminalBell", "terminalNotifications"),
+    ),
+    (
+        "Appearance",
+        paths!("terminal":
+            "terminalOpacity",
+            "terminalPaddingX",
+            "terminalPaddingY",
+            "terminalMinimumContrast"
+        ),
+    ),
     (
         "Connection",
         paths!("connections":
@@ -764,18 +782,33 @@ const TERMINAL_MAIN: &[Group] = &[
     ("Advanced", &[">advanced"]),
 ];
 
-const TERMINAL_AGENTS: &[Group] = &[(
-    "Agents",
-    paths!("terminal":
-        "agentIntegrationClaudeCode",
-        "agentIntegrationCodex",
-        "agentIntegrationPi",
-        "agentIntegrationOpenCode",
-        "agentIntegrationNotify",
-        "agentIntegrationKeepAwake",
-        "agentIntegrationKeepAwakeCooldownMinutes"
+const TERMINAL_AGENTS: &[Group] = &[
+    (
+        "Agents",
+        paths!("terminal":
+            "agentIntegrationClaudeCode",
+            "agentIntegrationCodex",
+            "agentIntegrationPi",
+            "agentIntegrationOpenCode",
+            "agentIntegrationKeepAwake",
+            "agentIntegrationKeepAwakeCooldownMinutes"
+        ),
     ),
-)];
+    (
+        "Agent alerts",
+        paths!("terminal":
+            "agentStatusAlerts.needsInput.tabBadge",
+            "agentStatusAlerts.needsInput.notification",
+            "agentStatusAlerts.needsInput.dockBadge",
+            "agentStatusAlerts.needsInput.sound",
+            "agentStatusAlerts.done.tabBadge",
+            "agentStatusAlerts.done.notification",
+            "agentStatusAlerts.done.dockBadge",
+            "agentStatusAlerts.done.sound",
+            "agentAlertVolume"
+        ),
+    ),
+];
 
 #[cfg(unix)]
 const TERMINAL_BACKGROUND_HOST: &[Group] = &[(
@@ -1065,6 +1098,13 @@ mod tests {
         assert_eq!(
             place("appearance.animations"),
             Some(("appearance", Some("Motion")))
+        );
+        for path in ["workspace.focusFollowsMouse", "workspace.autobalanceSplits"] {
+            assert_eq!(place(path), Some(("general", Some("Panes"))), "{path}");
+        }
+        assert_eq!(
+            place("workspace.showKeySequenceHints"),
+            Some(("general", Some("Keyboard")))
         );
         assert_eq!(
             place("general.restoreWindowState"),

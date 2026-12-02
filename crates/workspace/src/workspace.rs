@@ -29,6 +29,8 @@
 pub mod agent_access;
 pub(crate) mod agent_integration;
 pub mod bell;
+pub mod command_args;
+mod command_exec;
 pub mod command_ids;
 pub mod command_provider;
 pub mod context;
@@ -39,6 +41,7 @@ pub mod dock_reveal;
 pub mod dock_status_item;
 pub mod editor_git_bridge;
 pub mod file_finder;
+mod focus_follows_mouse;
 pub(crate) mod forward_attachments;
 pub(crate) mod forward_notify;
 pub mod frame_insets;
@@ -51,6 +54,7 @@ pub mod menu_slot;
 pub mod modal_layer;
 pub mod pane;
 pub mod pane_actions;
+mod pane_balance;
 pub(crate) mod pane_dnd;
 pub(crate) mod pane_drop;
 pub mod pane_group;
@@ -61,6 +65,7 @@ pub(crate) mod pane_menu;
 pub mod pane_motion;
 pub mod pane_ops;
 pub mod pane_view;
+mod program_notifications;
 mod program_tile;
 pub mod project_multibuffer;
 pub mod project_search;
@@ -108,6 +113,7 @@ gpui::actions!(
     ]
 );
 
+use labonair_command_palette_runtime::{with_runtime_descriptors, RuntimeCommands};
 use std::collections::{HashMap, VecDeque};
 use std::path::Path;
 use std::sync::Arc;
@@ -683,8 +689,37 @@ fn terminal_emulator_config(cx: &App) -> labonair_terminal::EmulatorConfig {
             PrefCursorStyle::Bar => labonair_terminal::CursorShape::Beam,
         },
         cursor_blink: ts.cursor_blink(),
+        force_cursor_style: ts.cursor_force_style(),
         word_separators: ts.word_separator().to_string(),
     }
+}
+
+/// Session options carrying `config`, for panes that attach to a session
+/// instead of spawning a shell (SSH panes, reattached host sessions).
+fn emulator_session_options(config: labonair_terminal::EmulatorConfig) -> SessionOptions {
+    SessionOptions {
+        scrollback: Some(config.scrollback),
+        cursor_shape: Some(config.cursor_shape),
+        cursor_blink: Some(config.cursor_blink),
+        cursor_force_style: config.force_cursor_style,
+        word_separators: Some(config.word_separators),
+        ..SessionOptions::default()
+    }
+}
+
+/// [`emulator_session_options`] for a reattached host session. The host replays
+/// its history into the new emulator, so the scrollback depth is never below
+/// what the host keeps (nor the engine default); the configured depth applies
+/// again with the next settings change, as for every open pane.
+fn adopted_session_options(
+    mut config: labonair_terminal::EmulatorConfig,
+    detached_scrollback_lines: u32,
+) -> SessionOptions {
+    config.scrollback = config
+        .scrollback
+        .max(detached_scrollback_lines as usize)
+        .max(labonair_terminal::DEFAULT_SCROLLBACK_LINES);
+    emulator_session_options(config)
 }
 
 /// Value carried by a tab drag.
@@ -801,10 +836,14 @@ pub struct Workspace {
     shared_instance_id: labonair_workspace_storage::WorkspaceInstanceId,
     shared_revision: u64,
     shared_base: Option<labonair_workspace_storage::StoredSpace>,
-    shared_pane_ids: HashMap<(u64, PaneId), labonair_workspace_storage::PaneId>,
+    pub(crate) shared_pane_ids: HashMap<PaneId, labonair_workspace_storage::PaneId>,
+    /// User or command assigned pane labels, persisted with the pane.
+    pub(crate) pane_labels: HashMap<PaneId, String>,
+    /// `input` to type verbatim once an SSH session (by id) is connected.
+    pub(crate) pending_input_ssh: HashMap<String, String>,
     shared_unopened_tabs:
         HashMap<labonair_workspace_storage::SpaceId, Vec<labonair_workspace_storage::StoredTab>>,
-    shared_ready: bool,
+    pub(crate) shared_ready: bool,
     shared_restore_enabled: bool,
     shared_release_started: bool,
     /// Another window took over this window's Space after its lease lapsed
@@ -868,6 +907,7 @@ pub struct Workspace {
     /// Coding agent currently in the foreground of a terminal pane.
     pub(crate) agents: HashMap<PaneId, agent_integration::AgentPane>,
     pub(crate) agent_keep_awake: labonair_power::KeepAwakeController,
+    pub(crate) agent_dock_badge: labonair_notifications::DockBadge,
     pub(crate) agent_keep_awake_until: Option<Instant>,
     pub(crate) agent_notification_targets: HashMap<u64, PaneId>,
     /// Foreground-program tile per terminal pane (no entry = idle shell).
@@ -902,6 +942,8 @@ pub struct Workspace {
     pub(crate) fresh_pane: Option<crate::pane::PaneId>,
     /// Drag-over state of tab / pane drags (drop zones, tab hints).
     pub(crate) pane_dnd: crate::pane_drop::PaneDnd,
+    /// Last pointer position seen over a pane (`focus_follows_mouse`).
+    pub(crate) hover_pointer: Option<gpui::Point<gpui::Pixels>>,
     /// Hover list of a pane-group tab (one shared popover).
     pub(crate) tab_hover: crate::tab_hover::TabHover,
     /// Pane area of the active tab in window coordinates, measured during
@@ -1314,6 +1356,8 @@ impl Workspace {
             shared_revision: 0,
             shared_base: None,
             shared_pane_ids: HashMap::new(),
+            pane_labels: HashMap::new(),
+            pending_input_ssh: HashMap::new(),
             shared_unopened_tabs: HashMap::new(),
             shared_ready: false,
             shared_restore_enabled: false,
@@ -1345,6 +1389,7 @@ impl Workspace {
             panes: HashMap::new(),
             agents: HashMap::new(),
             agent_keep_awake: labonair_power::KeepAwakeController::new(),
+            agent_dock_badge: labonair_notifications::DockBadge::new(),
             agent_keep_awake_until: None,
             agent_notification_targets: HashMap::new(),
             programs: HashMap::new(),
@@ -1362,6 +1407,7 @@ impl Workspace {
             zoom: crate::zoom::ZoomState::default(),
             fresh_pane: None,
             pane_dnd: crate::pane_drop::PaneDnd::default(),
+            hover_pointer: None,
             tab_hover: crate::tab_hover::TabHover::default(),
             pane_area: std::rc::Rc::new(std::cell::Cell::new(None)),
             git_graph: None,
@@ -1545,7 +1591,9 @@ impl Workspace {
                     this.retry_shared_storage(cx);
                 } else if event.action_id == shared_workspace::REJOIN_ACTION {
                     this.rejoin_taken_over_space(cx);
-                } else if event.action_id == agent_integration::OPEN_RESULT_ACTION {
+                } else if event.action_id == agent_integration::OPEN_RESULT_ACTION
+                    || event.action_id == program_notifications::SHOW_PANE_ACTION
+                {
                     this.open_agent_result(event.notification_id, window, cx);
                 }
             },
@@ -2155,7 +2203,7 @@ impl Workspace {
     /// project root when there is no live cwd yet (e.g. the first terminal
     /// opened in a brand-new Project space), and finally to the shell's own
     /// default (home) when there is no project scope either.
-    fn terminal_spawn_cwd(&self, cx: &App) -> Option<String> {
+    pub(crate) fn terminal_spawn_cwd(&self, cx: &App) -> Option<String> {
         context::resolve_terminal_cwd(
             self.context_cwd(cx),
             self.context
@@ -3709,16 +3757,17 @@ impl Workspace {
         replay_scrollback_id: Option<&str>,
         cx: &mut App,
     ) -> Option<(SessionId, SessionHandle, String)> {
-        self.spawn_session_with(cwd, replay_scrollback_id, None, cx)
+        self.spawn_session_with(cwd, replay_scrollback_id, None, None, cx)
     }
 
     /// [`Self::spawn_session`] that also types `startup_command` into the new
     /// shell (session-restore resume).
-    fn spawn_session_with(
+    pub(crate) fn spawn_session_with(
         &self,
         cwd: Option<String>,
         replay_scrollback_id: Option<&str>,
         startup_command: Option<String>,
+        argv: Option<&[String]>,
         cx: &mut App,
     ) -> Option<(SessionId, SessionHandle, String)> {
         let ts = terminal_settings(cx);
@@ -3747,10 +3796,18 @@ impl Workspace {
             replay_scrollback,
             cursor_shape,
             cursor_blink: Some(ts.cursor_blink()),
+            cursor_force_style: ts.cursor_force_style(),
             word_separators: Some(ts.word_separator().to_string()),
             startup_command,
             ..SessionOptions::default()
         };
+        let mut options = options;
+        if let Some(argv) = argv {
+            // `env` executes the vector as is; naming it as the program also
+            // keeps shell integration from appending shell flags.
+            options.shell = Some("/usr/bin/env".to_string());
+            options.args = argv.to_vec();
+        }
         let session_id = match self.create_registry_session(&ts, &scrollback_id, options, cx) {
             Ok(id) => id,
             Err(err) => {
@@ -3833,7 +3890,7 @@ impl Workspace {
             &host,
             self.theme_colors(cx),
             TermDimensions::new(80, 24),
-            SessionOptions::default(),
+            adopted_session_options(terminal_emulator_config(cx), ts.detached_scrollback_lines()),
         )?;
         let handle = self
             .registry
@@ -3842,7 +3899,7 @@ impl Workspace {
         Ok((session_id, handle, scrollback_id))
     }
 
-    fn new_terminal_view(
+    pub(crate) fn new_terminal_view(
         &self,
         handle: SessionHandle,
         window: &mut Window,
@@ -3862,6 +3919,21 @@ impl Workspace {
                     .map(|(p, _)| *p);
                 if let Some(pane) = pane {
                     this.run_hosted_action(pane, ev.0, window, cx);
+                }
+            },
+        )
+        .detach();
+        cx.subscribe_in(
+            &view,
+            window,
+            |this, view, ev: &crate::views::terminal::ProgramNotification, _, cx| {
+                let pane = this
+                    .panes
+                    .iter()
+                    .find(|(_, e)| e.view == *view)
+                    .map(|(p, _)| *p);
+                if let Some(pane) = pane {
+                    this.publish_program_notification(pane, &ev.0, cx);
                 }
             },
         )
@@ -3950,7 +4022,7 @@ impl Workspace {
         self.focus_active(window, cx);
     }
 
-    fn focus_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn focus_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.active_pane(cx) {
             Some((_, pane)) => self.focus_pane(pane, window, cx),
             None => window.focus(&self.focus_handle),
@@ -5079,8 +5151,14 @@ impl Workspace {
                     workspace.open_or_create_user_keymap_json(window, cx);
                 });
             });
-            let view =
-                cx.new(|cx| KeymapManagementView::new(theme, descriptors, open_raw, window, cx));
+            let all = with_runtime_descriptors(descriptors.clone(), cx);
+            let view = cx.new(|cx| KeymapManagementView::new(theme, all, open_raw, window, cx));
+            let view_for_commands = view.downgrade();
+            cx.observe_global::<RuntimeCommands>(move |_, cx| {
+                let all = with_runtime_descriptors(descriptors.clone(), cx);
+                let _ = view_for_commands.update(cx, |view, cx| view.set_descriptors(all, cx));
+            })
+            .detach();
             cx.observe(&view, |_, _, cx| cx.notify()).detach();
             // Keep the surface current when `keymap.json` is edited outside it
             // (the raw editor tab, another editor, a sync). The keymap module
@@ -5649,8 +5727,6 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.revoke_tab_grant(tab.id, cx);
-        self.shared_pane_ids
-            .retain(|(local_tab, _), _| *local_tab != tab.id);
         self.zoom.clear(tab.id);
         let panes = self
             .layouts
@@ -6203,7 +6279,8 @@ impl Workspace {
         // app-bound and the problem is reported.
         let ts = terminal_settings(cx);
         if ts.session_host() == SessionHostMode::Detached {
-            match self.new_hosted_ssh_session(&ssh_id, &ts, colors) {
+            let options = emulator_session_options(terminal_emulator_config(cx));
+            match self.new_hosted_ssh_session(&ssh_id, &ts, colors, options) {
                 Ok((session_id, feed, handle)) => return Some((ssh_id, session_id, feed, handle)),
                 Err(err) => self.report_session_host_unavailable(err, cx),
             }
@@ -6237,6 +6314,8 @@ impl Workspace {
 
         let (session_id, feed) = self.registry.create_remote(colors, dims, writer, resizer);
         let handle = self.registry.handle(session_id)?;
+        // Nothing is connected yet, so no output precedes the settings.
+        let _ = handle.with(|s| s.apply_runtime_config(terminal_emulator_config(cx)));
         Some((ssh_id, session_id, feed, handle))
     }
 
@@ -6248,6 +6327,7 @@ impl Workspace {
         ssh_id: &str,
         ts: &TerminalSettings,
         colors: TerminalColors,
+        options: SessionOptions,
     ) -> Result<(SessionId, RemoteFeed, SessionHandle), String> {
         let host = SshHostedHost::connect(
             &labonair_filesystem::paths::data_dir(),
@@ -6256,20 +6336,18 @@ impl Workspace {
             ssh_id,
             ssh_id,
         )?;
-        self.registry_hosted_ssh(&host, colors)
+        self.registry_hosted_ssh(&host, colors, options)
     }
 
     fn registry_hosted_ssh(
         &self,
         host: &SshHostedHost,
         colors: TerminalColors,
+        options: SessionOptions,
     ) -> Result<(SessionId, RemoteFeed, SessionHandle), String> {
-        let session_id = self.registry.create_with_host(
-            host,
-            colors,
-            TermDimensions::new(80, 24),
-            SessionOptions::default(),
-        )?;
+        let session_id =
+            self.registry
+                .create_with_host(host, colors, TermDimensions::new(80, 24), options)?;
         let handle = self
             .registry
             .handle(session_id)
@@ -6765,6 +6843,16 @@ impl Workspace {
                 }
                 if self.ssh_prompt.as_ref().map(|p| p.ssh_id()) == Some(session_id.as_str()) {
                     self.ssh_prompt = None;
+                }
+                if let Some(input) = self.pending_input_ssh.remove(&session_id) {
+                    if let Some(handle) = self
+                        .ssh_tabs
+                        .iter()
+                        .find(|(_, t)| t.ssh_id == session_id)
+                        .and_then(|(sid, _)| self.registry.handle(*sid))
+                    {
+                        let _ = handle.write(input.as_bytes());
+                    }
                 }
                 if let Some(command) = self.pending_snippet_ssh.remove(&session_id) {
                     if let Some(sid) = self
@@ -8537,6 +8625,34 @@ fn forward_states(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn attached_panes_get_the_current_emulator_settings() {
+        let config = labonair_terminal::EmulatorConfig {
+            scrollback: 1_234,
+            cursor_shape: labonair_terminal::CursorShape::Beam,
+            cursor_blink: true,
+            force_cursor_style: true,
+            word_separators: " .".into(),
+        };
+        let options = super::emulator_session_options(config.clone());
+        assert_eq!(options.emulator_config(), config);
+    }
+
+    #[test]
+    fn reattaching_never_keeps_less_history_than_the_host_replays() {
+        let depth = |configured, host| {
+            let config = labonair_terminal::EmulatorConfig {
+                scrollback: configured,
+                ..Default::default()
+            };
+            super::adopted_session_options(config, host).scrollback
+        };
+        let default = labonair_terminal::DEFAULT_SCROLLBACK_LINES;
+        assert_eq!(depth(1_000, 50_000), Some(50_000));
+        assert_eq!(depth(80_000, 5_000), Some(80_000));
+        assert_eq!(depth(1_000, 5_000), Some(default));
+    }
+
     #[test]
     fn forward_states_cover_every_forward_with_bound_port() {
         use labonair_ssh::{

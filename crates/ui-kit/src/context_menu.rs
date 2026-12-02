@@ -45,6 +45,7 @@ use super::IconName;
 use crate::kbd::kbd_row;
 use crate::palette::Palette;
 use crate::popover::anchored_popup;
+use crate::popup_presence::popup_marker;
 use crate::presence::{closing_guard, enter_or_popup};
 
 type Handler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
@@ -824,7 +825,8 @@ pub fn context_menu_with_exit(
                     }
                 },
             )
-            .child(card),
+            .child(card)
+            .child(popup_marker()),
     )
     .with_priority(200)
     .into_any_element()
@@ -902,7 +904,8 @@ pub fn popover_menu_with_exit(
                     }
                 },
             )
-            .child(card),
+            .child(card)
+            .child(popup_marker()),
     )
     .with_priority(200)
     .into_any_element()

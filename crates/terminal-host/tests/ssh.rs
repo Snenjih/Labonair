@@ -2208,6 +2208,7 @@ async fn forward_calls_against_a_v2_daemon_ask_for_a_restart() {
             pid: 1,
             compatible: true,
             session_count: 0,
+            terminal_notifications: false,
         };
         let _ = stream.write_all(&control_frame(&Message::HelloAck(ack)).unwrap());
         while matches!(read_frame_blocking(&mut stream), Ok(Some(_))) {}

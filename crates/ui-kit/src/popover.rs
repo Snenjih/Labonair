@@ -12,6 +12,7 @@
 //! clamps it to a consistent viewport margin. The deferred layer escapes
 //! ancestor clipping, and the card owns outside-click dismissal.
 
+use crate::popup_presence::popup_marker;
 use gpui::{
     deferred, div, point, prelude::FluentBuilder, px, size, AnyElement, App, Bounds, Display,
     Element, GlobalElementId, InspectorElementId, InteractiveElement, IntoElement, KeyDownEvent,
@@ -224,6 +225,7 @@ pub fn popover_with_exit(
             .border_color(border)
             .shadow(c.popover_shadow())
             .child(content)
+            .child(popup_marker())
             .on_mouse_down_out(move |_, window, cx| dismiss_outside(window, cx))
             .on_key_down(
                 move |event: &KeyDownEvent, window: &mut Window, cx: &mut App| {

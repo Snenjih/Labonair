@@ -239,6 +239,7 @@ mod tests {
                     members: vec![SerializedNode::Pane {
                         id: 12,
                         pane: SerializedPane {
+                            label: None,
                             kind: "terminal".into(),
                             state: serde_json::json!({
                                 "kind": "local",
@@ -268,5 +269,33 @@ mod tests {
         assert_eq!(runtime.title.as_deref(), Some("Shells"));
         assert!(runtime.tree.active.is_none());
         assert_eq!(shared.scrollback_keys(), vec!["scrollback-a"]);
+    }
+
+    #[test]
+    fn shared_records_keep_pane_labels_and_old_ones_still_load() {
+        let old = serde_json::json!({
+            "version": 1,
+            "tree": {"root": {
+                "type": "pane",
+                "id": labonair_workspace_storage::PaneId::new(),
+                "kind": "terminal",
+                "state": {"kind": "local"}
+            }}
+        });
+        let mut payload = SharedTabPayload::from_value(old).expect("old record");
+        let Some(SharedNode::Pane { pane, .. }) = &mut payload.tree.root else {
+            panic!("expected a pane leaf");
+        };
+        assert_eq!(pane.label, None);
+        pane.label = Some("logs".into());
+        let value = payload.into_value().expect("encode");
+        let (group, _) = SharedTabPayload::from_value(value)
+            .expect("decode")
+            .to_runtime_group()
+            .expect("runtime group");
+        let Some(SerializedNode::Pane { pane, .. }) = group.tree.root else {
+            panic!("expected a pane leaf");
+        };
+        assert_eq!(pane.label.as_deref(), Some("logs"));
     }
 }

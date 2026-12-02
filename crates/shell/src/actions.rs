@@ -17,6 +17,7 @@ use gpui::{App, AppContext as _, Context, DismissEvent, Window};
 use labonair_command_palette::{
     Command as PaletteCommand, PaletteData, PaletteEvent, PaletteWorkspace,
 };
+use labonair_command_palette_core::CommandOrigin;
 use labonair_command_palette_core::{CommandSubmenu, SubmenuRegistry, SubmenuSnapshot};
 use labonair_notifications::{notification_center, Notification};
 use labonair_settings::{
@@ -548,8 +549,10 @@ impl AppShell {
         PaletteData {
             commands: self
                 .command_registry
+                .with_runtime(cx)
                 .descriptors()
                 .into_iter()
+                .filter(|command| command.appears_in_palette())
                 .map(PaletteCommand::from_descriptor)
                 .collect(),
             submenus,
@@ -571,7 +574,7 @@ impl AppShell {
         cx: &mut Context<Self>,
     ) {
         match event {
-            PaletteEvent::Run(id) => self.dispatch_command(id, window, cx),
+            PaletteEvent::Run(id) => self.dispatch_command(id, CommandOrigin::Palette, window, cx),
             PaletteEvent::Action(action) => {
                 if !self
                     .command_registry

@@ -466,6 +466,14 @@ pub enum Message {
         session: SessionId,
         event: SessionEvent,
     },
+    /// A program asked for a notification (OSC 9 / 777). Sent only to the
+    /// attachment holding the resize lease (ADR 0031).
+    TerminalNotification {
+        session: SessionId,
+        #[serde(default)]
+        title: Option<String>,
+        body: String,
+    },
     /// The child exited; the session stays as `Exited` until [`Message::Ack`].
     SessionExited {
         session: SessionId,
@@ -589,6 +597,9 @@ pub struct HelloAck {
     /// "restart host (N sessions end)".
     pub compatible: bool,
     pub session_count: u32,
+    /// The daemon sends [`Message::TerminalNotification`] (ADR 0031).
+    #[serde(default)]
+    pub terminal_notifications: bool,
 }
 
 /// Upper bound for daemon-side scrollback per session; equals the maximum of

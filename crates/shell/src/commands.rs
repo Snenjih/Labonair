@@ -20,10 +20,15 @@ use std::rc::Rc;
 
 use gpui::{Context, Div, Entity, InteractiveElement, Window};
 use labonair_command_palette_core::{
-    CommandContext, CommandDescriptor, CommandIcon, CommandId, CommandProvider,
-    CommandRegistry as PaletteCommandRegistry, CommandSubmenu,
+    CommandContext, CommandDescriptor, CommandError, CommandIcon, CommandId, CommandInvocation,
+    CommandOrigin, CommandProvider, CommandRegistry as PaletteCommandRegistry, CommandResult,
+    CommandSubmenu,
 };
-use labonair_command_palette_runtime::{CommandHandlerRegistry, PaletteActionHandlerRegistry};
+use labonair_command_palette_runtime::{
+    CommandHandlerRegistry, PaletteActionHandlerRegistry, RuntimeCommands,
+};
+use labonair_notifications::{notification_center, Notification};
+use serde_json::Value;
 
 use crate::app_shell::AppShell;
 use crate::menu;
@@ -81,6 +86,7 @@ impl CommandDispatcher {
             // single source; compare the other contract fields unchanged.
             let mut adapter_descriptor = descriptor.clone();
             adapter_descriptor.search_terms = registered.search_terms.clone();
+            adapter_descriptor.args = registered.args.clone();
             assert_eq!(
                 registered, &adapter_descriptor,
                 "command metadata differs between its owner provider and shell adapter"
@@ -91,7 +97,7 @@ impl CommandDispatcher {
         // Owner handlers are registered before the compatibility adapters
         // below. Do not retain a second executable behavior for an owner-owned
         // command while the old table is being removed incrementally.
-        if self.owner_handlers.handler(id).is_some() {
+        if self.owner_handlers.contains(id) {
             return;
         }
         self.commands.push(Command {
@@ -116,20 +122,25 @@ impl CommandDispatcher {
             .map(|c| c.run.clone())
     }
 
-    /// Owner-provided executable handler for `id`, if one is registered.
-    pub(crate) fn owner_handler_for(
-        &self,
-        id: CommandId,
-    ) -> Option<labonair_command_palette_runtime::CommandHandler> {
-        self.owner_handlers.handler(id)
+    /// This dispatcher plus the current runtime-registered commands.
+    pub(crate) fn with_runtime(&self, cx: &gpui::App) -> Self {
+        let mut merged = self.clone();
+        if let Some(runtime) = cx.try_global::<RuntimeCommands>() {
+            for descriptor in runtime.metadata().iter() {
+                if let Err(error) = merged.metadata.register(descriptor.clone()) {
+                    tracing::warn!(%error, "runtime command skipped");
+                }
+            }
+            merged.owner_handlers.extend_from(runtime.handlers());
+        }
+        merged
     }
 
     /// Whether a registered command has executable behavior at the
     /// composition boundary. The keymap adapter uses this before converting a
     /// feature-owned command into the generic GPUI action.
     pub(crate) fn has_execution_handler(&self, id: CommandId) -> bool {
-        self.owner_handlers.handler(id).is_some()
-            || self.commands.iter().any(|command| command.id == id)
+        self.owner_handlers.contains(id) || self.commands.iter().any(|command| command.id == id)
     }
 
     /// Mutable assembly boundary for dynamic palette action contributions.
@@ -168,57 +179,102 @@ impl CommandDispatcher {
 }
 
 impl AppShell {
-    /// Run the command bound to `id`. No-op for ids with no behaviour of their
-    /// own — the palette sub-page navigators (`SwitchTab`, `ConnectSsh`, …),
-    /// which were no-op action dispatches before T17-007.
+    /// Run the command bound to `id` for a UI front end; failures go to the
+    /// Notifications registry. No-op for ids with no behaviour of their own —
+    /// the palette sub-page navigators (`SwitchTab`, `ConnectSsh`, …).
     pub(crate) fn dispatch_command(
         &mut self,
         id: CommandId,
+        origin: CommandOrigin,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // These four ids' owner handlers close over a clone of the shell
-        // entity and call `.update()` on it to reach this same `AppShell` —
-        // fine when invoked from an arbitrary `App` context, but
-        // `dispatch_command` is only ever called with `AppShell` already
-        // leased (from an `on_action` listener or `PaletteEvent::Run`), so
-        // going through them here re-enters `AppShell::update` and panics
-        // ("already being updated"), same as the `menu::CommandPalette`
-        // bridge above. Call the shell method directly instead.
-        match id {
-            CommandId::OpenCommandPalette => {
-                self.toggle_command_palette(window, cx);
-                return;
-            }
-            CommandId::Find => {
-                self.toggle_search_overlay(window, cx);
-                return;
-            }
-            CommandId::NewSftpTab => {
-                self.show_command_palette(
-                    Some(labonair_command_palette::CommandSubmenu::SftpHosts),
-                    window,
-                    cx,
-                );
-                return;
-            }
-            CommandId::NewSshTab => {
-                self.show_command_palette(
-                    Some(labonair_command_palette::CommandSubmenu::Hosts),
-                    window,
-                    cx,
-                );
-                return;
-            }
-            _ => {}
-        }
+        self.dispatch_command_with(id, Value::Null, origin, window, cx);
+    }
 
-        if let Some(run) = self.command_registry.owner_handler_for(id) {
-            run(window, cx);
-        } else if let Some(run) = self.command_registry.run_for(id) {
-            run(self, window, cx);
+    pub(crate) fn dispatch_command_with(
+        &mut self,
+        id: CommandId,
+        args: Value,
+        origin: CommandOrigin,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let commands = self.command_registry.with_runtime(cx);
+        if args.is_null() && !is_shell_routed(id) && !commands.has_execution_handler(id) {
+            return;
+        }
+        let invocation = CommandInvocation::new(origin);
+        if let Err(error) = self.invoke_command(id, &args, invocation, window, cx) {
+            let title = commands
+                .metadata
+                .command(id)
+                .map_or_else(|| id.to_string(), |command| command.title.clone());
+            notification_center(cx).update(cx, |center, cx| {
+                center.push(Notification::error(title, error.to_string()), cx);
+            });
         }
     }
+
+    /// The one execution path of every front end: validate the arguments, run
+    /// the handler on the explicit target and return its result.
+    pub(crate) fn invoke_command(
+        &mut self,
+        id: CommandId,
+        args: &Value,
+        invocation: CommandInvocation,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> CommandResult {
+        let commands = self.command_registry.with_runtime(cx);
+        let Some(descriptor) = commands.metadata.command(id) else {
+            return Err(CommandError::unavailable(format!("unknown command `{id}`")));
+        };
+        // These two ids' owner handlers close over a clone of the shell
+        // entity and call `.update()` on it to reach this same `AppShell` —
+        // fine when invoked from an arbitrary `App` context, but this method
+        // is only ever called with `AppShell` already leased (from an
+        // `on_action` listener or `PaletteEvent::Run`), so going through them
+        // here re-enters `AppShell::update` and panics ("already being
+        // updated"), same as the `menu::CommandPalette` bridge below. Call the
+        // shell method directly instead.
+        if is_shell_routed(id) {
+            descriptor.args.validate(args)?;
+            if !invocation.target.is_empty() {
+                return Err(CommandError::unavailable(format!(
+                    "`{id}` does not accept an explicit target"
+                )));
+            }
+            match id {
+                CommandId::OpenCommandPalette => self.toggle_command_palette(window, cx),
+                _ => self.toggle_search_overlay(window, cx),
+            }
+            return Ok(Value::Null);
+        }
+
+        if commands.owner_handlers.contains(id) {
+            return commands
+                .owner_handlers
+                .prepare(descriptor, args, invocation)?
+                .run(window, cx);
+        }
+        // Shell-owned adapters take no arguments and no target.
+        descriptor.args.validate(args)?;
+        match commands.run_for(id) {
+            Some(run) if invocation.target.is_empty() => {
+                run(self, window, cx);
+                Ok(Value::Null)
+            }
+            _ => Err(CommandError::unavailable(format!(
+                "`{id}` cannot be run here"
+            ))),
+        }
+    }
+}
+
+/// Ids the shell runs itself, see [`AppShell::invoke_command`].
+fn is_shell_routed(id: CommandId) -> bool {
+    matches!(id, CommandId::OpenCommandPalette | CommandId::Find)
 }
 
 /// Bridge every native-menu / key-binding [`menu`] action to its [`CommandId`]
@@ -235,14 +291,20 @@ pub(crate) fn attach_action_handlers(
     macro_rules! on {
         ($act:path => $id:expr) => {
             el = el.on_action(cx.listener(|this, _: &$act, window, cx| {
-                this.dispatch_command($id, window, cx);
+                this.dispatch_command($id, menu::action_origin(cx), window, cx);
             }));
         };
     }
 
     el = el.on_action(
         cx.listener(|this, action: &menu::RunRegisteredCommand, window, cx| {
-            this.dispatch_command(action.command, window, cx);
+            this.dispatch_command_with(
+                action.command,
+                action.args.clone(),
+                menu::action_origin(cx),
+                window,
+                cx,
+            );
         }),
     );
 
@@ -406,16 +468,18 @@ fn compose_builtin_commands(
             search_toggle,
         );
     }
-    if let Some(file_finder_toggle) = file_finder_toggle {
+    if let (Some(workspace), Some(file_finder_toggle)) = (workspace, file_finder_toggle) {
         labonair_workspace::command_provider::register_file_finder_handler(
             &mut r.owner_handlers,
+            workspace,
             file_finder_toggle,
         );
     }
-    if let Some(host_picker) = host_picker {
+    if let (Some(workspace), Some(host_picker)) = (workspace, host_picker) {
         labonair_hosts_ui::command_provider::register_picker_handlers(
             &mut r.owner_handlers,
             host_picker,
+            labonair_workspace::command_provider::host_open_command(workspace),
         );
     }
     if let Some(onboarding_open) = onboarding_open {

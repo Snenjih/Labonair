@@ -602,7 +602,7 @@ impl Workspace {
             &metrics,
             &mut alloc,
         ) {
-            Ok(plan) => self.apply_drop_plan(plan, vec![pane], src, dst, window, cx),
+            Ok(plan) => self.apply_drop_plan(plan, vec![pane], src, dst, target, window, cx),
             Err(DropError::NoRoom) => self.notify_no_room(cx),
             Err(DropError::Invalid) => {}
         }
@@ -639,7 +639,7 @@ impl Workspace {
             &metrics,
             &mut alloc,
         ) {
-            Ok(plan) => self.apply_drop_plan(plan, moved, src, dst, window, cx),
+            Ok(plan) => self.apply_drop_plan(plan, moved, src, dst, target, window, cx),
             Err(DropError::NoRoom) => self.notify_no_room(cx),
             Err(DropError::Invalid) => {}
         }
@@ -649,24 +649,37 @@ impl Workspace {
     /// metadata of both tabs, selection and focus. Resources keyed by pane id
     /// (views, sessions, editor bindings) need no change; the only
     /// tab-keyed field a pane carries is [`crate::SshTab::tab_id`].
+    #[allow(clippy::too_many_arguments)]
     fn apply_drop_plan(
         &mut self,
         plan: DropPlan,
         moved: Vec<PaneId>,
         src: u64,
         dst: u64,
+        target: PaneId,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let DropPlan {
-            dst: dst_layout,
+            dst: mut dst_layout,
             src: src_after,
             focus,
         } = plan;
+        if let Some(before) = self.layouts.get(&dst) {
+            if src == dst {
+                // A move within the tab opens and closes nothing.
+                dst_layout.group.settle(&before.group, Some(target), false);
+            } else {
+                self.settle_layout(before, &mut dst_layout, Some(target), cx);
+            }
+        }
         self.layouts.insert(dst, dst_layout);
         if src != dst {
             match src_after {
-                SourceAfter::Layout(rest) => {
+                SourceAfter::Layout(mut rest) => {
+                    if let Some(before) = self.layouts.get(&src) {
+                        self.settle_layout(before, &mut rest, None, cx);
+                    }
                     self.layouts.insert(src, rest);
                 }
                 SourceAfter::Removed => self.remove_emptied_tab(src, cx),
@@ -744,7 +757,7 @@ impl Workspace {
         let Some(src) = self.tab_of_pane(pane) else {
             return;
         };
-        let Some((rest, single)) = self
+        let Some((mut rest, single)) = self
             .layouts
             .get(&src)
             .and_then(|layout| plan_detach(layout, pane))
@@ -762,6 +775,9 @@ impl Workspace {
             tabs.set_current_space(previous);
             id
         });
+        if let Some(before) = self.layouts.get(&src) {
+            self.settle_layout(before, &mut rest, None, cx);
+        }
         self.layouts.insert(src, rest);
         self.layouts.insert(new_tab, single);
         for ssh in self.ssh_tabs.values_mut() {

@@ -30,7 +30,7 @@ use gpui::{
 };
 use std::rc::Rc;
 
-use labonair_command_palette_core::CommandId;
+use labonair_command_palette_core::{CommandId, CommandOrigin};
 use labonair_keymap::file::EffectiveBinding;
 use labonair_notifications::{notification_center, Notification};
 use labonair_workspace::views::terminal::{SendKeystroke, SendText};
@@ -42,6 +42,32 @@ use labonair_workspace::views::terminal::{SendKeystroke, SendText};
 #[action(namespace = labonair, no_json)]
 pub struct RunRegisteredCommand {
     pub command: CommandId,
+    /// Arguments of the keymap binding; `null` when it has none.
+    pub args: serde_json::Value,
+}
+
+/// Set while the actions of a keystroke are being dispatched.
+#[derive(Default)]
+struct KeystrokeInFlight(bool);
+
+impl gpui::Global for KeystrokeInFlight {}
+
+/// Menu clicks and key bindings dispatch the same GPUI actions; only the
+/// latter happen while a keystroke is in flight.
+pub(crate) fn action_origin(cx: &App) -> CommandOrigin {
+    match cx.try_global::<KeystrokeInFlight>() {
+        Some(KeystrokeInFlight(true)) => CommandOrigin::Key,
+        _ => CommandOrigin::Menu,
+    }
+}
+
+fn track_keystrokes(cx: &mut App) {
+    cx.intercept_keystrokes(|_, _, cx| {
+        cx.set_global(KeystrokeInFlight(true));
+        // Twice deferred: key modes dispatch their action deferred once.
+        cx.defer(|cx| cx.defer(|cx| cx.set_global(KeystrokeInFlight(false))));
+    })
+    .detach();
 }
 
 actions!(
@@ -125,6 +151,7 @@ actions!(
 /// Register app-global menu handlers, key bindings, the menu bar and the Dock
 /// menu. Call once, after the main window is open.
 pub fn init(cx: &mut App) {
+    track_keystrokes(cx);
     // Key bindings are applied by `AppShell` via [`apply_keybinds`] so they
     // reflect the user's persisted shortcut overrides (T13-004). `AppShell`
     // is constructed before this runs, so we must not re-bind defaults here.
@@ -177,7 +204,38 @@ pub(crate) fn apply_keymap(
     cx.clear_key_bindings();
     cx.bind_keys(text_input_bindings());
     cx.bind_keys(fixed_bindings());
-    cx.bind_keys(bindings_from_keymap(effective, commands));
+    let (in_modes, normal): (Vec<_>, Vec<_>) = effective
+        .iter()
+        .cloned()
+        .partition(|binding| binding.mode.is_some());
+    cx.bind_keys(bindings_from_keymap(&normal, commands));
+    // Key modes and chord hints are the keymap module's (ADR 0033); the shell
+    // only supplies the concrete actions.
+    labonair_keymap_ui::modes::install(
+        cx,
+        keymap_entries(&normal, commands),
+        keymap_entries(&in_modes, commands),
+    );
+}
+
+/// Each binding that resolves to an action, with its label for the keymap
+/// module's mode runtime and chord hints.
+fn keymap_entries(
+    effective: &[EffectiveBinding],
+    commands: &crate::commands::CommandDispatcher,
+) -> Vec<labonair_keymap_ui::modes::Entry> {
+    effective
+        .iter()
+        .filter_map(|binding| {
+            let key = bindings_from_keymap(std::slice::from_ref(binding), commands).pop()?;
+            Some(labonair_keymap_ui::modes::Entry {
+                key,
+                mode: binding.mode.clone(),
+                exclusive: binding.exclusive,
+                label: labonair_keymap::modes::binding_label(binding, commands.iter()),
+            })
+        })
+        .collect()
 }
 
 /// The editing bindings of the shared `gpui-component` text input. They are
@@ -308,9 +366,26 @@ fn action_for(
         CommandId::DebugCyclePanelDock => Box::new(DebugCyclePanelDock),
         #[cfg(debug_assertions)]
         CommandId::DebugToggleDockZoom => Box::new(DebugToggleDockZoom),
-        _ if commands.has_execution_handler(command) => Box::new(RunRegisteredCommand { command }),
+        _ if commands.has_execution_handler(command) => Box::new(RunRegisteredCommand {
+            command,
+            args: serde_json::Value::Null,
+        }),
         _ => return None,
     })
+}
+
+/// The GPUI action of a `["namespace::Action", {...}]` binding. It always goes
+/// through the registered-command bridge so the arguments travel with it.
+fn action_with_params(
+    binding: &EffectiveBinding,
+    commands: &crate::commands::CommandDispatcher,
+) -> Option<Box<dyn Action>> {
+    let args = binding.params.clone()?;
+    let command = labonair_keymap::runtime::command_for_action(&binding.action)
+        .or_else(|| labonair_keymap::runtime::command_among(&binding.action, commands.iter()))?;
+    commands
+        .has_execution_handler(command)
+        .then(|| Box::new(RunRegisteredCommand { command, args }) as Box<dyn Action>)
 }
 
 /// The GPUI action for an argument-taking keymap action
@@ -352,8 +427,12 @@ fn bindings_from_keymap(
 ) -> Vec<KeyBinding> {
     let mut out = Vec::with_capacity(effective.len());
     for binding in effective {
-        let Some(action) =
-            action_with_arg(binding).or_else(|| action_for(&binding.action, commands))
+        let Some(action) = labonair_keymap_ui::modes::action_for(binding)
+            .or_else(|| action_with_arg(binding))
+            .or_else(|| match binding.params {
+                Some(_) => action_with_params(binding, commands),
+                None => action_for(&binding.action, commands),
+            })
         else {
             continue; // no concrete Action for this command — not key-bindable yet.
         };
@@ -569,6 +648,24 @@ mod tests {
     }
 
     #[test]
+    fn argument_bindings_of_commands_carry_their_arguments() {
+        let file = labonair_keymap::file::parse_keymap_jsonc(
+            r#"[{ "bindings": { "cmd-j": ["keymap::OpenKeymap", { "a": 1 }] } }]"#,
+        )
+        .unwrap();
+        let effective = labonair_keymap::file::merge_keymaps(&[(
+            labonair_keymap::file::KeybindSource::User,
+            &file,
+        )]);
+        let mut commands = crate::commands::register_builtin_commands();
+        for descriptor in labonair_keymap::command_provider::KeymapCommandProvider.commands() {
+            commands.register(descriptor, |_shell, _window, _cx| {});
+        }
+        let action = action_with_params(&effective[0], &commands).expect("bridged action");
+        assert_eq!(action.name(), RunRegisteredCommand::name_for_type());
+    }
+
+    #[test]
     fn unresolvable_action_is_skipped_not_panicking() {
         let file = labonair_keymap::file::parse_keymap_jsonc(
             r#"[{ "bindings": { "cmd-shift-y": "bogus::DoesNotExist" } }]"#,
@@ -607,6 +704,7 @@ mod tests {
         let effective = labonair_keymap::runtime::defaults_from_descriptors(commands.iter())
             .into_iter()
             .map(|binding| EffectiveBinding {
+                params: None,
                 keystrokes: binding.keystrokes,
                 action: binding.command.action_name().to_owned(),
                 arg: None,
@@ -615,6 +713,8 @@ mod tests {
                     .map(labonair_keymap::runtime::context_name)
                     .map(str::to_owned),
                 source: labonair_keymap::file::KeybindSource::Default,
+                mode: None,
+                exclusive: false,
             })
             .collect::<Vec<_>>();
         let loaded = bindings_from_keymap(&effective, &commands);

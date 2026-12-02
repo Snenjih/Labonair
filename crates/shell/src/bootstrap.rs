@@ -708,9 +708,14 @@ pub(crate) fn bootstrap(
         clear_history: clear_palette_history,
     };
     let host_picker: labonair_hosts_ui::command_provider::HostPickerHandler =
-        Rc::new(move |window: &mut Window, app: &mut App| {
+        Rc::new(move |sftp: bool, window: &mut Window, app: &mut App| {
             host_picker_shell.update(app, |shell, cx| {
-                shell.show_command_palette(Some(CommandSubmenu::Hosts), window, cx);
+                let page = if sftp {
+                    CommandSubmenu::SftpHosts
+                } else {
+                    CommandSubmenu::Hosts
+                };
+                shell.show_command_palette(Some(page), window, cx);
             });
         });
     let mut command_registry = crate::commands::register_builtin_commands_for(
@@ -1043,6 +1048,9 @@ pub(crate) fn bootstrap(
     let notification_toasts =
         labonair_notifications::toast_overlay_registration(&notifications, &theme, cx);
 
+    let key_sequence_hints =
+        cx.new(|cx| labonair_keymap_ui::hints::KeySequenceHints::new(theme.clone(), window, cx));
+
     let modal_layer = cx.new(|_| ModalLayer::new());
     let titlebar = cx.new(|cx| Titlebar::new(theme.clone(), workspace.clone(), cx));
     cx.subscribe_in(
@@ -1143,6 +1151,7 @@ pub(crate) fn bootstrap(
         panels,
         status_bar,
         notification_toasts,
+        key_sequence_hints,
         command_registry,
         modal_layer,
         live_bridge,

@@ -14,6 +14,7 @@
 //! * [`shell_integration`] — OSC 7 / OSC 133 rc-file bootstrap.
 
 pub mod engine;
+pub mod notification;
 pub mod palette;
 pub mod scrollback;
 pub mod session;
@@ -26,6 +27,7 @@ pub use engine::{
     RenderableScreen, SelectionSpan, SessionMetadata, SnapshotOptions, TermDimensions,
     TerminalEmulator, TerminalEvent, DEFAULT_SCROLLBACK_LINES,
 };
+pub use notification::TerminalNotification;
 pub use palette::{ansi_self_test, TerminalColors};
 pub use session::{
     ForegroundProcess, OutputTap, RemoteFeed, RemoteResizer, RemoteSession, RemoteWriter,

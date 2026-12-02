@@ -1272,3 +1272,41 @@ fn shutdown_retires_stubborn_sessions_in_parallel() {
         SESSIONS * 2
     );
 }
+
+#[tokio::test]
+async fn program_notifications_reach_only_the_resize_lease_holder() {
+    let host = Harness::start().await;
+    let mut first = host.client().await;
+    let id = first.create(sh()).await;
+    first.attach(id, 80, 24).await;
+    let mut second = host.client().await;
+    second.attach(id, 80, 24).await;
+    // The marker is split so the echoed command line cannot match it.
+    first
+        .input(id, "printf '\\033]9;hosted\\007'; echo DO''NE\n")
+        .await;
+    let message = first
+        .wait_msg(|m| matches!(m, Message::TerminalNotification { .. }))
+        .await;
+    assert!(matches!(message, Message::TerminalNotification { body, .. } if body == "hosted"));
+    second.wait_text("DONE").await;
+    // A later attach gets a snapshot; nothing is raised again. The session
+    // list round trip flushes everything queued before it.
+    let mut third = host.client().await;
+    third.attach(id, 80, 24).await;
+    third.wait_text("DONE").await;
+    for client in [&mut second, &mut third] {
+        client.send(Message::ListSessions { req_id: Some(9) }).await;
+        while !client
+            .msgs
+            .iter()
+            .any(|m| matches!(m, Message::Sessions { .. }))
+        {
+            client.step().await;
+        }
+        assert!(!client
+            .msgs
+            .iter()
+            .any(|m| matches!(m, Message::TerminalNotification { .. })));
+    }
+}

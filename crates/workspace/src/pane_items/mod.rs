@@ -239,6 +239,9 @@ impl Workspace {
             PaneKind::Sftp => self.sftp_pane_spec(pane, cx, &mut spec),
             _ => self.singleton_pane_spec(pane, cx, &mut spec),
         }
+        if let Some(label) = self.pane_labels.get(&pane) {
+            spec.title = SharedString::from(label.clone());
+        }
         spec
     }
 
@@ -311,6 +314,7 @@ impl Workspace {
         &mut self,
         source: PaneId,
         new_id: PaneId,
+        launch: Option<&crate::command_args::PaneLaunch>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<(), SplitCloneError> {
@@ -321,7 +325,7 @@ impl Workspace {
             ));
         }
         match kind {
-            PaneKind::Terminal => self.clone_terminal_pane(source, new_id, window, cx)?,
+            PaneKind::Terminal => self.clone_terminal_pane(source, new_id, launch, window, cx)?,
             PaneKind::Editor => self.clone_editor_pane(source, new_id, cx)?,
             PaneKind::Sftp => self.clone_sftp_pane(source, new_id, cx)?,
             _ => {
@@ -355,6 +359,8 @@ impl Workspace {
         self.pane_meta.remove(pane);
         self.explorer_modes.remove(&pane);
         self.pane_anchors.remove(&pane);
+        self.pane_labels.remove(&pane);
+        self.shared_pane_ids.remove(&pane);
     }
 
     /// Refresh the metadata the tab label and close confirmation read.

@@ -44,6 +44,7 @@ impl Workspace {
     pub(crate) fn restore_shared_tab(
         &mut self,
         stored: &StoredTab,
+        resume_gate: &mut resume::AutoRunGate,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<u64> {
@@ -69,12 +70,20 @@ impl Workspace {
             return None;
         }
         let remap = restored.remap.clone();
-        let tab_id = self.restore_tab(&group, restored.layout, restored.panes, window, cx)?;
+        self.pane_labels.extend(restored.labels);
+        let tab_id = self.restore_tab(
+            &group,
+            restored.layout,
+            restored.panes,
+            resume_gate,
+            window,
+            cx,
+        )?;
         self.tabs
             .update(cx, |tabs, _| tabs.set_shared_id(tab_id, stored.id));
         for (temporary, local) in remap {
             if let Some(stable) = temporary_to_stable.get(&temporary).copied() {
-                self.shared_pane_ids.insert((tab_id, local), stable);
+                self.shared_pane_ids.insert(local, stable);
             }
         }
         Some(tab_id)
@@ -128,9 +137,10 @@ impl Workspace {
             None if tab.kind != TabKind::Workspace => WorkspaceLayout::new(tab.id),
             None => return None,
         };
-        let tree = SerializedTree::capture(&layout, |pane| {
+        let mut tree = SerializedTree::capture(&layout, |pane| {
             self.pane_state_for_session(tab, pane, cx, scrollbacks, capture_scrollback)
         });
+        tree.set_labels(|pane| self.pane_labels.get(&pane).cloned());
         tree.root.as_ref()?;
         Some(PaneGroupSnapshot {
             // Only terminal groups keep a user-visible title; file / host
@@ -192,6 +202,7 @@ impl Workspace {
                         ssh.is_some(),
                         cwd.as_deref(),
                         foreground.as_ref().map(|f| f.name.as_str()),
+                        &view.shell_title().unwrap_or_default(),
                         &ts.resume_commands(),
                     )
                 });
@@ -252,6 +263,7 @@ impl Workspace {
         let known_hosts: std::collections::HashSet<String> =
             self.host_view.host_ids(cx).into_iter().collect();
         let mut result = RestoreResult::default();
+        let mut resume_gate = resume::AutoRunGate::default();
         let mut created: Vec<Option<u64>> = Vec::with_capacity(snapshot.tabs.len());
         for (index, group) in snapshot.tabs.iter().enumerate() {
             let restored = restore_tree(&group.tree, &mut crate::pane::next_id, &|state| {
@@ -275,7 +287,15 @@ impl Workspace {
                 created.push(None);
                 continue;
             }
-            let tab_id = self.restore_tab(group, restored.layout, restored.panes, window, cx);
+            self.pane_labels.extend(restored.labels);
+            let tab_id = self.restore_tab(
+                group,
+                restored.layout,
+                restored.panes,
+                &mut resume_gate,
+                window,
+                cx,
+            );
             if tab_id.is_some() {
                 result.restored += 1;
             }
@@ -298,6 +318,7 @@ impl Workspace {
         group: &PaneGroupSnapshot,
         layout: WorkspaceLayout,
         panes: Vec<(PaneId, PaneState)>,
+        resume_gate: &mut resume::AutoRunGate,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<u64> {
@@ -330,7 +351,7 @@ impl Workspace {
         self.layouts.insert(tab_id, layout);
         let mut documents: Vec<(String, PaneId)> = Vec::new();
         for (pane, state) in panes {
-            self.restore_pane(tab_id, pane, state, &mut documents, window, cx);
+            self.restore_pane(tab_id, pane, state, &mut documents, resume_gate, window, cx);
         }
         // Panes whose resources could not be created (a shell that would not
         // start) leave the tree: the tab keeps whatever did come back.
@@ -341,7 +362,9 @@ impl Workspace {
             .collect();
         for pane in missing {
             if let Some(layout) = self.layouts.get_mut(&tab_id) {
+                let before = layout.group.clone();
                 layout.close_pane(pane);
+                layout.group.settle(&before, None, false);
             }
         }
         if let Some(title) = &group.title {
@@ -447,9 +470,14 @@ impl Workspace {
         }) else {
             return false;
         };
-        let Ok((session_id, feed, handle)) =
-            self.registry_hosted_ssh(&host.adopting(wire_id), self.theme_colors(cx))
-        else {
+        let Ok((session_id, feed, handle)) = self.registry_hosted_ssh(
+            &host.adopting(wire_id),
+            self.theme_colors(cx),
+            crate::adopted_session_options(
+                crate::terminal_emulator_config(cx),
+                ts.detached_scrollback_lines(),
+            ),
+        ) else {
             return false;
         };
         self.attach_ssh_terminal_with(
@@ -474,12 +502,14 @@ impl Workspace {
             || self.sftp_views.contains_key(&pane)
     }
 
+    #[allow(clippy::too_many_arguments)] // Tab-scoped accumulators are passed through, not bundled.
     fn restore_pane(
         &mut self,
         tab_id: u64,
         pane: PaneId,
         state: PaneState,
         documents: &mut Vec<(String, PaneId)>,
+        resume_gate: &mut resume::AutoRunGate,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -514,6 +544,7 @@ impl Workspace {
                     } else {
                         Resume::None
                     };
+                    let resume = resume_gate.admit(resume, t.cwd.as_deref());
                     let startup = match &resume {
                         Resume::Run(command) => Some(command.clone()),
                         _ => None,
@@ -522,11 +553,12 @@ impl Workspace {
                         t.cwd.clone(),
                         t.scrollback_id.as_deref(),
                         startup,
+                        None,
                         cx,
                     ) {
                         let view = self.new_terminal_view(handle, window, cx);
-                        if let Resume::Offer(command) = resume {
-                            view.update(cx, |v, cx| v.offer_resume(command, cx));
+                        if let Resume::Offer { command, note } = resume {
+                            view.update(cx, |v, cx| v.offer_resume(command, note, cx));
                         }
                         self.panes.insert(
                             pane,

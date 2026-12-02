@@ -34,6 +34,10 @@ For SSH tabs, grants and `open_tab` reject hosts with `block_agent_access` enabl
 
 See [automation.md](automation.md) for tool behavior and limits. The current source includes preference and OSC 133 parser tests, but no MCP server-level tests were found for bearer authentication, grants, host-policy rechecks, or terminal-action integration.
 
+## Program notifications
+
+Any program in a terminal, including one on a remote SSH server or text merely printed by `cat`, can raise a notification through OSC 9 or OSC 777 ([ADR 0031](adr/0031-terminal-program-notifications.md)). Treat the text as untrusted. Control and bidirectional-formatting characters are removed, length and rate (3 per session in 10 s) are bounded, titles are prefixed as terminal messages, the only action focuses the originating pane, and the text is not logged. `terminal.terminalNotifications = false` turns presentation off; the key is user scope, so a project cannot re-enable it. Rate limits are per session, so many sessions can still add up (the registry retains at most 100 entries).
+
 ## Credentials and local data
 
 SSH credential metadata and host records are stored separately from secret values. `labonair-secrets` stores passwords, passphrases, and the MCP token in the app data directory:

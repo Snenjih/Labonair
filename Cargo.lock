@@ -4226,6 +4226,9 @@ dependencies = [
 [[package]]
 name = "labonair-command-palette-core"
 version = "1.0.0"
+dependencies = [
+ "serde_json",
+]
 
 [[package]]
 name = "labonair-command-palette-runtime"
@@ -4233,6 +4236,7 @@ version = "1.0.0"
 dependencies = [
  "gpui",
  "labonair-command-palette-core",
+ "serde_json",
 ]
 
 [[package]]
@@ -4466,9 +4470,11 @@ dependencies = [
  "labonair-command-palette-core",
  "labonair-keymap",
  "labonair-notifications",
+ "labonair-panel",
  "labonair-settings",
  "labonair-theme",
  "labonair-ui-kit",
+ "tracing",
 ]
 
 [[package]]
