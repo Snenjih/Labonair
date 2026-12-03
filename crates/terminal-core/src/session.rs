@@ -16,6 +16,7 @@ use std::thread::{self, JoinHandle};
 
 use alacritty_terminal::grid::Scroll;
 use portable_pty::{native_pty_system, Child, ChildKiller, CommandBuilder, MasterPty, PtySize};
+use rand::RngCore;
 use tokio::sync::Notify;
 
 use crate::engine::{
@@ -25,6 +26,18 @@ use crate::engine::{
 use crate::TerminalColors;
 
 const READ_BUF: usize = 16 * 1024;
+
+fn new_resume_token() -> String {
+    let mut random = [0u8; 32];
+    rand::rngs::OsRng.fill_bytes(&mut random);
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut token = String::with_capacity(64);
+    for byte in random {
+        token.push(HEX[usize::from(byte >> 4)] as char);
+        token.push(HEX[usize::from(byte & 0x0f)] as char);
+    }
+    token
+}
 
 /// Options for spawning a local shell session.
 #[derive(Debug, Clone, Default)]
@@ -58,6 +71,9 @@ pub struct SessionOptions {
     pub cursor_shape: Option<crate::CursorShape>,
     /// Whether the default cursor blinks (T13-003).
     pub cursor_blink: Option<bool>,
+    /// Ignore program requests for the cursor shape and blinking
+    /// (`terminalCursorForceStyle`). Default `false`.
+    pub cursor_force_style: bool,
     /// Characters that terminate a double-click word selection. `None`/empty →
     /// `alacritty_terminal`'s built-in default set.
     pub word_separators: Option<String>,
@@ -78,6 +94,7 @@ impl SessionOptions {
         if let Some(blink) = self.cursor_blink {
             cfg.cursor_blink = blink;
         }
+        cfg.force_cursor_style = self.cursor_force_style;
         if let Some(seps) = self.word_separators.clone() {
             cfg.word_separators = seps;
         }
@@ -206,6 +223,9 @@ impl TerminalSession {
             .map_err(|e| format!("openpty failed: {e}"))?;
 
         let shell = options.shell.clone().unwrap_or_else(default_shell);
+        // Each PTY gets a fresh token. It is never inherited from the host
+        // environment or serialized across the detached-host protocol.
+        let resume_token = new_resume_token();
         let mut cmd = CommandBuilder::new(&shell);
         if options.clear_env {
             cmd.env_clear();
@@ -219,6 +239,7 @@ impl TerminalSession {
         for (k, v) in &options.env {
             cmd.env(k, v);
         }
+        cmd.env("OSC7577_TOKEN", &resume_token);
 
         let child = pair
             .slave
@@ -241,11 +262,12 @@ impl TerminalSession {
         let (event_tx, events): (SyncSender<TerminalEvent>, Receiver<TerminalEvent>) =
             sync_channel(256);
         let emu_cfg = options.emulator_config();
-        let emulator = Arc::new(Mutex::new(TerminalEmulator::new_with(
+        let emulator = Arc::new(Mutex::new(TerminalEmulator::new_with_resume_token(
             colors,
             dimensions,
             event_tx.clone(),
             emu_cfg,
+            Some(resume_token),
         )));
         // Seed the working directory so the UI has one before the first prompt.
         {
@@ -754,6 +776,36 @@ impl RemoteFeed {
     /// `replay` (a snapshot or resync) the prompt/command events the sniffer
     /// recovers describe history, not activity, and are not forwarded.
     pub fn feed_hosted(&self, bytes: &[u8], replay: bool) {
+        self.feed_hosted_filtered(bytes, replay, false);
+    }
+
+    /// Live hosted output. `notifications` is false when this view must not
+    /// raise the notifications found in the byte stream (ADR 0031).
+    pub fn feed_hosted_live(&self, bytes: &[u8], notifications: bool) {
+        self.feed_hosted_filtered(bytes, false, notifications);
+    }
+
+    /// A notification the detached host forwarded to this view.
+    pub fn post_notification(&self, notification: crate::TerminalNotification) {
+        send_event(&self.events, TerminalEvent::Notification(notification));
+        self.event_notify.notify_one();
+    }
+
+    /// Forward the detached host's private, typed OSC 7577 report result to
+    /// the attached workspace pane. It is not published to automation.
+    pub fn post_program_resume_update(
+        &self,
+        result: Result<crate::resume_protocol::ResumeReport, Option<u32>>,
+    ) {
+        let event = match result {
+            Ok(report) => TerminalEvent::ProgramResume(report),
+            Err(owner_pid) => TerminalEvent::ProgramResumeRejected { owner_pid },
+        };
+        send_event(&self.events, event);
+        self.event_notify.notify_one();
+    }
+
+    fn feed_hosted_filtered(&self, bytes: &[u8], replay: bool, notifications: bool) {
         let Ok(mut guard) = self.emulator.lock() else {
             return;
         };
@@ -766,6 +818,9 @@ impl RemoteFeed {
             let _ = self.agent_tap.send(bytes.to_vec());
         }
         for ev in extra {
+            if !notifications && matches!(ev, TerminalEvent::Notification(_)) {
+                continue;
+            }
             if !replay || matches!(ev, TerminalEvent::Wakeup) {
                 send_event(&self.events, ev);
             }

@@ -38,6 +38,24 @@ pub struct KeymapManagementSnapshot {
     pub rows: Vec<KeymapCommandRow>,
     pub document: KeymapDocument,
     pub issues: Vec<ValidationIssue>,
+    /// Key modes (ADR 0033), by name. Their bindings are not part of `rows`:
+    /// the editor shows them read-only.
+    pub modes: Vec<KeymapMode>,
+}
+
+/// One key mode and its effective bindings.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KeymapMode {
+    pub name: String,
+    pub exclusive: bool,
+    pub bindings: Vec<KeymapModeBinding>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KeymapModeBinding {
+    pub keystrokes: String,
+    pub context: Option<String>,
+    pub label: String,
 }
 
 /// A conflict found against an already-effective binding.
@@ -284,6 +302,8 @@ pub fn snapshot<'a>(
     document: KeymapDocument,
 ) -> KeymapManagementSnapshot {
     let descriptors = descriptors.into_iter().collect::<Vec<_>>();
+    let mut document = document;
+    document.check_arguments(descriptors.iter().copied());
     let rows = descriptors
         .iter()
         .map(|descriptor| KeymapCommandRow {
@@ -303,6 +323,7 @@ pub fn snapshot<'a>(
             effective_bindings: runtime
                 .effective_bindings
                 .iter()
+                .filter(|binding| binding.mode.is_none())
                 .filter(|binding| {
                     labonair_command_palette_core::canonical_action_name(&binding.action)
                         .unwrap_or(&binding.action)
@@ -313,7 +334,28 @@ pub fn snapshot<'a>(
         })
         .collect();
 
+    let mut modes = std::collections::BTreeMap::<&str, KeymapMode>::new();
+    for binding in &runtime.effective_bindings {
+        let Some(name) = binding.mode.as_deref() else {
+            continue;
+        };
+        modes
+            .entry(name)
+            .or_insert_with(|| KeymapMode {
+                name: name.to_string(),
+                exclusive: binding.exclusive,
+                bindings: Vec::new(),
+            })
+            .bindings
+            .push(KeymapModeBinding {
+                keystrokes: binding.keystrokes.clone(),
+                context: binding.context.clone(),
+                label: crate::modes::binding_label(binding, descriptors.iter().copied()),
+            });
+    }
+
     KeymapManagementSnapshot {
+        modes: modes.into_values().collect(),
         rows,
         document,
         issues: runtime.issues.clone(),
@@ -357,6 +399,8 @@ pub fn known_actions<'a>(
         .map(|descriptor| descriptor.id.action_name())
         .collect::<BTreeSet<_>>();
     actions.extend(compatibility_action_names());
+    actions.extend(crate::file::ARGUMENT_ACTIONS);
+    actions.extend(crate::modes::MODE_ACTIONS);
     actions
 }
 
@@ -386,8 +430,12 @@ mod tests {
                 keystrokes: "cmd-f".into(),
                 action: CommandId::OpenSettings.action_name().into(),
                 arg: None,
+                params: None,
                 context: Some("Editor".into()),
                 source: KeybindSource::User,
+                source_line: None,
+                mode: None,
+                exclusive: false,
             }],
             issues: Vec::new(),
         };
@@ -446,15 +494,23 @@ mod tests {
                     keystrokes: "cmd-p".into(),
                     action: CommandId::OpenCommandPalette.action_name().into(),
                     arg: None,
+                    params: None,
                     context: None,
                     source: KeybindSource::Default,
+                    source_line: None,
+                    mode: None,
+                    exclusive: false,
                 },
                 EffectiveBinding {
                     keystrokes: "cmd-p".into(),
                     action: CommandId::Find.action_name().into(),
                     arg: None,
+                    params: None,
                     context: Some("Editor".into()),
                     source: KeybindSource::Default,
+                    source_line: None,
+                    mode: None,
+                    exclusive: false,
                 },
             ],
             issues: Vec::new(),
@@ -474,8 +530,12 @@ mod tests {
                 keystrokes: "cmd-f".into(),
                 action: CommandId::Find.action_name().into(),
                 arg: None,
+                params: None,
                 context: Some("Editor".into()),
                 source: KeybindSource::Default,
+                source_line: None,
+                mode: None,
+                exclusive: false,
             }],
             issues: Vec::new(),
         };
@@ -537,8 +597,12 @@ mod tests {
                 keystrokes: "cmd-f".into(),
                 action: CommandId::Find.action_name().into(),
                 arg: None,
+                params: None,
                 context: Some("Editor".into()),
                 source: KeybindSource::Default,
+                source_line: None,
+                mode: None,
+                exclusive: false,
             }],
             issues: Vec::new(),
         };
@@ -571,5 +635,32 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![CommandId::Find, CommandId::OpenSettings]
         );
+    }
+
+    #[test]
+    fn mode_bindings_are_listed_by_mode_and_kept_out_of_command_rows() {
+        let find = CommandDescriptor::new(CommandId::Find, "Find", "Search");
+        let file = crate::file::parse_keymap_jsonc(
+            r#"[{ "mode": "nav", "exclusive": true,
+                  "bindings": { "f": "search::Toggle", "q": "keymap::ExitMode" } }]"#,
+        )
+        .unwrap();
+        let runtime = KeymapSnapshot {
+            effective_bindings: crate::file::merge_keymaps(&[(KeybindSource::User, &file)]),
+            issues: Vec::new(),
+        };
+
+        let snapshot = snapshot([&find], &runtime, document());
+
+        assert!(snapshot.rows[0].effective_bindings.is_empty());
+        assert_eq!(snapshot.conflict(CommandId::OpenSettings, None, "f"), None);
+        assert_eq!(snapshot.modes.len(), 1);
+        assert!(snapshot.modes[0].exclusive);
+        let labels: Vec<_> = snapshot.modes[0]
+            .bindings
+            .iter()
+            .map(|binding| binding.label.as_str())
+            .collect();
+        assert_eq!(labels, ["Find", "Exit mode"]);
     }
 }

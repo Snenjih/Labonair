@@ -29,8 +29,8 @@ use labonair_util::sync::lock;
 
 use crate::protocol::{
     control_frame, read_frame_blocking, sequenced_input_frame, CreateOptions, DataKind,
-    DetachReason, ErrorKind, Frame, Hello, HelloAck, Message, RpcCall, RpcValue, SessionEvent,
-    SessionId, SessionInfo, TerminalAttachmentId, WireColors, WireError,
+    DetachReason, ErrorKind, Frame, Hello, HelloAck, Message, ProgramResumeResult, RpcCall,
+    RpcValue, SessionEvent, SessionId, SessionInfo, TerminalAttachmentId, WireColors, WireError,
 };
 use crate::server::HostPaths;
 
@@ -62,6 +62,12 @@ pub trait SessionSink: Send + Sync {
     /// own emulator derives the same from the byte stream, so the default is
     /// to ignore it.
     fn event(&self, _event: SessionEvent) {}
+    /// Private report lifecycle update. Implementations must not publish the
+    /// accepted command in the public automation event catalog.
+    fn program_resume_update(&self, _result: ProgramResumeResult) {}
+    /// A program notification forwarded to this view as lease holder
+    /// (ADR 0031).
+    fn notification(&self, _title: Option<String>, _body: String) {}
     /// Number of active views and whether this view owns the shared PTY's
     /// resize lease.
     fn attachment_state(&self, _attached_count: u32, _controls_resize: bool) {}
@@ -167,6 +173,11 @@ struct State {
     creates: HashMap<u64, SyncSender<Result<SessionId, String>>>,
     /// Outstanding [`HostClient::list_sessions`] calls by request id.
     lists: VecDeque<(u64, SyncSender<Vec<SessionInfo>>)>,
+    resume_lists: VecDeque<(
+        u64,
+        SyncSender<Vec<labonair_terminal_core::resume_protocol::ResumeReport>>,
+    )>,
+    resume_clears: VecDeque<(u64, SyncSender<()>)>,
     cached: Option<(Instant, Vec<SessionInfo>)>,
     /// Outstanding [`HostClient::rpc`] calls. Answers may arrive in any order.
     rpcs: HashMap<u64, RpcReply>,
@@ -175,6 +186,7 @@ struct State {
     events_wanted: bool,
     /// Protocol version the daemon announced in its handshake (0 = none yet).
     daemon_proto: u32,
+    daemon_notifications: bool,
 }
 
 struct ClientAttachment {
@@ -250,11 +262,14 @@ impl HostClient {
                     attachments: HashMap::new(),
                     creates: HashMap::new(),
                     lists: VecDeque::new(),
+                    resume_lists: VecDeque::new(),
+                    resume_clears: VecDeque::new(),
                     cached: None,
                     rpcs: HashMap::new(),
                     bus: None,
                     events_wanted: false,
                     daemon_proto: 0,
+                    daemon_notifications: false,
                 }),
             }),
         }
@@ -265,6 +280,10 @@ impl HostClient {
     }
 
     /// The daemon's protocol version from the last handshake (0 before one).
+    pub fn forwards_notifications(&self) -> bool {
+        lock(&self.inner.state).daemon_notifications
+    }
+
     pub fn daemon_proto_version(&self) -> u32 {
         lock(&self.inner.state).daemon_proto
     }
@@ -312,6 +331,7 @@ impl HostClient {
                 }
             };
             state.daemon_proto = ack.proto_version;
+            state.daemon_notifications = ack.terminal_notifications;
             state.conn = Some(Conn { tx, stream });
             state.generation
         };
@@ -488,6 +508,68 @@ impl HostClient {
         }
         match rx.recv_timeout(REQUEST_TIMEOUT) {
             Ok(sessions) => Ok(sessions),
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                forget(&self.inner);
+                Err(ClientError::Timeout)
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => Err(ClientError::NotConnected),
+        }
+    }
+
+    /// Sensitive OSC 7577 reports owned by one local session. The response is
+    /// request-scoped and is never published to the public event bus.
+    pub fn list_program_resume_reports(
+        &self,
+        session: SessionId,
+    ) -> Result<Vec<labonair_terminal_core::resume_protocol::ResumeReport>, ClientError> {
+        let req_id = self.inner.next_req.fetch_add(1, Ordering::Relaxed);
+        let (tx, rx) = mpsc::sync_channel(1);
+        lock(&self.inner.state).resume_lists.push_back((req_id, tx));
+        let forget = |inner: &Inner| {
+            lock(&inner.state)
+                .resume_lists
+                .retain(|(id, _)| *id != req_id)
+        };
+        if let Err(error) = self.send(&Message::ListProgramResumeReports { req_id, session }) {
+            forget(&self.inner);
+            return Err(error);
+        }
+        match rx.recv_timeout(REQUEST_TIMEOUT) {
+            Ok(reports) => Ok(reports),
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                forget(&self.inner);
+                Err(ClientError::Timeout)
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => Err(ClientError::NotConnected),
+        }
+    }
+
+    /// Remove one report owned by `owner_pid` in the selected local session.
+    pub fn clear_program_resume_report(
+        &self,
+        session: SessionId,
+        owner_pid: u32,
+    ) -> Result<(), ClientError> {
+        let req_id = self.inner.next_req.fetch_add(1, Ordering::Relaxed);
+        let (tx, rx) = mpsc::sync_channel(1);
+        lock(&self.inner.state)
+            .resume_clears
+            .push_back((req_id, tx));
+        let forget = |inner: &Inner| {
+            lock(&inner.state)
+                .resume_clears
+                .retain(|(id, _)| *id != req_id)
+        };
+        if let Err(error) = self.send(&Message::ClearProgramResumeReport {
+            req_id,
+            session,
+            owner_pid,
+        }) {
+            forget(&self.inner);
+            return Err(error);
+        }
+        match rx.recv_timeout(REQUEST_TIMEOUT) {
+            Ok(()) => Ok(()),
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 forget(&self.inner);
                 Err(ClientError::Timeout)
@@ -760,6 +842,26 @@ fn dispatch(inner: &Inner, frame: Frame) {
                     let _ = tx.send(sessions);
                 }
             }
+            Message::ProgramResumeReports { req_id, reports } => {
+                let waiter = {
+                    let mut state = lock(&inner.state);
+                    let index = state.resume_lists.iter().position(|(id, _)| *id == req_id);
+                    index.and_then(|index| state.resume_lists.remove(index))
+                };
+                if let Some((_, waiter)) = waiter {
+                    let _ = waiter.send(reports);
+                }
+            }
+            Message::ProgramResumeCleared { req_id } => {
+                let waiter = {
+                    let mut state = lock(&inner.state);
+                    let index = state.resume_clears.iter().position(|(id, _)| *id == req_id);
+                    index.and_then(|index| state.resume_clears.remove(index))
+                };
+                if let Some((_, waiter)) = waiter {
+                    let _ = waiter.send(());
+                }
+            }
             Message::Attached {
                 session,
                 cols,
@@ -845,9 +947,23 @@ fn dispatch(inner: &Inner, frame: Frame) {
                     }
                 }
             }
+            Message::TerminalNotification {
+                session,
+                title,
+                body,
+            } => {
+                if let Some(sink) = sink_for(inner, session) {
+                    sink.notification(title, body);
+                }
+            }
             Message::Event { session, event } => {
                 if let Some(sink) = sink_for(inner, session) {
                     sink.event(event);
+                }
+            }
+            Message::ProgramResumeUpdate { session, result } => {
+                if let Some(sink) = sink_for(inner, session) {
+                    sink.program_resume_update(result);
                 }
             }
             Message::RpcOk { req_id, value } => {

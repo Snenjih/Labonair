@@ -18,10 +18,12 @@ pub use labonair_notifications_core::TOAST_DURATION;
 pub use labonair_notifications_core::{NotificationAction, NotificationActionTarget};
 use labonair_notifications_core::{NotificationDraft, NotificationKind, NotificationRegistry};
 
+mod attention;
 mod os_notify;
 mod status_item;
 mod toast_overlay;
 
+pub use attention::{play_alert_sound, AlertSound, DockBadge};
 pub use os_notify::{notify_os_with_target, route_click, set_os_click_handler, ClickRoute};
 pub use status_item::{registration, NotificationsStatusItem};
 pub use toast_overlay::{registration as toast_overlay_registration, NotificationToastOverlay};

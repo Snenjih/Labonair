@@ -65,6 +65,7 @@ pub fn register_builtin_status_items(
     );
     let preview = labonair_workspace::status_items::preview_url_registration(workspace, theme, cx);
     let updater_item = labonair_updater_ui::status_item::registration(updater, theme, cx);
+    let key_mode = labonair_keymap_ui::status_item::registration(theme, cx);
     let transfers = labonair_transfers_ui::status_item_registration(transfers_view, theme, cx);
     let forwards = labonair_forwards_ui::status_item_registration(forwards_view, theme, cx);
     let agent = labonair_workspace::status_items::status_item_registration(
@@ -87,6 +88,7 @@ pub fn register_builtin_status_items(
         dock_btn_left,
         dock_btn_right,
         notifications_item,
+        key_mode,
         cwd,
         editor,
         preview,

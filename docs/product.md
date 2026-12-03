@@ -15,7 +15,7 @@ Labonair is a fast, keyboard-first Dev-Op workspace for local and remote work, c
 ## Non-goals
 
 - Labonair owns its scope, interaction model, implementation, and assets. Product behavior is specified by this contract, the capability matrix ([`modules.md`](modules.md)), and the design system.
-- Marketplace, extension, collaboration, and hosted-service workflows need an explicit product decision, capability owner, service contract, and security and distribution review first.
+- Marketplace, remote extension index, accounts, collaboration, and hosted-service workflows need an explicit product decision, capability owner, service contract, and security and distribution review first. Local extensions are covered by the product decision below; they do not approve these workflows.
 - Settings keeps typed value ownership; capability management stays with its owner and is exposed through its canonical entry point ([`settings.md`](settings.md)).
 - No feature is preserved merely because it existed in the Tauri predecessor.
 
@@ -51,3 +51,4 @@ No feature adds a new permanent global strip, badge row, or shell toolbar withou
 - Jump hosts (multi-hop chains, [ADR 0016](adr/0016-multi-hop-jump-routes-and-port-forwards.md)) are part of connection configuration and execution, not a standalone menu or statusbar item; the route is shown on the connection (tab title, hover, loading screen) and reachable from the palette.
 - Port forwards (local, remote, dynamic) are a first-class capability with a statusbar item that appears only while forwards exist, palette commands, and per-host saved forwards.
 - AI and agent workflows follow the same owner-first design as other capabilities.
+- Local Lua scripting (`init.lua`) and later local extension packages are in scope by owner decision (2026-12-02). The capability owner, service contract, and security and distribution review are still to be written (ADRs C and E in [`SPEC-power-user-platform-2026-12-02.md`](../SPEC-power-user-platform-2026-12-02.md), WP7 and WP11). A marketplace, accounts, a hosted service, or a remote extension index is **not** approved.

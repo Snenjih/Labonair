@@ -43,8 +43,8 @@ use labonair_terminal::{
     batch_runs, grid_size, key_to_bytes, mouse_report, paste_payload, wheel_action, CursorShape,
     HostedAttachmentStatus, HostedLink, Key, KeyInput, ModeState, Modifiers,
     MouseButton as TermMouseButton, MouseEventKind, MouseInput, NamedKey, RenderableScreen, Rgb,
-    Scroll, SessionHandle, SessionStatus, StyledRun, TermDimensions, TerminalColors,
-    TerminalColorsExt, TerminalEvent, WheelAction, WheelInput,
+    RunStyle, Scroll, SessionHandle, SessionStatus, StyledRun, TermDimensions, TerminalColors,
+    TerminalColorsExt, TerminalEvent, TerminalNotification, WheelAction, WheelInput,
 };
 
 use crate::theme::ThemeStore;
@@ -86,6 +86,8 @@ pub struct SendKeystroke {
 pub struct TerminalView {
     theme: Entity<ThemeStore>,
     background: BackgroundHost,
+    automation_events: labonair_automation_core::EventHub,
+    automation_identity: labonair_automation_core::EventIdentity,
     focus_handle: FocusHandle,
     /// Handle to this tab's session in the registry.
     handle: SessionHandle,
@@ -127,9 +129,11 @@ pub struct TerminalView {
     /// Last time the terminal produced output or received input — the cursor is
     /// held solid for one blink interval afterwards so it never blinks mid-type.
     activity_at: Instant,
+    command_started_at: Option<Instant>,
     /// Command offered by the restore-time "Resume ...?" banner, until the user
     /// resumes or dismisses it.
     resume_offer: Option<String>,
+    resume_note: Option<&'static str>,
     /// SSH pane: Enter on an exited session asks the workspace to reconnect.
     reconnectable: bool,
     _poll: Task<()>,
@@ -140,6 +144,11 @@ pub struct TerminalView {
 pub struct ReconnectRequested;
 
 impl EventEmitter<ReconnectRequested> for TerminalView {}
+
+/// A program in this pane asked for a notification; the workspace publishes it.
+pub struct ProgramNotification(pub TerminalNotification);
+
+impl EventEmitter<ProgramNotification> for TerminalView {}
 
 /// Emitted by a hosted pane's context menu; the workspace runs it (K-04).
 pub struct HostedMenuAction(pub crate::host_sessions::HostedAction);
@@ -157,6 +166,8 @@ impl TerminalView {
         handle: SessionHandle,
         theme: Entity<ThemeStore>,
         background: BackgroundHost,
+        automation_events: labonair_automation_core::EventHub,
+        automation_identity: labonair_automation_core::EventIdentity,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -190,6 +201,26 @@ impl TerminalView {
                 if events.is_empty() {
                     return true;
                 }
+                for event in &events {
+                    let duration_ms = match event {
+                        TerminalEvent::CommandStart(_) => {
+                            this.command_started_at = Some(Instant::now());
+                            None
+                        }
+                        TerminalEvent::CommandFinished(_) => {
+                            this.command_started_at.take().map(|started| {
+                                started.elapsed().as_millis().min(u64::MAX as u128) as u64
+                            })
+                        }
+                        _ => None,
+                    };
+                    if let Some(public_event) =
+                        labonair_terminal::automation::event_kind_with_duration(event, duration_ms)
+                    {
+                        this.automation_events
+                            .publish(public_event, this.automation_identity.clone());
+                    }
+                }
                 let exited = events
                     .iter()
                     .any(|e| matches!(e, TerminalEvent::Exit | TerminalEvent::ChildExit(_)));
@@ -206,6 +237,11 @@ impl TerminalView {
                 });
                 if let Some(text) = osc52 {
                     cx.write_to_clipboard(ClipboardItem::new_string(text));
+                }
+                for event in &events {
+                    if let TerminalEvent::Notification(notification) = event {
+                        cx.emit(ProgramNotification(notification.clone()));
+                    }
                 }
                 // Fresh output — hold the cursor solid for one blink interval.
                 this.activity_at = Instant::now();
@@ -250,6 +286,8 @@ impl TerminalView {
         Self {
             theme,
             background,
+            automation_events,
+            automation_identity,
             focus_handle,
             handle,
             grid: (80, 24),
@@ -265,7 +303,9 @@ impl TerminalView {
             blink_on: true,
             focused: false,
             activity_at: Instant::now(),
+            command_started_at: None,
             resume_offer: None,
+            resume_note: None,
             reconnectable: false,
             _poll: poll,
             _blink: blink,
@@ -278,13 +318,20 @@ impl TerminalView {
     }
 
     /// Show the one-click "Resume `command`?" banner (session restore).
-    pub fn offer_resume(&mut self, command: String, cx: &mut Context<Self>) {
+    pub fn offer_resume(
+        &mut self,
+        command: String,
+        note: Option<&'static str>,
+        cx: &mut Context<Self>,
+    ) {
         self.resume_offer = Some(command);
+        self.resume_note = note;
         cx.notify();
     }
 
     /// Resume button: type the offered command into the shell like the user.
     fn accept_resume(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.resume_note = None;
         if let Some(command) = self.resume_offer.take() {
             self.send_text(&format!("{command}\r"), cx);
         }
@@ -293,11 +340,17 @@ impl TerminalView {
 
     fn dismiss_resume(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.resume_offer = None;
+        self.resume_note = None;
         window.focus(&self.focus_handle);
         cx.notify();
     }
 
-    fn render_resume_banner(&self, command: &str, cx: &mut Context<Self>) -> gpui::AnyElement {
+    fn render_resume_banner(
+        &self,
+        command: &str,
+        note: Option<&'static str>,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
         let palette = Palette::from_theme(self.theme.read(cx));
         div()
             .absolute()
@@ -312,7 +365,8 @@ impl TerminalView {
                     .child(
                         div()
                             .flex_1()
-                            .child(SharedString::from(format!("Resume `{command}`?"))),
+                            .child(SharedString::from(format!("Resume `{command}`?")))
+                            .children(note.map(|note| div().child(SharedString::from(note)))),
                     )
                     .child(
                         button(
@@ -617,21 +671,24 @@ impl TerminalView {
 
     /// Encode `ks` for the PTY with the live terminal modes and send it.
     /// Shared by real key presses and `terminal::SendKeystroke`.
-    fn process_keystroke(&mut self, ks: &Keystroke, cx: &mut Context<Self>) {
+    /// Returns `false` when the keystroke has no terminal encoding.
+    pub(crate) fn process_keystroke(&mut self, ks: &Keystroke, cx: &mut Context<Self>) -> bool {
         let option_as_meta = labonair_settings::TerminalSettings::try_get(cx)
             .map(|s| s.option_as_meta())
             .unwrap_or(false);
         let Some(input) = keystroke_to_input(ks, option_as_meta) else {
-            return;
+            return false;
         };
-        if let Some(bytes) = key_to_bytes(&input, &self.mode()) {
-            self.send_input(&bytes);
-            self.after_input(cx);
-        }
+        let Some(bytes) = key_to_bytes(&input, &self.mode()) else {
+            return false;
+        };
+        self.send_input(&bytes);
+        self.after_input(cx);
+        true
     }
 
     /// `terminal::SendText`: write `text` verbatim.
-    fn send_text(&mut self, text: &str, cx: &mut Context<Self>) {
+    pub(crate) fn send_text(&mut self, text: &str, cx: &mut Context<Self>) {
         self.send_input(text.as_bytes());
         self.after_input(cx);
     }
@@ -778,17 +835,14 @@ impl Render for TerminalView {
         translucent |= background_layer.is_some();
 
         let runs = batch_runs(&screen);
+        let min_contrast = minimum_contrast(cx);
         let bold_font = self.theme.read(cx).terminal_bold_font();
 
         let cell = |x: usize, y: usize| (px(x as f32 * cell_w), px(y as f32 * cell_h));
 
         let run_elements = runs.into_iter().map(|run: StyledRun| {
             let (left, top) = cell(run.start_col, run.line);
-            let text_color = if run.style.hidden {
-                to_hsla(run.style.bg, 1.0)
-            } else {
-                to_hsla(run.style.fg, 1.0)
-            };
+            let text_color = to_hsla(run_text_color(&run.style, min_contrast), 1.0);
             // When the terminal is translucent, cells that keep the default
             // background paint nothing so the wallpaper / desktop shows through.
             let paint_bg = !(translucent && run.style.bg == default_bg);
@@ -1086,7 +1140,9 @@ impl Render for TerminalView {
             }))
             .on_action(cx.listener(|this, action: &SendKeystroke, _window, cx| {
                 match Keystroke::parse(&action.keystroke) {
-                    Ok(ks) => this.process_keystroke(&ks, cx),
+                    Ok(ks) => {
+                        this.process_keystroke(&ks, cx);
+                    }
                     Err(error) => tracing::warn!(
                         keystroke = %action.keystroke,
                         %error,
@@ -1142,7 +1198,7 @@ impl Render for TerminalView {
             .children(
                 self.resume_offer
                     .clone()
-                    .map(|command| self.render_resume_banner(&command, cx)),
+                    .map(|command| self.render_resume_banner(&command, self.resume_note, cx)),
             )
             .children(
                 self.handle
@@ -1301,6 +1357,30 @@ fn terminal_opacity(cx: &App) -> u32 {
     labonair_settings::TerminalSettings::try_get(cx)
         .map(|s| s.terminal_opacity())
         .unwrap_or(100)
+}
+
+/// `terminalMinimumContrast`; `1.0` = off.
+fn minimum_contrast(cx: &App) -> f32 {
+    labonair_settings::TerminalSettings::try_get(cx).map_or(1.0, |s| s.minimum_contrast())
+}
+
+/// The glyph color of a run. Hidden text stays in the background color;
+/// otherwise the foreground is adjusted to reach `min_contrast` against the
+/// cell background. At `1.0` (off) no contrast math runs.
+fn run_text_color(style: &RunStyle, min_contrast: f32) -> Rgb {
+    if style.hidden {
+        return style.bg;
+    }
+    if min_contrast <= 1.0 {
+        return style.fg;
+    }
+    let channels = |c: Rgb| [c.r, c.g, c.b];
+    let [r, g, b] = labonair_theme::contrast::ensure_contrast(
+        channels(style.fg),
+        channels(style.bg),
+        f64::from(min_contrast),
+    );
+    Rgb { r, g, b }
 }
 
 /// Whether selecting text should copy it to the clipboard (T13-003).
@@ -1581,6 +1661,24 @@ mod tests {
         let mut k = ks("c", m);
         k.key_char = Some("c".into());
         assert_eq!(bytes(&k), None);
+    }
+
+    #[test]
+    fn minimum_contrast_off_leaves_text_unchanged() {
+        let gray = |v| Rgb { r: v, g: v, b: v };
+        let mut style = RunStyle {
+            fg: gray(40),
+            bg: gray(30),
+            bold: false,
+            italic: false,
+            underline: false,
+            strikeout: false,
+            hidden: false,
+        };
+        assert_eq!(run_text_color(&style, 1.0), style.fg);
+        assert_ne!(run_text_color(&style, 4.5), style.fg);
+        style.hidden = true;
+        assert_eq!(run_text_color(&style, 4.5), style.bg);
     }
 
     #[test]

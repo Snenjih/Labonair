@@ -6,8 +6,9 @@
 use crate::HostPickerRow;
 
 use labonair_command_palette_core::{
-    CommandDescriptor, CommandIcon, CommandId, CommandProvider, CommandSubmenu, PaletteAction,
-    SubmenuAction, SubmenuDescriptor, SubmenuItem, SubmenuSecondary, SubmenuSnapshot,
+    ArgKind, ArgSpec, CommandDescriptor, CommandIcon, CommandId, CommandProvider, CommandSubmenu,
+    PaletteAction, SubmenuAction, SubmenuDescriptor, SubmenuItem, SubmenuSecondary,
+    SubmenuSnapshot,
 };
 
 /// Palette action owner name of the hosts capability.
@@ -72,6 +73,14 @@ pub fn host_submenu(
     }
 }
 
+fn host_arg() -> ArgSpec {
+    ArgSpec::optional(
+        "host",
+        ArgKind::String,
+        "Saved host id; absent opens the host picker",
+    )
+}
+
 impl CommandProvider for HostsCommandProvider {
     fn commands(&self) -> Vec<CommandDescriptor> {
         vec![
@@ -80,10 +89,12 @@ impl CommandProvider for HostsCommandProvider {
                 .with_icon(CommandIcon::Server)
                 .with_submenu(CommandSubmenu::Hosts),
             CommandDescriptor::new(CommandId::NewSshTab, "New SSH Tab", "Connections")
+                .with_arg(host_arg())
                 .with_search_terms(&["connect ssh", "remote terminal"])
                 .with_icon(CommandIcon::Terminal)
                 .with_submenu(CommandSubmenu::Hosts),
             CommandDescriptor::new(CommandId::NewSftpTab, "New SFTP Tab", "Connections")
+                .with_arg(host_arg())
                 .with_search_terms(&["sftp files", "remote file browser"])
                 .with_icon(CommandIcon::Folder)
                 .with_submenu(CommandSubmenu::SftpHosts),

@@ -31,9 +31,35 @@ fn sftp_visible_columns(value: Option<&Value>) -> Vec<SftpColumn> {
     out
 }
 
+/// The family names stored in a `FieldControl::FontFamilyList` value: string
+/// entries in order, with blanks and repeats removed (other entries are
+/// ignored).
+fn font_list_values(value: Option<&Value>) -> Vec<String> {
+    let names: Vec<String> = value
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    labonair_settings_content::terminal::normalize_font_fallbacks(&names)
+}
+
+/// Agent alert channels that only have a macOS adapter (ADR 0032).
+fn unsupported_on_this_platform(json_path: &str) -> bool {
+    !cfg!(target_os = "macos")
+        && (json_path == "terminal.agentAlertVolume"
+            || (json_path.starts_with("terminal.agentStatusAlerts.")
+                && (json_path.ends_with(".dockBadge") || json_path.ends_with(".sound"))))
+}
+
 fn field_disabled_in_scope(scope: SettingsScope, json_path: &str) -> bool {
-    scope == SettingsScope::Project
-        && !labonair_settings::project::is_project_setting_allowed(json_path)
+    unsupported_on_this_platform(json_path)
+        || scope == SettingsScope::Project
+            && !labonair_settings::project::is_project_setting_allowed(json_path)
 }
 
 /// The typography role a `FontFamily` field configures.
@@ -43,6 +69,7 @@ fn font_role_of(json_path: &str) -> Option<labonair_theme::FontRole> {
         "appearance.appFontFamily" => Some(FontRole::Ui),
         "editor.editorFontFamily" => Some(FontRole::Editor),
         "terminal.terminalFontFamily" => Some(FontRole::Terminal),
+        "terminal.terminalFontFallbacks" => Some(FontRole::Terminal),
         _ => None,
     }
 }
@@ -144,7 +171,7 @@ impl SettingsView {
                     } else {
                         token.to_string()
                     };
-                    this.set_field_value(json_path, Value::String(v), cx);
+                    this.choose_dropdown_value(json_path, v, cx);
                 });
             },
         ))
@@ -248,7 +275,7 @@ impl SettingsView {
                     } else {
                         token.to_string()
                     };
-                    self.set_field_value(json_path, Value::String(value), cx);
+                    self.choose_dropdown_value(json_path, value, cx);
                 }
             } else {
                 self.dropdown = None;
@@ -277,7 +304,8 @@ impl SettingsView {
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let json_path = field.json_path;
-        let field_disabled = field_disabled_in_scope(self.scope, json_path);
+        let script_source = source.is_script();
+        let field_disabled = script_source || field_disabled_in_scope(self.scope, json_path);
         // Tile groups are wide, so their row puts the control under the title.
         let mut control_below = false;
         // Slider read-outs carry their own unit.
@@ -592,6 +620,10 @@ impl SettingsView {
             FieldControl::SftpColumns => {
                 self.render_sftp_columns_control(json_path, value, field_disabled, c, cx)
             }
+            FieldControl::FontFamilyList => {
+                control_below = true;
+                self.render_font_list_control(json_path, value, field_disabled, c, cx)
+            }
             FieldControl::Segmented(opts) => {
                 let current = value
                     .as_ref()
@@ -715,7 +747,28 @@ impl SettingsView {
 
         // Reset sits beside the control and appears only for overridden values.
         let mut actions = h_stack().items_center().gap(c.space(2.0)).child(copy_link);
-        if modified_in.is_some() {
+        if script_source {
+            actions = actions.child(
+                icon_button_builder(
+                    SharedString::from(format!("open-script-{json_path}")),
+                    *c,
+                    IconName::FileCode,
+                )
+                .variant(ButtonVariant::Subtle)
+                .size(ButtonSize::IconXs)
+                .shape(IconButtonShape::Square)
+                .tooltip("Open init.lua")
+                .render()
+                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                    this.services.open_settings_file(
+                        crate::services::SettingsFileTarget::Script,
+                        window,
+                        cx,
+                    );
+                })),
+            );
+        }
+        if modified_in.is_some() && !script_source {
             actions = actions.child(
                 icon_button_builder(
                     SharedString::from(format!("reset-{json_path}")),
@@ -757,7 +810,11 @@ impl SettingsView {
                 div()
                     .text_size(c.control_space(11.0))
                     .text_color(c.muted)
-                    .child(SharedString::from(format!("Modified in {modified_in}"))),
+                    .child(SharedString::from(if script_source {
+                        format!("Set in {modified_in}")
+                    } else {
+                        format!("Modified in {modified_in}")
+                    })),
             );
         }
         if field_disabled {
@@ -1006,6 +1063,206 @@ impl SettingsView {
                     ),
             )
             .into_any_element()
+    }
+
+    /// Ordered font-family list (`FieldControl::FontFamilyList`, used by
+    /// `terminalFontFallbacks`). Each family has move and remove buttons, and a
+    /// family that is not installed is marked. A family is added from the
+    /// system font list through the shared select trigger.
+    fn render_font_list_control(
+        &self,
+        json_path: &'static str,
+        value: Option<Value>,
+        disabled: bool,
+        c: &Palette,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let families = font_list_values(value.as_ref());
+        let missing = font_role_of(json_path)
+            .map(|role| {
+                self.theme
+                    .read(cx)
+                    .font_spec(role)
+                    .missing_fallbacks
+                    .clone()
+            })
+            .unwrap_or_default();
+        let count = families.len();
+        let row_text = labonair_ui_kit::ui_text(cx, 12.0);
+
+        let mut stack = v_stack().gap(px(2.0));
+        for (index, family) in families.iter().enumerate() {
+            let is_missing = missing.contains(family);
+            let label = if is_missing {
+                format!("{family} (not installed)")
+            } else {
+                family.clone()
+            };
+            // `step` is the move direction; `None` removes the entry.
+            let action =
+                |id: &str, icon: IconName, tooltip: &str, enabled: bool, step: Option<i32>| {
+                    let button = icon_button_builder(
+                        SharedString::from(format!("fontlist-{id}-{index}")),
+                        *c,
+                        icon,
+                    )
+                    .variant(ButtonVariant::Subtle)
+                    .size(ButtonSize::IconXs)
+                    .shape(IconButtonShape::Square)
+                    .disabled(!enabled);
+                    if enabled {
+                        button
+                            .tooltip(SharedString::from(tooltip.to_string()))
+                            .render()
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| match step {
+                                Some(delta) => this.font_list_move(json_path, index, delta, cx),
+                                None => this.font_list_remove(json_path, index, cx),
+                            }))
+                            .into_any_element()
+                    } else {
+                        button.render().into_any_element()
+                    }
+                };
+            stack = stack.child(
+                h_stack()
+                    .gap(px(4.0))
+                    .items_center()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(row_text)
+                            .text_color(if is_missing { c.muted } else { c.fg })
+                            .child(SharedString::from(label)),
+                    )
+                    .child(action(
+                        "up",
+                        IconName::ArrowUp,
+                        "Move up",
+                        !disabled && index > 0,
+                        Some(-1),
+                    ))
+                    .child(action(
+                        "down",
+                        IconName::ArrowDown,
+                        "Move down",
+                        !disabled && index + 1 < count,
+                        Some(1),
+                    ))
+                    .child(action("remove", IconName::Close, "Remove", !disabled, None)),
+            );
+        }
+
+        let listed = families.clone();
+        let options: Vec<SelectOption> = self
+            .system_fonts
+            .iter()
+            .filter(|font| !listed.contains(&font.to_string()))
+            .map(|font| (font.clone(), font.clone()))
+            .collect();
+        let label = if self.font_loading {
+            "Loading fonts…"
+        } else if self.font_error.is_some() {
+            "Fonts unavailable"
+        } else {
+            "Add font…"
+        };
+        let trigger_id = SharedString::from(format!("fontlist-add-{json_path}"));
+        let add = if disabled || options.is_empty() {
+            select_trigger_disabled(trigger_id, *c, label).into_any_element()
+        } else {
+            let is_open = self.dropdown.as_ref().is_some_and(|d| d.key == json_path);
+            select_trigger(trigger_id, *c, label, is_open)
+                .relative()
+                .child(self.select_bounds_probe(json_path, cx))
+                .on_click(cx.listener(move |this, ev: &ClickEvent, _w, cx| {
+                    this.activate_select_trigger(json_path, ev, options.clone(), None, 0, cx);
+                }))
+                .into_any_element()
+        };
+
+        v_stack()
+            .w(px(320.0))
+            .gap(px(4.0))
+            .child(stack)
+            .child(add)
+            .into_any_element()
+    }
+
+    /// The current family list of a `FieldControl::FontFamilyList` field.
+    fn font_list_current(&self, json_path: &'static str, cx: &App) -> Vec<String> {
+        let value = self
+            .field_by_path(json_path)
+            .and_then(|field| self.field_value(field, cx));
+        font_list_values(value.as_ref())
+    }
+
+    fn font_list_write(
+        &mut self,
+        json_path: &'static str,
+        families: &[String],
+        cx: &mut Context<Self>,
+    ) {
+        let arr = Value::Array(
+            families
+                .iter()
+                .map(|name| Value::String(name.clone()))
+                .collect(),
+        );
+        self.set_field_value(json_path, arr, cx);
+    }
+
+    /// Append `family` unless the list already has it.
+    fn font_list_add(&mut self, json_path: &'static str, family: String, cx: &mut Context<Self>) {
+        let mut families = self.font_list_current(json_path, cx);
+        if !families.contains(&family) {
+            families.push(family);
+            self.font_list_write(json_path, &families, cx);
+        }
+    }
+
+    fn font_list_remove(&mut self, json_path: &'static str, index: usize, cx: &mut Context<Self>) {
+        let mut families = self.font_list_current(json_path, cx);
+        if index < families.len() {
+            families.remove(index);
+            self.font_list_write(json_path, &families, cx);
+        }
+    }
+
+    fn font_list_move(
+        &mut self,
+        json_path: &'static str,
+        index: usize,
+        delta: i32,
+        cx: &mut Context<Self>,
+    ) {
+        let mut families = self.font_list_current(json_path, cx);
+        let Some(target) = index.checked_add_signed(delta as isize) else {
+            return;
+        };
+        if index < families.len() && target < families.len() {
+            families.swap(index, target);
+            self.font_list_write(json_path, &families, cx);
+        }
+    }
+
+    /// Apply a value chosen from an open select. A `FontFamilyList` field adds
+    /// the family to its list; every other field takes it as the new value.
+    fn choose_dropdown_value(
+        &mut self,
+        json_path: &'static str,
+        value: String,
+        cx: &mut Context<Self>,
+    ) {
+        let is_list = self
+            .field_by_path(json_path)
+            .is_some_and(|field| matches!(field.control, FieldControl::FontFamilyList));
+        if is_list {
+            self.font_list_add(json_path, value, cx);
+        } else {
+            self.set_field_value(json_path, Value::String(value), cx);
+        }
     }
 
     fn sftp_columns_write(
@@ -1780,6 +2037,17 @@ mod tests {
             sftp_visible_columns(Some(&Value::String("invalid".to_owned()))),
             expected
         );
+    }
+
+    #[test]
+    fn font_fallback_values_keep_only_normalized_family_names() {
+        let value = serde_json::json!(["  Menlo ", "", 3, "Menlo", "Symbols Nerd Font"]);
+        assert_eq!(
+            font_list_values(Some(&value)),
+            ["Menlo", "Symbols Nerd Font"]
+        );
+        assert!(font_list_values(None).is_empty());
+        assert!(font_list_values(Some(&Value::String("Menlo".to_owned()))).is_empty());
     }
 
     #[test]

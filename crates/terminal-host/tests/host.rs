@@ -297,6 +297,24 @@ impl Client {
             _ => unreachable!(),
         }
     }
+
+    async fn resume_reports(
+        &mut self,
+        session: SessionId,
+    ) -> Vec<labonair_terminal_core::resume_protocol::ResumeReport> {
+        self.send(Message::ListProgramResumeReports {
+            req_id: 91,
+            session,
+        })
+        .await;
+        match self
+            .wait_msg(|message| matches!(message, Message::ProgramResumeReports { req_id: 91, .. }))
+            .await
+        {
+            Message::ProgramResumeReports { reports, .. } => reports,
+            _ => Vec::new(),
+        }
+    }
 }
 
 fn sh() -> CreateOptions {
@@ -333,6 +351,49 @@ async fn create_attach_echo_and_environment_is_exact() {
     assert_eq!(sessions[0].status, SessionStatus::Running);
     assert!(sessions[0].attached);
     host.shutdown().await;
+}
+
+#[tokio::test]
+async fn osc7577_report_is_private_persisted_listable_and_clearable() {
+    let host = Harness::start().await;
+    let mut client = host.client().await;
+    let session = client.create(sh()).await;
+    client.attach(session, 80, 24).await;
+    client
+        .input(
+            session,
+            "body=pid=$$:time=$(date +%s):argv=bnZpbQ==; mac=$(printf '%s:%s' \"$body\" \"$OSC7577_TOKEN\" | sha256sum | cut -d' ' -f1); printf '\\033]7577;%s:mac=%s\\007' \"$body\" \"$mac\"\n",
+        )
+        .await;
+    let update = client
+        .wait_msg(|message| matches!(message, Message::ProgramResumeUpdate { .. }))
+        .await;
+    assert!(matches!(
+        update,
+        Message::ProgramResumeUpdate {
+            result: labonair_terminal_host::protocol::ProgramResumeResult::Accepted { .. },
+            ..
+        }
+    ));
+    let reports = client.resume_reports(session).await;
+    assert_eq!(reports.len(), 1);
+    assert_eq!(
+        reports[0].argv.as_deref(),
+        Some(["nvim".to_owned()].as_slice())
+    );
+    assert!(!format!("{reports:?}").contains("OSC7577_TOKEN"));
+
+    client
+        .send(Message::ClearProgramResumeReport {
+            req_id: 92,
+            session,
+            owner_pid: reports[0].pid,
+        })
+        .await;
+    client
+        .wait_msg(|message| matches!(message, Message::ProgramResumeCleared { req_id: 92 }))
+        .await;
+    assert!(client.resume_reports(session).await.is_empty());
 }
 
 /// A pane restored after its session died: the persisted history reaches the
@@ -1271,4 +1332,42 @@ fn shutdown_retires_stubborn_sessions_in_parallel() {
         "serial retire would take ~{}s, took {elapsed:?}",
         SESSIONS * 2
     );
+}
+
+#[tokio::test]
+async fn program_notifications_reach_only_the_resize_lease_holder() {
+    let host = Harness::start().await;
+    let mut first = host.client().await;
+    let id = first.create(sh()).await;
+    first.attach(id, 80, 24).await;
+    let mut second = host.client().await;
+    second.attach(id, 80, 24).await;
+    // The marker is split so the echoed command line cannot match it.
+    first
+        .input(id, "printf '\\033]9;hosted\\007'; echo DO''NE\n")
+        .await;
+    let message = first
+        .wait_msg(|m| matches!(m, Message::TerminalNotification { .. }))
+        .await;
+    assert!(matches!(message, Message::TerminalNotification { body, .. } if body == "hosted"));
+    second.wait_text("DONE").await;
+    // A later attach gets a snapshot; nothing is raised again. The session
+    // list round trip flushes everything queued before it.
+    let mut third = host.client().await;
+    third.attach(id, 80, 24).await;
+    third.wait_text("DONE").await;
+    for client in [&mut second, &mut third] {
+        client.send(Message::ListSessions { req_id: Some(9) }).await;
+        while !client
+            .msgs
+            .iter()
+            .any(|m| matches!(m, Message::Sessions { .. }))
+        {
+            client.step().await;
+        }
+        assert!(!client
+            .msgs
+            .iter()
+            .any(|m| matches!(m, Message::TerminalNotification { .. })));
+    }
 }

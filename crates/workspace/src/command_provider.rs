@@ -10,14 +10,15 @@ use std::rc::Rc;
 
 use gpui::{App, Entity, Window};
 use labonair_command_palette_core::{
-    CommandContext, CommandDescriptor, CommandIcon, CommandId, CommandProvider, CommandSubmenu,
-    PaletteAction, SubmenuAction, SubmenuDescriptor, SubmenuItem, SubmenuSnapshot,
+    CommandContext, CommandDescriptor, CommandError, CommandIcon, CommandId, CommandProvider,
+    CommandSubmenu, PaletteAction, SubmenuAction, SubmenuDescriptor, SubmenuItem, SubmenuSnapshot,
 };
 use labonair_command_palette_runtime::CommandHandlerRegistry;
 use labonair_forwards::{ForwardsIntent, ForwardsUiEvent};
 use labonair_terminal::command_provider::TerminalCommandTarget;
 use labonair_terminal::Scroll;
 
+use crate::command_args;
 use crate::command_ids;
 use crate::context::WorkspaceTransition;
 use crate::views::project_diff::DiffAction;
@@ -77,18 +78,42 @@ pub fn register_search_handler(registry: &mut CommandHandlerRegistry, toggle: Se
         .expect("workspace search handler must have a unique id");
 }
 
-/// Register the Editor-owned Open File contribution at the modal composition
-/// boundary. Workspace supplies the view/adapter; the shell supplies the
-/// existing ModalLayer host callback.
+/// Register the Editor-owned Open File contribution: `{path}` opens that file,
+/// without it the modal composition boundary shows the file finder. Workspace
+/// supplies the view/adapter; the shell supplies the ModalLayer host callback.
 pub fn register_file_finder_handler(
     registry: &mut CommandHandlerRegistry,
+    workspace: &Entity<Workspace>,
     toggle: FileFinderToggleHandler,
 ) {
+    let workspace = workspace.clone();
     registry
-        .register(CommandId::OpenFile, move |window, cx| {
-            toggle(window, cx);
+        .register_typed(CommandId::OpenFile, move |args, call, window, cx| {
+            if args.get("path").is_none() {
+                if !call.target.is_empty() {
+                    return Err(CommandError::unavailable("the file finder takes no target"));
+                }
+                toggle(window, cx);
+                return Ok(serde_json::Value::Null);
+            }
+            let request = command_args::parse(CommandId::OpenFile, &args)?;
+            workspace.update(cx, |workspace, cx| {
+                workspace.run_request(request, call, window, cx)
+            })
         })
         .expect("workspace file finder handler must have a unique id");
+}
+
+/// The Hosts-owned open commands (`{host}`) executed by the Workspace.
+pub fn host_open_command(
+    workspace: &Entity<Workspace>,
+) -> labonair_hosts_ui::command_provider::HostCommandHandler {
+    let workspace = workspace.clone();
+    Rc::new(move |request, window, cx| {
+        workspace.update(cx, |workspace, cx| {
+            workspace.open_host_command(request, window, cx)
+        })
+    })
 }
 
 /// Register the keymap-management entry point owned by Workspace.
@@ -329,6 +354,16 @@ pub fn register_handlers(registry: &mut CommandHandlerRegistry, workspace: &Enti
     }
 
     let workspace_handle = workspace.clone();
+    command_args::register_argument_handlers(
+        registry,
+        Rc::new(move |request, call, window, cx| {
+            workspace_handle.update(cx, |workspace, cx| {
+                workspace.run_request(request, call, window, cx)
+            })
+        }),
+    );
+
+    let workspace_handle = workspace.clone();
     register!(command_ids::SPACE_NEW, move |_window, cx| {
         workspace_handle.update(cx, |workspace, cx| {
             workspace.create_space_standalone(cx);
@@ -353,11 +388,6 @@ pub fn register_handlers(registry: &mut CommandHandlerRegistry, workspace: &Enti
     });
     register!(command_ids::TOGGLE_SESSION_RESTORE, |_window, cx| {
         toggle_session_restore(cx)
-    });
-
-    let workspace_handle = workspace.clone();
-    register!(CommandId::NewTerminalTab, move |window, cx| {
-        workspace_handle.update(cx, |workspace, cx| workspace.new_terminal_tab(window, cx));
     });
 
     let workspace_handle = workspace.clone();
@@ -498,34 +528,6 @@ pub fn register_handlers(registry: &mut CommandHandlerRegistry, workspace: &Enti
     }
 
     let workspace_handle = workspace.clone();
-    register!(CommandId::SplitLeft, move |window, cx| {
-        workspace_handle.update(cx, |workspace, cx| {
-            workspace.split(crate::pane::SplitDirection::Left, window, cx)
-        });
-    });
-
-    let workspace_handle = workspace.clone();
-    register!(CommandId::SplitRight, move |window, cx| {
-        workspace_handle.update(cx, |workspace, cx| {
-            workspace.split(crate::pane::SplitDirection::Right, window, cx)
-        });
-    });
-
-    let workspace_handle = workspace.clone();
-    register!(CommandId::SplitUp, move |window, cx| {
-        workspace_handle.update(cx, |workspace, cx| {
-            workspace.split(crate::pane::SplitDirection::Up, window, cx)
-        });
-    });
-
-    let workspace_handle = workspace.clone();
-    register!(CommandId::SplitDown, move |window, cx| {
-        workspace_handle.update(cx, |workspace, cx| {
-            workspace.split(crate::pane::SplitDirection::Down, window, cx)
-        });
-    });
-
-    let workspace_handle = workspace.clone();
     register!(CommandId::RestartTerminalShell, move |window, cx| {
         workspace_handle.update(cx, |workspace, cx| {
             workspace.restart_terminal_shell(window, cx)
@@ -536,21 +538,6 @@ pub fn register_handlers(registry: &mut CommandHandlerRegistry, workspace: &Enti
     register!(CommandId::ResetPaneSizes, move |_window, cx| {
         workspace_handle.update(cx, |workspace, cx| workspace.reset_pane_sizes(cx));
     });
-
-    for (id, dir) in [
-        (CommandId::ResizePaneLeft, crate::pane::SplitDirection::Left),
-        (
-            CommandId::ResizePaneRight,
-            crate::pane::SplitDirection::Right,
-        ),
-        (CommandId::ResizePaneUp, crate::pane::SplitDirection::Up),
-        (CommandId::ResizePaneDown, crate::pane::SplitDirection::Down),
-    ] {
-        let workspace_handle = workspace.clone();
-        register!(id, move |_window, cx| {
-            workspace_handle.update(cx, |workspace, cx| workspace.resize_pane_dir(dir, cx));
-        });
-    }
 
     // Terminal font size: write through user settings; the theme layer applies it.
     for (id, delta) in [
@@ -564,11 +551,6 @@ pub fn register_handlers(registry: &mut CommandHandlerRegistry, workspace: &Enti
     let workspace_handle = workspace.clone();
     register!(CommandId::ClosePane, move |window, cx| {
         workspace_handle.update(cx, |workspace, cx| workspace.close_pane(window, cx));
-    });
-
-    let workspace_handle = workspace.clone();
-    register!(CommandId::OpenProject, move |_window, cx| {
-        workspace_handle.update(cx, |workspace, cx| workspace.request_open_project(cx));
     });
 
     let workspace_handle = workspace.clone();
@@ -1401,8 +1383,19 @@ impl CommandProvider for WorkspaceCommandProvider {
             )
             .with_search_terms(&["restore tabs", "reopen tabs on launch"])
             .with_icon(CommandIcon::Check),
+            CommandDescriptor::new(command_ids::PANE_SEND_TEXT, "Send Text to Pane", "Layout")
+                .with_contexts(PANE_CONTEXTS),
+            CommandDescriptor::new(command_ids::PANE_SEND_KEY, "Send Key to Pane", "Layout")
+                .with_contexts(PANE_CONTEXTS),
+            CommandDescriptor::new(command_ids::PANE_SET_LABEL, "Set Pane Label", "Layout")
+                .with_contexts(PANE_CONTEXTS),
+            CommandDescriptor::new(command_ids::TAB_SELECT, "Select Tab", "Layout")
+                .without_palette_row(),
+            CommandDescriptor::new(command_ids::TAB_RENAME, "Rename Tab", "Layout")
+                .with_icon(CommandIcon::Edit),
         ]);
 
+        commands = commands.into_iter().map(command_args::describe).collect();
         for command in &mut commands {
             let terms = match command.id {
                 CommandId::OpenProject => Some(&["open folder", "project directory"][..]),

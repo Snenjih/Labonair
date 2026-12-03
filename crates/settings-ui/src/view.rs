@@ -85,15 +85,22 @@ pub(crate) enum SettingSource {
     Default,
     User,
     Project,
+    Script(Option<usize>),
 }
 
 impl SettingSource {
-    pub(crate) fn modified_in(self) -> Option<&'static str> {
+    pub(crate) fn modified_in(self) -> Option<String> {
         match self {
             Self::Default => None,
-            Self::User => Some("user settings"),
-            Self::Project => Some("project settings"),
+            Self::User => Some("user settings".into()),
+            Self::Project => Some("project settings".into()),
+            Self::Script(Some(line)) => Some(format!("init.lua:{line}")),
+            Self::Script(None) => Some("init.lua".into()),
         }
+    }
+
+    pub(crate) fn is_script(self) -> bool {
+        matches!(self, Self::Script(_))
     }
 }
 
@@ -937,6 +944,9 @@ impl SettingsView {
             Some(store) => match store.source_of(field.json_path) {
                 labonair_settings::SettingsLayer::Default => SettingSource::Default,
                 labonair_settings::SettingsLayer::Project(_) => SettingSource::Project,
+                labonair_settings::SettingsLayer::Script => {
+                    SettingSource::Script(store.script_line_of(field.json_path))
+                }
                 _ => SettingSource::User,
             },
         }
@@ -1003,7 +1013,7 @@ impl SettingsView {
         let scope = match self.field_source(field, cx) {
             SettingSource::Project => SettingsScope::Project,
             SettingSource::User => SettingsScope::User,
-            SettingSource::Default => self.scope,
+            SettingSource::Default | SettingSource::Script(_) => self.scope,
         };
         let result = match scope {
             SettingsScope::User => cx
@@ -2241,10 +2251,17 @@ mod setting_source_tests {
     #[test]
     fn only_overrides_have_a_modified_source_label() {
         assert_eq!(SettingSource::Default.modified_in(), None);
-        assert_eq!(SettingSource::User.modified_in(), Some("user settings"));
         assert_eq!(
-            SettingSource::Project.modified_in(),
+            SettingSource::User.modified_in().as_deref(),
+            Some("user settings")
+        );
+        assert_eq!(
+            SettingSource::Project.modified_in().as_deref(),
             Some("project settings")
+        );
+        assert_eq!(
+            SettingSource::Script(Some(12)).modified_in().as_deref(),
+            Some("init.lua:12")
         );
     }
 }

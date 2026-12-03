@@ -38,6 +38,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use labonair_terminal_core::TerminalNotification;
 use labonair_terminal_core::{
     resize_wiggle_sizes, scrollback, OutputTap, SessionOptions, SnapshotOptions, TermDimensions,
     TerminalColors, TerminalEmulator, TerminalEvent, TerminalSession,
@@ -603,6 +604,22 @@ impl Session {
         }
     }
 
+    /// Forward a program notification to the resize-lease holder only, so
+    /// several views never raise it twice (ADR 0031).
+    fn send_notification(&self, notification: TerminalNotification) {
+        let attachments = lock(&self.attachments);
+        if let Some(target) = attachments
+            .resize_controller
+            .and_then(|id| attachments.clients.get(&id))
+        {
+            target.push_control(&Message::TerminalNotification {
+                session: self.id,
+                title: notification.title,
+                body: notification.body,
+            });
+        }
+    }
+
     /// Resize the PTY and the shadow emulator, send the snapshot and start the
     /// live stream, all under the emulator lock.
     fn attach(
@@ -954,7 +971,9 @@ impl Session {
         // would block the emulator (see `send_event`).
         events.extend(lock(&ssh.events).try_iter());
         for event in events {
-            if let Some(event) = map_event(event) {
+            if let TerminalEvent::Notification(notification) = event {
+                self.send_notification(notification);
+            } else if let Some(event) = map_event(event) {
                 self.send_control(&Message::Event {
                     session: self.id,
                     event,
@@ -1123,6 +1142,39 @@ async fn session_task(state: Arc<State>, session: Arc<Session>) {
         for event in events {
             if matches!(event, TerminalEvent::Exit | TerminalEvent::ChildExit(_)) {
                 exited = true;
+            } else if let TerminalEvent::Notification(notification) = event {
+                session.send_notification(notification);
+            } else if let TerminalEvent::ProgramResume(report) = event {
+                let result = if report.clear {
+                    super::resume_storage::remove_owner(
+                        &state.cfg.data_dir,
+                        &session.persist_key,
+                        report.pid,
+                    )
+                } else {
+                    super::resume_storage::save(&state.cfg.data_dir, &session.persist_key, &report)
+                };
+                if let Err(error) = result {
+                    tracing::warn!(session = session.id, %error, "saving program resume report failed");
+                }
+                session.send_control(&Message::ProgramResumeUpdate {
+                    session: session.id,
+                    result: super::protocol::ProgramResumeResult::Accepted { report },
+                });
+            } else if let TerminalEvent::ProgramResumeRejected { owner_pid } = event {
+                if let Some(pid) = owner_pid {
+                    if let Err(error) = super::resume_storage::remove_owner(
+                        &state.cfg.data_dir,
+                        &session.persist_key,
+                        pid,
+                    ) {
+                        tracing::warn!(session = session.id, %error, "removing rejected program resume report failed");
+                    }
+                }
+                session.send_control(&Message::ProgramResumeUpdate {
+                    session: session.id,
+                    result: super::protocol::ProgramResumeResult::Rejected { owner_pid },
+                });
             } else if let Some(event) = map_event(event) {
                 session.send_control(&Message::Event {
                     session: session.id,
@@ -1311,6 +1363,15 @@ impl State {
 
     fn remove_session(&self, id: SessionId) -> Option<Arc<Session>> {
         let session = lock(&self.sessions).remove(&id);
+        if let Some(session) = &session {
+            if matches!(&session.source, Source::Local { .. }) {
+                if let Err(error) =
+                    super::resume_storage::remove_pane(&self.cfg.data_dir, &session.persist_key)
+                {
+                    tracing::warn!(session = id, %error, "clearing program resume reports failed");
+                }
+            }
+        }
         if let Some(Source::Ssh(ssh)) = session.as_ref().map(|s| &s.source) {
             let mut index = lock(&self.ssh_index);
             if index.get(&ssh.ssh_id) == Some(&id) {
@@ -1393,6 +1454,7 @@ impl Conn {
             pid: std::process::id(),
             compatible: self.compatible,
             session_count: lock(&self.state.sessions).len() as u32,
+            terminal_notifications: true,
         }));
     }
 
@@ -1465,7 +1527,11 @@ impl Conn {
         if !self.compatible
             && !matches!(
                 message,
-                Message::ListSessions { .. } | Message::Kill { .. } | Message::Shutdown
+                Message::ListSessions { .. }
+                    | Message::ListProgramResumeReports { .. }
+                    | Message::ClearProgramResumeReport { .. }
+                    | Message::Kill { .. }
+                    | Message::Shutdown
             )
         {
             self.error(
@@ -1576,6 +1642,64 @@ impl Conn {
                     req_id,
                     sessions: sessions.iter().map(|s| s.info()).collect(),
                 });
+            }
+            Message::ListProgramResumeReports { req_id, session } => {
+                let reports = match self.state.session(session) {
+                    Some(session) if matches!(&session.source, Source::Local { .. }) => {
+                        super::resume_storage::load_pane(
+                            &self.state.cfg.data_dir,
+                            &session.persist_key,
+                        )
+                        .map(|stored| stored.into_iter().map(|record| record.report).collect())
+                    }
+                    Some(_) => Err(io::Error::new(
+                        io::ErrorKind::PermissionDenied,
+                        "program resume reports are available only for local PTYs",
+                    )),
+                    None => Err(io::Error::new(io::ErrorKind::NotFound, "no such session")),
+                };
+                match reports {
+                    Ok(reports) => self
+                        .outbox
+                        .push_control(&Message::ProgramResumeReports { req_id, reports }),
+                    Err(error) => self.error(
+                        ErrorKind::Rejected,
+                        Some(req_id),
+                        Some(session),
+                        error.to_string(),
+                    ),
+                }
+            }
+            Message::ClearProgramResumeReport {
+                req_id,
+                session,
+                owner_pid,
+            } => {
+                let result = match self.state.session(session) {
+                    Some(session) if matches!(&session.source, Source::Local { .. }) => {
+                        super::resume_storage::remove_owner(
+                            &self.state.cfg.data_dir,
+                            &session.persist_key,
+                            owner_pid,
+                        )
+                    }
+                    Some(_) => Err(io::Error::new(
+                        io::ErrorKind::PermissionDenied,
+                        "program resume reports are available only for local PTYs",
+                    )),
+                    None => Err(io::Error::new(io::ErrorKind::NotFound, "no such session")),
+                };
+                match result {
+                    Ok(()) => self
+                        .outbox
+                        .push_control(&Message::ProgramResumeCleared { req_id }),
+                    Err(error) => self.error(
+                        ErrorKind::Rejected,
+                        Some(req_id),
+                        Some(session),
+                        error.to_string(),
+                    ),
+                }
             }
             Message::Shutdown => {
                 ServerHandle {

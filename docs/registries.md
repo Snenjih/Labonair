@@ -20,6 +20,24 @@ The command-palette module owns one command registry; `CommandId` in `labonair-c
 
 A command registers: stable namespaced action ID (opaque to the view); title, aliases, and optional owner-provided search terms; category or submenu; applicable contexts; default keybinding metadata; execution callback or typed action payload. The palette owns Smart search, filtering, navigation, preview, selection, and bounded local usage ranking, but no feature state or behavior, no giant dispatch table, and no static shell command table. Execution is resolved by the owner after selection ([ADR 0019](adr/0019-smart-command-palette-search.md)).
 
+Typed execution ([ADR 0034](adr/0034-typed-commands-and-public-ids.md)): a descriptor declares its arguments (`CommandDescriptor::with_arg`, `ArgSchema`, JSON Schema export). `CommandHandlerRegistry::register_typed` handlers receive the validated argument object and a `CommandInvocation` (explicit target, origin) and return a `CommandResult`; zero-argument handlers stay valid but reject arguments and targets. Commands defined while the app runs (`user::`, `ext_<id>::`) use `register_runtime_command` / `remove_runtime_source`; consumers observe the `RuntimeCommands` global. `AppShell::invoke_command` is the single execution path; UI front ends report its errors to Notifications. `keymap.json` binds arguments as `["ns::Action", {...}]`, validated at load. The palette passes no arguments: it omits commands with required arguments and descriptors marked `without_palette_row`.
+
+Commands with arguments (owner schemas export the details):
+
+| Command | Arguments | Target |
+|---|---|---|
+| `tab::NewTerminal` | `cwd`, `argv` or `input`, `label`, `focus` | open Space (`space:`, or via a tab/pane in it) |
+| `pane::Split{Left,Right,Up,Down}` | as above, `ratio` (new pane's share, up to 0.9) | pane or tab |
+| `pane::Resize{Left,Right,Up,Down}` | `amount` (fraction, default 0.05) | pane or tab |
+| `pane::SendText` / `pane::SendKey` | `text` / `key` (required) | pane or tab |
+| `pane::SetLabel` | `label` (required, empty clears) | pane or tab |
+| `tab::Select` | `index` (from 1, as `tab::Select1`) or `id` | none |
+| `tab::Rename` | `label` (absent edits inline; required with a target) | tab or pane |
+| `workspace::OpenProject`, `editor::OpenFile` | `path` (absolute; absent asks) | none |
+| `tab::NewSsh` / `tab::NewSftp` | `host` (saved host id; absent opens the picker) | none |
+
+`argv` runs without shell source (through `/usr/bin/env`) and `cwd`/`argv` are local-only; `input` is typed verbatim. Without a target the pane commands act on the focused pane; with one they do not move focus unless `focus` is true. Create commands return `{space, tab, pane}` public ids (`space` is null without shared storage). Other focused-pane commands do not accept targets yet.
+
 Default bindings follow the same ownership: a provider attaches them with `CommandDescriptor::with_default_binding`; the keymap module materializes them into its built-in default layer. The shipped JSONC asset remains a compatibility layer and the user keymap the override layer.
 
 Submenus are registered providers. Dynamic entries (hosts, themes, tabs) are immutable snapshots with typed primary and secondary actions; the capability owns loading and action semantics, the palette only common filtering, focus, preview, and picker interaction. Snapshot builders live in the workspace, hosts, editor, theme, snippets, and Git providers; the root supplies live values. Hidden status-bar state and labels are owned by the workspace status registry using the same snapshot contract.
@@ -39,6 +57,7 @@ Every command-capable action may register a keybinding descriptor. The keymap mo
 - Persisted action names resolve once through `keymap::runtime::command_for_action` into `CommandId`, then map to a concrete platform action. GPUI context predicates stay in the adapter; no duplicate action-name aliases.
 - Palette and other surfaces consume effective bindings by `CommandId`. The old `ShortcutId`/`SHORTCUTS` cheat-sheet model is gone; owner descriptors are the only default source and the keymap runtime owns resolution and conflicts.
 - `labonair-keymap-ui` is the presentation sibling: it takes a `KeymapManagementSnapshot`, provides filtering, diagnostics, and an explicit raw-JSONC action; it does not read files on the GPUI thread, resolve commands, or keep a second shortcut registry. `KeymapManagementView` is hosted by `labonair-workspace` as the single `Keymap` workspace tab; the titlebar global menu and the `Open Keymap` command (`CommandId::OpenKeymapJson`) both route to `Workspace::open_keymap_tab`.
+- Key modes ([ADR 0033](adr/0033-key-modes-in-keymap-file.md)): `keymap::EnterMode`/`ExitMode`/`ExitAllModes` are keymap actions, not palette commands. `labonair_keymap_ui::modes::install` takes the platform adapter's bindings (action, mode, label); `labonair_keymap_ui::status_item::registration` and `hints::KeySequenceHints` are the owner's status item and overlay, placed by the shell.
 - Compatibility aliases: `settings::OpenShortcuts` is accepted only for existing keymap files and resolves to `Open Keymap` (`OpenKeymapJson`, historical name kept for file compatibility); it has no palette entry, menu, or Settings page. `connections::OpenHostSettings` is likewise an alias of `settings::OpenHosts`, which opens the Settings `Hosts` page (ADR 0007). Command ids are `namespace::PascalCase`; every renamed id stays readable through `LEGACY_ALIASES` ([ADR 0029](adr/0029-command-id-naming-and-legacy-aliases.md)). New actions use the command/keymap contracts.
 
 ## Theme registries

@@ -12,12 +12,19 @@
 use std::collections::HashMap;
 use std::fmt;
 
+mod args;
 mod command_id;
 pub mod command_provider;
+mod invocation;
 mod submenu;
 
+pub use args::{ArgKind, ArgSchema, ArgSemantics, ArgSpec};
 pub use command_id::{
-    canonical_action_name, compatibility_action_names, known_action_names, CommandId,
+    canonical_action_name, compatibility_action_names, is_runtime_action_name, known_action_names,
+    CommandId, CommandNameError,
+};
+pub use invocation::{
+    CommandError, CommandErrorCode, CommandInvocation, CommandOrigin, CommandResult, CommandTarget,
 };
 pub use submenu::{
     CommandSubmenu, PaletteAction, SubmenuAction, SubmenuDescriptor, SubmenuItem, SubmenuProvider,
@@ -101,6 +108,11 @@ pub struct CommandDescriptor {
     pub icon: CommandIcon,
     pub submenu: Option<CommandSubmenu>,
     pub default_bindings: Vec<DefaultBinding>,
+    /// Named arguments the command accepts; empty for zero-argument commands.
+    pub args: ArgSchema,
+    /// Never offered as a palette row, although it can run from other front
+    /// ends (see [`Self::appears_in_palette`]).
+    pub palette_hidden: bool,
 }
 
 impl CommandDescriptor {
@@ -115,7 +127,25 @@ impl CommandDescriptor {
             icon: CommandIcon::Command,
             submenu: None,
             default_bindings: Vec::new(),
+            args: ArgSchema::default(),
+            palette_hidden: false,
         }
+    }
+
+    pub fn with_arg(mut self, arg: ArgSpec) -> Self {
+        self.args.push(arg);
+        self
+    }
+
+    pub fn without_palette_row(mut self) -> Self {
+        self.palette_hidden = true;
+        self
+    }
+
+    /// Palette runs pass no arguments, so a command with required arguments
+    /// is never offered there.
+    pub fn appears_in_palette(&self) -> bool {
+        !self.palette_hidden && self.args.iter().all(|arg| arg.optional)
     }
 
     pub fn with_contexts(mut self, contexts: &[CommandContext]) -> Self {
@@ -175,6 +205,8 @@ pub trait CommandProvider {
 pub enum CommandRegistryError {
     DuplicateId(CommandId),
     DuplicateSubmenu(String),
+    /// Runtime commands must live in `user::` or `ext_<id>::`.
+    ReservedNamespace(CommandId),
 }
 
 impl fmt::Display for CommandRegistryError {
@@ -182,6 +214,12 @@ impl fmt::Display for CommandRegistryError {
         match self {
             Self::DuplicateId(id) => write!(f, "command {id:?} was registered more than once"),
             Self::DuplicateSubmenu(id) => write!(f, "submenu {id:?} was registered more than once"),
+            Self::ReservedNamespace(id) => {
+                write!(
+                    f,
+                    "command {id:?} is outside the `user::`/`ext_<id>::` namespaces"
+                )
+            }
         }
     }
 }
@@ -194,6 +232,8 @@ impl std::error::Error for CommandRegistryError {}
 pub struct CommandRegistry {
     commands: Vec<CommandDescriptor>,
     index: HashMap<CommandId, usize>,
+    /// Contributing source of runtime-registered commands.
+    sources: HashMap<CommandId, String>,
 }
 
 impl CommandRegistry {
@@ -204,6 +244,44 @@ impl CommandRegistry {
         self.index.insert(descriptor.id, self.commands.len());
         self.commands.push(descriptor);
         Ok(())
+    }
+
+    /// Register a runtime-defined command on behalf of `source`, so that
+    /// [`Self::remove_source`] can drop it again on reload.
+    pub fn register_from(
+        &mut self,
+        source: &str,
+        descriptor: CommandDescriptor,
+    ) -> Result<(), CommandRegistryError> {
+        let id = descriptor.id;
+        if !is_runtime_action_name(id.action_name()) {
+            return Err(CommandRegistryError::ReservedNamespace(id));
+        }
+        self.register(descriptor)?;
+        self.sources.insert(id, source.to_string());
+        Ok(())
+    }
+
+    /// Remove every command contributed by `source`, returning their ids.
+    pub fn remove_source(&mut self, source: &str) -> Vec<CommandId> {
+        let removed = self
+            .commands
+            .iter()
+            .map(|command| command.id)
+            .filter(|id| self.sources.get(id).is_some_and(|owner| owner == source))
+            .collect::<Vec<_>>();
+        if !removed.is_empty() {
+            self.commands
+                .retain(|command| !removed.contains(&command.id));
+            self.sources.retain(|id, _| !removed.contains(id));
+            self.index = self
+                .commands
+                .iter()
+                .enumerate()
+                .map(|(index, command)| (command.id, index))
+                .collect();
+        }
+        removed
     }
 
     /// Register every command of `provider` atomically: on a duplicate the

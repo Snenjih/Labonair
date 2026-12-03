@@ -3,9 +3,11 @@
 
 //! Platform sleep-prevention requests, managed off the UI thread.
 
+#[cfg(target_os = "macos")]
+use std::process::{Command, Stdio};
 use std::{
     io,
-    process::{Child, Command, Stdio},
+    process::Child,
     sync::{
         atomic::{AtomicBool, Ordering},
         mpsc::{self, RecvTimeoutError, Sender},

@@ -13,6 +13,7 @@
 //! T02-004): every [`alacritty_terminal::vte::ansi::Color`] on a cell becomes a
 //! concrete [`Rgb`] taken from the active theme, never an Alacritty default.
 
+use std::collections::HashMap;
 use std::sync::mpsc::SyncSender;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -26,6 +27,8 @@ use alacritty_terminal::term::search::{RegexIter, RegexSearch};
 use alacritty_terminal::term::{Config, Term, TermMode};
 use alacritty_terminal::vte::ansi::{Color as AnsiColor, CursorShape, NamedColor, Processor, Rgb};
 
+use crate::notification::{RateLimiter, TerminalNotification};
+use crate::resume_protocol::{parse_resume_report, ResumeParseResult, ResumeReport};
 use crate::TerminalColors;
 
 /// Default scrollback depth (lines kept above the viewport). Mirrors the
@@ -121,6 +124,14 @@ pub enum TerminalEvent {
     /// OSC 52: a program (tmux, zellij, vim over SSH, …) asked to put this
     /// already-decoded text on the system clipboard.
     ClipboardStore(String),
+    /// OSC 9 / OSC 777: a program asked to raise a notification (sanitised and
+    /// rate-limited, ADR 0031).
+    Notification(TerminalNotification),
+    /// Authenticated OSC 7577 request or clear operation.
+    ProgramResume(ResumeReport),
+    /// Authenticated but invalid OSC 7577 request; records for this owner
+    /// must be discarded.
+    ProgramResumeRejected { owner_pid: Option<u32> },
 }
 
 /// Send a terminal event without allowing a burst of repaint notifications to
@@ -418,6 +429,12 @@ enum OscUpdate {
     CommandStart(Option<String>),
     /// OSC 133;D — optional exit code.
     CommandFinished(Option<i32>),
+    /// OSC 9 / OSC 777;notify.
+    Notification(TerminalNotification),
+    ProgramResume(ResumeReport),
+    ProgramResumeRejected {
+        owner_pid: Option<u32>,
+    },
 }
 
 /// Sniffs OSC 7 (cwd), OSC 133 A/B/C/D (shell integration) and OSC 0/1/2
@@ -436,9 +453,18 @@ struct OscSniffer {
     /// the next A/D) — untrusted OSC 7 from command output is then ignored,
     /// matching the reference `registerCwdHandler`.
     in_command: bool,
+    resume_token: Option<String>,
+    resume_times: HashMap<u32, u64>,
 }
 
 impl OscSniffer {
+    fn with_resume_token(token: Option<String>) -> Self {
+        Self {
+            resume_token: token,
+            ..Self::default()
+        }
+    }
+
     fn feed(&mut self, bytes: &[u8], out: &mut Vec<OscUpdate>) {
         for &b in bytes {
             if self.in_osc {
@@ -525,6 +551,27 @@ impl OscSniffer {
                     _ => {}
                 }
             }
+            b"9" => out.extend(TerminalNotification::from_osc9(rest).map(OscUpdate::Notification)),
+            b"777" => {
+                out.extend(TerminalNotification::from_osc777(rest).map(OscUpdate::Notification))
+            }
+            b"7577" => {
+                let Some(token) = self.resume_token.as_deref() else {
+                    return;
+                };
+                match parse_resume_report(rest, token, unix_time_secs(), |pid| {
+                    self.resume_times.get(&pid).copied()
+                }) {
+                    ResumeParseResult::Ignored => {}
+                    ResumeParseResult::Rejected { owner_pid } => {
+                        out.push(OscUpdate::ProgramResumeRejected { owner_pid });
+                    }
+                    ResumeParseResult::Accepted(report) => {
+                        self.resume_times.insert(report.pid, report.time);
+                        out.push(OscUpdate::ProgramResume(report));
+                    }
+                }
+            }
             _ => {}
         }
     }
@@ -534,6 +581,12 @@ impl OscSniffer {
         self.in_osc = false;
         self.saw_esc = false;
     }
+}
+
+fn unix_time_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |duration| duration.as_secs())
 }
 
 /// Parse an OSC 7 payload (`file://host/percent%20encoded/path`) into a plain,
@@ -581,6 +634,7 @@ pub struct TerminalEmulator {
     colors: TerminalColors,
     dimensions: TermDimensions,
     sniffer: OscSniffer,
+    notification_rate: RateLimiter,
     pty_out: Arc<Mutex<Vec<u8>>>,
     metadata: SessionMetadata,
     search: SearchState,
@@ -590,6 +644,8 @@ pub struct TerminalEmulator {
     /// Cursor style the config implies; a different live style was set by the
     /// program (DECSCUSR) and must be part of a snapshot.
     default_cursor_style: alacritty_terminal::vte::ansi::CursorStyle,
+    /// Mirror of [`EmulatorConfig::force_cursor_style`], applied at render time.
+    force_cursor_style: bool,
 }
 
 /// Literal (non-regex) scrollback search state (T18-002). `matches` hold
@@ -634,6 +690,11 @@ pub struct EmulatorConfig {
     pub cursor_shape: CursorShape,
     /// Whether the default cursor blinks.
     pub cursor_blink: bool,
+    /// Ignore program requests for the cursor shape and blinking (DECSCUSR,
+    /// mode 12): the configured shape and blink are rendered instead. A hidden
+    /// cursor stays hidden. The emulator still records the requests, so
+    /// terminal reports stay accurate.
+    pub force_cursor_style: bool,
     /// Characters that terminate a double-click word selection. Empty = keep
     /// `alacritty_terminal`'s built-in default set.
     pub word_separators: String,
@@ -645,6 +706,7 @@ impl Default for EmulatorConfig {
             scrollback: DEFAULT_SCROLLBACK_LINES,
             cursor_shape: CursorShape::Block,
             cursor_blink: false,
+            force_cursor_style: false,
             word_separators: String::new(),
         }
     }
@@ -689,22 +751,37 @@ impl TerminalEmulator {
         event_tx: SyncSender<TerminalEvent>,
         cfg: EmulatorConfig,
     ) -> Self {
+        Self::new_with_resume_token(colors, dimensions, event_tx, cfg, None)
+    }
+
+    /// Like [`Self::new_with`] with the private token owned by this PTY.
+    /// The token is retained only inside the raw-stream sniffer.
+    pub fn new_with_resume_token(
+        colors: TerminalColors,
+        dimensions: TermDimensions,
+        event_tx: SyncSender<TerminalEvent>,
+        cfg: EmulatorConfig,
+        resume_token: Option<String>,
+    ) -> Self {
         let config = cfg.to_alac_config();
         let pty_out = Arc::new(Mutex::new(Vec::new()));
         let proxy = EventProxy::new(event_tx, Arc::clone(&pty_out));
         let default_cursor_style = config.default_cursor_style;
+        let force_cursor_style = cfg.force_cursor_style;
         let term = Term::new(config, &dimensions, proxy);
         Self {
             term,
             parser: Processor::new(),
             colors,
             dimensions,
-            sniffer: OscSniffer::default(),
+            sniffer: OscSniffer::with_resume_token(resume_token),
+            notification_rate: RateLimiter::default(),
             pty_out,
             metadata: SessionMetadata::default(),
             search: SearchState::default(),
             tracker: snapshot::StateTracker::new(dimensions.columns, dimensions.screen_lines),
             default_cursor_style,
+            force_cursor_style,
         }
     }
 
@@ -775,6 +852,17 @@ impl TerminalEmulator {
                     self.metadata.prompt_phase = PromptPhase::Unknown;
                     self.metadata.last_exit_code = code;
                     extra.push(TerminalEvent::CommandFinished(code));
+                }
+                OscUpdate::Notification(notification) => {
+                    if self.notification_rate.allow(Instant::now()) {
+                        extra.push(TerminalEvent::Notification(notification));
+                    }
+                }
+                OscUpdate::ProgramResume(report) => {
+                    extra.push(TerminalEvent::ProgramResume(report));
+                }
+                OscUpdate::ProgramResumeRejected { owner_pid } => {
+                    extra.push(TerminalEvent::ProgramResumeRejected { owner_pid });
                 }
             }
         }
@@ -938,6 +1026,7 @@ impl TerminalEmulator {
     pub fn apply_config(&mut self, cfg: &EmulatorConfig) {
         let config = cfg.to_alac_config();
         self.default_cursor_style = config.default_cursor_style;
+        self.force_cursor_style = cfg.force_cursor_style;
         self.term.set_options(config);
     }
 
@@ -1074,14 +1163,22 @@ impl TerminalEmulator {
     /// Build an immutable snapshot of the visible grid with theme-resolved
     /// colors.
     pub fn render(&self) -> RenderableScreen {
-        let blinking = self.term.cursor_style().blinking;
         let content = self.term.renderable_content();
         let display_offset = content.display_offset;
         let selection_range = content.selection;
+        let forced = self.force_cursor_style && content.cursor.shape != CursorShape::Hidden;
+        let (shape, blinking) = if forced {
+            (
+                self.default_cursor_style.shape,
+                self.default_cursor_style.blinking,
+            )
+        } else {
+            (content.cursor.shape, self.term.cursor_style().blinking)
+        };
         let cursor = RenderableCursor {
             line: content.cursor.point.line.0,
             column: content.cursor.point.column.0,
-            shape: content.cursor.shape,
+            shape,
             blinking,
         };
 
@@ -1263,6 +1360,63 @@ mod tests {
     }
 
     #[test]
+    fn authenticated_program_resume_is_emitted_only_by_token_owning_emulator() {
+        use sha2::{Digest, Sha256};
+        let token = "0123456789abcdef0123456789abcdef";
+        let now = unix_time_secs();
+        let signed = format!("pid=456:time={now}:argv=bnZpbQ==");
+        let mut hash = Sha256::new();
+        hash.update(signed.as_bytes());
+        hash.update(b":");
+        hash.update(token.as_bytes());
+        let mac = hash
+            .finalize()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>();
+        let sequence = format!("\x1b]7577;{signed}:mac={mac}\x07");
+        assert!(matches!(
+            parse_resume_report(format!("{signed}:mac={mac}").as_bytes(), token, now, |_| {
+                None
+            }),
+            ResumeParseResult::Accepted(_)
+        ));
+        let mut sniffed = Vec::new();
+        let mut sniffer = OscSniffer::with_resume_token(Some(token.to_owned()));
+        sniffer.feed(sequence.as_bytes(), &mut sniffed);
+        assert!(
+            matches!(sniffed.as_slice(), [OscUpdate::ProgramResume(_)]),
+            "{sniffed:?} {:?} {} {}",
+            sniffer.buf,
+            sniffer.in_osc,
+            sniffer.saw_esc
+        );
+
+        let (tx, _rx) = sync_channel(256);
+        let mut trusted = TerminalEmulator::new_with_resume_token(
+            TerminalColors::xterm_default(),
+            TermDimensions::new(20, 5),
+            tx,
+            EmulatorConfig::default(),
+            Some(token.to_owned()),
+        );
+        let events = trusted.feed(sequence.as_bytes());
+        assert!(
+            events.iter().any(|event| matches!(
+                event,
+                TerminalEvent::ProgramResume(ResumeReport { pid: 456, .. })
+            )),
+            "{events:?}"
+        );
+
+        let (mut untrusted, _) = emulator(20, 5);
+        assert!(!untrusted
+            .feed(sequence.as_bytes())
+            .iter()
+            .any(|event| matches!(event, TerminalEvent::ProgramResume(_))));
+    }
+
+    #[test]
     fn truecolor_sgr_keeps_exact_rgb() {
         let (mut term, _rx) = emulator(20, 3);
         // Semicolon and colon forms, fg+bg, then dim/bold/inverse variants.
@@ -1336,6 +1490,58 @@ mod tests {
             term.feed(b"line\r\n");
         }
         assert!(term.history_len() <= 3, "history {}", term.history_len());
+    }
+
+    #[test]
+    fn force_cursor_style_ignores_program_cursor_requests() {
+        let (tx, _rx) = sync_channel(256);
+        let mut term = TerminalEmulator::new_with(
+            TerminalColors::xterm_default(),
+            TermDimensions::new(20, 5),
+            tx,
+            EmulatorConfig {
+                cursor_shape: CursorShape::Beam,
+                cursor_blink: false,
+                force_cursor_style: true,
+                ..EmulatorConfig::default()
+            },
+        );
+        term.feed(b"\x1b[2 q"); // DECSCUSR: steady block
+        let cursor = term.render().cursor;
+        assert_eq!(cursor.shape, CursorShape::Beam);
+        assert!(!cursor.blinking);
+        term.feed(b"\x1b[5 q"); // DECSCUSR: blinking underline
+        assert_eq!(term.render().cursor.shape, CursorShape::Beam);
+        term.feed(b"\x1b[?12h"); // mode 12: start blinking
+        assert!(!term.render().cursor.blinking);
+        term.feed(b"\x1b[?25l"); // DECTCEM: hide the cursor
+        assert_eq!(term.render().cursor.shape, CursorShape::Hidden);
+    }
+
+    #[test]
+    fn program_cursor_requests_apply_until_forced_and_the_switch_is_live() {
+        let (mut term, _rx) = emulator(20, 5);
+        term.apply_config(&EmulatorConfig {
+            cursor_shape: CursorShape::Beam,
+            ..EmulatorConfig::default()
+        });
+        term.feed(b"\x1b[2 q");
+        assert_eq!(term.render().cursor.shape, CursorShape::Block);
+
+        term.apply_config(&EmulatorConfig {
+            cursor_shape: CursorShape::Beam,
+            force_cursor_style: true,
+            ..EmulatorConfig::default()
+        });
+        assert_eq!(term.render().cursor.shape, CursorShape::Beam);
+
+        // The program's request was only hidden, not discarded: turning the
+        // setting off shows it again.
+        term.apply_config(&EmulatorConfig {
+            cursor_shape: CursorShape::Beam,
+            ..EmulatorConfig::default()
+        });
+        assert_eq!(term.render().cursor.shape, CursorShape::Block);
     }
 
     #[test]

@@ -116,6 +116,23 @@ mod imp {
                 .map_err(|e| e.to_string())
         }
 
+        /// Read private program-resume reports for a local pane session.
+        pub fn list_program_resume_reports(
+            &self,
+            id: u64,
+        ) -> Result<Vec<labonair_terminal_core::resume_protocol::ResumeReport>, String> {
+            self.client
+                .list_program_resume_reports(id)
+                .map_err(|error| error.to_string())
+        }
+
+        /// Remove one private program-resume record from a local pane.
+        pub fn clear_program_resume_report(&self, id: u64, owner_pid: u32) -> Result<(), String> {
+            self.client
+                .clear_program_resume_report(id, owner_pid)
+                .map_err(|error| error.to_string())
+        }
+
         pub fn state(&self) -> HostState {
             match self.client.status() {
                 HostStatus::Connected => HostState::Running {
@@ -288,6 +305,10 @@ mod imp {
             } else {
                 self.client.kill(self.id);
             }
+        }
+
+        fn host_forwards_notifications(&self) -> bool {
+            self.client.forwards_notifications()
         }
 
         fn tracks_foreground(&self) -> bool {

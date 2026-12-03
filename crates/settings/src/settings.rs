@@ -29,8 +29,9 @@ pub mod surfaces;
 mod watch;
 
 pub use concrete::{
-    ConnectionsSettings, EditorSettings, ExplorerSettings, GeneralSettings, ScmSettings,
-    SftpBrowserSettings, TerminalSettings, ThemeSettings, WorkspaceSettings,
+    AgentAlertChannels, AgentAlertStatus, AutomationSettings, ConnectionsSettings, EditorSettings,
+    ExplorerSettings, GeneralSettings, ScmSettings, SftpBrowserSettings, TerminalSettings,
+    ThemeSettings, WorkspaceSettings,
 };
 pub use labonair_settings_content::file_manager::SftpColumn;
 pub use project::{ensure_project_settings_file, PROJECT_SETTINGS_WHITELIST};
@@ -46,7 +47,7 @@ pub use surfaces::{
     InlineSurfaceBuilder, SettingsSurface, SettingsSurfaceContribution, SettingsSurfaceId,
     SettingsSurfaceMode, SettingsSurfacePage, SettingsSurfaceRegistry, FIRST_OWNER_PAGE_INDEX,
 };
-pub use watch::{watch_dir, watch_file};
+pub use watch::{watch_dir, watch_file, watch_tree};
 
 // Re-exported so `#[derive(RegisterSetting)]`'s generated code can address
 // `gpui`/`inventory` through this crate's own path, whatever the consuming
@@ -65,11 +66,62 @@ use gpui::App;
 /// type, and start the live fs-watch. Call once, before the first render
 /// (`crates/app/src/main.rs`, right after `labonair_shell::init_fonts`).
 pub fn init(cx: &mut App) {
+    init_with_script(cx, SettingsContent::default(), Default::default());
+}
+
+/// Build settings and apply the runtime-only `Script` layer before registered
+/// concrete settings are computed. Script data is never written to config.
+pub fn init_with_script(
+    cx: &mut App,
+    script: SettingsContent,
+    source_lines: std::collections::BTreeMap<String, usize>,
+) {
     store::init(cx);
+    apply_script_layer(cx, script, source_lines);
     register_all(cx);
     let user_path = cx.global::<SettingsStore>().user_path().to_path_buf();
     watch::spawn(cx, user_path);
     store::write_schema_file();
+}
+
+/// Atomically replace the runtime-only Script layer after a successful
+/// transactional user-script reload. This layer is never persisted.
+pub fn apply_script_layer(
+    cx: &mut App,
+    script: SettingsContent,
+    source_lines: std::collections::BTreeMap<String, usize>,
+) {
+    cx.global_mut::<SettingsStore>()
+        .set_script_layer(script, source_lines);
+}
+
+/// Reload the user settings layer without doing file I/O or parsing on the
+/// GPUI foreground thread. The result is applied only if the watched user
+/// path still matches the path captured when reload began.
+pub fn reload_user_layer(cx: &App) -> gpui::Task<Result<(), String>> {
+    let path = cx.global::<SettingsStore>().user_path().to_path_buf();
+    cx.spawn(async move |cx| {
+        let load_path = path.clone();
+        let loaded = cx
+            .background_executor()
+            .spawn(async move { store::load_user_layer(&load_path) })
+            .await;
+        let applied = cx
+            .update(|cx| {
+                let store = cx.global_mut::<SettingsStore>();
+                if store.user_path() != path {
+                    return false;
+                }
+                store.apply_user_layer_load(loaded);
+                true
+            })
+            .map_err(|error| error.to_string())?;
+        if applied {
+            Ok(())
+        } else {
+            Err("settings path changed while reloading".into())
+        }
+    })
 }
 
 /// Set (or clear, with `None`) the active project root (T19-003). Loads

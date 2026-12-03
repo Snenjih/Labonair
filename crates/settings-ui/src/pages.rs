@@ -67,6 +67,8 @@ macro_rules! paths {
     };
 }
 
+const AUTOMATION_GROUPS: &[Group] = &[("Control socket", paths!("automation": "controlSocket"))];
+
 /// Build the Settings navigation in its visible product order: the seven
 /// generated categories, then the owner pages (Keymap, Hosts) that owners
 /// contribute at [`labonair_settings::FIRST_OWNER_PAGE_INDEX`].
@@ -95,6 +97,13 @@ pub fn pages(surfaces: &[SettingsSurface]) -> Vec<SettingsPage> {
                 "Active-pane highlight colour and opacity, dimming of inactive panes.",
                 APPEARANCE_PANE_FOCUS,
             )],
+        ),
+        page(
+            "automation",
+            "Automation",
+            &["automation"],
+            AUTOMATION_GROUPS,
+            vec![],
         ),
         // Owner surfaces (colour theme, icon theme, background) are inserted
         // into these sections by `compose_owner_surfaces`; the page owns no
@@ -402,6 +411,11 @@ const GENERAL_GROUPS: &[Group] = &[
         paths!("general": "defaultStartupTab", "restoreWindowState", "sessionRestore"),
     ),
     ("Updates", paths!("general": "checkForUpdates")),
+    (
+        "Panes",
+        paths!("workspace": "focusFollowsMouse", "autobalanceSplits"),
+    ),
+    ("Keyboard", paths!("workspace": "showKeySequenceHints")),
     ("Quit", paths!("workspace": "confirmQuitWithActiveSessions")),
     ("Command Palette", &[">command-palette"]),
 ];
@@ -710,13 +724,15 @@ const TERMINAL_MAIN: &[Group] = &[
             "terminalFontSize",
             "terminalFontWeight",
             "terminalLineHeight",
-            "terminalFontLigatures"
+            "terminalFontLigatures",
+            "terminalFontFallbacks"
         ),
     ),
     (
         "Cursor",
         paths!("terminal":
             "terminalCursorStyle",
+            "terminalCursorForceStyle",
             "terminalCursorBlink",
             "terminalCursorBlinkInterval"
         ),
@@ -743,8 +759,19 @@ const TERMINAL_MAIN: &[Group] = &[
             ">background-hosts",
         ],
     ),
-    ("Bell", paths!("terminal": "terminalBell")),
-    ("Appearance", paths!("terminal": "terminalOpacity")),
+    (
+        "Bell",
+        paths!("terminal": "terminalBell", "terminalNotifications"),
+    ),
+    (
+        "Appearance",
+        paths!("terminal":
+            "terminalOpacity",
+            "terminalPaddingX",
+            "terminalPaddingY",
+            "terminalMinimumContrast"
+        ),
+    ),
     (
         "Connection",
         paths!("connections":
@@ -764,18 +791,33 @@ const TERMINAL_MAIN: &[Group] = &[
     ("Advanced", &[">advanced"]),
 ];
 
-const TERMINAL_AGENTS: &[Group] = &[(
-    "Agents",
-    paths!("terminal":
-        "agentIntegrationClaudeCode",
-        "agentIntegrationCodex",
-        "agentIntegrationPi",
-        "agentIntegrationOpenCode",
-        "agentIntegrationNotify",
-        "agentIntegrationKeepAwake",
-        "agentIntegrationKeepAwakeCooldownMinutes"
+const TERMINAL_AGENTS: &[Group] = &[
+    (
+        "Agents",
+        paths!("terminal":
+            "agentIntegrationClaudeCode",
+            "agentIntegrationCodex",
+            "agentIntegrationPi",
+            "agentIntegrationOpenCode",
+            "agentIntegrationKeepAwake",
+            "agentIntegrationKeepAwakeCooldownMinutes"
+        ),
     ),
-)];
+    (
+        "Agent alerts",
+        paths!("terminal":
+            "agentStatusAlerts.needsInput.tabBadge",
+            "agentStatusAlerts.needsInput.notification",
+            "agentStatusAlerts.needsInput.dockBadge",
+            "agentStatusAlerts.needsInput.sound",
+            "agentStatusAlerts.done.tabBadge",
+            "agentStatusAlerts.done.notification",
+            "agentStatusAlerts.done.dockBadge",
+            "agentStatusAlerts.done.sound",
+            "agentAlertVolume"
+        ),
+    ),
+];
 
 #[cfg(unix)]
 const TERMINAL_BACKGROUND_HOST: &[Group] = &[(
@@ -1003,6 +1045,7 @@ mod tests {
             [
                 "General",
                 "Appearance",
+                "Automation",
                 "Themes",
                 "Editor",
                 "Languages & Tools",
@@ -1065,6 +1108,13 @@ mod tests {
         assert_eq!(
             place("appearance.animations"),
             Some(("appearance", Some("Motion")))
+        );
+        for path in ["workspace.focusFollowsMouse", "workspace.autobalanceSplits"] {
+            assert_eq!(place(path), Some(("general", Some("Panes"))), "{path}");
+        }
+        assert_eq!(
+            place("workspace.showKeySequenceHints"),
+            Some(("general", Some("Keyboard")))
         );
         assert_eq!(
             place("general.restoreWindowState"),
@@ -1152,7 +1202,7 @@ mod tests {
         assert_eq!(
             section_label_for_field(&pages, "terminal.terminalCursorStyle"),
             Some(FieldLocation {
-                page_index: 6,
+                page_index: 7,
                 sub_page_slug: None,
                 section: Some("Cursor"),
             })
@@ -1160,7 +1210,7 @@ mod tests {
         assert_eq!(
             section_label_for_field(&pages, "terminal.terminalCopyOnSelect"),
             Some(FieldLocation {
-                page_index: 6,
+                page_index: 7,
                 sub_page_slug: Some("advanced"),
                 section: Some("Input"),
             })
@@ -1168,7 +1218,7 @@ mod tests {
         assert_eq!(
             section_label_for_field(&pages, "editor.editorFormatOnSave"),
             Some(FieldLocation {
-                page_index: 3,
+                page_index: 4,
                 sub_page_slug: None,
                 section: Some("Formatting & Save"),
             })
@@ -1201,11 +1251,11 @@ mod tests {
         assert_eq!(resolve_slug(&pages, "window-layout"), None);
         assert_eq!(
             resolve_slug(&pages, "terminal/does-not-exist"),
-            Some((6, None))
+            Some((7, None))
         );
         assert_eq!(
             resolve_slug(&pages, "terminal/advanced"),
-            Some((6, Some(2)))
+            Some((7, Some(2)))
         );
     }
 }

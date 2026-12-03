@@ -43,7 +43,7 @@ mod imp {
     use crate::hosted_pane::{Pane, PaneTransport};
     use crate::registry::SessionBackend;
     use crate::session::RemoteFeed;
-    use crate::{EmulatorConfig, SessionOptions, TermDimensions, TerminalColors};
+    use crate::{SessionOptions, TermDimensions, TerminalColors};
 
     fn grid(dimensions: TermDimensions) -> (u16, u16) {
         (
@@ -128,7 +128,7 @@ mod imp {
             &self,
             colors: TerminalColors,
             dimensions: TermDimensions,
-            _options: SessionOptions,
+            options: SessionOptions,
             event_notify: Arc<Notify>,
         ) -> Result<SessionBackend, String> {
             let (cols, rows) = grid(dimensions);
@@ -140,7 +140,7 @@ mod imp {
                 colors,
                 dimensions,
                 (cols, rows),
-                EmulatorConfig::default(),
+                options.emulator_config(),
                 event_notify,
             );
             *lock(&self.feed) = Some(pane.shared.feed.clone());
@@ -191,6 +191,10 @@ mod imp {
 
         fn detach(&self) {
             self.services.detach_pane(&self.ssh_id);
+        }
+
+        fn host_forwards_notifications(&self) -> bool {
+            self.services.forwards_notifications()
         }
 
         fn kill(&self, _exited: bool) {

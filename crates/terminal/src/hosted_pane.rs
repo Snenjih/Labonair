@@ -16,8 +16,9 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use labonair_terminal_core::TerminalNotification;
 use labonair_terminal_host::client::SessionSink;
-use labonair_terminal_host::protocol::{DetachReason, ErrorKind};
+use labonair_terminal_host::protocol::{DetachReason, ErrorKind, ProgramResumeResult};
 use labonair_util::sync::lock;
 use tokio::sync::Notify;
 
@@ -69,6 +70,11 @@ pub(crate) trait PaneTransport: Send + Sync + 'static {
     fn detach(&self);
     /// End the session (`exited`: it already ended, only acknowledge it).
     fn kill(&self, exited: bool);
+    /// Whether the daemon forwards program notifications itself (ADR 0031);
+    /// otherwise the pane takes them from the byte stream.
+    fn host_forwards_notifications(&self) -> bool {
+        false
+    }
     /// Whether [`Self::foreground_name`] is meaningful.
     fn tracks_foreground(&self) -> bool {
         false
@@ -256,7 +262,29 @@ impl<T: PaneTransport> SessionSink for Sink<T> {
     }
 
     fn output(&self, data: &[u8]) {
-        self.0.feed.feed_hosted(data, false);
+        let shared = &self.0;
+        // Without daemon forwarding only the lease holder notifies (ADR 0031).
+        let notify = !shared.transport.host_forwards_notifications()
+            && (!shared.state_known.load(Ordering::SeqCst)
+                || shared.controls_resize.load(Ordering::SeqCst));
+        shared.feed.feed_hosted_live(data, notify);
+    }
+
+    fn notification(&self, title: Option<String>, body: String) {
+        if let Some(n) = TerminalNotification::new(title.as_deref(), &body) {
+            self.0.feed.post_notification(n);
+        }
+    }
+
+    fn program_resume_update(&self, result: ProgramResumeResult) {
+        match result {
+            ProgramResumeResult::Accepted { report } => {
+                self.0.feed.post_program_resume_update(Ok(report));
+            }
+            ProgramResumeResult::Rejected { owner_pid } => {
+                self.0.feed.post_program_resume_update(Err(owner_pid));
+            }
+        }
     }
 
     fn exited(&self, exit_code: Option<i32>) {
@@ -388,14 +416,52 @@ mod tests {
     use super::*;
     use labonair_terminal_core::TerminalEvent;
 
+    fn notification_count(pane: &Pane<Arc<Fake>>) -> usize {
+        pane.remote
+            .drain_events()
+            .iter()
+            .filter(|e| matches!(e, TerminalEvent::Notification(_)))
+            .count()
+    }
+
+    #[test]
+    fn replay_and_non_controllers_stay_silent_without_daemon_forwarding() {
+        let (_, pane) = pane();
+        let sink = pane.sink();
+        sink.snapshot(b"\x1b]9;old\x07", false);
+        sink.snapshot(b"\x1b]9;old\x07", true);
+        assert_eq!(notification_count(&pane), 0);
+        sink.attachment_state(2, true);
+        sink.output(b"\x1b]9;live\x07");
+        assert_eq!(notification_count(&pane), 1);
+        sink.attachment_state(2, false);
+        sink.output(b"\x1b]9;other\x07");
+        assert_eq!(notification_count(&pane), 0);
+    }
+
+    #[test]
+    fn a_forwarding_daemon_replaces_the_byte_stream() {
+        let (fake, pane) = pane();
+        fake.forwards.store(true, Ordering::SeqCst);
+        let sink = pane.sink();
+        sink.output(b"\x1b]9;live\x07");
+        assert_eq!(notification_count(&pane), 0);
+        sink.notification(None, "live".into());
+        assert_eq!(notification_count(&pane), 1);
+    }
+
     #[derive(Default)]
     struct Fake {
+        forwards: AtomicBool,
         resizes: Mutex<Vec<(u16, u16)>>,
         /// `detach` / `kill(exited)` calls, in order.
         calls: Mutex<Vec<&'static str>>,
     }
 
     impl PaneTransport for Arc<Fake> {
+        fn host_forwards_notifications(&self) -> bool {
+            self.forwards.load(Ordering::SeqCst)
+        }
         fn wire_id(&self) -> u64 {
             7
         }

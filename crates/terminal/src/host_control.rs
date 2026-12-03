@@ -64,6 +64,27 @@ impl HostControl {
         .await
     }
 
+    /// Sensitive OSC 7577 reports owned by a detached local pane.
+    pub async fn list_program_resume_reports(
+        &self,
+        id: u64,
+    ) -> Result<Vec<labonair_terminal_core::resume_protocol::ResumeReport>, String> {
+        let this = self.clone();
+        run(CALL_TIMEOUT, move || {
+            this.running()?.list_program_resume_reports(id)
+        })
+        .await
+    }
+
+    /// Delete one private report owned by `owner_pid` in a detached local pane.
+    pub async fn clear_program_resume_report(&self, id: u64, owner_pid: u32) -> Result<(), String> {
+        let this = self.clone();
+        run(CALL_TIMEOUT, move || {
+            this.running()?.clear_program_resume_report(id, owner_pid)
+        })
+        .await
+    }
+
     /// End one session.
     pub async fn kill(&self, id: u64) -> Result<(), String> {
         let this = self.clone();

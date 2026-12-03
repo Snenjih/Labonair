@@ -131,6 +131,7 @@ impl PaneState {
         Some(SerializedPane {
             kind: kind.to_string(),
             state: state.ok()?,
+            label: None,
         })
     }
 }
@@ -144,6 +145,9 @@ pub struct SerializedPane {
     pub kind: String,
     #[serde(default)]
     pub state: Value,
+    /// Pane label; absent in older snapshots and shared records.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
 }
 
 impl SerializedPane {
@@ -324,6 +328,22 @@ impl SerializedTree {
         Self { root, active }
     }
 
+    /// Attach each leaf's label (by file-local pane id).
+    pub(crate) fn set_labels(&mut self, label_of: impl Fn(PaneId) -> Option<String>) {
+        fn walk(node: &mut SerializedNode, label_of: &impl Fn(PaneId) -> Option<String>) {
+            match node {
+                SerializedNode::Pane { id, pane } => pane.label = label_of(*id),
+                SerializedNode::Axis { members, .. } => {
+                    members.iter_mut().for_each(|m| walk(m, label_of))
+                }
+                SerializedNode::Unknown => {}
+            }
+        }
+        if let Some(root) = &mut self.root {
+            walk(root, &label_of);
+        }
+    }
+
     /// Number of leaves.
     pub fn leaf_count(&self) -> usize {
         self.root.as_ref().map_or(0, count_leaves)
@@ -398,6 +418,8 @@ pub struct RestoredTree {
     /// `(file-local id, new id)` for every restored leaf, in visual order.
     /// Duplicate old ids in a corrupt file simply appear twice.
     pub remap: Vec<(PaneId, PaneId)>,
+    /// `(new id, label)` of the labelled leaves.
+    pub labels: Vec<(PaneId, String)>,
     /// Leaves / nodes discarded as unknown, invalid or too deep.
     pub dropped: usize,
 }
@@ -418,6 +440,7 @@ struct RestoreCtx<'a> {
     keep: &'a dyn Fn(&PaneState) -> bool,
     panes: Vec<(PaneId, PaneState)>,
     remap: Vec<(PaneId, PaneId)>,
+    labels: Vec<(PaneId, String)>,
     dropped: usize,
 }
 
@@ -447,6 +470,9 @@ fn restore_node(node: &SerializedNode, depth: usize, cx: &mut RestoreCtx<'_>) ->
                 let new = (cx.alloc)();
                 cx.remap.push((*id, new));
                 cx.panes.push((new, state));
+                if let Some(label) = &pane.label {
+                    cx.labels.push((new, label.clone()));
+                }
                 Some(Member::Pane(new))
             }
             None => {
@@ -502,6 +528,7 @@ pub fn restore_tree(
         keep,
         panes: Vec::new(),
         remap: Vec::new(),
+        labels: Vec::new(),
         dropped: 0,
     };
     let root = tree.root.as_ref().and_then(|r| restore_node(r, 0, &mut cx));
@@ -520,6 +547,7 @@ pub fn restore_tree(
         layout,
         panes: cx.panes,
         remap: cx.remap,
+        labels: cx.labels,
         dropped: cx.dropped,
     }
 }
@@ -1093,6 +1121,7 @@ mod tests {
         SerializedNode::Pane {
             id,
             pane: SerializedPane {
+                label: None,
                 kind: kind.into(),
                 state,
             },
@@ -1354,5 +1383,27 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn pane_labels_round_trip_and_old_leaves_load_without_one() {
+        let old: SerializedTree = serde_json::from_value(serde_json::json!({
+            "root": {"type": "pane", "id": 4, "kind": "terminal", "state": {"kind": "local"}}
+        }))
+        .expect("old tree");
+        assert!(restore_tree(&old, &mut counter(10), &keep_all)
+            .labels
+            .is_empty());
+        assert!(!serde_json::to_string(&old).expect("json").contains("label"));
+
+        let mut tree = old;
+        tree.set_labels(|pane| (pane == 4).then(|| "build".to_string()));
+        let json = serde_json::to_string(&tree).expect("json");
+        let again: SerializedTree = serde_json::from_str(&json).expect("labelled tree");
+        let restored = restore_tree(&again, &mut counter(10), &keep_all);
+        assert_eq!(
+            restored.labels,
+            [(restored.panes[0].0, "build".to_string())]
+        );
     }
 }
