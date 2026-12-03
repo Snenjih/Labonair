@@ -409,7 +409,7 @@ impl Workspace {
         else {
             return false;
         };
-        let view = self.new_terminal_view(handle, window, cx);
+        let view = self.new_terminal_view(handle, tab_id, pane, window, cx);
         self.panes.insert(
             pane,
             PaneEntry {
@@ -556,7 +556,7 @@ impl Workspace {
                         None,
                         cx,
                     ) {
-                        let view = self.new_terminal_view(handle, window, cx);
+                        let view = self.new_terminal_view(handle, tab_id, pane, window, cx);
                         if let Resume::Offer { command, note } = resume {
                             view.update(cx, |v, cx| v.offer_resume(command, note, cx));
                         }

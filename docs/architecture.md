@@ -87,6 +87,10 @@ The workspace has the crates below (verify with `ls crates/` and `scripts/crate-
 | `labonair-power` | Platform sleep-prevention request handle; currently implemented on macOS. |
 | `labonair-errors` | Structured, UI-free domain error contract and recovery metadata. |
 | `labonair-events` | UI-free in-process transport primitives for adapter-level events. Owns no product event vocabulary or state; SSH, MCP, and Transfers translate raw events into their own typed contracts. No feature semantics or second global event registry may be added. |
+| `labonair-automation-core` | UI-free public automation event catalog and bounded subscriber contract ([ADR 0035](adr/0035-public-automation-event-catalog.md)); feature owners adapt their typed events into this vocabulary. It does not depend on feature modules or replace `labonair-events` transport primitives. |
+| `labonair-control` | Same-user Unix control protocol and framed client/server transport ([ADR 0036](adr/0036-local-automation-control-socket-and-cli.md)); dispatches only through typed owner handlers. Per-process socket naming is defined by [ADR 0040](adr/0040-per-process-control-sockets.md). |
+| `labonair-cli` | Headless-capable CLI parser, presentation, and confirmed PATH-link operation for the `labonair` executable ([ADR 0036](adr/0036-local-automation-control-socket-and-cli.md), [ADR 0041](adr/0041-cli-path-install-link.md)); app startup dispatches known subcommands before GPUI initialization. Per-instance discovery is defined by [ADR 0040](adr/0040-per-process-control-sockets.md). |
+| `labonair-scripting` | User-only Luau worker, staged contributions, and typed host-call protocol ([ADR 0038](adr/0038-luau-user-scripting-runtime.md), [ADR 0047](adr/0047-user-script-host-bridge.md), [ADR 0048](adr/0048-defer-lua-ui-and-contribution-apis.md)); no GPUI or shell dependency. |
 | `labonair-util` | Std-only, dependency-free leaf with tiny shared primitives: poison-tolerant `sync::lock`, `hash::fnv1a`, unix-epoch `time` helpers, `fs::atomic_write` and `fs::create_private_dir_all` (ADR 0021). No product logic. |
 | `labonair-secrets` | Keychain and secret references. |
 | `labonair-persistence` | Shared SQLite connection and schema lifecycle; feature modules own their stores and queries. |
@@ -100,7 +104,7 @@ The workspace has the crates below (verify with `ls crates/` and `scripts/crate-
 
 | Module | Canonical crate | Siblings | Ownership boundary |
 |---|---|---|---|
-| Settings | `labonair-settings` | `-settings-content`, `-settings-json`, `-settings-macros`, `-settings-ui` | Typed values, layered persistence, the Settings surface registry contract, value-only settings UI. |
+| Settings | `labonair-settings` | `-settings-content`, `-settings-json`, `-settings-macros`, `-settings-ui` | Typed values, layered persistence, the Settings surface registry contract, value-only settings UI, and asynchronous user-layer reload ([ADR 0039](adr/0039-async-user-settings-reload.md)). |
 | Keymap | `labonair-keymap` | `-keymap-ui` | Binding descriptors, file data, resolution, conflicts, presentation adapter; no feature behavior. |
 | Command palette | `labonair-command-palette-core` | `-command-palette`, `-command-palette-runtime` | UI-free owner-contributed command/search metadata; UI sibling owns Smart ranking, navigation, and bounded local usage personalization; runtime sibling carries owner GPUI handlers ([ADR 0019](adr/0019-smart-command-palette-search.md)). |
 | Notifications | `labonair-notifications-core` | `-notifications` | Notification registry/state, grouped statusbar dropdown, and opt-in toast presentation ([ADR 0011](adr/0011-actionable-notification-presentations.md)). |

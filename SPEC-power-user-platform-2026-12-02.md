@@ -2,7 +2,7 @@
 
 Written against `main` @ `58df15e`. Produced by reading code and docs plus external research. When it was written, nothing in it had been implemented.
 
-**Implementation status (2026-12-02):** WP0 to WP4 are implemented and gate-tested; WP5 to WP11 are open; work is paused. Native visual and macOS behaviour is unverified. [`SPEC-power-user-platform-2026-12-02-progress.md`](SPEC-power-user-platform-2026-12-02-progress.md) is authoritative for status and deviations. Sections 4 and 6.4 describe the state before implementation.
+**Implementation status (2026-12-02):** WP0 to WP9 are resolved within the recorded implementation and deferral scopes and gate-tested. WP7 implements the core runtime and owner bridge; UI prompts, function-valued bindings, dynamic status items, and layout APIs are deferred by ADR 0048. WP8 restore launch, app-host lifecycle, complete inspection, and agent-hook follow-ups are deferred by ADR 0044. WP10 P2/P3 and WP11 are deferred by ADR 0046. Native visual and macOS behaviour remains unverified. [`SPEC-power-user-platform-2026-12-02-progress.md`](SPEC-power-user-platform-2026-12-02-progress.md) is authoritative for item-level status and deviations. Sections 4 and 6.4 describe the state before implementation.
 
 This document is self-contained: an agent with no prior conversation context should be able to work from it, together with the repository's `CLAUDE.md` and `docs/`.
 

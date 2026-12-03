@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 
 use labonair_terminal_core::TerminalNotification;
 use labonair_terminal_host::client::SessionSink;
-use labonair_terminal_host::protocol::{DetachReason, ErrorKind};
+use labonair_terminal_host::protocol::{DetachReason, ErrorKind, ProgramResumeResult};
 use labonair_util::sync::lock;
 use tokio::sync::Notify;
 
@@ -273,6 +273,17 @@ impl<T: PaneTransport> SessionSink for Sink<T> {
     fn notification(&self, title: Option<String>, body: String) {
         if let Some(n) = TerminalNotification::new(title.as_deref(), &body) {
             self.0.feed.post_notification(n);
+        }
+    }
+
+    fn program_resume_update(&self, result: ProgramResumeResult) {
+        match result {
+            ProgramResumeResult::Accepted { report } => {
+                self.0.feed.post_program_resume_update(Ok(report));
+            }
+            ProgramResumeResult::Rejected { owner_pid } => {
+                self.0.feed.post_program_resume_update(Err(owner_pid));
+            }
         }
     }
 

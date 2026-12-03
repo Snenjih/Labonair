@@ -455,6 +455,7 @@ fn terminal_from(p: &Preferences) -> TerminalContent {
         resume_on_restore: None,
         orphan_sessions: None,
         resume_commands: None,
+        resume_rules: None,
         detached_scrollback_lines: None,
         agent_integrations: None,
         agent_integration_claude_code: None,

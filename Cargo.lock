@@ -4133,13 +4133,20 @@ version = "1.0.0"
 dependencies = [
  "gpui",
  "gpui-component",
+ "labonair-automation-core",
+ "labonair-cli",
+ "labonair-command-palette-core",
+ "labonair-command-palette-runtime",
  "labonair-filesystem",
+ "labonair-scripting",
  "labonair-shell",
  "labonair-terminal",
  "labonair-theme",
+ "libc",
  "objc2",
  "objc2-app-kit",
  "objc2-foundation",
+ "serde_json",
  "tokio",
  "tracing",
  "tracing-subscriber",
@@ -4181,6 +4188,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "labonair-automation-core"
+version = "1.0.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "labonair-background"
 version = "1.0.0"
 dependencies = [
@@ -4203,6 +4218,23 @@ name = "labonair-background-host"
 version = "1.0.0"
 dependencies = [
  "gpui",
+]
+
+[[package]]
+name = "labonair-cli"
+version = "1.0.0"
+dependencies = [
+ "dirs 6.0.0",
+ "jsonc-parser",
+ "labonair-command-palette-core",
+ "labonair-control",
+ "labonair-settings-content",
+ "labonair-terminal-core",
+ "libc",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.20",
+ "tokio",
 ]
 
 [[package]]
@@ -4237,6 +4269,20 @@ dependencies = [
  "gpui",
  "labonair-command-palette-core",
  "serde_json",
+]
+
+[[package]]
+name = "labonair-control"
+version = "1.0.0"
+dependencies = [
+ "labonair-automation-core",
+ "labonair-util",
+ "libc",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.20",
+ "tokio",
+ "tokio-util",
 ]
 
 [[package]]
@@ -4647,6 +4693,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "labonair-scripting"
+version = "1.0.0"
+dependencies = [
+ "labonair-automation-core",
+ "labonair-settings-content",
+ "mlua",
+ "serde_json",
+ "thiserror 2.0.20",
+ "tracing",
+]
+
+[[package]]
 name = "labonair-secrets"
 version = "1.0.0"
 dependencies = [
@@ -4768,10 +4826,13 @@ dependencies = [
  "gpui",
  "gpui-component",
  "labonair-activity-ui",
+ "labonair-automation-core",
  "labonair-background",
+ "labonair-cli",
  "labonair-command-palette",
  "labonair-command-palette-core",
  "labonair-command-palette-runtime",
+ "labonair-control",
  "labonair-editor",
  "labonair-editor-ui",
  "labonair-errors",
@@ -4904,8 +4965,10 @@ version = "1.0.0"
 dependencies = [
  "alacritty_terminal",
  "gpui",
+ "labonair-automation-core",
  "labonair-command-palette-core",
  "labonair-command-palette-runtime",
+ "labonair-settings-content",
  "labonair-terminal-core",
  "labonair-terminal-host",
  "labonair-theme",
@@ -4920,12 +4983,16 @@ name = "labonair-terminal-core"
 version = "1.0.0"
 dependencies = [
  "alacritty_terminal",
+ "base64",
  "flate2",
  "labonair-terminal-integration",
  "labonair-util",
  "libc",
  "portable-pty",
+ "rand 0.8.8",
  "rustix 0.38.44",
+ "serde",
+ "sha2 0.10.9",
  "tokio",
  "uuid",
 ]
@@ -4951,6 +5018,7 @@ dependencies = [
  "rusqlite",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tokio",
  "tracing",
  "tracing-subscriber",
@@ -5105,6 +5173,7 @@ dependencies = [
  "jsonc-parser",
  "labonair-activity-ui",
  "labonair-ai",
+ "labonair-automation-core",
  "labonair-background-host",
  "labonair-command-palette",
  "labonair-command-palette-core",
@@ -5326,6 +5395,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "luau0-src"
+version = "0.24.1+luau748"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ab2f621c6f730cd6bce953ba86144e1c3acd1e7b4f0032bfac14d31ea2c9fb34"
+dependencies = [
+ "cc",
+]
+
+[[package]]
 name = "lyon"
 version = "1.0.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5441,6 +5519,12 @@ name = "matchit"
 version = "0.8.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "47e1ffaa40ddd1f3ed91f717a33c8c0ee23fff369e3aa8772b9605cc1d22f4c3"
+
+[[package]]
+name = "maybe-dangling"
+version = "0.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "59dbb09ed53f8e4f314e353dc6c1853ae5b4c480a668a422657804a544ea9f65"
 
 [[package]]
 name = "maybe-rayon"
@@ -5630,6 +5714,38 @@ dependencies = [
  "pkcs8",
  "rand_core 0.10.1",
  "sha3 0.11.0",
+]
+
+[[package]]
+name = "mlua"
+version = "0.12.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b9d9ed6deb2d17dbd89b71140f7fb8c6a3e5d897cd1bbc82ffaec1658bed6983"
+dependencies = [
+ "bstr",
+ "either",
+ "erased-serde",
+ "libc",
+ "maybe-dangling",
+ "mlua-sys",
+ "num-traits",
+ "parking_lot",
+ "rustc-hash 2.1.3",
+ "serde",
+ "serde-value",
+]
+
+[[package]]
+name = "mlua-sys"
+version = "0.14.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8db86de232224cf3909104dd1a2b46eaf94f0f31e137dd15f1ff185a1e54a31f"
+dependencies = [
+ "cc",
+ "cfg-if",
+ "libc",
+ "luau0-src",
+ "pkg-config",
 ]
 
 [[package]]
@@ -6266,6 +6382,15 @@ name = "option-ext"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "04744f49eae99ab78e0d5c0b603ab218f515ea8cfe5a456d7629ad883a3b6e7d"
+
+[[package]]
+name = "ordered-float"
+version = "2.10.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "68f19d67e5a2795c94e73e0bb1cc1a7edeb2e28efd39e2e1c9b7a40c1108b11c"
+dependencies = [
+ "num-traits",
+]
 
 [[package]]
 name = "ordered-stream"
@@ -8148,6 +8273,16 @@ checksum = "4148590afebada386688f18773da617792bf2ef03ffc1e4cbd2b1d45b023e0ba"
 dependencies = [
  "serde_core",
  "serde_derive",
+]
+
+[[package]]
+name = "serde-value"
+version = "0.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f3a1a3341211875ef120e117ea7fd5228530ae7e7036a779fdc9117be6b3282c"
+dependencies = [
+ "ordered-float",
+ "serde",
 ]
 
 [[package]]

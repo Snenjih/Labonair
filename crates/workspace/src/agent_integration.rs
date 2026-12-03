@@ -138,6 +138,26 @@ impl Workspace {
             let view = self.panes[&id].view.read(cx);
             // Foreground program tile (node, python, htop ...); idle shell = none.
             let foreground = view.handle().foreground_process();
+            let foreground_name = foreground.as_ref().map(|process| process.name.clone());
+            let previous_name = self
+                .foreground_names
+                .insert(id, foreground_name.clone())
+                .flatten();
+            if previous_name != foreground_name {
+                let identity = self
+                    .tab_of_pane(id)
+                    .map(|tab| self.automation_identity(id, tab, cx))
+                    .unwrap_or_else(|| labonair_automation_core::EventIdentity {
+                        pane: Some(self.public_pane_id(id)),
+                        ..Default::default()
+                    });
+                self.automation_events.publish(
+                    labonair_automation_core::EventKind::TerminalProcessChanged {
+                        name: foreground_name,
+                    },
+                    identity,
+                );
+            }
             let program = foreground
                 .as_ref()
                 .and_then(|p| crate::program_tile::program_tile(&p.name));
@@ -163,7 +183,25 @@ impl Workspace {
             }
             .filter(|a| enabled(*a));
             let Some(agent) = agent else {
-                changed |= self.agents.remove(&id).is_some();
+                if let Some(previous) = self.agents.remove(&id) {
+                    changed = true;
+                    if previous.status.is_some() {
+                        let identity = self
+                            .tab_of_pane(id)
+                            .map(|tab| self.automation_identity(id, tab, cx))
+                            .unwrap_or_else(|| labonair_automation_core::EventIdentity {
+                                pane: Some(self.public_pane_id(id)),
+                                ..Default::default()
+                            });
+                        self.automation_events.publish(
+                            labonair_automation_core::EventKind::AgentStatusChanged {
+                                agent: previous.agent.key().to_owned(),
+                                status: "stopped".to_owned(),
+                            },
+                            identity,
+                        );
+                    }
+                }
                 continue;
             };
             let raw = classify(
@@ -187,9 +225,35 @@ impl Workspace {
                 changed = true;
             }
             let (status, done) = entry.tracker.update(raw);
+            let previous_status = entry.status;
             let asks = status == Some(AgentStatus::NeedsInput) && entry.status != status;
             changed |= entry.status != status;
             entry.status = status;
+            let status_change = (previous_status != status)
+                .then_some(status)
+                .flatten()
+                .map(|status| (agent, status));
+            if let Some((agent, status)) = status_change {
+                let identity = self
+                    .tab_of_pane(id)
+                    .map(|tab| self.automation_identity(id, tab, cx))
+                    .unwrap_or_else(|| labonair_automation_core::EventIdentity {
+                        pane: Some(self.public_pane_id(id)),
+                        ..Default::default()
+                    });
+                let status = match status {
+                    AgentStatus::Working => "working",
+                    AgentStatus::NeedsInput => "needs_input",
+                    AgentStatus::Done => "done",
+                };
+                self.automation_events.publish(
+                    labonair_automation_core::EventKind::AgentStatusChanged {
+                        agent: agent.key().to_owned(),
+                        status: status.to_owned(),
+                    },
+                    identity,
+                );
+            }
             if asks {
                 alerts.push((id, agent, AgentAlertStatus::NeedsInput));
             }

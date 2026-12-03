@@ -13,6 +13,7 @@
 
 use labonair_settings_content::{
     appearance::{Animations, AppearanceContent, PaneLayout},
+    automation::{AutomationContent, ControlSocketSetting},
     connections::ConnectionsContent,
     editor::{
         EditorContent, EditorCursorStyle, EditorDiagnosticMaxSeverity, EditorDocumentColorMode,
@@ -39,6 +40,24 @@ fn bounded_finite_float(value: Option<f32>, default: f32, min: f32, max: f32) ->
         .filter(|value| value.is_finite())
         .unwrap_or(default)
         .clamp(min, max)
+}
+
+/// `automation` area — user-only local automation control policy.
+#[derive(Clone, Debug, PartialEq, RegisterSetting)]
+pub struct AutomationSettings(AutomationContent);
+
+impl Settings for AutomationSettings {
+    fn from_settings(content: &SettingsContent) -> Self {
+        let mut merged = AutomationContent::defaults();
+        merged.merge_from(&content.automation);
+        Self(merged)
+    }
+}
+
+impl AutomationSettings {
+    pub fn control_socket(&self) -> ControlSocketSetting {
+        self.0.control_socket.unwrap_or_default()
+    }
 }
 
 /// `general` area — startup / lifecycle behaviour (app color-mode preference,
@@ -437,6 +456,11 @@ impl TerminalSettings {
     /// User overrides of the foreground-process -> resume-command table.
     pub fn resume_commands(&self) -> std::collections::BTreeMap<String, String> {
         self.0.resume_commands.clone().unwrap_or_default()
+    }
+
+    /// User-only trust rules for authenticated OSC 7577 reports.
+    pub fn resume_rules(&self) -> Vec<labonair_settings_content::terminal::ResumeTrustRuleContent> {
+        self.0.resume_rules.clone().unwrap_or_default()
     }
 
     /// Whether agent integrations (tab logo/status/notification) are on.

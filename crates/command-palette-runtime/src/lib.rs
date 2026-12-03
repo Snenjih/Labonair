@@ -19,7 +19,8 @@ use serde_json::Value;
 mod runtime_commands;
 
 pub use runtime_commands::{
-    register_runtime_command, remove_runtime_source, with_runtime_descriptors, RuntimeCommands,
+    register_runtime_command, remove_runtime_source, replace_runtime_commands,
+    with_runtime_descriptors, RuntimeCommands,
 };
 
 /// A main-thread command callback. Owner crates capture only the entities and
@@ -166,6 +167,18 @@ impl CommandHandlerRegistry {
         handler: impl Fn(Value, &CommandInvocation, &mut Window, &mut App) -> CommandResult + 'static,
     ) -> Result<(), CommandId> {
         self.register_typed(id, handler)?;
+        self.sources.insert(id, source.to_string());
+        Ok(())
+    }
+
+    /// [`Self::register_typed_from`] for a handler already held in shared form.
+    pub fn register_typed_shared_from(
+        &mut self,
+        source: &str,
+        id: CommandId,
+        handler: TypedCommandHandler,
+    ) -> Result<(), CommandId> {
+        self.entries.insert(id, Handler::Typed(handler))?;
         self.sources.insert(id, source.to_string());
         Ok(())
     }
@@ -335,5 +348,50 @@ mod tests {
             registry.owners().collect::<Vec<_>>(),
             ["unrelated", "owner"]
         );
+    }
+
+    #[gpui::test]
+    fn replacing_runtime_source_is_atomic_and_removes_old_commands(cx: &mut gpui::TestAppContext) {
+        let first = CommandId::intern("user::FirstScript").expect("first id");
+        let duplicate = CommandId::intern("user::DuplicateScript").expect("duplicate id");
+        let window = cx.add_empty_window();
+        window.update(|_, cx| {
+            let handler: TypedCommandHandler = Rc::new(|_, _, _, _| Ok(Value::Null));
+            replace_runtime_commands(
+                cx,
+                "user-script",
+                vec![(CommandDescriptor::new(first, "First", "User"), handler)],
+            )
+            .expect("initial source registers");
+            assert!(cx
+                .global::<RuntimeCommands>()
+                .metadata()
+                .command(first)
+                .is_some());
+
+            let handler: TypedCommandHandler = Rc::new(|_, _, _, _| Ok(Value::Null));
+            let result = replace_runtime_commands(
+                cx,
+                "user-script",
+                vec![
+                    (
+                        CommandDescriptor::new(duplicate, "One", "User"),
+                        handler.clone(),
+                    ),
+                    (CommandDescriptor::new(duplicate, "Two", "User"), handler),
+                ],
+            );
+            assert!(result.is_err());
+            let commands = cx.global::<RuntimeCommands>();
+            assert!(commands.metadata().command(first).is_some());
+            assert!(commands.metadata().command(duplicate).is_none());
+
+            replace_runtime_commands(cx, "user-script", Vec::new()).expect("clear source");
+            assert!(cx
+                .global::<RuntimeCommands>()
+                .metadata()
+                .command(first)
+                .is_none());
+        });
     }
 }

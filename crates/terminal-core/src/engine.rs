@@ -13,6 +13,7 @@
 //! T02-004): every [`alacritty_terminal::vte::ansi::Color`] on a cell becomes a
 //! concrete [`Rgb`] taken from the active theme, never an Alacritty default.
 
+use std::collections::HashMap;
 use std::sync::mpsc::SyncSender;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -27,6 +28,7 @@ use alacritty_terminal::term::{Config, Term, TermMode};
 use alacritty_terminal::vte::ansi::{Color as AnsiColor, CursorShape, NamedColor, Processor, Rgb};
 
 use crate::notification::{RateLimiter, TerminalNotification};
+use crate::resume_protocol::{parse_resume_report, ResumeParseResult, ResumeReport};
 use crate::TerminalColors;
 
 /// Default scrollback depth (lines kept above the viewport). Mirrors the
@@ -125,6 +127,11 @@ pub enum TerminalEvent {
     /// OSC 9 / OSC 777: a program asked to raise a notification (sanitised and
     /// rate-limited, ADR 0031).
     Notification(TerminalNotification),
+    /// Authenticated OSC 7577 request or clear operation.
+    ProgramResume(ResumeReport),
+    /// Authenticated but invalid OSC 7577 request; records for this owner
+    /// must be discarded.
+    ProgramResumeRejected { owner_pid: Option<u32> },
 }
 
 /// Send a terminal event without allowing a burst of repaint notifications to
@@ -424,6 +431,10 @@ enum OscUpdate {
     CommandFinished(Option<i32>),
     /// OSC 9 / OSC 777;notify.
     Notification(TerminalNotification),
+    ProgramResume(ResumeReport),
+    ProgramResumeRejected {
+        owner_pid: Option<u32>,
+    },
 }
 
 /// Sniffs OSC 7 (cwd), OSC 133 A/B/C/D (shell integration) and OSC 0/1/2
@@ -442,9 +453,18 @@ struct OscSniffer {
     /// the next A/D) — untrusted OSC 7 from command output is then ignored,
     /// matching the reference `registerCwdHandler`.
     in_command: bool,
+    resume_token: Option<String>,
+    resume_times: HashMap<u32, u64>,
 }
 
 impl OscSniffer {
+    fn with_resume_token(token: Option<String>) -> Self {
+        Self {
+            resume_token: token,
+            ..Self::default()
+        }
+    }
+
     fn feed(&mut self, bytes: &[u8], out: &mut Vec<OscUpdate>) {
         for &b in bytes {
             if self.in_osc {
@@ -535,6 +555,23 @@ impl OscSniffer {
             b"777" => {
                 out.extend(TerminalNotification::from_osc777(rest).map(OscUpdate::Notification))
             }
+            b"7577" => {
+                let Some(token) = self.resume_token.as_deref() else {
+                    return;
+                };
+                match parse_resume_report(rest, token, unix_time_secs(), |pid| {
+                    self.resume_times.get(&pid).copied()
+                }) {
+                    ResumeParseResult::Ignored => {}
+                    ResumeParseResult::Rejected { owner_pid } => {
+                        out.push(OscUpdate::ProgramResumeRejected { owner_pid });
+                    }
+                    ResumeParseResult::Accepted(report) => {
+                        self.resume_times.insert(report.pid, report.time);
+                        out.push(OscUpdate::ProgramResume(report));
+                    }
+                }
+            }
             _ => {}
         }
     }
@@ -544,6 +581,12 @@ impl OscSniffer {
         self.in_osc = false;
         self.saw_esc = false;
     }
+}
+
+fn unix_time_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |duration| duration.as_secs())
 }
 
 /// Parse an OSC 7 payload (`file://host/percent%20encoded/path`) into a plain,
@@ -708,6 +751,18 @@ impl TerminalEmulator {
         event_tx: SyncSender<TerminalEvent>,
         cfg: EmulatorConfig,
     ) -> Self {
+        Self::new_with_resume_token(colors, dimensions, event_tx, cfg, None)
+    }
+
+    /// Like [`Self::new_with`] with the private token owned by this PTY.
+    /// The token is retained only inside the raw-stream sniffer.
+    pub fn new_with_resume_token(
+        colors: TerminalColors,
+        dimensions: TermDimensions,
+        event_tx: SyncSender<TerminalEvent>,
+        cfg: EmulatorConfig,
+        resume_token: Option<String>,
+    ) -> Self {
         let config = cfg.to_alac_config();
         let pty_out = Arc::new(Mutex::new(Vec::new()));
         let proxy = EventProxy::new(event_tx, Arc::clone(&pty_out));
@@ -719,7 +774,7 @@ impl TerminalEmulator {
             parser: Processor::new(),
             colors,
             dimensions,
-            sniffer: OscSniffer::default(),
+            sniffer: OscSniffer::with_resume_token(resume_token),
             notification_rate: RateLimiter::default(),
             pty_out,
             metadata: SessionMetadata::default(),
@@ -802,6 +857,12 @@ impl TerminalEmulator {
                     if self.notification_rate.allow(Instant::now()) {
                         extra.push(TerminalEvent::Notification(notification));
                     }
+                }
+                OscUpdate::ProgramResume(report) => {
+                    extra.push(TerminalEvent::ProgramResume(report));
+                }
+                OscUpdate::ProgramResumeRejected { owner_pid } => {
+                    extra.push(TerminalEvent::ProgramResumeRejected { owner_pid });
                 }
             }
         }
@@ -1296,6 +1357,63 @@ mod tests {
             TerminalEmulator::new(colors, TermDimensions::new(cols, rows), tx),
             rx,
         )
+    }
+
+    #[test]
+    fn authenticated_program_resume_is_emitted_only_by_token_owning_emulator() {
+        use sha2::{Digest, Sha256};
+        let token = "0123456789abcdef0123456789abcdef";
+        let now = unix_time_secs();
+        let signed = format!("pid=456:time={now}:argv=bnZpbQ==");
+        let mut hash = Sha256::new();
+        hash.update(signed.as_bytes());
+        hash.update(b":");
+        hash.update(token.as_bytes());
+        let mac = hash
+            .finalize()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>();
+        let sequence = format!("\x1b]7577;{signed}:mac={mac}\x07");
+        assert!(matches!(
+            parse_resume_report(format!("{signed}:mac={mac}").as_bytes(), token, now, |_| {
+                None
+            }),
+            ResumeParseResult::Accepted(_)
+        ));
+        let mut sniffed = Vec::new();
+        let mut sniffer = OscSniffer::with_resume_token(Some(token.to_owned()));
+        sniffer.feed(sequence.as_bytes(), &mut sniffed);
+        assert!(
+            matches!(sniffed.as_slice(), [OscUpdate::ProgramResume(_)]),
+            "{sniffed:?} {:?} {} {}",
+            sniffer.buf,
+            sniffer.in_osc,
+            sniffer.saw_esc
+        );
+
+        let (tx, _rx) = sync_channel(256);
+        let mut trusted = TerminalEmulator::new_with_resume_token(
+            TerminalColors::xterm_default(),
+            TermDimensions::new(20, 5),
+            tx,
+            EmulatorConfig::default(),
+            Some(token.to_owned()),
+        );
+        let events = trusted.feed(sequence.as_bytes());
+        assert!(
+            events.iter().any(|event| matches!(
+                event,
+                TerminalEvent::ProgramResume(ResumeReport { pid: 456, .. })
+            )),
+            "{events:?}"
+        );
+
+        let (mut untrusted, _) = emulator(20, 5);
+        assert!(!untrusted
+            .feed(sequence.as_bytes())
+            .iter()
+            .any(|event| matches!(event, TerminalEvent::ProgramResume(_))));
     }
 
     #[test]

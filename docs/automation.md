@@ -7,7 +7,7 @@ The automation boundary is the local MCP Streamable HTTP bridge (`labonair-mcp-s
 1. The user enables the bridge (`bridgeEnabled`, default false) and keeps the local bearer token.
 2. The user grants a specific local or SSH tab. A grant is keyed by tab identity.
 3. Tools act visibly through the real terminal pane or an explicit tab operation; there is no hidden shell.
-4. Host `block_agent_access` and missing/non-interactive credentials deny access.
+4. Host `block_agent_access`, a missing host row, or a failed host-policy lookup denies access; missing/non-interactive credentials also deny access.
 5. Activity and expiry events return through typed MCP contracts and the shared notification/event infrastructure (`notifyOnActivity`, default false).
 
 ## 2. Grants

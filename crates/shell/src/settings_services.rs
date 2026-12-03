@@ -105,6 +105,19 @@ pub(crate) fn settings_services(
                         SettingsFileTarget::Project => {
                             workspace.open_or_create_project_settings(main_window, cx)
                         }
+                        SettingsFileTarget::Script => {
+                            let config_dir = labonair_filesystem::paths::config_dir();
+                            let entry = std::env::var_os("LABONAIR_INIT")
+                                .map(std::path::PathBuf::from)
+                                .unwrap_or_else(|| config_dir.join("init.lua"));
+                            workspace.open_file(
+                                entry.to_string_lossy().into_owned(),
+                                false,
+                                main_window,
+                                cx,
+                            );
+                            true
+                        }
                     });
                     if opened {
                         main_window.activate_window();

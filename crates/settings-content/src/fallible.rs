@@ -54,6 +54,7 @@ pub fn parse(json: &str) -> (SettingsContent, Vec<FieldError>) {
     let content = SettingsContent {
         general: area!("general"),
         appearance: area!("appearance"),
+        automation: area!("automation"),
         terminal: area!("terminal"),
         editor: area!("editor"),
         file_manager: area!("fileManager"),

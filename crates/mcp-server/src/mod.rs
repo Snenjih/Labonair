@@ -175,23 +175,14 @@ impl McpState {
 
 /// Looks up a host's current "Block AI Agent Access" flag directly (not from
 /// a possibly-stale `SessionGrant`), so a flag flipped on *after* a tab was
-/// already granted still takes effect on the very next tool call. Missing
-/// host/DB error is treated as "not blocked" — a host that no longer exists
-/// has bigger problems than this check, and the SSH session lookup itself
-/// will fail right after with a clearer error.
+/// already granted still takes effect on the very next tool call. A missing
+/// row, lock failure, or query error denies access rather than treating an
+/// uncertain policy lookup as permission.
 pub(crate) fn host_blocks_agent_access(
     hosts_db: &labonair_persistence::Database,
     host_id: &str,
 ) -> Result<bool, String> {
-    let conn = hosts_db.0.lock().map_err(|e| e.to_string())?;
-    let blocked: i64 = conn
-        .query_row(
-            "SELECT block_agent_access FROM hosts WHERE id = ?1",
-            rusqlite::params![host_id],
-            |r| r.get(0),
-        )
-        .unwrap_or(0);
-    Ok(blocked != 0)
+    labonair_hosts::store::host_blocks_agent_access(hosts_db, host_id)
 }
 
 #[derive(serde::Serialize)]
@@ -415,4 +406,57 @@ pub fn spawn_auto_revoke_sweeper(events: EventBus, state: McpState) {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod access_policy_tests {
+    use super::host_blocks_agent_access;
+    use labonair_persistence::{initialize_in_memory_database, Database};
+    use std::sync::{Arc, Mutex};
+
+    fn database() -> Database {
+        Database(Arc::new(Mutex::new(
+            initialize_in_memory_database().expect("in-memory schema"),
+        )))
+    }
+
+    #[test]
+    fn host_policy_allows_only_a_present_unblocked_host() {
+        let db = database();
+        {
+            let conn = db.0.lock().expect("database lock");
+            conn.execute(
+                "INSERT INTO hosts (id, name, host_address, port, username, auth_method, created_at, block_agent_access) VALUES ('allowed', 'Allowed', 'localhost', 22, 'user', 'none', 0, 0)",
+                [],
+            )
+            .expect("insert host");
+            conn.execute(
+                "INSERT INTO hosts (id, name, host_address, port, username, auth_method, created_at, block_agent_access) VALUES ('blocked', 'Blocked', 'localhost', 22, 'user', 'none', 0, 1)",
+                [],
+            )
+            .expect("insert blocked host");
+        }
+        assert_eq!(host_blocks_agent_access(&db, "allowed"), Ok(false));
+        assert_eq!(host_blocks_agent_access(&db, "blocked"), Ok(true));
+        assert!(host_blocks_agent_access(&db, "missing").is_err());
+    }
+
+    #[test]
+    fn host_policy_denies_on_database_query_or_lock_failure() {
+        let db = database();
+        db.0.lock()
+            .expect("database lock")
+            .execute_batch("DROP TABLE hosts")
+            .expect("drop hosts table");
+        assert!(host_blocks_agent_access(&db, "anything").is_err());
+
+        let poisoned = database();
+        let inner = Arc::clone(&poisoned.0);
+        let _ = std::thread::spawn(move || {
+            let _guard = inner.lock().expect("database lock");
+            panic!("poison test mutex");
+        })
+        .join();
+        assert!(host_blocks_agent_access(&poisoned, "anything").is_err());
+    }
 }

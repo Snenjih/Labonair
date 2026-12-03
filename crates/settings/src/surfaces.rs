@@ -24,7 +24,7 @@ impl SettingsSurfaceId {
 /// categories (General, Appearance, Themes, Editor, Languages & Tools,
 /// Search & Files, Terminal) come first. `labonair-settings-ui`'s page tests pin
 /// this to the number of generated pages.
-pub const FIRST_OWNER_PAGE_INDEX: usize = 7;
+pub const FIRST_OWNER_PAGE_INDEX: usize = 8;
 
 /// How the Settings window presents an owner surface.
 ///

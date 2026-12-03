@@ -18,6 +18,7 @@
 //!   renderer (T03-002). The GPUI element itself lives in `labonair-ui`.
 
 pub mod agent;
+pub mod automation;
 pub mod command_ids;
 pub mod command_provider;
 pub mod daemon_host;
@@ -36,6 +37,7 @@ pub mod resume;
 // `labonair-terminal-core` (shared with the detached session host daemon);
 // re-exported so every `labonair_terminal::{engine, session, ...}` path holds.
 pub use labonair_terminal_core::{engine, scrollback, session, shell_integration};
+pub use labonair_terminal_core::{resume_protocol, resume_trust};
 
 pub use daemon_host::{DaemonHost, HostState};
 pub use daemon_ssh::HostedSshSession;

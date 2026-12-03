@@ -304,7 +304,8 @@ impl SettingsView {
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let json_path = field.json_path;
-        let field_disabled = field_disabled_in_scope(self.scope, json_path);
+        let script_source = source.is_script();
+        let field_disabled = script_source || field_disabled_in_scope(self.scope, json_path);
         // Tile groups are wide, so their row puts the control under the title.
         let mut control_below = false;
         // Slider read-outs carry their own unit.
@@ -746,7 +747,28 @@ impl SettingsView {
 
         // Reset sits beside the control and appears only for overridden values.
         let mut actions = h_stack().items_center().gap(c.space(2.0)).child(copy_link);
-        if modified_in.is_some() {
+        if script_source {
+            actions = actions.child(
+                icon_button_builder(
+                    SharedString::from(format!("open-script-{json_path}")),
+                    *c,
+                    IconName::FileCode,
+                )
+                .variant(ButtonVariant::Subtle)
+                .size(ButtonSize::IconXs)
+                .shape(IconButtonShape::Square)
+                .tooltip("Open init.lua")
+                .render()
+                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                    this.services.open_settings_file(
+                        crate::services::SettingsFileTarget::Script,
+                        window,
+                        cx,
+                    );
+                })),
+            );
+        }
+        if modified_in.is_some() && !script_source {
             actions = actions.child(
                 icon_button_builder(
                     SharedString::from(format!("reset-{json_path}")),
@@ -788,7 +810,11 @@ impl SettingsView {
                 div()
                     .text_size(c.control_space(11.0))
                     .text_color(c.muted)
-                    .child(SharedString::from(format!("Modified in {modified_in}"))),
+                    .child(SharedString::from(if script_source {
+                        format!("Set in {modified_in}")
+                    } else {
+                        format!("Modified in {modified_in}")
+                    })),
             );
         }
         if field_disabled {

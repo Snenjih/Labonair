@@ -97,6 +97,8 @@ pub enum KeybindSource {
     /// `## Notizen`).
     BaseKeymap,
     User,
+    /// Runtime-only bindings contributed by the active user `init.lua`.
+    Script,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -637,6 +639,8 @@ pub struct EffectiveBinding {
     pub params: Option<Value>,
     pub context: Option<String>,
     pub source: KeybindSource,
+    /// 1-based `init.lua` declaration line, when this binding came from Script.
+    pub source_line: Option<usize>,
     /// Key mode the binding belongs to; `None` = normal keymap.
     pub mode: Option<String>,
     /// Whether [`Self::mode`] swallows unbound keys.
@@ -670,6 +674,7 @@ pub fn merge_keymaps(layers: &[(KeybindSource, &KeymapFile)]) -> Vec<EffectiveBi
                     params: block.params.get(keystrokes).cloned(),
                     context: block.context.clone(),
                     source: *source,
+                    source_line: None,
                     mode: block.mode.clone(),
                     exclusive: false,
                 });
@@ -888,6 +893,21 @@ pub fn effective_bindings_with_defaults(
     owner_defaults: &[crate::runtime::KeymapBinding],
     descriptors: &[CommandDescriptor],
 ) -> Vec<EffectiveBinding> {
+    effective_bindings_with_script(
+        known_actions,
+        owner_defaults,
+        descriptors,
+        &KeymapFile::default(),
+    )
+}
+
+/// Merge the runtime-only script keymap after the persisted user layer.
+pub fn effective_bindings_with_script(
+    known_actions: &BTreeSet<&'static str>,
+    owner_defaults: &[crate::runtime::KeymapBinding],
+    descriptors: &[CommandDescriptor],
+    script: &KeymapFile,
+) -> Vec<EffectiveBinding> {
     let default = match parse_keymap_jsonc(default_asset()) {
         Ok(file) => file,
         Err(error) => {
@@ -901,6 +921,7 @@ pub fn effective_bindings_with_defaults(
         (KeybindSource::Default, &default),
         (KeybindSource::Default, &owner_default_file),
         (KeybindSource::User, &user),
+        (KeybindSource::Script, script),
     ])
 }
 
@@ -1029,6 +1050,24 @@ mod tests {
         assert_eq!(effective.len(), 1);
         assert_eq!(effective[0].action, "tab::NewEditor");
         assert_eq!(effective[0].source, KeybindSource::User);
+    }
+
+    #[test]
+    fn script_bindings_override_user_bindings_when_merged_last() {
+        let default = parse_keymap_jsonc(r#"[{"bindings":{"ctrl-b c":"tab::NewTerminal"}}]"#)
+            .expect("parse default");
+        let user = parse_keymap_jsonc(r#"[{"bindings":{"ctrl-b c":"tab::NewEditor"}}]"#)
+            .expect("parse user");
+        let script = parse_keymap_jsonc(r#"[{"bindings":{"ctrl-b c":"tab::NewTerminal"}}]"#)
+            .expect("parse script");
+        let effective = merge_keymaps(&[
+            (KeybindSource::Default, &default),
+            (KeybindSource::User, &user),
+            (KeybindSource::Script, &script),
+        ]);
+        assert_eq!(effective.len(), 1);
+        assert_eq!(effective[0].action, "tab::NewTerminal");
+        assert_eq!(effective[0].source, KeybindSource::Script);
     }
 
     #[test]

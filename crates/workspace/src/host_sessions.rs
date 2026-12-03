@@ -392,7 +392,7 @@ impl Workspace {
         let tab_id = self.tabs.update(cx, |s, cx| {
             s.open_workspace(session_id, session.cwd.clone(), cx)
         });
-        let view = self.new_terminal_view(handle, window, cx);
+        let view = self.new_terminal_view(handle, tab_id, pane_id, window, cx);
         self.panes.insert(
             pane_id,
             PaneEntry {

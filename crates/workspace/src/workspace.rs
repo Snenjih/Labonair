@@ -694,6 +694,45 @@ fn terminal_emulator_config(cx: &App) -> labonair_terminal::EmulatorConfig {
     }
 }
 
+/// Make the running native binary available to commands started in local
+/// terminals, including a packaged app whose executable is inside its bundle.
+fn local_terminal_environment(mut environment: Vec<(String, String)>) -> Vec<(String, String)> {
+    let Ok(executable) = std::env::current_exe() else {
+        return environment;
+    };
+    let Some(binary_dir) = executable.parent() else {
+        return environment;
+    };
+    let binary_dir = binary_dir.to_string_lossy().into_owned();
+    let old_path = environment
+        .iter()
+        .rev()
+        .find(|(key, _)| key == "PATH")
+        .map(|(_, value)| value.clone())
+        .or_else(|| std::env::var("PATH").ok())
+        .unwrap_or_default();
+    let path = if old_path.is_empty() {
+        binary_dir.clone()
+    } else {
+        format!("{binary_dir}:{}", old_path)
+    };
+    if let Some((_, value)) = environment.iter_mut().rev().find(|(key, _)| key == "PATH") {
+        *value = path;
+    } else {
+        environment.push(("PATH".into(), path));
+    }
+    if let Some((_, value)) = environment
+        .iter_mut()
+        .rev()
+        .find(|(key, _)| key == "LABONAIR_BIN_DIR")
+    {
+        *value = binary_dir;
+    } else {
+        environment.push(("LABONAIR_BIN_DIR".into(), binary_dir));
+    }
+    environment
+}
+
 /// Session options carrying `config`, for panes that attach to a session
 /// instead of spawning a shell (SSH panes, reattached host sessions).
 fn emulator_session_options(config: labonair_terminal::EmulatorConfig) -> SessionOptions {
@@ -824,6 +863,7 @@ pub enum WorkspaceEvent {
 pub struct Workspace {
     pub(crate) context: context::WorkspaceContext,
     pub(crate) registry: Arc<TerminalRegistry>,
+    automation_events: labonair_automation_core::EventHub,
     pub(crate) tabs: Entity<TabStore>,
     /// Named, switchable groups of tabs (T20-008 Spaces). Exactly one is
     /// visible in the tab strip at a time; the others' tabs are simply not
@@ -914,6 +954,7 @@ pub struct Workspace {
     pub(crate) programs: HashMap<PaneId, labonair_ui_kit::TabTileSpec>,
     /// Clear name of each pane's foreground program (pane header title).
     pub(crate) program_names: HashMap<PaneId, &'static str>,
+    foreground_names: HashMap<PaneId, Option<String>>,
     /// Kind / title / dirty metadata of every pane (the pure half of the
     /// `PaneId`-keyed store; the views live in the maps below).
     pub(crate) pane_meta: crate::pane_kind::PaneMetaStore,
@@ -1207,6 +1248,7 @@ impl Workspace {
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         registry: Arc<TerminalRegistry>,
+        automation_events: labonair_automation_core::EventHub,
         theme: Entity<ThemeStore>,
         background: BackgroundHost,
         ssh: Arc<dyn SshConnectionService>,
@@ -1348,6 +1390,7 @@ impl Workspace {
         let editor_diagnostics = HashMap::new();
         let mut this = Self {
             registry,
+            automation_events,
             tabs,
             spaces,
             shared_storage: None,
@@ -1394,6 +1437,7 @@ impl Workspace {
             agent_notification_targets: HashMap::new(),
             programs: HashMap::new(),
             program_names: HashMap::new(),
+            foreground_names: HashMap::new(),
             editors: HashMap::new(),
             project_search_owner: None,
             project_search_task: None,
@@ -1562,6 +1606,17 @@ impl Workspace {
             |this, _, event: &labonair_notifications::NotificationActionEvent, window, cx| {
                 if event.action_id == forward_notify::SHOW_ACTION {
                     cx.emit(WorkspaceEvent::ManageForwards);
+                } else if event.action_id == "workspace.open-script-error-file" {
+                    let path = labonair_notifications::notification_center(cx)
+                        .read(cx)
+                        .snapshots()
+                        .into_iter()
+                        .find(|notification| notification.id == event.notification_id)
+                        .and_then(|notification| notification.details)
+                        .map(|path| path.to_string());
+                    if let Some(path) = path {
+                        this.open_file(path, false, window, cx);
+                    }
                 } else if let Some(id) = event
                     .action_id
                     .strip_prefix(forward_notify::AUTH_ACTION_PREFIX)
@@ -2951,7 +3006,7 @@ impl Workspace {
         let tab_id = self
             .tabs
             .update(cx, |s, cx| s.open_workspace(session_id, cwd, cx));
-        let view = self.new_terminal_view(handle, window, cx);
+        let view = self.new_terminal_view(handle, tab_id, pane_id, window, cx);
         self.panes.insert(
             pane_id,
             PaneEntry {
@@ -3046,7 +3101,7 @@ impl Workspace {
         let tab_id = self
             .tabs
             .update(cx, |s, cx| s.open_workspace(session_id, cwd, cx));
-        let view = self.new_terminal_view(handle.clone(), window, cx);
+        let view = self.new_terminal_view(handle.clone(), tab_id, pane_id, window, cx);
         self.panes.insert(
             pane_id,
             PaneEntry {
@@ -3791,7 +3846,7 @@ impl Workspace {
             working_directory: cwd,
             shell,
             args: ts.shell_args(),
-            env: ts.environment_variables(),
+            env: local_terminal_environment(ts.environment_variables()),
             scrollback: Some(ts.scrollback().max(1) as usize),
             replay_scrollback,
             cursor_shape,
@@ -3900,14 +3955,28 @@ impl Workspace {
     }
 
     pub(crate) fn new_terminal_view(
-        &self,
+        &mut self,
         handle: SessionHandle,
+        tab_id: u64,
+        pane_id: PaneId,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Entity<TerminalView> {
         let theme = self.theme.clone();
         let background = self.background.clone();
-        let view = cx.new(|cx| TerminalView::new(handle, theme, background, window, cx));
+        let identity = self.automation_identity(pane_id, tab_id, cx);
+        let automation_events = self.automation_events.clone();
+        let view = cx.new(|cx| {
+            TerminalView::new(
+                handle,
+                theme,
+                background,
+                automation_events,
+                identity,
+                window,
+                cx,
+            )
+        });
         cx.subscribe_in(
             &view,
             window,
@@ -3941,6 +4010,29 @@ impl Workspace {
         view
     }
 
+    pub(crate) fn automation_identity(
+        &mut self,
+        pane_id: PaneId,
+        tab_id: u64,
+        cx: &Context<Self>,
+    ) -> labonair_automation_core::EventIdentity {
+        let (space, tab) = {
+            let tabs = self.tabs.read(cx);
+            let spaces = self.spaces.read(cx);
+            let tab = tabs.get(tab_id);
+            (
+                tab.and_then(|tab| spaces.get(tab.space_id).map(|space| space.shared_id)),
+                tab.map(|tab| tab.shared_id),
+            )
+        };
+        let pane = self.public_pane_id(pane_id);
+        labonair_automation_core::EventIdentity {
+            space: space.map(|id| format!("space:{}", id.as_uuid())),
+            tab: tab.map(|id| format!("tab:{}", id.as_uuid())),
+            pane: Some(pane),
+        }
+    }
+
     /// Spawn a new local terminal session and open a workspace tab for it.
     fn open_terminal_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let cwd = self.terminal_spawn_cwd(cx);
@@ -3952,7 +4044,7 @@ impl Workspace {
         let tab_id = self
             .tabs
             .update(cx, |s, cx| s.open_workspace(session_id, cwd, cx));
-        let view = self.new_terminal_view(handle, window, cx);
+        let view = self.new_terminal_view(handle, tab_id, pane_id, window, cx);
         self.panes.insert(
             pane_id,
             PaneEntry {
@@ -5661,7 +5753,7 @@ impl Workspace {
             return;
         };
         self.registry.close(old_session);
-        let view = self.new_terminal_view(handle, window, cx);
+        let view = self.new_terminal_view(handle, tab_id, pane_id, window, cx);
         self.panes.insert(
             pane_id,
             PaneEntry {
@@ -6416,7 +6508,7 @@ impl Workspace {
                 .unwrap_or_else(|| host_id.clone()),
             self.host_view.route_labels(&host_id, cx),
         );
-        let view = self.new_terminal_view(handle, window, cx);
+        let view = self.new_terminal_view(handle, tab_id, pane_id, window, cx);
         view.update(cx, |v, _| v.set_reconnectable(true));
         cx.subscribe_in(
             &view,
@@ -8625,6 +8717,33 @@ fn forward_states(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn local_terminal_path_exposes_the_running_labonair_binary() {
+        let configured = vec![("PATH".into(), "/custom/bin".into())];
+        let environment = super::local_terminal_environment(configured);
+        let binary_dir = std::env::current_exe()
+            .expect("test executable path")
+            .parent()
+            .expect("test executable directory")
+            .to_string_lossy()
+            .into_owned();
+        assert_eq!(
+            environment
+                .iter()
+                .find(|(key, _)| key == "LABONAIR_BIN_DIR")
+                .map(|(_, value)| value.as_str()),
+            Some(binary_dir.as_str())
+        );
+        let expected_path = format!("{binary_dir}:/custom/bin");
+        assert_eq!(
+            environment
+                .iter()
+                .find(|(key, _)| key == "PATH")
+                .map(|(_, value)| value.as_str()),
+            Some(expected_path.as_str())
+        );
+    }
+
     #[test]
     fn attached_panes_get_the_current_emulator_settings() {
         let config = labonair_terminal::EmulatorConfig {

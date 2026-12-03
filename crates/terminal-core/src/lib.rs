@@ -16,6 +16,8 @@
 pub mod engine;
 pub mod notification;
 pub mod palette;
+pub mod resume_protocol;
+pub mod resume_trust;
 pub mod scrollback;
 pub mod session;
 pub mod shell_integration;
