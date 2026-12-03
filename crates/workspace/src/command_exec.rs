@@ -53,6 +53,301 @@ fn reject_target(call: &CommandInvocation) -> Result<(), CommandError> {
 }
 
 impl Workspace {
+    /// Return descriptive, non-secret metadata for one resolved pane.
+    pub fn control_pane_get(
+        &mut self,
+        target: &CommandTarget,
+        cx: &mut Context<Self>,
+    ) -> CommandResult {
+        let (tab_id, pane) = self.target_pane(target, cx)?;
+        let candidate = self
+            .pane_candidates(cx)
+            .into_iter()
+            .find(|candidate| candidate.pane == pane)
+            .ok_or_else(|| CommandError::no_target("no pane matches the target"))?;
+        let ssh = self
+            .ssh_tabs
+            .values()
+            .any(|session| session.pane_id == pane);
+        let (cwd, process_title) = self
+            .panes
+            .get(&pane)
+            .map(|entry| entry.view.read(cx).shell_meta())
+            .unwrap_or_default();
+        let tab = self.tabs.read(cx).get(tab_id).map(|tab| tab.shared_id);
+        Ok(json!({
+            "id": self.public_pane_id(pane),
+            "space": candidate.space,
+            "tab": tab.map(tab_public),
+            "label": candidate.label,
+            "focused": candidate.focused,
+            "kind": if ssh { "ssh" } else { "local" },
+            "cwd": cwd,
+            "processTitle": process_title
+        }))
+    }
+
+    /// Resolve and operate on a tab by stable id, case-insensitive label,
+    /// 1-based position, or an unambiguous id suffix of at least four chars.
+    pub fn control_tab_action(
+        &mut self,
+        action: &str,
+        target: &CommandTarget,
+        label: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> CommandResult {
+        let selector = target.tab.as_deref().unwrap_or_default();
+        if selector.is_empty() {
+            return Err(CommandError::no_target("a tab target is required"));
+        }
+        let selector_lower = selector.to_ascii_lowercase();
+        let tabs = self.tabs.read(cx);
+        let spaces = self.spaces.read(cx);
+        let candidates = tabs
+            .tabs()
+            .iter()
+            .filter(|tab| {
+                target.space.as_ref().is_none_or(|space_selector| {
+                    spaces.get(tab.space_id).is_some_and(|space| {
+                        space.name.eq_ignore_ascii_case(space_selector)
+                            || format!("space:{}", space.shared_id.as_uuid())
+                                .eq_ignore_ascii_case(space_selector)
+                    })
+                })
+            })
+            .collect::<Vec<_>>();
+        let matches = if let Ok(position) = selector.parse::<usize>() {
+            if position == 0 {
+                Vec::new()
+            } else {
+                candidates.get(position - 1).copied().into_iter().collect()
+            }
+        } else {
+            candidates
+                .into_iter()
+                .filter(|tab| {
+                    let public_id = tab_public(tab.shared_id).to_ascii_lowercase();
+                    public_id == selector_lower
+                        || tab.label().eq_ignore_ascii_case(selector)
+                        || (selector.len() >= 4
+                            && public_id
+                                .rsplit_once(':')
+                                .is_some_and(|(_, suffix)| suffix.ends_with(&selector_lower)))
+                })
+                .collect()
+        };
+        let tab = match matches.as_slice() {
+            [tab] => (tab.id, tab.shared_id, tab.space_id),
+            [] => return Err(CommandError::no_target("no tab matches the target")),
+            _ => {
+                return Err(CommandError::ambiguous_target(format!(
+                    "target matches several tabs: {}",
+                    matches
+                        .iter()
+                        .map(|tab| format!("{} ({})", tab_public(tab.shared_id), tab.label()))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )))
+            }
+        };
+        let (id, shared_id, space_id) = tab;
+        match action {
+            "focus" => {
+                if self.spaces.read(cx).active_id() != space_id {
+                    self.switch_space(space_id, cx);
+                    if self.spaces.read(cx).active_id() != space_id {
+                        return Err(CommandError::unavailable(
+                            "the tab's Space is still being opened",
+                        ));
+                    }
+                }
+                self.reveal_tab(id, window, cx);
+                Ok(json!({"focused": tab_public(shared_id)}))
+            }
+            "close" => {
+                if self.spaces.read(cx).active_id() != space_id {
+                    self.switch_space(space_id, cx);
+                    if self.spaces.read(cx).active_id() != space_id {
+                        return Err(CommandError::unavailable(
+                            "the tab's Space is still being opened",
+                        ));
+                    }
+                }
+                self.reveal_tab(id, window, cx);
+                self.close_active(window, cx);
+                Ok(json!({"closeRequested": tab_public(shared_id)}))
+            }
+            "rename" => {
+                let Some(label) = label else {
+                    return Err(CommandError::bad_args("tab rename requires a label"));
+                };
+                let title = (!label.is_empty()).then(|| label.to_owned());
+                self.tabs
+                    .update(cx, |tabs, cx| tabs.set_custom_title(id, title, cx));
+                self.save_session_soon(cx);
+                Ok(json!({"renamed": tab_public(shared_id)}))
+            }
+            _ => Err(CommandError::unavailable(format!(
+                "unknown tab action `{action}`"
+            ))),
+        }
+    }
+
+    /// Execute a small set of explicit target actions used by the local
+    /// control protocol. Targets are resolved before focus changes.
+    pub fn control_pane_action(
+        &mut self,
+        action: &str,
+        target: &CommandTarget,
+        zoom: Option<bool>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> CommandResult {
+        let (tab, pane) = self.target_pane(target, cx)?;
+        match action {
+            "focus" => {
+                self.reveal_tab(tab, window, cx);
+                self.focus_pane(pane, window, cx);
+                Ok(json!({"focused": self.public_pane_id(pane)}))
+            }
+            "close" => {
+                self.reveal_tab(tab, window, cx);
+                self.focus_pane(pane, window, cx);
+                self.close_focused_pane(window, cx);
+                Ok(json!({"closeRequested": self.public_pane_id(pane)}))
+            }
+            "zoom" => {
+                let currently_zoomed = self.zoom.zoomed(tab) == Some(pane);
+                let desired = zoom.unwrap_or(!currently_zoomed);
+                if desired != currently_zoomed {
+                    self.toggle_zoom_of(tab, pane, window, cx);
+                }
+                Ok(json!({
+                    "pane": self.public_pane_id(pane),
+                    "zoomed": self.zoom.zoomed(tab) == Some(pane)
+                }))
+            }
+            _ => Err(CommandError::unavailable(format!(
+                "unknown pane action `{action}`"
+            ))),
+        }
+    }
+
+    /// Capture recent terminal output for the explicit control protocol.
+    /// SSH access policy is enforced by the shell bridge before this runs.
+    pub fn control_capture(
+        &mut self,
+        target: &CommandTarget,
+        lines: usize,
+        trim: bool,
+        cx: &mut Context<Self>,
+    ) -> CommandResult {
+        if lines == 0 || lines > 10_000 {
+            return Err(CommandError::bad_args(
+                "capture `lines` must be between 1 and 10000",
+            ));
+        }
+        let (_, pane) = self.target_pane(target, cx)?;
+        let terminal = self.target_terminal(target, cx)?;
+        let mut captured = terminal.update(cx, |terminal, _| terminal.recent_lines(lines));
+        if trim {
+            while captured.first().is_some_and(|line| line.trim().is_empty()) {
+                captured.remove(0);
+            }
+            while captured.last().is_some_and(|line| line.trim().is_empty()) {
+                captured.pop();
+            }
+        }
+        let text = captured.join("\n");
+        Ok(json!({
+            "pane": self.public_pane_id(pane),
+            "lines": captured,
+            "text": text
+        }))
+    }
+
+    /// Read-only, JSON-safe workspace views consumed by the local control
+    /// protocol. Public ids are the same stable identifiers used by typed
+    /// command targets.
+    pub fn control_list(&mut self, method: &str, cx: &mut Context<Self>) -> CommandResult {
+        match method {
+            "space.list" => {
+                let active = self.spaces.read(cx).active_id();
+                let tabs = self.tabs.read(cx);
+                let spaces = self.spaces.read(cx);
+                Ok(Value::Array(
+                    spaces
+                        .spaces()
+                        .iter()
+                        .map(|space| {
+                            json!({
+                                "id": space_public(space.shared_id),
+                                "name": space.name,
+                                "active": space.id == active,
+                                "loaded": space.loaded,
+                                "participants": space.participants,
+                                "tabCount": tabs.tabs_in_space(space.id).len()
+                            })
+                        })
+                        .collect(),
+                ))
+            }
+            "tab.list" => {
+                let active = self.tabs.read(cx).active_id();
+                let tabs = self.tabs.read(cx);
+                Ok(Value::Array(
+                    tabs.tabs()
+                        .iter()
+                        .map(|tab| {
+                            json!({
+                                "id": tab_public(tab.shared_id),
+                                "space": self.spaces.read(cx).get(tab.space_id)
+                                    .map(|space| space_public(space.shared_id)),
+                                "label": tab.label(),
+                                "kind": format!("{:?}", tab.kind),
+                                "active": tab.id == active,
+                                "cwd": tab.data.cwd,
+                                "processTitle": tab.data.process_title
+                            })
+                        })
+                        .collect(),
+                ))
+            }
+            "pane.list" => {
+                let candidates = self.pane_candidates(cx);
+                Ok(Value::Array(
+                    candidates
+                        .into_iter()
+                        .map(|candidate| {
+                            let id = self.public_pane_id(candidate.pane);
+                            let kind = if self
+                                .ssh_tabs
+                                .values()
+                                .any(|ssh| ssh.pane_id == candidate.pane)
+                            {
+                                "ssh"
+                            } else {
+                                "local"
+                            };
+                            json!({
+                                "id": id,
+                                "space": candidate.space,
+                                "tab": candidate.tab,
+                                "label": candidate.label,
+                                "focused": candidate.focused,
+                                "kind": kind
+                            })
+                        })
+                        .collect(),
+                ))
+            }
+            _ => Err(CommandError::unavailable(format!(
+                "unknown workspace list method `{method}`"
+            ))),
+        }
+    }
+
     /// Run one parsed workspace command.
     pub(crate) fn run_request(
         &mut self,
@@ -309,6 +604,36 @@ impl Workspace {
             .ok_or_else(|| CommandError::unavailable("the pane is not a terminal"))
     }
 
+    /// Resolve the SSH host touched by a command that can read or write
+    /// terminal contents. The caller must re-read that host's policy before
+    /// dispatching automation-originated work.
+    pub fn external_command_host(
+        &self,
+        command: &str,
+        target: &CommandTarget,
+        cx: &Context<Self>,
+    ) -> Result<Option<String>, CommandError> {
+        if !matches!(
+            command,
+            "pane::SendText"
+                | "pane::SendKey"
+                | "pane::Capture"
+                | "pane::Run"
+                | "terminal::SendText"
+                | "terminal::SendKey"
+                | "terminal::Capture"
+                | "terminal::Run"
+        ) {
+            return Ok(None);
+        }
+        let (_, pane) = self.target_pane(target, cx)?;
+        Ok(self
+            .ssh_tabs
+            .values()
+            .find(|ssh| ssh.pane_id == pane)
+            .map(|ssh| ssh.host_id.clone()))
+    }
+
     // ── Pane labels ────────────────────────────────────────────────────
 
     pub(crate) fn set_pane_label(
@@ -398,7 +723,7 @@ impl Workspace {
                 tabs.open_in_background(TabKind::Workspace, data, cx)
             }
         });
-        let view = self.new_terminal_view(handle, window, cx);
+        let view = self.new_terminal_view(handle, tab, pane, window, cx);
         self.panes.insert(
             pane,
             PaneEntry {

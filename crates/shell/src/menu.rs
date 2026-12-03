@@ -713,6 +713,7 @@ mod tests {
                     .map(labonair_keymap::runtime::context_name)
                     .map(str::to_owned),
                 source: labonair_keymap::file::KeybindSource::Default,
+                source_line: None,
                 mode: None,
                 exclusive: false,
             })

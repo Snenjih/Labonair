@@ -67,6 +67,8 @@ macro_rules! paths {
     };
 }
 
+const AUTOMATION_GROUPS: &[Group] = &[("Control socket", paths!("automation": "controlSocket"))];
+
 /// Build the Settings navigation in its visible product order: the seven
 /// generated categories, then the owner pages (Keymap, Hosts) that owners
 /// contribute at [`labonair_settings::FIRST_OWNER_PAGE_INDEX`].
@@ -95,6 +97,13 @@ pub fn pages(surfaces: &[SettingsSurface]) -> Vec<SettingsPage> {
                 "Active-pane highlight colour and opacity, dimming of inactive panes.",
                 APPEARANCE_PANE_FOCUS,
             )],
+        ),
+        page(
+            "automation",
+            "Automation",
+            &["automation"],
+            AUTOMATION_GROUPS,
+            vec![],
         ),
         // Owner surfaces (colour theme, icon theme, background) are inserted
         // into these sections by `compose_owner_surfaces`; the page owns no
@@ -1036,6 +1045,7 @@ mod tests {
             [
                 "General",
                 "Appearance",
+                "Automation",
                 "Themes",
                 "Editor",
                 "Languages & Tools",
@@ -1192,7 +1202,7 @@ mod tests {
         assert_eq!(
             section_label_for_field(&pages, "terminal.terminalCursorStyle"),
             Some(FieldLocation {
-                page_index: 6,
+                page_index: 7,
                 sub_page_slug: None,
                 section: Some("Cursor"),
             })
@@ -1200,7 +1210,7 @@ mod tests {
         assert_eq!(
             section_label_for_field(&pages, "terminal.terminalCopyOnSelect"),
             Some(FieldLocation {
-                page_index: 6,
+                page_index: 7,
                 sub_page_slug: Some("advanced"),
                 section: Some("Input"),
             })
@@ -1208,7 +1218,7 @@ mod tests {
         assert_eq!(
             section_label_for_field(&pages, "editor.editorFormatOnSave"),
             Some(FieldLocation {
-                page_index: 3,
+                page_index: 4,
                 sub_page_slug: None,
                 section: Some("Formatting & Save"),
             })
@@ -1241,11 +1251,11 @@ mod tests {
         assert_eq!(resolve_slug(&pages, "window-layout"), None);
         assert_eq!(
             resolve_slug(&pages, "terminal/does-not-exist"),
-            Some((6, None))
+            Some((7, None))
         );
         assert_eq!(
             resolve_slug(&pages, "terminal/advanced"),
-            Some((6, Some(2)))
+            Some((7, Some(2)))
         );
     }
 }

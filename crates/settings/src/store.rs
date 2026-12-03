@@ -35,8 +35,8 @@ pub struct WorktreeId(pub u64);
 /// One settings layer. **Declaration order is the merge order** (lowest
 /// precedence first) — `#[derive(Ord)]` on an enum compares by variant
 /// declaration index first, so sorting a `BTreeMap<SettingsLayer, _>`'s keys
-/// yields exactly the fixed order the task requires: `Default < User < Os <
-/// Profile < Project(*) < Language(*)`. Do not reorder these variants.
+/// yields exactly the fixed order: `Default < User < Os < Profile <
+/// Project(*) < Language(*) < Script`. Do not reorder these variants.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum SettingsLayer {
     /// `SettingsContent::defaults()` (`assets/settings/default.json`).
@@ -57,6 +57,8 @@ pub enum SettingsLayer {
     Project(WorktreeId),
     /// Per-language editor overrides.
     Language(String),
+    /// Runtime-only values contributed by the active user `init.lua`.
+    Script,
 }
 
 /// One computed-value builder, monomorphized per registered `Settings` type.
@@ -381,6 +383,8 @@ pub struct SettingsStore {
     /// re-serializing the whole `SettingsContent` tree on every call is what
     /// keeps the settings window's scroll smooth.
     layer_values: BTreeMap<SettingsLayer, Value>,
+    /// Source lines for leaf values currently supplied by the Script layer.
+    script_lines: BTreeMap<String, usize>,
     /// Where the `User` layer is read from / persisted to.
     user_path: PathBuf,
     /// Non-fatal per-area parse errors from the last `User` layer (re)load
@@ -455,8 +459,8 @@ pub struct SettingsStore {
 impl Global for SettingsStore {}
 
 impl SettingsStore {
-    /// Build a store rooted at `user_path`, with only the `Default` +
-    /// (empty) `User` layers — no file I/O yet (call
+    /// Build a store rooted at `user_path`, with `Default` plus empty `User`
+    /// and `Script` layers — no file I/O yet (call
     /// [`Self::reload_user_layer`] to actually read `user_path`). `pub`
     /// (T19-010) so other crates' own tests can construct a store against a
     /// temp path without touching the real `~/.config/labonair` directory,
@@ -467,10 +471,12 @@ impl SettingsStore {
         let mut raw = BTreeMap::new();
         raw.insert(SettingsLayer::Default, SettingsContent::defaults());
         raw.insert(SettingsLayer::User, SettingsContent::default());
+        raw.insert(SettingsLayer::Script, SettingsContent::default());
         let mut store = Self {
             raw,
             merged: SettingsContent::default(),
             layer_values: BTreeMap::new(),
+            script_lines: BTreeMap::new(),
             user_path,
             parse_errors: Vec::new(),
             user_json_error: None,
@@ -586,8 +592,30 @@ impl SettingsStore {
             !matches!(layer, SettingsLayer::Default),
             "SettingsLayer::Default is fixed, not a settable layer"
         );
+        let is_script = matches!(layer, SettingsLayer::Script);
         self.raw.insert(layer, content);
+        if is_script {
+            self.script_lines.clear();
+        }
         self.recompute();
+    }
+
+    /// Replace the runtime Script layer and its source-line index together.
+    pub fn set_script_layer(
+        &mut self,
+        content: SettingsContent,
+        source_lines: BTreeMap<String, usize>,
+    ) {
+        self.raw.insert(SettingsLayer::Script, content);
+        self.script_lines = source_lines;
+        self.recompute();
+    }
+
+    /// Source line for a setting currently supplied by the Script layer.
+    pub fn script_line_of(&self, json_path: &str) -> Option<usize> {
+        (self.source_of(json_path) == SettingsLayer::Script)
+            .then(|| self.script_lines.get(json_path).copied())
+            .flatten()
     }
 
     pub fn layer(&self, layer: &SettingsLayer) -> Option<&SettingsContent> {
@@ -1133,6 +1161,7 @@ mod tests {
             SettingsLayer::Os,
             SettingsLayer::User,
             SettingsLayer::Default,
+            SettingsLayer::Script,
         ];
         layers.sort();
         assert_eq!(
@@ -1144,6 +1173,7 @@ mod tests {
                 SettingsLayer::Profile,
                 SettingsLayer::Project(WorktreeId(1)),
                 SettingsLayer::Language("rust".into()),
+                SettingsLayer::Script,
             ]
         );
     }
@@ -1165,6 +1195,45 @@ mod tests {
 
         // User still wins over an unrelated leaf the project layer never set.
         assert_eq!(store.merged().terminal.terminal_scrollback, Some(5_000));
+    }
+
+    #[test]
+    fn script_layer_keeps_source_lines_only_for_effective_script_values() {
+        let mut store = SettingsStore::new(tmp_path());
+        let mut script = SettingsContent::default();
+        script.terminal.terminal_font_size = Some(19);
+        store.set_script_layer(
+            script,
+            BTreeMap::from([("terminal.terminalFontSize".into(), 42)]),
+        );
+        assert_eq!(
+            store.source_of("terminal.terminalFontSize"),
+            SettingsLayer::Script
+        );
+        assert_eq!(store.script_line_of("terminal.terminalFontSize"), Some(42));
+
+        store.set_script_layer(SettingsContent::default(), BTreeMap::new());
+        assert_eq!(store.script_line_of("terminal.terminalFontSize"), None);
+        assert_eq!(
+            store.source_of("terminal.terminalFontSize"),
+            SettingsLayer::Default
+        );
+    }
+
+    #[test]
+    fn script_layer_has_highest_runtime_precedence() {
+        let mut store = SettingsStore::new(tmp_path());
+        let mut user = SettingsContent::default();
+        user.terminal.terminal_font_size = Some(18);
+        store.set_layer(SettingsLayer::User, user);
+        let mut script = SettingsContent::default();
+        script.terminal.terminal_font_size = Some(22);
+        store.set_layer(SettingsLayer::Script, script);
+        assert_eq!(store.merged().terminal.terminal_font_size, Some(22));
+        assert_eq!(
+            store.source_of("terminal.terminalFontSize"),
+            SettingsLayer::Script
+        );
     }
 
     #[test]
@@ -1473,6 +1542,37 @@ mod tests {
             notified.get(),
             "reload_user_layer must notify SettingsStore's global observers"
         );
+    }
+
+    #[gpui::test]
+    fn async_user_reload_reads_off_thread_and_applies_to_the_current_path(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let path = tmp_path();
+        cx.update(|cx| init_at(cx, path.clone()));
+        std::fs::write(&path, r#"{"general":{"restoreWindowState":false}}"#)
+            .expect("write user settings");
+        let (sender, receiver) = std::sync::mpsc::channel();
+        cx.update(|cx| {
+            let reload = crate::reload_user_layer(cx);
+            cx.spawn(async move |_| {
+                let result = reload.await;
+                let _ = sender.send(result);
+            })
+            .detach();
+        });
+        cx.run_until_parked();
+        assert_eq!(receiver.try_recv().expect("reload result"), Ok(()));
+        cx.update(|cx| {
+            assert_eq!(
+                cx.global::<SettingsStore>()
+                    .merged()
+                    .general
+                    .restore_window_state,
+                Some(false)
+            );
+        });
+        let _ = std::fs::remove_file(path);
     }
 
     fn tmp_project_root() -> PathBuf {

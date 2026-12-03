@@ -25,6 +25,8 @@ objc2-app-kit = { version = "0.3", default-features = false, features = [
 ] }
 
 [dependencies]
+labonair-automation-core = { path = "../automation-core" }
+labonair-control = { path = "../control" }
 gpui = { workspace = true }
 gpui-component = { workspace = true }
 serde = { workspace = true }
@@ -41,6 +43,7 @@ labonair-activity-ui = { path = "../activity-ui" }
 labonair-notifications = { path = "../notifications" }
 labonair-command-palette = { path = "../command-palette" }
 labonair-command-palette-core = { path = "../command-palette-core" }
+labonair-cli = { path = "../cli" }
 labonair-command-palette-runtime = { path = "../command-palette-runtime" }
 labonair-keymap = { path = "../keymap" }
 labonair-keymap-ui = { path = "../keymap-ui" }

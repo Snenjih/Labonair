@@ -11,6 +11,45 @@ use std::collections::BTreeMap;
 
 use crate::agent::Agent;
 
+/// Compile data-only settings content into the terminal-core trust contract.
+pub fn trust_rules_from_settings(
+    rules: &[labonair_settings_content::terminal::ResumeTrustRuleContent],
+) -> Vec<labonair_terminal_core::resume_trust::ResumeTrustRule> {
+    use labonair_settings_content::terminal::{
+        ResumeFlagAction as Action, ResumeFlagArity as Arity,
+    };
+    use labonair_terminal_core::resume_trust::{FlagAction, FlagArity, ResumeFlagRule};
+    rules
+        .iter()
+        .map(
+            |rule| labonair_terminal_core::resume_trust::ResumeTrustRule {
+                program: rule.program.clone(),
+                directory: rule.directory.as_ref().map(std::path::PathBuf::from),
+                argument_prefix: rule.argument_prefix.clone(),
+                flags: rule
+                    .flags
+                    .iter()
+                    .map(|(name, spec)| {
+                        let action = match spec.action.unwrap_or(Action::Refuse) {
+                            Action::Keep => FlagAction::Keep,
+                            Action::Drop => FlagAction::Drop,
+                            Action::Refuse => FlagAction::Refuse,
+                        };
+                        let arity = match spec.arity.unwrap_or_default() {
+                            Arity::None => FlagArity::None,
+                            Arity::One => FlagArity::One,
+                            Arity::Optional => FlagArity::Optional,
+                            Arity::Many => FlagArity::Many,
+                        };
+                        (name.clone(), ResumeFlagRule { action, arity })
+                    })
+                    .collect(),
+                allow_privilege_bypass: rule.allow_privilege_bypass,
+            },
+        )
+        .collect()
+}
+
 /// Built-in `process name -> resume command` entries. Only tools whose resume
 /// flags are known exactly belong here; anything else is user-configurable via
 /// `terminal.resumeCommands`.
@@ -212,5 +251,34 @@ mod tests {
     fn multi_line_commands_are_rejected() {
         let u = user(&[("evil", "ls\nrm -rf ~")]);
         assert_eq!(resume_command("evil", "", &u), None);
+    }
+
+    #[test]
+    fn settings_rules_compile_to_strict_terminal_core_rules() {
+        use labonair_settings_content::terminal::{
+            ResumeFlagAction, ResumeFlagArity, ResumeFlagRuleContent, ResumeTrustRuleContent,
+        };
+        let settings = ResumeTrustRuleContent {
+            program: "codex".into(),
+            directory: Some("/tmp/project".into()),
+            argument_prefix: vec!["resume".into()],
+            flags: [(
+                "--session".into(),
+                ResumeFlagRuleContent {
+                    action: Some(ResumeFlagAction::Keep),
+                    arity: Some(ResumeFlagArity::One),
+                },
+            )]
+            .into(),
+            allow_privilege_bypass: false,
+        };
+        let rules = trust_rules_from_settings(&[settings]);
+        assert_eq!(rules.len(), 1);
+        assert_eq!(rules[0].program, "codex");
+        assert_eq!(rules[0].argument_prefix, vec!["resume".to_owned()]);
+        assert_eq!(
+            rules[0].flags["--session"].action,
+            labonair_terminal_core::resume_trust::FlagAction::Keep
+        );
     }
 }

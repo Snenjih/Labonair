@@ -62,6 +62,11 @@
     "zenModeShowStatusbar": true
   },
 
+  "automation": {
+    // Same-user local control socket. Project settings cannot enable this.
+    "controlSocket": "off"
+  },
+
   "terminal": {
     // Empty = the user's login shell.
     "terminalShell": "",
@@ -117,14 +122,17 @@
     // "app" (sessions end with the app) | "detached" (background host keeps
     // sessions alive after quit). Applies to newly opened sessions only.
     "sessionHost": "app",
-    // "off" | "ask" | "auto" — re-run the foreground command of a restored terminal.
+    // "off" | "ask" | "auto" — resume policy. Legacy process guesses still
+    // require explicit confirmation; only trusted program reports can auto-run.
     "resumeOnRestore": "ask",
     // "ask" | "open" | "ignore" — background sessions no pane holds at startup:
     // one notification offers them | open them as tabs | leave them alone.
     // Exited ones are always acknowledged.
     "orphanSessions": "ask",
-    // Process name -> command to re-run, e.g. { "claude": "claude --continue" }.
+    // Legacy process-name -> command suggestions; never an auto-run trust grant.
     "resumeCommands": {},
+    // User-only trust rules for authenticated OSC 7577 reports; project files cannot set this.
+    "resumeRules": [],
     // Scrollback rows the detached session host keeps per session.
     "detachedScrollbackLines": 5000,
     // Agent integrations: tab logo + status marker + finished notification for

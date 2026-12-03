@@ -352,30 +352,78 @@ pub(crate) fn resolve_pane<'a>(
         target.space.as_ref().is_none_or(|s| *s == c.space)
             && target.tab.as_ref().is_none_or(|t| *t == c.tab)
     };
+    let scoped: Vec<&PaneCandidate> = panes.iter().filter(in_scope).collect();
     let matches: Vec<&PaneCandidate> = match &target.pane {
-        Some(pane) => panes
-            .iter()
-            .filter(in_scope)
-            .filter(|c| {
-                if pane.starts_with("pane:") {
-                    c.id.as_ref() == Some(pane)
+        Some(pane) => {
+            let exact_id: Vec<_> = scoped
+                .iter()
+                .copied()
+                .filter(|candidate| {
+                    candidate
+                        .id
+                        .as_deref()
+                        .is_some_and(|id| id.eq_ignore_ascii_case(pane))
+                })
+                .collect();
+            if !exact_id.is_empty() {
+                exact_id
+            } else {
+                let labels: Vec<_> = scoped
+                    .iter()
+                    .copied()
+                    .filter(|candidate| {
+                        candidate
+                            .label
+                            .as_deref()
+                            .is_some_and(|label| label.eq_ignore_ascii_case(pane))
+                    })
+                    .collect();
+                if !labels.is_empty() {
+                    labels
+                } else if let Ok(position) = pane.parse::<usize>() {
+                    if position == 0 {
+                        Vec::new()
+                    } else {
+                        scoped.get(position - 1).copied().into_iter().collect()
+                    }
+                } else if pane.len() >= 4 {
+                    scoped
+                        .iter()
+                        .copied()
+                        .filter(|candidate| {
+                            candidate.id.as_deref().is_some_and(|id| {
+                                id.rsplit_once(':')
+                                    .map_or(id, |(_, suffix)| suffix)
+                                    .to_ascii_lowercase()
+                                    .ends_with(&pane.to_ascii_lowercase())
+                            })
+                        })
+                        .collect()
                 } else {
-                    c.label.as_ref() == Some(pane)
+                    Vec::new()
                 }
-            })
-            .collect(),
-        None => panes
-            .iter()
-            .filter(in_scope)
+            }
+        }
+        None => scoped
+            .into_iter()
             .filter(|c| c.focused && (target.tab.is_some() || Some(c.tab_key) == active_tab))
             .collect(),
     };
     match matches.as_slice() {
         [one] => Ok(one),
         [] => Err(CommandError::no_target("no pane matches the target")),
-        _ => Err(CommandError::ambiguous_target(
-            "several panes match the target",
-        )),
+        _ => Err(CommandError::ambiguous_target(format!(
+            "target matches several panes: {}",
+            matches
+                .iter()
+                .map(|candidate| candidate
+                    .id
+                    .as_deref()
+                    .or(candidate.label.as_deref())
+                    .unwrap_or("unknown"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ))),
     }
 }
 
@@ -510,6 +558,8 @@ mod tests {
         assert_eq!(pane(CommandTarget::default()), Ok(10));
         assert_eq!(pane(target(None, Some("pane:11"))), Ok(11));
         assert_eq!(pane(target(None, Some("build"))), Ok(10));
+        assert_eq!(pane(target(None, Some("BUILD"))), Ok(10));
+        assert_eq!(pane(target(Some("tab:1"), Some("2"))), Ok(11));
         assert_eq!(pane(target(Some("tab:2"), None)), Ok(20));
         assert_eq!(pane(target(Some("tab:2"), Some("logs"))), Ok(20));
         assert_eq!(
@@ -524,5 +574,28 @@ mod tests {
             code(target(Some("tab:9"), None)),
             CommandErrorCode::NoTarget
         );
+    }
+
+    #[test]
+    fn target_suffix_requires_four_characters_and_reports_ambiguous_matches() {
+        let mut first = candidate(1, 10, "first", true);
+        first.id = Some("pane:0000dead".into());
+        let mut second = candidate(1, 20, "second", false);
+        second.id = Some("pane:1111dead".into());
+        let panes = [first, second];
+        let target = |pane: &str| CommandTarget {
+            space: Some("space:a".into()),
+            tab: None,
+            pane: Some(pane.into()),
+        };
+        let short = resolve_pane(&panes, &target("aa"), Some(1))
+            .expect_err("suffix shorter than four is not accepted");
+        assert_eq!(short.code, CommandErrorCode::NoTarget);
+        let unique = resolve_pane(&panes, &target("0000dead"), Some(1))
+            .expect("full suffix uniquely identifies first pane");
+        assert_eq!(unique.pane, 10);
+        let error = resolve_pane(&panes, &target("dead"), Some(1))
+            .expect_err("matching suffix is ambiguous");
+        assert_eq!(error.code, CommandErrorCode::AmbiguousTarget);
     }
 }

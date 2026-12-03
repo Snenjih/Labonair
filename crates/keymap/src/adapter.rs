@@ -22,6 +22,22 @@ pub struct KeymapSnapshot {
     pub issues: Vec<ValidationIssue>,
 }
 
+impl KeymapSnapshot {
+    /// Attach 1-based source locations to matching runtime Script bindings.
+    pub fn apply_script_source_lines(
+        &mut self,
+        lines: &std::collections::BTreeMap<(String, String), usize>,
+    ) {
+        for binding in &mut self.effective_bindings {
+            if binding.source == file::KeybindSource::Script {
+                binding.source_line = lines
+                    .get(&(binding.keystrokes.clone(), binding.action.clone()))
+                    .copied();
+            }
+        }
+    }
+}
+
 /// Load a keymap from the command registry's current descriptor snapshot.
 ///
 /// Feature modules own command descriptors and their optional defaults. The
@@ -37,6 +53,14 @@ pub fn load(registry: &CommandRegistry) -> KeymapSnapshot {
 pub fn load_descriptors<'a>(
     descriptors: impl IntoIterator<Item = &'a CommandDescriptor>,
 ) -> KeymapSnapshot {
+    load_descriptors_with_script(descriptors, &file::KeymapFile::default())
+}
+
+/// Load descriptors and merge an ephemeral script-owned keymap layer.
+pub fn load_descriptors_with_script<'a>(
+    descriptors: impl IntoIterator<Item = &'a CommandDescriptor>,
+    script: &file::KeymapFile,
+) -> KeymapSnapshot {
     let descriptors = descriptors.into_iter().cloned().collect::<Vec<_>>();
     let mut known_actions = descriptors
         .iter()
@@ -48,7 +72,7 @@ pub fn load_descriptors<'a>(
 
     let owner_defaults = crate::runtime::defaults_from_descriptors(descriptors.iter());
     let effective_bindings =
-        file::effective_bindings_with_defaults(&known_actions, &owner_defaults, &descriptors);
+        file::effective_bindings_with_script(&known_actions, &owner_defaults, &descriptors, script);
     let issues = file::last_issues();
 
     KeymapSnapshot {
@@ -74,5 +98,28 @@ mod tests {
                 && binding.keystrokes == "cmd-f"
                 && binding.context.as_deref() == Some("Editor")
         }));
+    }
+
+    #[test]
+    fn script_source_line_is_attached_only_to_the_matching_binding() {
+        let mut snapshot = KeymapSnapshot {
+            effective_bindings: vec![file::EffectiveBinding {
+                keystrokes: "cmd-x".into(),
+                action: "user::Example".into(),
+                arg: None,
+                params: None,
+                context: None,
+                source: file::KeybindSource::Script,
+                source_line: None,
+                mode: None,
+                exclusive: false,
+            }],
+            issues: Vec::new(),
+        };
+        snapshot.apply_script_source_lines(&std::collections::BTreeMap::from([(
+            ("cmd-x".into(), "user::Example".into()),
+            17,
+        )]));
+        assert_eq!(snapshot.effective_bindings[0].source_line, Some(17));
     }
 }

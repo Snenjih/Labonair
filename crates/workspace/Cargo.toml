@@ -9,6 +9,7 @@ name = "labonair_workspace"
 path = "src/workspace.rs"
 
 [dependencies]
+labonair-automation-core = { path = "../automation-core" }
 gpui = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

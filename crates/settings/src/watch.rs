@@ -281,6 +281,59 @@ pub fn watch_dir(cx: &App, dir: PathBuf, on_change: impl Fn(&mut App) + 'static)
     .detach();
 }
 
+/// Recursively watch a user-owned source tree for files with one of the given
+/// extensions. The debounced callback runs on GPUI's foreground executor; the
+/// filesystem watcher itself remains on the platform worker thread.
+pub fn watch_tree(
+    cx: &App,
+    dir: PathBuf,
+    extensions: Vec<String>,
+    on_change: impl Fn(&mut App) + 'static,
+) {
+    let _ = std::fs::create_dir_all(&dir);
+    if !dir.is_dir() {
+        return;
+    }
+    let dirty = Arc::new(AtomicBool::new(false));
+    let dirty_cb = Arc::clone(&dirty);
+    let debouncer = new_debouncer(
+        POLL_INTERVAL,
+        move |result: Result<Vec<DebouncedEvent>, notify::Error>| {
+            if let Ok(events) = result {
+                if events.iter().any(|event| {
+                    event
+                        .path
+                        .extension()
+                        .and_then(|extension| extension.to_str())
+                        .is_some_and(|extension| {
+                            extensions.iter().any(|expected| expected == extension)
+                        })
+                }) {
+                    dirty_cb.store(true, Ordering::SeqCst);
+                }
+            }
+        },
+    );
+    let Ok(mut debouncer) = debouncer else {
+        tracing::warn!("labonair-settings: failed to start recursive source watcher for {dir:?}");
+        return;
+    };
+    if let Err(error) = debouncer.watcher().watch(&dir, RecursiveMode::Recursive) {
+        tracing::warn!(%error, dir = %dir.display(), "labonair-settings: failed to watch source tree");
+        return;
+    }
+    cx.spawn(async move |cx| {
+        let _debouncer = debouncer;
+        loop {
+            cx.background_executor().timer(POLL_INTERVAL).await;
+            if dirty.swap(false, Ordering::SeqCst) && cx.update(|cx| on_change(cx)).is_err() {
+                break;
+            }
+        }
+    })
+    .detach();
+}
+
 #[cfg(test)]
 mod tests {
     //! The GPUI-side poll loop is exercised end-to-end by

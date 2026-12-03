@@ -2076,6 +2076,14 @@ pub fn all_fields() -> Vec<AnyField> {
             "Confirm public bind",
             "Ask for confirmation before a forward listens on a non-loopback address."
         ),
+        // ── automation ────────────────────────────────────────────────────
+        field!(
+            automation.control_socket,
+            "controlSocket",
+            Select(&[("off", "Off"), ("on", "On")]),
+            "Local control socket",
+            "Allow same-user local CLI and automation clients to control this app."
+        ),
     ];
     fields.extend(typography_fields!(
         appearance,

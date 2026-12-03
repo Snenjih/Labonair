@@ -43,6 +43,21 @@ use labonair_ui_kit::{
     TextFieldSize, TextFieldState,
 };
 
+/// Source locations for runtime-only script bindings, supplied by the shell
+/// composition adapter so the keymap editor can render them without depending
+/// on the scripting runtime.
+#[derive(Clone, Debug, Default)]
+pub struct ScriptBindingLines(pub std::collections::BTreeMap<(String, String), usize>);
+
+impl gpui::Global for ScriptBindingLines {}
+
+pub fn set_script_binding_lines(
+    cx: &mut App,
+    lines: std::collections::BTreeMap<(String, String), usize>,
+) {
+    cx.set_global(ScriptBindingLines(lines));
+}
+
 /// Composition callback that opens the raw user `keymap.json` document. Its
 /// tab lifecycle belongs to the workspace, so the owner injects it.
 pub type OpenRawCallback = Box<dyn FnMut(&mut Window, &mut App) + 'static>;
@@ -187,10 +202,15 @@ impl KeymapManagementView {
 
     fn load_snapshot(&mut self, cx: &mut Context<Self>) {
         let descriptors = self.descriptors.clone();
+        let script_lines = cx
+            .try_global::<ScriptBindingLines>()
+            .cloned()
+            .unwrap_or_default();
         let load = cx.background_executor().spawn(async move {
             let known_actions = management::known_actions(descriptors.iter());
             let document = file::read_user_keymap_document(&known_actions)?;
-            let runtime = adapter::load_descriptors(descriptors.iter());
+            let mut runtime = adapter::load_descriptors(descriptors.iter());
+            runtime.apply_script_source_lines(&script_lines.0);
             Ok::<_, String>(management::snapshot(descriptors.iter(), &runtime, document))
         });
         let entity = cx.entity().downgrade();
@@ -634,6 +654,8 @@ impl KeymapManagementView {
         let recording = self.editor.as_ref().is_some_and(|editor| {
             editor.recording && editor.command == command && editor.binding == index
         });
+        let script_binding =
+            index.is_some_and(|i| row.effective_bindings[i].source == file::KeybindSource::Script);
         let (label, variant) = match (recording, index) {
             (true, _) => ("Press keys…".to_string(), ButtonVariant::Filled),
             (false, Some(i)) => {
@@ -643,6 +665,10 @@ impl KeymapManagementView {
                     Some(params) => format!("{chord} {params}"),
                     None => chord,
                 };
+                let label = row.effective_bindings[i]
+                    .source_line
+                    .map(|line| format!("{label} · init.lua:{line}"))
+                    .unwrap_or(label);
                 (label, ButtonVariant::Outlined)
             }
             (false, None) => ("None".to_string(), ButtonVariant::Subtle),
@@ -668,24 +694,28 @@ impl KeymapManagementView {
                 })
                 .child(SharedString::from(label)),
         )
-        .on_click(cx.listener(move |this, event: &ClickEvent, _window, cx| {
-            let modifiers = event.modifiers();
-            // Shift/Cmd-click adds another binding instead of replacing.
-            let additive = modifiers.shift || modifiers.platform;
-            this.record_binding(command, if additive { None } else { index }, cx);
-        }))
-        .on_mouse_down(
-            MouseButton::Right,
-            cx.listener(move |this, event: &gpui::MouseDownEvent, _window, cx| {
-                this.menu = Some(RowMenu {
-                    command,
-                    binding: index,
-                    anchor: event.position,
-                });
-                cx.stop_propagation();
-                cx.notify();
-            }),
-        )
+        .when(!script_binding, |button| {
+            button.on_click(cx.listener(move |this, event: &ClickEvent, _window, cx| {
+                let modifiers = event.modifiers();
+                // Shift/Cmd-click adds another binding instead of replacing.
+                let additive = modifiers.shift || modifiers.platform;
+                this.record_binding(command, if additive { None } else { index }, cx);
+            }))
+        })
+        .when(!script_binding, |button| {
+            button.on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, event: &gpui::MouseDownEvent, _window, cx| {
+                    this.menu = Some(RowMenu {
+                        command,
+                        binding: index,
+                        anchor: event.position,
+                    });
+                    cx.stop_propagation();
+                    cx.notify();
+                }),
+            )
+        })
         .into_any_element()
     }
 

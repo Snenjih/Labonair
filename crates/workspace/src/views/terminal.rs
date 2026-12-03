@@ -86,6 +86,8 @@ pub struct SendKeystroke {
 pub struct TerminalView {
     theme: Entity<ThemeStore>,
     background: BackgroundHost,
+    automation_events: labonair_automation_core::EventHub,
+    automation_identity: labonair_automation_core::EventIdentity,
     focus_handle: FocusHandle,
     /// Handle to this tab's session in the registry.
     handle: SessionHandle,
@@ -127,6 +129,7 @@ pub struct TerminalView {
     /// Last time the terminal produced output or received input — the cursor is
     /// held solid for one blink interval afterwards so it never blinks mid-type.
     activity_at: Instant,
+    command_started_at: Option<Instant>,
     /// Command offered by the restore-time "Resume ...?" banner, until the user
     /// resumes or dismisses it.
     resume_offer: Option<String>,
@@ -163,6 +166,8 @@ impl TerminalView {
         handle: SessionHandle,
         theme: Entity<ThemeStore>,
         background: BackgroundHost,
+        automation_events: labonair_automation_core::EventHub,
+        automation_identity: labonair_automation_core::EventIdentity,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -195,6 +200,26 @@ impl TerminalView {
                 let events = this.handle.drain_events();
                 if events.is_empty() {
                     return true;
+                }
+                for event in &events {
+                    let duration_ms = match event {
+                        TerminalEvent::CommandStart(_) => {
+                            this.command_started_at = Some(Instant::now());
+                            None
+                        }
+                        TerminalEvent::CommandFinished(_) => {
+                            this.command_started_at.take().map(|started| {
+                                started.elapsed().as_millis().min(u64::MAX as u128) as u64
+                            })
+                        }
+                        _ => None,
+                    };
+                    if let Some(public_event) =
+                        labonair_terminal::automation::event_kind_with_duration(event, duration_ms)
+                    {
+                        this.automation_events
+                            .publish(public_event, this.automation_identity.clone());
+                    }
                 }
                 let exited = events
                     .iter()
@@ -261,6 +286,8 @@ impl TerminalView {
         Self {
             theme,
             background,
+            automation_events,
+            automation_identity,
             focus_handle,
             handle,
             grid: (80, 24),
@@ -276,6 +303,7 @@ impl TerminalView {
             blink_on: true,
             focused: false,
             activity_at: Instant::now(),
+            command_started_at: None,
             resume_offer: None,
             resume_note: None,
             reconnectable: false,

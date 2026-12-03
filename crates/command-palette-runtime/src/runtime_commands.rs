@@ -10,7 +10,7 @@ use labonair_command_palette_core::{
 };
 use serde_json::Value;
 
-use crate::CommandHandlerRegistry;
+use crate::{CommandHandlerRegistry, TypedCommandHandler};
 
 /// Descriptors and handlers of all runtime-registered commands.
 #[derive(Clone, Default)]
@@ -57,6 +57,27 @@ pub fn remove_runtime_source(cx: &mut App, source: &str) {
             commands.handlers.remove_source(source);
         });
     }
+}
+
+/// Atomically replace one owner's complete runtime command contribution.
+pub fn replace_runtime_commands(
+    cx: &mut App,
+    source: &str,
+    contributions: Vec<(CommandDescriptor, TypedCommandHandler)>,
+) -> Result<(), CommandRegistryError> {
+    cx.default_global::<RuntimeCommands>();
+    let mut next = cx.global::<RuntimeCommands>().clone();
+    next.metadata.remove_source(source);
+    next.handlers.remove_source(source);
+    for (descriptor, handler) in contributions {
+        let id = descriptor.id;
+        next.metadata.register_from(source, descriptor)?;
+        next.handlers
+            .register_typed_shared_from(source, id, handler)
+            .map_err(CommandRegistryError::DuplicateId)?;
+    }
+    cx.set_global(next);
+    Ok(())
 }
 
 /// `descriptors` followed by the current runtime commands.

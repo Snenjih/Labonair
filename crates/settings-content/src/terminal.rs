@@ -86,6 +86,62 @@ impl MergeFrom for ResumeOnRestore {
     }
 }
 
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum ResumeFlagAction {
+    Keep,
+    Drop,
+    #[default]
+    Refuse,
+}
+
+impl MergeFrom for ResumeFlagAction {
+    fn merge_from(&mut self, other: &Self) {
+        *self = *other;
+    }
+}
+
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum ResumeFlagArity {
+    #[default]
+    None,
+    One,
+    Optional,
+    Many,
+}
+
+impl MergeFrom for ResumeFlagArity {
+    fn merge_from(&mut self, other: &Self) {
+        *self = *other;
+    }
+}
+
+#[derive(
+    Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema, MergeFrom,
+)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ResumeFlagRuleContent {
+    pub action: Option<ResumeFlagAction>,
+    pub arity: Option<ResumeFlagArity>,
+}
+
+#[derive(
+    Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema, MergeFrom,
+)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ResumeTrustRuleContent {
+    pub program: String,
+    pub directory: Option<String>,
+    pub argument_prefix: Vec<String>,
+    pub flags: BTreeMap<String, ResumeFlagRuleContent>,
+    pub allow_privilege_bypass: bool,
+}
+
 /// What to do with background sessions no open pane holds at startup
 /// (ADR 0026). Exited ones are always acknowledged.
 #[derive(
@@ -222,6 +278,8 @@ pub struct TerminalContent {
     /// to re-run (e.g. `"claude": "claude --continue"`). Built-in defaults live
     /// in code; an entry here replaces the default for that process.
     pub resume_commands: Option<BTreeMap<String, String>>,
+    /// User-only explicit trust rules for authenticated OSC 7577 reports.
+    pub resume_rules: Option<Vec<ResumeTrustRuleContent>>,
     /// Scrollback rows the detached session host keeps per session.
     pub detached_scrollback_lines: Option<u32>,
     /// Master switch for agent integrations: recognise a coding agent running
@@ -326,6 +384,7 @@ impl TerminalContent {
             resume_on_restore: Some(ResumeOnRestore::Ask),
             orphan_sessions: Some(OrphanSessions::Ask),
             resume_commands: Some(BTreeMap::new()),
+            resume_rules: Some(Vec::new()),
             detached_scrollback_lines: Some(5_000),
             agent_integrations: Some(true),
             agent_integration_claude_code: Some(true),
@@ -448,5 +507,19 @@ mod tests {
         assert_eq!(parsed.resume_on_restore, Some(ResumeOnRestore::Auto));
         assert_eq!(parsed.resume_commands.unwrap()["claude"], "claude -c");
         assert_eq!(parsed.detached_scrollback_lines, Some(100));
+    }
+
+    #[test]
+    fn resume_rules_parse_as_typed_data() {
+        let parsed: TerminalContent = serde_json::from_str(
+            r#"{"resumeRules":[{"program":"codex","directory":"/home/user/project","argumentPrefix":["resume"],"flags":{"--session":{"action":"keep","arity":"one"}},"allowPrivilegeBypass":false}]}"#,
+        )
+        .expect("parse trust rules");
+        let rule = &parsed.resume_rules.expect("resume rules")[0];
+        assert_eq!(rule.program, "codex");
+        assert_eq!(rule.argument_prefix, vec!["resume".to_owned()]);
+        assert_eq!(rule.flags["--session"].action, Some(ResumeFlagAction::Keep));
+        assert_eq!(rule.flags["--session"].arity, Some(ResumeFlagArity::One));
+        assert!(!rule.allow_privilege_bypass);
     }
 }

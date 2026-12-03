@@ -1,0 +1,18 @@
+[package]
+name = "labonair-cli"
+version.workspace = true
+edition = "2021"
+license = "GPL-3.0-or-later"
+
+[dependencies]
+labonair-control = { path = "../control" }
+labonair-command-palette-core = { path = "../command-palette-core" }
+labonair-settings-content = { path = "../settings-content" }
+labonair-terminal-core = { path = "../terminal-core" }
+dirs = { workspace = true }
+libc = { workspace = true }
+jsonc-parser = { version = "0.23", features = ["serde"] }
+serde_json = { workspace = true }
+serde = { workspace = true }
+tokio = { workspace = true }
+thiserror = { workspace = true }

@@ -14,6 +14,25 @@ use labonair_persistence::Database;
 use labonair_secrets::{delete_password, get_password, store_password, SecretsState};
 use labonair_util::time::now_millis;
 
+/// Re-read the current agent-access policy for a host. Missing rows, poisoned
+/// locks, and query failures deny access so automation cannot fail open.
+pub fn host_blocks_agent_access(database: &Database, host_id: &str) -> Result<bool, String> {
+    let connection = database.0.lock().map_err(|error| error.to_string())?;
+    use rusqlite::OptionalExtension;
+
+    let blocked: Option<i64> = connection
+        .query_row(
+            "SELECT block_agent_access FROM hosts WHERE id = ?1",
+            rusqlite::params![host_id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|error| format!("could not read SSH host access policy: {error}"))?;
+    blocked
+        .map(|value| value != 0)
+        .ok_or_else(|| format!("SSH host '{host_id}' was not found; access denied"))
+}
+
 /// Input for creating a host. Secret values are accepted only by the store
 /// boundary and are never part of the persisted [`Host`] read model.
 #[derive(Debug, Clone)]

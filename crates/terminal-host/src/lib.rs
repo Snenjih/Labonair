@@ -9,6 +9,7 @@ pub mod client;
 pub mod protocol;
 #[cfg(unix)]
 pub mod proxy;
+mod resume_storage;
 #[cfg(unix)]
 pub mod server;
 #[cfg(unix)]

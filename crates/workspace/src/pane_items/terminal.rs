@@ -96,6 +96,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<(), SplitCloneError> {
+        let tab_id = self.tab_of_pane(source).ok_or_else(|| {
+            SplitCloneError::Failed("The source terminal is no longer in a tab.".to_string())
+        })?;
         let program = launch.and_then(|l| l.program.as_ref());
         let ssh_host = self
             .panes
@@ -103,7 +106,6 @@ impl Workspace {
             .and_then(|entry| self.ssh_tabs.get(&entry.session_id))
             .map(|t| t.host_id.clone());
         if let Some(host_id) = ssh_host {
-            let tab_id = self.tab_of_pane(source).unwrap_or(source);
             let (ssh_id, session_id, feed, handle) =
                 self.new_ssh_session(&host_id, cx).ok_or_else(|| {
                     SplitCloneError::Failed(
@@ -138,7 +140,7 @@ impl Workspace {
         if let Some(Program::Input(input)) = program {
             let _ = handle.write(input.as_bytes());
         }
-        let view = self.new_terminal_view(handle, window, cx);
+        let view = self.new_terminal_view(handle, tab_id, new_id, window, cx);
         self.panes.insert(
             new_id,
             PaneEntry {

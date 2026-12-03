@@ -16,6 +16,7 @@ use labonair_terminal::resume::resume_command;
 /// Banner note for a pane whose auto-run was held back by [`AutoRunGate`].
 const HELD_NOTE: &str = "Not run automatically: another pane in this space already \
 continues the same agent in this directory.";
+const LEGACY_NOTE: &str = "Legacy process-based resume suggestions require confirmation; they are not trusted automatically.";
 
 /// What a restoring pane does with its stored resume command.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -27,6 +28,7 @@ pub(crate) enum Resume {
         command: String,
         note: Option<&'static str>,
     },
+    #[allow(dead_code)] // Constructed only after WP8 trust rules accept a report.
     /// Type the command into the fresh shell right away.
     Run(String),
 }
@@ -41,7 +43,13 @@ pub(crate) fn decide(mode: ResumeOnRestore, stored: Option<&str>) -> Resume {
             command: command.to_string(),
             note: None,
         },
-        ResumeOnRestore::Auto => Resume::Run(command.to_string()),
+        // Process-name/title guesses and legacy command templates are not
+        // authenticated program reports. Keep them manually reviewable, but
+        // do not let the old `auto` setting turn them into execution grants.
+        ResumeOnRestore::Auto => Resume::Offer {
+            command: command.to_string(),
+            note: Some(LEGACY_NOTE),
+        },
     }
 }
 
@@ -134,7 +142,10 @@ mod tests {
         assert_eq!(decide(ResumeOnRestore::Ask, c), offer("claude --continue"));
         assert_eq!(
             decide(ResumeOnRestore::Auto, c),
-            Resume::Run("claude --continue".into())
+            Resume::Offer {
+                command: "claude --continue".into(),
+                note: Some(LEGACY_NOTE),
+            }
         );
         for mode in [ResumeOnRestore::Ask, ResumeOnRestore::Auto] {
             assert_eq!(decide(mode, None), Resume::None);

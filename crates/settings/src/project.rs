@@ -225,6 +225,14 @@ mod tests {
     }
 
     #[test]
+    fn project_resume_rules_are_rejected_as_user_only_trust_data() {
+        let (content, rejected) =
+            filter_and_parse(r#"{"terminal":{"resumeRules":[{"program":"agent"}]}}"#);
+        assert!(content.terminal.resume_rules.unwrap_or_default().is_empty());
+        assert_eq!(rejected, vec!["terminal"]);
+    }
+
+    #[test]
     fn filter_and_parse_drops_a_forbidden_leaf_but_keeps_allowed_siblings() {
         let (content, rejected) =
             filter_and_parse(r#"{"general":{"defaultStartupTab":"terminal","autostart":true}}"#);
@@ -276,6 +284,7 @@ mod tests {
         assert!(is_project_setting_allowed("editor.vimCursorShapeVisual"));
         assert!(!is_project_setting_allowed("general.autostart"));
         assert!(!is_project_setting_allowed("mcp.bridgePort"));
+        assert!(!is_project_setting_allowed("automation.controlSocket"));
         assert!(!is_project_setting_allowed(
             "workspace.commandPalettePersonalizeSearch"
         ));
