@@ -294,6 +294,11 @@ impl DaemonServices {
 
     // ── Hosted terminal panes ────────────────────────────────────────────────
 
+    /// Whether the daemon forwards program notifications itself (ADR 0031).
+    pub fn forwards_notifications(&self) -> bool {
+        self.inner.client.forwards_notifications()
+    }
+
     /// A terminal pane will show the SSH session `ssh_id`: from now on its
     /// output, steal / loss notices go to `pane` (not to the connect call's
     /// sink). Call before connecting.

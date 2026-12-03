@@ -79,6 +79,7 @@ pub trait BackgroundHostService: Send + Sync {
 pub enum SettingsFileTarget {
     User,
     Project,
+    Script,
 }
 
 type SettingsFileOpener = Rc<dyn Fn(SettingsFileTarget, &mut Window, &mut App)>;

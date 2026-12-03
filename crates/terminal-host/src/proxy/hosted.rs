@@ -213,6 +213,12 @@ impl SessionSink for HostedSsh {
         }
     }
 
+    fn notification(&self, title: Option<String>, body: String) {
+        if let Some(pane) = self.pane() {
+            pane.notification(title, body);
+        }
+    }
+
     fn attachment_state(&self, attached_count: u32, controls_resize: bool) {
         if let Some(pane) = self.pane() {
             pane.attachment_state(attached_count, controls_resize);

@@ -158,6 +158,28 @@ impl Member {
             .any(|m| m.set_boundary(axis_id, boundary, frac))
     }
 
+    fn set_pair_ratio(&mut self, source: PaneId, new: PaneId, ratio: f32) -> bool {
+        let Member::Axis(axis) = self else {
+            return false;
+        };
+        let position = |id| {
+            axis.members
+                .iter()
+                .position(|m| matches!(m, Member::Pane(p) if *p == id))
+        };
+        if let (Some(a), Some(b)) = (position(source), position(new)) {
+            if let (Some(fa), Some(fb)) = (axis.flexes.get(a), axis.flexes.get(b)) {
+                let total = fa + fb;
+                axis.flexes[b] = total * ratio;
+                axis.flexes[a] = total * (1.0 - ratio);
+                return true;
+            }
+        }
+        axis.members
+            .iter_mut()
+            .any(|m| m.set_pair_ratio(source, new, ratio))
+    }
+
     /// Shift the divider next to `pane` on the innermost `axis` by `delta`
     /// (fraction of that axis).
     fn nudge(&mut self, pane: PaneId, axis: SplitAxis, delta: f32) -> bool {
@@ -184,6 +206,7 @@ impl Member {
         };
         if ax.id == axis_id {
             ax.flexes = even_flexes(ax.members.len());
+            ax.pinned.clear();
             return true;
         }
         ax.members.iter_mut().any(|m| m.reset_axis(axis_id))
@@ -196,6 +219,7 @@ impl Member {
         let next = even_flexes(ax.members.len());
         let mut changed = ax.flexes != next;
         ax.flexes = next;
+        ax.pinned.clear();
         for member in &mut ax.members {
             changed |= member.reset_sizes();
         }
@@ -212,6 +236,9 @@ pub struct PaneAxis {
     pub axis: SplitAxis,
     pub members: Vec<Member>,
     pub flexes: Vec<f32>,
+    /// Which boundaries the user moved, by boundary index (missing = not);
+    /// runtime only, see [`crate::pane_balance`].
+    pub(crate) pinned: Vec<bool>,
 }
 
 impl PaneAxis {
@@ -223,12 +250,14 @@ impl PaneAxis {
             axis,
             members,
             flexes,
+            pinned: Vec::new(),
         }
     }
 
     /// A new axis, adopting `flexes` if they are well-formed (right length,
     /// all finite & positive, sum ≈ 1.0) and falling back to an even split
-    /// otherwise. Used when rebuilding a persisted tree.
+    /// otherwise. Used when rebuilding a persisted tree. Adopted uneven
+    /// flexes were sized by hand, so all their boundaries count as moved.
     pub fn with_flexes(
         id: PaneId,
         axis: SplitAxis,
@@ -245,12 +274,20 @@ impl PaneAxis {
         } else {
             even_flexes(n)
         };
+        let uneven = flexes.iter().any(|f| (f - 1.0 / n as f32).abs() > 1e-3);
+        let pinned = vec![uneven; n.saturating_sub(1)];
         Self {
             id,
             axis,
             members,
             flexes,
+            pinned,
         }
+    }
+
+    /// Whether the user moved the boundary after member `boundary`.
+    pub(crate) fn is_pinned(&self, boundary: usize) -> bool {
+        self.pinned.get(boundary).copied().unwrap_or(false)
     }
 
     /// Two panes side by side along `dir`.
@@ -346,6 +383,9 @@ impl PaneAxis {
         let first = (frac - before).clamp(min, pair - min);
         self.flexes[boundary] = first;
         self.flexes[boundary + 1] = pair - first;
+        self.pinned
+            .resize(self.members.len().saturating_sub(1), false);
+        self.pinned[boundary] = true;
         true
     }
 }
@@ -479,6 +519,14 @@ impl PaneGroup {
         self.root
             .as_mut()
             .is_some_and(|m| m.nudge(pane, axis, delta))
+    }
+
+    /// Give `new` the share `ratio` of the space it takes together with its
+    /// sibling `source`. `false` when they are not siblings.
+    pub fn set_pair_ratio(&mut self, source: PaneId, new: PaneId, ratio: f32) -> bool {
+        self.root
+            .as_mut()
+            .is_some_and(|m| m.set_pair_ratio(source, new, ratio))
     }
 
     /// Reset axis `axis_id` to an even split.
@@ -800,5 +848,24 @@ mod tests {
             assert!(l.active.is_some_and(|a| l.group.find_pane(a)));
         }
         assert_eq!(l.leaves(), vec![1]);
+    }
+
+    #[test]
+    fn pair_ratio_sizes_only_the_new_pane_and_its_source() {
+        let mut layout = WorkspaceLayout::new(1);
+        let mut next = 100;
+        assert!(layout
+            .group
+            .split_pane(1, 2, SplitDirection::Right, &mut || {
+                next += 1;
+                next
+            }));
+        assert!(layout.group.set_pair_ratio(1, 2, 0.25));
+        let Some(Member::Axis(axis)) = &layout.group.root else {
+            panic!("expected an axis");
+        };
+        let total: f32 = axis.flexes.iter().sum();
+        assert!((axis.flexes[1] / total - 0.25).abs() < 1e-5);
+        assert!(!layout.group.set_pair_ratio(1, 9, 0.5));
     }
 }

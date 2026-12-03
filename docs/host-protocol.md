@@ -7,7 +7,9 @@ Design rationale lives in the ADRs: [0009](adr/0009-detached-session-host.md),
 [0016](adr/0016-multi-hop-jump-routes-and-port-forwards.md),
 [0023](adr/0023-protocol-v4-typed-errors-and-list-ids.md),
 [0024](adr/0024-per-session-scrollback-and-per-connection-auth-sock.md),
-[0025](adr/0025-async-host-control-contract.md).
+[0025](adr/0025-async-host-control-contract.md),
+[0031](adr/0031-terminal-program-notifications.md),
+[0035](adr/0035-public-automation-event-catalog.md).
 
 ## 1. Framing
 
@@ -54,6 +56,23 @@ History:
 - v4: ADR 0023. `ErrorKind` on `Error`; `req_id` on `ListSessions`/`Sessions`.
 - ADR 0024: additive fields only (`Hello.scrollback_lines`, `CreateOptions`
   scrollback, per-connection auth sock); no version bump.
+- ADR 0031: additive `TerminalNotification` message and
+  `HelloAck.terminal_notifications`; no version bump. With several
+  attachments only the resize-lease holder notifies. Without the capability
+  that client parses the live byte stream itself. Snapshots never notify;
+  notifications of unattached sessions are dropped.
+- ADR 0035: the existing `SessionEvent` values for title, cwd, command
+  boundaries, and bell, plus `TerminalNotification`, are adapted by the app
+  to the public automation vocabulary. No protocol addition or version bump
+  was needed; both local and hosted sessions feed the same terminal emulator
+  event adapter. Automation events are emitted only for the attached pane and
+  never contain command text or clipboard data.
+- ADRs 0043/0044: local PTYs set an OSC 7577 token inside the PTY owner. Accepted
+  reports and authenticated rejection outcomes travel only in the dedicated
+  `ProgramResumeUpdate` control message to the local app. `ListProgramResumeReports`
+  is request-scoped to one local session and `ClearProgramResumeReport` removes
+  one owner record. Resume arguments are never placed in `SessionEvent`,
+  `BusEvent`, or automation payloads; the token never crosses the host protocol.
 
 Rules:
 
@@ -78,7 +97,7 @@ Rules:
 | Group | Variant | Direction | Notes |
 |---|---|---|---|
 | Handshake | `Hello` | c to d | First frame; `proto_version`, `min_compat`, `build_id`, `scrollback_lines` |
-| | `HelloAck` | d to c | `proto_version`, `min_compat`, `build_id`, `pid`, `compatible`, `session_count` |
+| | `HelloAck` | d to c | `proto_version`, `min_compat`, `build_id`, `pid`, `compatible`, `session_count`, `terminal_notifications` |
 | Session control | `CreateSession` | c to d | `req_id`, optional `id`, `options`, `colors`; creator is not attached |
 | | `Created` | d to c | `req_id`, `session` |
 | | `Attach` | c to d | `cols`, `rows`, optional `attachment_id` |
@@ -94,6 +113,12 @@ Rules:
 | Output and events | `AttachmentState` | d to c | Attached count or resize controller changed |
 | | `InputAck` / `InputRejected` | d to c | Cumulative sequence ack / rejection with `reason` |
 | | `Event` | d to c | `SessionEvent` (see below) |
+| | `ProgramResumeUpdate` | d to c | Private accepted report or rejection from OSC 7577; not a public event or bus payload (ADR 0043) |
+| | `ListProgramResumeReports` | c to d | Request sensitive reports for one local PTY |
+| | `ProgramResumeReports` | d to c | `req_id`, report list; request-scoped response |
+| | `ClearProgramResumeReport` | c to d | Remove one `owner_pid` record for a local PTY |
+| | `ProgramResumeCleared` | d to c | `req_id` acknowledgement |
+| | `TerminalNotification` | d to c | `session`, `title?`, `body`; OSC 9/777, sent only to the resize-lease holder; announced by `HelloAck.terminal_notifications` (ADR 0031) |
 | | `SessionExited` | d to c | `exit_code`; session stays `Exited` until `Ack` |
 | | `ConnectionLost` | d to c | Hosted SSH connection dropped; `reason` |
 | Errors | `Error` | d to c | `req_id`, `session`, `kind: ErrorKind`, `message` |

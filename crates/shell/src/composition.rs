@@ -10,6 +10,8 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex as StdMutex};
 
+use labonair_automation_core::EventHub;
+use labonair_control::ControlServerManager;
 use labonair_events::EventBus;
 use labonair_mcp_server::McpState;
 use labonair_persistence::Database;
@@ -22,6 +24,8 @@ use labonair_transfers::{ConflictMap, TransferSettings, TransferWorkerState, Wor
 
 struct AppCompositionInner {
     events: EventBus,
+    automation_events: EventHub,
+    control_server: ControlServerManager,
     db: Database,
     secrets: Arc<SecretsState>,
     ssh: SshState,
@@ -47,6 +51,14 @@ impl AppComposition {
     /// The application event transport.
     pub fn events(&self) -> &EventBus {
         &self.0.events
+    }
+    /// Public automation event catalog hub.
+    pub fn automation_events(&self) -> &EventHub {
+        &self.0.automation_events
+    }
+    /// Lifecycle manager for the opt-in local automation listener.
+    pub fn control_server(&self) -> &ControlServerManager {
+        &self.0.control_server
     }
     /// The shared foundation database handle.
     pub fn db(&self) -> &Database {
@@ -103,6 +115,8 @@ impl AppComposition {
         };
 
         let events = EventBus::new();
+        let automation_events = EventHub::default();
+        let control_server = ControlServerManager::default();
         let secrets = Arc::new(SecretsState::new(data_dir.to_path_buf()));
         let trust = TrustState::default();
         let forwards = ForwardRegistry::new(Arc::new(SshSessionFactory {
@@ -114,6 +128,8 @@ impl AppComposition {
         }));
         Ok(Self(Arc::new(AppCompositionInner {
             events,
+            automation_events,
+            control_server,
             db,
             secrets,
             ssh: SshState::default(),

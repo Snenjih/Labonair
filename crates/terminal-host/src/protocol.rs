@@ -410,6 +410,17 @@ pub enum Message {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         req_id: Option<u64>,
     },
+    /// List sensitive OSC 7577 reports for one local pane. Kept separate from
+    /// session enumeration and available only to the same local app client.
+    ListProgramResumeReports {
+        req_id: u64,
+        session: SessionId,
+    },
+    ClearProgramResumeReport {
+        req_id: u64,
+        session: SessionId,
+        owner_pid: u32,
+    },
     /// Acknowledge an exited session so the daemon forgets it.
     Ack {
         session: SessionId,
@@ -462,9 +473,30 @@ pub enum Message {
         req_id: Option<u64>,
         sessions: Vec<SessionInfo>,
     },
+    ProgramResumeReports {
+        req_id: u64,
+        reports: Vec<labonair_terminal_core::resume_protocol::ResumeReport>,
+    },
+    ProgramResumeCleared {
+        req_id: u64,
+    },
     Event {
         session: SessionId,
         event: SessionEvent,
+    },
+    /// Private, typed OSC 7577 result for the owning local app. Resume command
+    /// contents never enter `SessionEvent` or the general bus.
+    ProgramResumeUpdate {
+        session: SessionId,
+        result: ProgramResumeResult,
+    },
+    /// A program asked for a notification (OSC 9 / 777). Sent only to the
+    /// attachment holding the resize lease (ADR 0031).
+    TerminalNotification {
+        session: SessionId,
+        #[serde(default)]
+        title: Option<String>,
+        body: String,
     },
     /// The child exited; the session stays as `Exited` until [`Message::Ack`].
     SessionExited {
@@ -589,6 +621,9 @@ pub struct HelloAck {
     /// "restart host (N sessions end)".
     pub compatible: bool,
     pub session_count: u32,
+    /// The daemon sends [`Message::TerminalNotification`] (ADR 0031).
+    #[serde(default)]
+    pub terminal_notifications: bool,
 }
 
 /// Upper bound for daemon-side scrollback per session; equals the maximum of
@@ -741,6 +776,19 @@ pub enum SessionEvent {
     CommandStart { command: Option<String> },
     CommandFinished { exit_code: Option<i32> },
     Bell,
+}
+
+/// A report lifecycle update kept separate from public session and automation
+/// events because its accepted form contains sensitive command arguments.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum ProgramResumeResult {
+    Accepted {
+        report: labonair_terminal_core::resume_protocol::ResumeReport,
+    },
+    Rejected {
+        owner_pid: Option<u32>,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

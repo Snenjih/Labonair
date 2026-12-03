@@ -49,6 +49,13 @@ pub const AREAS: &[AreaMeta] = &[
         target_module: "appearance",
     },
     AreaMeta {
+        key: "automation",
+        title: "Automation",
+        slug: "automation",
+        kind: AreaKind::Generated,
+        target_module: "automation",
+    },
+    AreaMeta {
         key: "terminal",
         title: "Terminal",
         slug: "terminal",

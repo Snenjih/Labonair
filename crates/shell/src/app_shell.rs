@@ -80,6 +80,8 @@ pub struct AppShell {
     pub(crate) panels: ShellPanels,
     pub(crate) status_bar: Entity<StatusBar>,
     pub(crate) notification_toasts: Entity<labonair_notifications::NotificationToastOverlay>,
+    /// Keymap-owned chord continuation overlay.
+    pub(crate) key_sequence_hints: Entity<labonair_keymap_ui::hints::KeySequenceHints>,
     /// Every menu / keybind / palette command and its owner contributions.
     /// Metadata comes from providers; executable owner handlers are assembled
     /// during bootstrap (T17-007 / R07).
@@ -153,6 +155,7 @@ impl AppShell {
         panels: ShellPanels,
         status_bar: Entity<StatusBar>,
         notification_toasts: Entity<labonair_notifications::NotificationToastOverlay>,
+        key_sequence_hints: Entity<labonair_keymap_ui::hints::KeySequenceHints>,
         command_registry: CommandDispatcher,
         modal_layer: Entity<ModalLayer>,
         live_bridge: WorkspaceLiveBridge,
@@ -168,6 +171,7 @@ impl AppShell {
             panels,
             status_bar,
             notification_toasts,
+            key_sequence_hints,
             command_registry,
             modal_layer,
             onboarding,
@@ -259,6 +263,7 @@ impl Render for AppShell {
             )
             .when(show_statusbar, |d| d.child(self.status_bar.clone()))
             .child(self.notification_toasts.clone())
+            .child(self.key_sequence_hints.clone())
             .child(self.modal_layer.clone())
     }
 }

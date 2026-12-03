@@ -10,6 +10,15 @@ is not binding until incorporated into `docs/capabilities.md`,
 `docs/modules.md`, `docs/registries.md`, and the roadmap, or accepted as an
 ADR.
 
+> **Superseded in part (2026-12-02):** The code-execution direction of this
+> document (phase 3, the WASM sandbox, and the open questions on code
+> execution and signing) is superseded by the owner's decision that local Lua
+> scripting and local extension packages are in scope. See
+> [`SPEC-power-user-platform-2026-12-02.md`](../../SPEC-power-user-platform-2026-12-02.md)
+> WP7 and WP11, and [`docs/product.md`](../product.md). The data-only
+> manifest, local store, and UI thinking from phases 1 and 2 may still be
+> reused. A marketplace or remote index is still not approved.
+
 ## Motivation
 
 Themes and icon themes are already a de-facto extension category: they have

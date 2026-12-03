@@ -13,6 +13,11 @@ Authority order when sources disagree: the user's current decision → these doc
 | [design-system.md](design-system.md) | UI-kit and visual consistency rules |
 | [host-protocol.md](host-protocol.md) | Detached session host wire protocol: framing, versions, messages, compatibility |
 | [security.md](security.md) | Threat model, trust boundaries, secrets, AI guards, remote access, detached host |
+| [scripting.md](scripting.md) | User `init.lua` scripting contract and current runtime status |
+| [cli.md](cli.md) | Headless `labonair` CLI commands and current control-client support |
+| [resume.md](resume.md) | Session restore matrix and OSC 7577 program-resume status |
+| [automation-events.md](automation-events.md) | Versioned public event vocabulary and delivery guarantees |
+| [control-protocol.md](control-protocol.md) | Local same-user automation control socket protocol |
 | [automation.md](automation.md) | MCP bridge: grants, limits, tool catalog |
 | [performance.md](performance.md) | Budgets and baselines |
 | [testing.md](testing.md) | Visual verification and native capture runbook |
@@ -56,3 +61,22 @@ Authority order when sources disagree: the user's current decision → these doc
 | [0026](adr/0026-session-lifecycle-close-quit-orphans.md) | Session lifecycle: close, quit and orphans | Accepted |
 | [0027](adr/0027-space-lifecycle-leave-and-delete.md) | Space lifecycle: leave and delete | Accepted |
 | [0029](adr/0029-command-id-naming-and-legacy-aliases.md) | Command id naming and legacy aliases | Accepted |
+| [0030](adr/0030-terminal-cursor-force-style-and-font-fallbacks.md) | Terminal cursor force style and user font fallbacks | Accepted (extends 0017) |
+| [0031](adr/0031-terminal-program-notifications.md) | Terminal program notifications and their forwarding through the detached host | Accepted |
+| [0032](adr/0032-agent-status-alert-channels.md) | Agent status alert channels and macOS attention adapters | Accepted |
+| [0033](adr/0033-key-modes-in-keymap-file.md) | Key modes in the keymap file format | Accepted |
+| [0034](adr/0034-typed-commands-and-public-ids.md) | Typed command arguments, explicit targets, results and public ids | Accepted |
+| [0035](adr/0035-public-automation-event-catalog.md) | Public automation event catalog | Accepted |
+| [0036](adr/0036-local-automation-control-socket-and-cli.md) | Local automation control socket and CLI | Accepted |
+| [0037](adr/0037-cli-settings-validation.md) | CLI settings validation | Accepted |
+| [0038](adr/0038-luau-user-scripting-runtime.md) | Dedicated Luau runtime for user scripting | Accepted; process/filesystem restriction superseded by 0047 |
+| [0039](adr/0039-async-user-settings-reload.md) | Asynchronous user settings reload | Accepted |
+| [0040](adr/0040-per-process-control-sockets.md) | Per-process control sockets | Accepted |
+| [0041](adr/0041-cli-path-install-link.md) | Confirmed CLI PATH install link | Accepted |
+| [0042](adr/0042-script-callback-lifecycle.md) | Script callback lifecycle | Accepted |
+| [0043](adr/0043-program-resume-protocol.md) | Program resume protocol and ownership | Superseded by 0044 |
+| [0044](adr/0044-program-resume-phase-one-scope.md) | Program resume phase-one scope | Accepted |
+| [0045](adr/0045-agent-skill-installation.md) | User agent-skill installation | Accepted |
+| [0046](adr/0046-deferred-power-user-settings-and-extensions.md) | Deferred power-user settings and extensions | Accepted |
+| [0047](adr/0047-user-script-host-bridge.md) | User script host bridge | Accepted; remaining UI, dynamic status, function-binding, and layout APIs superseded by 0048 |
+| [0048](adr/0048-defer-lua-ui-and-contribution-apis.md) | Defer Lua UI and dynamic contribution APIs | Accepted |

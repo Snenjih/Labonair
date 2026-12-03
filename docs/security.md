@@ -6,6 +6,10 @@ This document records current trust boundaries, controls, and known gaps in the 
 
 Sensitive assets include stored credentials and API keys, private-key material and paths, the MCP bearer token, host and session metadata, local files, terminal input and output, and remote sessions and transfers.
 
+## User scripting
+
+User `init.lua` is trusted code. Luau runs on a dedicated thread with the safe library set, a bounded memory allocation, and VM interruption for execution budgets. `require` is restricted to canonical paths under the user config directory. Project files are never executed. Loads have a two-second interruptible budget, actions 30 seconds, and event/timer callbacks five seconds. Event delivery uses a bounded queue and drops events under pressure. Callback errors are logged without including serialized event payloads, and a callback is disabled after three failures and one deduplicated failure Notification is published with an open-file action. `lab.exec` uses argv-only process launch with a 25-second maximum, bounded output, and cancellation on callback timeout. `lab.fs` permits explicit canonical paths for trusted-user reads, writes, existence checks, and directory listing with size/count limits. This is containment against runaway scripts, not a security sandbox for hostile user code.
+
 | Component | Trust boundary |
 |---|---|
 | User | Chooses hosts and actions, and grants or revokes access to individual terminal tabs. |
@@ -26,13 +30,25 @@ The bridge is disabled by default. When enabled, it listens on `127.0.0.1` (defa
 
 Access is granted per terminal tab. The bridge supports listing granted sessions, sending commands and raw keystrokes, reading new live output, opening a visible SSH tab to a saved host, and closing a granted tab. `run_command` and `send_keys` write to the real visible PTY. A grant does not ask for confirmation before each command. `close_tab` closes the granted tab without an unsaved-changes prompt. `run_command` and `read_output` return terminal output, so a command can expose data readable by that shell. Do not send passwords, API keys, or other secrets through commands or keystrokes.
 
-For SSH tabs, grants and `open_tab` reject hosts with `block_agent_access` enabled. `open_tab` also requires a saved host and non-interactive stored authentication. The host policy is re-read before `run_command`, `read_output`, and `send_keys`; `close_tab` checks the grant but does not re-read the host flag. Blocking access revokes existing grants. Disabling the bridge stops the listener and clears grants. Automatic revocation is optional and defaults to off (`autoRevokeMinutes = 0`).
-
-**Known gap:** `host_blocks_agent_access` currently treats a missing host row or a failed database query as “not blocked” (`unwrap_or(0)`). A stale grant may therefore pass the host-policy check when that query fails. Do not rely on this check as fail-closed until the implementation changes.
+For SSH tabs, grants and `open_tab` reject hosts with `block_agent_access` enabled. `open_tab` also requires a saved host and non-interactive stored authentication. The host policy is re-read before `run_command`, `read_output`, and `send_keys`; `close_tab` checks the grant but does not re-read the host flag. A missing host row, poisoned database lock, or failed query denies SSH access. Blocking access revokes existing grants. Disabling the bridge stops the listener and clears grants. Automatic revocation is optional and defaults to off (`autoRevokeMinutes = 0`).
 
 **Sensitive activity data:** MCP action events include the command text or raw keystroke data in their `detail` field. The bridge does not provide a secret-safe channel for shell input or output. Consumers must not persist or display these values as though they were redacted.
 
 See [automation.md](automation.md) for tool behavior and limits. The current source includes preference and OSC 133 parser tests, but no MCP server-level tests were found for bearer authentication, grants, host-policy rechecks, or terminal-action integration.
+
+## Program notifications
+
+Any program in a terminal, including one on a remote SSH server or text merely printed by `cat`, can raise a notification through OSC 9 or OSC 777 ([ADR 0031](adr/0031-terminal-program-notifications.md)). Treat the text as untrusted. Control and bidirectional-formatting characters are removed, length and rate (3 per session in 10 s) are bounded, titles are prefixed as terminal messages, the only action focuses the originating pane, and the text is not logged. `terminal.terminalNotifications = false` turns presentation off; the key is user scope, so a project cannot re-enable it. Rate limits are per session, so many sessions can still add up (the registry retains at most 100 entries).
+
+## Automation event consumers
+
+The public event vocabulary and bounded subscriber queues are owned by `labonair-automation-core` ([ADR 0035](adr/0035-public-automation-event-catalog.md)). Event payloads use an allow-listed typed contract; clipboard contents, credentials, secret values, and agent resume command lines are not event fields. Event consumers can be slow or disconnected: producers use nonblocking publication and bounded queues, and dropped events are reported with `events.lagged`. Any future control-socket or Lua consumer must preserve these payload restrictions and cannot turn an event subscription into a method for reading another pane's resume command.
+
+OSC 7577 tokens are generated per local PTY and appear only in its initial process environment. They are never serialized, logged, recorded, or forwarded to SSH. Authenticated detached-host reports are stored as owner-only files using atomic replacement; accepted command arguments travel only through the dedicated local host control message, never through `SessionEvent`, `BusEvent`, or the public automation catalog. Resume launch remains deferred under [ADR 0044](adr/0044-program-resume-phase-one-scope.md); the trust evaluator is not execution authorization.
+
+`resume.list` intentionally returns only program, cwd, owner PID, and time. The lower-level host report request is scoped to one local session; the CLI omits arguments by default. `resume.clear` removes one owner record. `resume report` validates its argument vector with the terminal-core parser and writes only the signed OSC sequence to `/dev/tty`; it does not print the token or report. `resume wrap` uses `exec` to preserve the reported PID and removes `OSC7577_TOKEN` from the target environment. The trust evaluator is conservative and has not been connected to restore, so stored reports are not executable yet.
+
+The agent-skill installer writes only `SKILL.md` beneath Claude Code or Codex skill directories. It refuses target symlinks, preserves foreign content unless `--force` is explicit, and removes only an exact generated file. The palette path displays the file locations and requires an explicit Notifications action before writing ([ADR 0045](adr/0045-agent-skill-installation.md)).
 
 ## Credentials and local data
 
@@ -82,6 +98,10 @@ Only the MD5 string is used for trust and known-hosts comparison; `sha256` trave
 ## Project trust
 
 There is no general Workspace Trust or Restricted Mode today. Project settings are treated as untrusted input in [project settings parser](../crates/settings/src/project.rs), but there is no typed trust gate covering all project-controlled settings, language services, Git, agent tools, and other integrations. Opening a repository does not sandbox its files or tools.
+
+# User scripting
+
+User `init.lua` is trusted code. The Luau runtime is isolated on a worker thread, uses the safe standard library, has a fixed memory ceiling, and interrupts scripts that exceed the load budget. `require` is restricted to the canonical user config directory and its `lua/` subdirectory. `lab.invoke` uses the owner command dispatcher with explicit target validation and preserves SSH `block_agent_access` checks. `lab.exec` accepts argv arrays only, caps runtime at 25 seconds and captured stdout/stderr at 1 MiB each, and kills its child on timeout or callback cancellation. `lab.fs` resolves explicit paths canonically and bounds reads/writes to 1 MiB and listings to 1,000 entries. These APIs extend the authority of trusted user scripts and are not a sandbox against the local user. Project scripts are never executed. Extension code is out of scope and requires a separate capability boundary.
 
 ## Security-sensitive changes
 

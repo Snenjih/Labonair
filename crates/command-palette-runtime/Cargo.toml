@@ -11,3 +11,7 @@ path = "src/lib.rs"
 [dependencies]
 gpui = { workspace = true }
 labonair-command-palette-core = { path = "../command-palette-core" }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }

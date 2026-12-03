@@ -11,7 +11,10 @@
 //! file changes on disk. No command execution, file parsing, tab lifecycle, or
 //! feature state belongs here.
 
+pub mod hints;
 mod keystroke;
+pub mod modes;
+pub mod status_item;
 
 use std::time::{Duration, Instant};
 
@@ -35,10 +38,25 @@ use labonair_settings::{
 };
 use labonair_theme::ThemeStore;
 use labonair_ui_kit::{
-    banner, button, context_menu, segmented_control, text_field_surface_sized, text_input,
+    banner, button, context_menu, kbd_row, segmented_control, text_field_surface_sized, text_input,
     ButtonSize, ButtonVariant, InputEvent, InputState, MenuItem, Palette, SegmentVariant, Severity,
     TextFieldSize, TextFieldState,
 };
+
+/// Source locations for runtime-only script bindings, supplied by the shell
+/// composition adapter so the keymap editor can render them without depending
+/// on the scripting runtime.
+#[derive(Clone, Debug, Default)]
+pub struct ScriptBindingLines(pub std::collections::BTreeMap<(String, String), usize>);
+
+impl gpui::Global for ScriptBindingLines {}
+
+pub fn set_script_binding_lines(
+    cx: &mut App,
+    lines: std::collections::BTreeMap<(String, String), usize>,
+) {
+    cx.set_global(ScriptBindingLines(lines));
+}
 
 /// Composition callback that opens the raw user `keymap.json` document. Its
 /// tab lifecycle belongs to the workspace, so the owner injects it.
@@ -184,10 +202,15 @@ impl KeymapManagementView {
 
     fn load_snapshot(&mut self, cx: &mut Context<Self>) {
         let descriptors = self.descriptors.clone();
+        let script_lines = cx
+            .try_global::<ScriptBindingLines>()
+            .cloned()
+            .unwrap_or_default();
         let load = cx.background_executor().spawn(async move {
             let known_actions = management::known_actions(descriptors.iter());
             let document = file::read_user_keymap_document(&known_actions)?;
-            let runtime = adapter::load_descriptors(descriptors.iter());
+            let mut runtime = adapter::load_descriptors(descriptors.iter());
+            runtime.apply_script_source_lines(&script_lines.0);
             Ok::<_, String>(management::snapshot(descriptors.iter(), &runtime, document))
         });
         let entity = cx.entity().downgrade();
@@ -221,6 +244,12 @@ impl KeymapManagementView {
     /// editor, a sync). Deferred while a rebind is in progress so an in-flight
     /// edit is never discarded; a reload that immediately follows this view's
     /// own write is a no-op (the write path already refreshed the snapshot).
+    /// Replace the command snapshot (runtime commands changed) and re-read.
+    pub fn set_descriptors(&mut self, descriptors: Vec<CommandDescriptor>, cx: &mut Context<Self>) {
+        self.descriptors = descriptors;
+        self.reload(cx);
+    }
+
     pub fn reload(&mut self, cx: &mut Context<Self>) {
         if self
             .last_self_write
@@ -625,12 +654,23 @@ impl KeymapManagementView {
         let recording = self.editor.as_ref().is_some_and(|editor| {
             editor.recording && editor.command == command && editor.binding == index
         });
+        let script_binding =
+            index.is_some_and(|i| row.effective_bindings[i].source == file::KeybindSource::Script);
         let (label, variant) = match (recording, index) {
             (true, _) => ("Press keys…".to_string(), ButtonVariant::Filled),
-            (false, Some(i)) => (
-                chord_label(&row.effective_bindings[i].keystrokes),
-                ButtonVariant::Outlined,
-            ),
+            (false, Some(i)) => {
+                let binding = &row.effective_bindings[i];
+                let chord = chord_label(&binding.keystrokes);
+                let label = match &binding.params {
+                    Some(params) => format!("{chord} {params}"),
+                    None => chord,
+                };
+                let label = row.effective_bindings[i]
+                    .source_line
+                    .map(|line| format!("{label} · init.lua:{line}"))
+                    .unwrap_or(label);
+                (label, ButtonVariant::Outlined)
+            }
             (false, None) => ("None".to_string(), ButtonVariant::Subtle),
         };
         let slot = index.unwrap_or(usize::MAX);
@@ -654,24 +694,28 @@ impl KeymapManagementView {
                 })
                 .child(SharedString::from(label)),
         )
-        .on_click(cx.listener(move |this, event: &ClickEvent, _window, cx| {
-            let modifiers = event.modifiers();
-            // Shift/Cmd-click adds another binding instead of replacing.
-            let additive = modifiers.shift || modifiers.platform;
-            this.record_binding(command, if additive { None } else { index }, cx);
-        }))
-        .on_mouse_down(
-            MouseButton::Right,
-            cx.listener(move |this, event: &gpui::MouseDownEvent, _window, cx| {
-                this.menu = Some(RowMenu {
-                    command,
-                    binding: index,
-                    anchor: event.position,
-                });
-                cx.stop_propagation();
-                cx.notify();
-            }),
-        )
+        .when(!script_binding, |button| {
+            button.on_click(cx.listener(move |this, event: &ClickEvent, _window, cx| {
+                let modifiers = event.modifiers();
+                // Shift/Cmd-click adds another binding instead of replacing.
+                let additive = modifiers.shift || modifiers.platform;
+                this.record_binding(command, if additive { None } else { index }, cx);
+            }))
+        })
+        .when(!script_binding, |button| {
+            button.on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, event: &gpui::MouseDownEvent, _window, cx| {
+                    this.menu = Some(RowMenu {
+                        command,
+                        binding: index,
+                        anchor: event.position,
+                    });
+                    cx.stop_propagation();
+                    cx.notify();
+                }),
+            )
+        })
         .into_any_element()
     }
 
@@ -986,7 +1030,12 @@ impl Render for KeymapManagementView {
                 .cloned()
                 .collect();
             let sections: Vec<String> = matched.iter().map(|row| row.section.clone()).collect();
-            if matched.is_empty() {
+            let modes = if self.row_filter == RowFilter::All {
+                matching_modes(&snapshot.modes, &self.filter)
+            } else {
+                Vec::new()
+            };
+            if matched.is_empty() && modes.is_empty() {
                 div()
                     .flex()
                     .flex_1()
@@ -1037,6 +1086,9 @@ impl Render for KeymapManagementView {
                             ),
                     );
                 }
+                for mode in modes {
+                    column = column.child(render_mode(mode, palette, cx));
+                }
                 div()
                     .id("keymap-scroll")
                     .flex_1()
@@ -1063,6 +1115,69 @@ impl Render for KeymapManagementView {
 
         root.child(body).children(self.render_menu(palette, cx))
     }
+}
+
+/// Modes whose name, or one of whose bindings, matches the search text.
+fn matching_modes<'a>(
+    modes: &'a [management::KeymapMode],
+    query: &str,
+) -> Vec<&'a management::KeymapMode> {
+    let query = query.trim().to_lowercase();
+    modes
+        .iter()
+        .filter(|mode| {
+            mode.name.contains(&query)
+                || mode.bindings.iter().any(|binding| {
+                    binding.keystrokes.to_lowercase().contains(&query)
+                        || binding.label.to_lowercase().contains(&query)
+                })
+        })
+        .collect()
+}
+
+/// One key mode, read-only: modes are edited in `keymap.json`.
+fn render_mode(mode: &management::KeymapMode, palette: Palette, cx: &App) -> AnyElement {
+    let title = if mode.exclusive {
+        format!("Mode: {} (exclusive, edit in keymap.json)", mode.name)
+    } else {
+        format!("Mode: {} (edit in keymap.json)", mode.name)
+    };
+    let rows = mode.bindings.iter().map(|binding| {
+        let label = match &binding.context {
+            Some(context) => format!("{} \u{b7} {context}", binding.label),
+            None => binding.label.clone(),
+        };
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .px(px(12.0))
+            .py(px(6.0))
+            .text_size(labonair_ui_kit::ui_text(cx, 12.0))
+            .child(SharedString::from(label))
+            .child(kbd_row(chord_chips(&binding.keystrokes), palette))
+    });
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(6.0))
+        .child(
+            div()
+                .px(px(4.0))
+                .text_size(labonair_ui_kit::ui_text(cx, 11.0))
+                .text_color(palette.muted)
+                .child(SharedString::from(title)),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .rounded(px(palette.radius.lg))
+                .border_1()
+                .border_color(palette.border)
+                .children(rows),
+        )
+        .into_any_element()
 }
 
 fn empty_message(filter: RowFilter) -> &'static str {

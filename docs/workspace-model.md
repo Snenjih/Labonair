@@ -26,6 +26,12 @@ A workspace contains: optional project or remote identity; tabs; recursive split
 
 The native project picker changes identity through the workspace API; a project is never inferred from a terminal's cwd.
 
+## Split sizes
+
+A split axis stores one fraction per member. A divider the user moves (drag, or keyboard resize) is *pinned* until its axis is reset (`pane::ResetPaneSizes`, or double-click on a divider of that axis). With `workspace.autobalanceSplits` off, opening a pane next to a sibling on the same axis evens that axis (which drops its pins) and closing one keeps the survivors' ratios. With it on, a pane opening or closing evens every axis of the tab, except that each pinned divider keeps its position within its axis and the panes between two pins (or a pin and the edge) share that span evenly. A pin goes away when nothing is left on one side of it; two pins around a closed pane merge halfway. If evening out around a new pane would push a pane below the minimum size, the plain (unbalanced) result is used. Rearranging panes within one tab does not balance.
+
+Pins are runtime state; session and shared-workspace snapshots store only the fractions and their format is unchanged. Limitation: after a restore (or a shared-workspace rebuild) every divider of an unevenly sized axis counts as pinned, and an evenly sized axis has no pins, so a divider deliberately dragged to an even position is forgotten.
+
 ## Entry and lifetime rules
 
 - Opening a project or remote folder creates a project workspace with a stable identity and eligible session persistence.
@@ -52,6 +58,10 @@ When the Detached Host is enabled, Workspace stores Spaces, ordered tabs, pane t
 - Leases renew while the window is alive, release on clean close, and expire after a crash. Every shared mutation carries the current lease generation and expected Space revision; a stale write is rejected and the client reloads or merges the revisioned snapshot instead of reporting success.
 - Tab order and pane structure synchronize across participants. Active tab, focus, window geometry, terminal size, selection, search, and scroll stay local. Shared Editor tabs do not synchronize unsaved buffers or cursors.
 - `general.sessionRestore` (default `true`; an explicit `false` in a user file is kept) controls restoration after the final live lease and does not disable sharing while instances are open. When disabled, releasing the final lease clears the shared Workspace records, and so does a startup claim that finds no live lease after reaping expired ones (`purge_workspace_state` in `crates/workspace-storage/src/lib.rs`, called from `release` and `claim_startup`); Detached Host sessions continue under their own lifecycle. The value is read once, at the shared-storage bootstrap (`crates/workspace/src/workspace.rs`), so toggling it applies on the next start (see [settings.md](settings.md)).
+
+## Public ids and pane labels
+
+Commands name items as `space:<uuid>`, `tab:<uuid>` and `pane:<uuid>` ([ADR 0034](adr/0034-typed-commands-and-public-ids.md)); a pane target may also be a label. Labels are optional pane state of `labonair-workspace`, replace the pane's title, need not be unique and are stored as the optional `label` of a persisted pane leaf (shared record and v3 snapshot; older data reads unchanged). Without shared storage, `space:` targets are `unavailable` and tab/pane ids last for the process lifetime (the local snapshot is no longer written). With it, only the Space open in the window can be targeted.
 
 ## Quit confirmation
 

@@ -43,7 +43,8 @@ use labonair_panel_git_graph::GitGraphView;
 use labonair_panel_scm::{GitPanelView, ScmEvent};
 use labonair_panel_snippets::SnippetsView;
 use labonair_settings::{
-    flush_user_settings_writes, GeneralSettings, Settings as _, WorkspaceSettings,
+    flush_user_settings_writes, AutomationSettings, GeneralSettings, Settings as _,
+    WorkspaceSettings,
 };
 use labonair_settings_ui::set_settings_deps;
 use labonair_workspace::agent_access::AgentAccessStore;
@@ -68,6 +69,1042 @@ use labonair_background::BackgroundStore;
 /// replaces the former per-frame drain with a light background poll — the same
 /// idiom `Workspace` uses for its SSH / transfer event bridges.
 const LIVE_DRAIN_INTERVAL: std::time::Duration = std::time::Duration::from_millis(120);
+
+enum ControlAction {
+    Run {
+        command: String,
+        args: serde_json::Value,
+        target: labonair_command_palette_core::CommandTarget,
+    },
+    RunLua {
+        command: String,
+        args: serde_json::Value,
+        target: labonair_command_palette_core::CommandTarget,
+    },
+    List(&'static str),
+    ConfigCheck,
+    ReloadConfig,
+}
+
+struct ControlCommandRequest {
+    action: ControlAction,
+    reply: tokio::sync::oneshot::Sender<Result<serde_json::Value, labonair_control::ErrorObject>>,
+}
+
+/// Internal owner-routed command client used by the trusted Lua worker.
+#[derive(Clone)]
+pub struct ScriptCommandClient {
+    commands: tokio::sync::mpsc::Sender<ControlCommandRequest>,
+}
+
+impl gpui::Global for ScriptCommandClient {}
+
+impl ScriptCommandClient {
+    pub async fn invoke(
+        &self,
+        command: String,
+        args: serde_json::Value,
+        target: labonair_command_palette_core::CommandTarget,
+    ) -> Result<serde_json::Value, labonair_control::ErrorObject> {
+        send_control_action(
+            &self.commands,
+            ControlAction::RunLua {
+                command,
+                args,
+                target,
+            },
+        )
+        .await
+    }
+
+    pub async fn list(
+        &self,
+        kind: &'static str,
+    ) -> Result<serde_json::Value, labonair_control::ErrorObject> {
+        send_control_action(&self.commands, ControlAction::List(kind)).await
+    }
+}
+
+pub fn script_command_client(cx: &gpui::App) -> Option<ScriptCommandClient> {
+    cx.try_global::<ScriptCommandClient>().cloned()
+}
+
+async fn send_control_action(
+    sender: &tokio::sync::mpsc::Sender<ControlCommandRequest>,
+    action: ControlAction,
+) -> Result<serde_json::Value, labonair_control::ErrorObject> {
+    let (reply, result) = tokio::sync::oneshot::channel();
+    sender
+        .send(ControlCommandRequest { action, reply })
+        .await
+        .map_err(|_| labonair_control::ErrorObject {
+            code: "unavailable".into(),
+            message: "the app command dispatcher is unavailable".into(),
+            data: None,
+        })?;
+    result.await.map_err(|_| labonair_control::ErrorObject {
+        code: "unavailable".into(),
+        message: "the app closed before the request completed".into(),
+        data: None,
+    })?
+}
+
+fn control_command_descriptors(
+    commands: &crate::commands::CommandDispatcher,
+    cx: &App,
+) -> Vec<serde_json::Value> {
+    commands
+        .with_runtime(cx)
+        .descriptors()
+        .into_iter()
+        .map(|descriptor| {
+            serde_json::json!({
+                "command": descriptor.id.action_name(),
+                "title": descriptor.title,
+                "section": descriptor.section,
+                "contexts": descriptor.contexts.iter().map(|context| format!("{context:?}")).collect::<Vec<_>>(),
+                "args": descriptor.args.to_json_schema(),
+                "palette": descriptor.appears_in_palette()
+            })
+        })
+        .collect()
+}
+
+fn control_keybindings(
+    commands: &crate::commands::CommandDispatcher,
+    cx: &App,
+) -> Vec<serde_json::Value> {
+    let commands = commands.with_runtime(cx);
+    crate::keymap_loader::effective_bindings_for_app(&commands, cx)
+        .into_iter()
+        .map(|binding| {
+            serde_json::json!({
+                "keystrokes": binding.keystrokes,
+                "command": binding.action,
+                "args": binding.params,
+                "argument": binding.arg,
+                "context": binding.context,
+                "mode": binding.mode,
+                "exclusive": binding.exclusive,
+                "source": format!("{:?}", binding.source)
+            })
+        })
+        .collect()
+}
+
+fn control_target(
+    params: &serde_json::Value,
+) -> Result<labonair_command_palette_core::CommandTarget, labonair_control::ErrorObject> {
+    let target_value = params
+        .get("target")
+        .cloned()
+        .unwrap_or_else(|| serde_json::json!({}));
+    if !target_value.is_object() {
+        return Err(labonair_control::ErrorObject {
+            code: "invalid_params".into(),
+            message: "`target` must be an object".into(),
+            data: None,
+        });
+    }
+    if target_value.as_object().is_some_and(|target| {
+        target
+            .keys()
+            .any(|key| !["space", "tab", "pane"].contains(&key.as_str()))
+    }) {
+        return Err(labonair_control::ErrorObject {
+            code: "invalid_params".into(),
+            message: "target accepts only `space`, `tab`, and `pane`".into(),
+            data: None,
+        });
+    }
+    let target_field = |key: &str| -> Result<Option<String>, labonair_control::ErrorObject> {
+        match target_value.get(key) {
+            None => Ok(None),
+            Some(serde_json::Value::String(value)) => Ok(Some(value.clone())),
+            Some(_) => Err(labonair_control::ErrorObject {
+                code: "invalid_params".into(),
+                message: format!("target `{key}` must be a string"),
+                data: None,
+            }),
+        }
+    };
+    Ok(labonair_command_palette_core::CommandTarget {
+        space: target_field("space")?,
+        tab: target_field("tab")?,
+        pane: target_field("pane")?,
+    })
+}
+
+fn reject_unknown_params(
+    params: &serde_json::Value,
+    allowed: &[&str],
+) -> Result<(), labonair_control::ErrorObject> {
+    if params
+        .as_object()
+        .is_some_and(|object| object.keys().any(|key| !allowed.contains(&key.as_str())))
+    {
+        return Err(labonair_control::ErrorObject {
+            code: "invalid_params".into(),
+            message: format!("parameters accept only: {}", allowed.join(", ")),
+            data: None,
+        });
+    }
+    Ok(())
+}
+
+fn control_service(
+    events: labonair_automation_core::EventHub,
+    commands: tokio::sync::mpsc::Sender<ControlCommandRequest>,
+    command_descriptors: Vec<serde_json::Value>,
+    keybindings: Vec<serde_json::Value>,
+) -> labonair_control::ControlService {
+    let service = labonair_control::ControlService::new(events.clone());
+    let list_commands = labonair_control::MethodDescriptor {
+        name: "command.list".into(),
+        description: "List registered commands and their argument schemas".into(),
+        params_schema: serde_json::json!({"type": "object", "additionalProperties": false}),
+        result_schema: serde_json::json!({"type": "array", "items": {"type": "object"}}),
+        example: serde_json::json!({}),
+    };
+    let descriptors = command_descriptors.clone();
+    if let Err(error) = service.register(list_commands, move |_| {
+        let descriptors = descriptors.clone();
+        async move { Ok(serde_json::Value::Array(descriptors)) }
+    }) {
+        tracing::error!(%error, "could not register control command listing");
+    }
+    let wait_descriptor = labonair_control::MethodDescriptor {
+        name: "wait".into(),
+        description: "Wait for a terminal command to finish or its shell to exit".into(),
+        params_schema: serde_json::json!({"type":"object","required":["target"],"properties":{"target":{"type":"object","required":["pane"],"properties":{"pane":{"type":"string"},"space":{"type":"string"}},"additionalProperties":false},"timeoutMs":{"type":"integer","minimum":1,"maximum":86400000}},"additionalProperties":false}),
+        result_schema: serde_json::json!({"type":"object","properties":{"event":{"type":"object"}}}),
+        example: serde_json::json!({"target":{"pane":"pane:abcd1234"},"timeoutMs":30000}),
+    };
+    let wait_events = events.clone();
+    let wait_commands = commands.clone();
+    if let Err(error) = service.register(wait_descriptor, move |params| {
+        let events = wait_events.clone();
+        let commands = wait_commands.clone();
+        async move {
+            reject_unknown_params(&params, &["target", "timeoutMs"])?;
+            let target = control_target(&params)?;
+            let Some(selector) = target.pane.as_deref().filter(|_| target.tab.is_none()) else {
+                return Err(labonair_control::ErrorObject { code:"invalid_params".into(), message:"wait requires target.pane and does not accept target.tab".into(), data:None });
+            };
+            let pane_list = send_control_action(&commands, ControlAction::List("pane.list")).await?;
+            let rows = pane_list.as_array().ok_or_else(|| labonair_control::ErrorObject { code:"internal_error".into(), message:"pane list returned an invalid response".into(), data:None })?;
+            let space_id = if let Some(space) = target.space.as_deref() {
+                let spaces = send_control_action(&commands, ControlAction::List("space.list")).await?;
+                let spaces = spaces.as_array().ok_or_else(|| labonair_control::ErrorObject { code:"internal_error".into(), message:"space list returned an invalid response".into(), data:None })?;
+                let matches = spaces.iter().filter(|row| {
+                    row.get("id").and_then(serde_json::Value::as_str).is_some_and(|id| id.eq_ignore_ascii_case(space))
+                        || row.get("name").and_then(serde_json::Value::as_str).is_some_and(|name| name.eq_ignore_ascii_case(space))
+                }).collect::<Vec<_>>();
+                match matches.as_slice() {
+                    [row] => row.get("id").and_then(serde_json::Value::as_str).map(str::to_owned),
+                    [] => return Err(labonair_control::ErrorObject { code:"no_target".into(), message:format!("no Space matches `{space}`"), data:None }),
+                    rows => return Err(labonair_control::ErrorObject { code:"ambiguous_target".into(), message:format!("Space target matches: {}", rows.iter().filter_map(|row| row.get("id").and_then(serde_json::Value::as_str)).collect::<Vec<_>>().join(", ")), data:None }),
+                }
+            } else { None };
+            let candidates = rows.iter().filter(|row| space_id.as_ref().is_none_or(|space| row.get("space").and_then(serde_json::Value::as_str).is_some_and(|value| value.eq_ignore_ascii_case(space)))).collect::<Vec<_>>();
+            let matches = if let Ok(position) = selector.parse::<usize>() {
+                if position == 0 { Vec::new() } else { candidates.get(position - 1).copied().into_iter().collect() }
+            } else {
+                let selector_lower = selector.to_ascii_lowercase();
+                candidates.into_iter().filter(|row| {
+                    let id = row.get("id").and_then(serde_json::Value::as_str).unwrap_or_default();
+                    let label = row.get("label").and_then(serde_json::Value::as_str).unwrap_or_default();
+                    id.eq_ignore_ascii_case(selector)
+                        || label.eq_ignore_ascii_case(selector)
+                        || (selector.len() >= 4 && id.rsplit_once(':').is_some_and(|(_, suffix)| suffix.to_ascii_lowercase().ends_with(&selector_lower)))
+                }).collect()
+            };
+            let pane = match matches.as_slice() {
+                [row] => row.get("id").and_then(serde_json::Value::as_str).ok_or_else(|| labonair_control::ErrorObject { code:"internal_error".into(), message:"pane list omitted its id".into(), data:None })?.to_owned(),
+                [] => return Err(labonair_control::ErrorObject { code:"no_target".into(), message:format!("no pane matches `{selector}`"), data:None }),
+                rows => return Err(labonair_control::ErrorObject { code:"ambiguous_target".into(), message:format!("pane target matches: {}", rows.iter().filter_map(|row| row.get("id").and_then(serde_json::Value::as_str)).collect::<Vec<_>>().join(", ")), data:None }),
+            };
+            let timeout_ms = match params.get("timeoutMs") {
+                None => 30_000,
+                Some(value) => value.as_u64().filter(|value| (1..=86_400_000).contains(value)).ok_or_else(|| labonair_control::ErrorObject { code:"invalid_params".into(), message:"timeoutMs must be from 1 to 86400000".into(), data:None })?,
+            };
+            let subscription = events.subscribe(Some(["terminal.command_finished", "terminal.exited"]), 64).ok_or_else(|| labonair_control::ErrorObject { code:"internal_error".into(), message:"could not subscribe to terminal events".into(), data:None })?;
+            let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(timeout_ms);
+            loop {
+                match subscription.try_recv() {
+                    Ok(event) if event.identity.pane.as_deref() == Some(pane.as_str()) => return Ok(serde_json::json!({"event":event})),
+                    Ok(_) => {},
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => return Err(labonair_control::ErrorObject { code:"internal_error".into(), message:"terminal event subscription closed".into(), data:None }),
+                    Err(std::sync::mpsc::TryRecvError::Empty) => {},
+                }
+                if tokio::time::timeout_at(deadline, tokio::time::sleep(std::time::Duration::from_millis(20))).await.is_err() {
+                    return Err(labonair_control::ErrorObject { code:"timeout".into(), message:"no terminal exit or command-finished event arrived before timeout; shell integration may be missing".into(), data:None });
+                }
+            }
+        }
+    }) {
+        tracing::error!(%error, "could not register terminal wait method");
+    }
+    let resume_list_descriptor = labonair_control::MethodDescriptor {
+        name: "resume.list".into(),
+        description: "List stored program-resume reports without exposing arguments".into(),
+        params_schema: serde_json::json!({"type":"object","additionalProperties":false}),
+        result_schema: serde_json::json!({"type":"array","items":{"type":"object"}}),
+        example: serde_json::json!({}),
+    };
+    let resume_host =
+        labonair_terminal::HostControl::new(labonair_filesystem::paths::data_dir(), 5000);
+    if let Err(error) = service.register(resume_list_descriptor, move |_| {
+        let host = resume_host.clone();
+        async move {
+            let sessions = host
+                .list()
+                .await
+                .map_err(|message| labonair_control::ErrorObject {
+                    code: "host_error".into(),
+                    message,
+                    data: None,
+                })?;
+            let mut rows = Vec::new();
+            for session in sessions {
+                if session.exited {
+                    continue;
+                }
+                let reports =
+                    host.list_program_resume_reports(session.id)
+                        .await
+                        .map_err(|message| labonair_control::ErrorObject {
+                            code: "host_error".into(),
+                            message,
+                            data: None,
+                        })?;
+                for report in reports {
+                    let program = report
+                        .argv
+                        .as_ref()
+                        .and_then(|argv| argv.first())
+                        .cloned()
+                        .unwrap_or_default();
+                    rows.push(serde_json::json!({
+                        "session": session.id,
+                        "pane": session.pane_tag.clone(),
+                        "ownerPid": report.pid,
+                        "program": program,
+                        "cwd": report.cwd,
+                        "time": report.time,
+                        "trusted": false,
+                        "reason": "no_rule",
+                    }));
+                }
+            }
+            Ok(serde_json::Value::Array(rows))
+        }
+    }) {
+        tracing::error!(%error, "could not register resume list method");
+    }
+    let resume_clear_descriptor = labonair_control::MethodDescriptor {
+        name: "resume.clear".into(),
+        description: "Delete a stored program-resume report by session and owner PID".into(),
+        params_schema: serde_json::json!({"type":"object","required":["session","ownerPid"],"properties":{"session":{"type":"integer","minimum":1},"ownerPid":{"type":"integer","minimum":1,"maximum":4294967295u64}},"additionalProperties":false}),
+        result_schema: serde_json::json!({"type":"object","properties":{"cleared":{"type":"boolean"}}}),
+        example: serde_json::json!({"session":1,"ownerPid":12345}),
+    };
+    let resume_host =
+        labonair_terminal::HostControl::new(labonair_filesystem::paths::data_dir(), 5000);
+    if let Err(error) = service.register(resume_clear_descriptor, move |params| {
+        let host = resume_host.clone();
+        async move {
+            reject_unknown_params(&params, &["session", "ownerPid"])?;
+            let session = params
+                .get("session")
+                .and_then(serde_json::Value::as_u64)
+                .filter(|id| *id > 0)
+                .ok_or_else(|| labonair_control::ErrorObject {
+                    code: "invalid_params".into(),
+                    message: "session must be a positive integer".into(),
+                    data: None,
+                })?;
+            let owner_pid = params
+                .get("ownerPid")
+                .and_then(serde_json::Value::as_u64)
+                .and_then(|pid| u32::try_from(pid).ok())
+                .filter(|pid| *pid > 0)
+                .ok_or_else(|| labonair_control::ErrorObject {
+                    code: "invalid_params".into(),
+                    message: "ownerPid must be a positive 32-bit integer".into(),
+                    data: None,
+                })?;
+            host.clear_program_resume_report(session, owner_pid)
+                .await
+                .map_err(|message| labonair_control::ErrorObject {
+                    code: "host_error".into(),
+                    message,
+                    data: None,
+                })?;
+            Ok(serde_json::json!({"cleared":true}))
+        }
+    }) {
+        tracing::error!(%error, "could not register resume clear method");
+    }
+    let list_keymap = labonair_control::MethodDescriptor {
+        name: "keymap.list".into(),
+        description: "List effective key bindings and their source layers".into(),
+        params_schema: serde_json::json!({"type": "object", "additionalProperties": false}),
+        result_schema: serde_json::json!({"type": "array", "items": {"type": "object"}}),
+        example: serde_json::json!({}),
+    };
+    if let Err(error) = service.register(list_keymap, move |_| {
+        let keybindings = keybindings.clone();
+        async move { Ok(serde_json::Value::Array(keybindings)) }
+    }) {
+        tracing::error!(%error, "could not register control keymap listing");
+    }
+    let reload_descriptor = labonair_control::MethodDescriptor {
+        name: "config.reload".into(),
+        description: "Reload user settings and key bindings".into(),
+        params_schema: serde_json::json!({"type": "object", "additionalProperties": false}),
+        result_schema: serde_json::json!({"type": "object"}),
+        example: serde_json::json!({}),
+    };
+    let sender = commands.clone();
+    if let Err(error) = service.register(reload_descriptor, move |params| {
+        let sender = sender.clone();
+        async move {
+            reject_unknown_params(&params, &[])?;
+            send_control_action(&sender, ControlAction::ReloadConfig).await
+        }
+    }) {
+        tracing::error!(%error, "could not register config reload method");
+    }
+    let check_descriptor = labonair_control::MethodDescriptor {
+        name: "config.check".into(),
+        description: "Report validation findings from the loaded user settings".into(),
+        params_schema: serde_json::json!({"type": "object", "additionalProperties": false}),
+        result_schema: serde_json::json!({
+            "type": "object",
+            "properties": {"valid": {"type": "boolean"}, "errors": {"type": "array"}, "warnings": {"type": "array"}}
+        }),
+        example: serde_json::json!({}),
+    };
+    let sender = commands.clone();
+    if let Err(error) = service.register(check_descriptor, move |params| {
+        let sender = sender.clone();
+        async move {
+            reject_unknown_params(&params, &[])?;
+            send_control_action(&sender, ControlAction::ConfigCheck).await
+        }
+    }) {
+        tracing::error!(%error, "could not register config check method");
+    }
+    let pane_get = labonair_control::MethodDescriptor {
+        name: "pane.get".into(),
+        description: "Get metadata for one pane".into(),
+        params_schema: serde_json::json!({"type":"object","required":["target"],"properties":{"target":{"type":"object"}},"additionalProperties":false}),
+        result_schema: serde_json::json!({"type":"object"}),
+        example: serde_json::json!({"target":{"pane":"watch"}}),
+    };
+    let sender = commands.clone();
+    if let Err(error) = service.register(pane_get, move |params| {
+        let sender = sender.clone();
+        async move {
+            reject_unknown_params(&params, &["target"])?;
+            let target = control_target(&params)?;
+            if target.pane.is_none() || target.tab.is_some() {
+                return Err(labonair_control::ErrorObject {
+                    code: "invalid_params".into(),
+                    message: "pane.get requires target.pane".into(),
+                    data: None,
+                });
+            }
+            send_control_action(
+                &sender,
+                ControlAction::Run {
+                    command: "pane::Get".into(),
+                    args: serde_json::json!({}),
+                    target,
+                },
+            )
+            .await
+        }
+    }) {
+        tracing::error!(%error, "could not register pane.get method");
+    }
+    for (method, description, args_schema, example) in [
+        (
+            "pane.split",
+            "Split one pane",
+            serde_json::json!({"direction":{"enum":["left","right","up","down"]},"ratio":{"type":"number","exclusiveMinimum":0,"maximum":0.9}}),
+            serde_json::json!({"target":{"pane":"editor"},"direction":"right"}),
+        ),
+        (
+            "pane.resize",
+            "Resize a pane divider",
+            serde_json::json!({"direction":{"enum":["left","right","up","down"]},"amount":{"type":"number","exclusiveMinimum":0,"maximum":1}}),
+            serde_json::json!({"target":{"pane":"editor"},"direction":"right","amount":0.1}),
+        ),
+        (
+            "pane.set_label",
+            "Set or clear a pane label",
+            serde_json::json!({"label":{"type":"string","maxLength":128}}),
+            serde_json::json!({"target":{"pane":"editor"},"label":"build"}),
+        ),
+        (
+            "pane.send_text",
+            "Write text to a terminal pane",
+            serde_json::json!({"text":{"type":"string","maxLength":65536}}),
+            serde_json::json!({"target":{"pane":"editor"},"text":"cargo test\\n"}),
+        ),
+        (
+            "pane.send_key",
+            "Send a key to a terminal pane",
+            serde_json::json!({"key":{"type":"string","maxLength":32}}),
+            serde_json::json!({"target":{"pane":"editor"},"key":"ctrl-c"}),
+        ),
+    ] {
+        let mut properties = args_schema.as_object().cloned().unwrap_or_default();
+        properties.insert("target".into(), serde_json::json!({"type":"object"}));
+        let descriptor = labonair_control::MethodDescriptor {
+            name: method.into(),
+            description: description.into(),
+            params_schema: serde_json::json!({"type":"object","required":["target"],"properties":properties,"additionalProperties":false}),
+            result_schema: serde_json::json!({}),
+            example,
+        };
+        let sender = commands.clone();
+        if let Err(error) = service.register(descriptor, move |params| {
+            let sender = sender.clone();
+            async move {
+                let allowed: &[&str] = match method {
+                    "pane.split" | "pane.resize" => &["target", "direction", "ratio", "amount"],
+                    "pane.set_label" => &["target", "label"],
+                    "pane.send_text" => &["target", "text"],
+                    _ => &["target", "key"],
+                };
+                reject_unknown_params(&params, allowed)?;
+                let target = control_target(&params)?;
+                if target.pane.is_none() || target.tab.is_some() {
+                    return Err(labonair_control::ErrorObject {
+                        code: "invalid_params".into(),
+                        message: format!("{method} requires target.pane"),
+                        data: None,
+                    });
+                }
+                let direction = params.get("direction").and_then(serde_json::Value::as_str);
+                let command = match method {
+                    "pane.split" => match direction {
+                        Some("left") => "pane::SplitLeft",
+                        Some("right") => "pane::SplitRight",
+                        Some("up") => "pane::SplitUp",
+                        Some("down") => "pane::SplitDown",
+                        _ => {
+                            return Err(labonair_control::ErrorObject {
+                                code: "invalid_params".into(),
+                                message: "direction must be left, right, up, or down".into(),
+                                data: None,
+                            })
+                        }
+                    },
+                    "pane.resize" => match direction {
+                        Some("left") => "pane::ResizeLeft",
+                        Some("right") => "pane::ResizeRight",
+                        Some("up") => "pane::ResizeUp",
+                        Some("down") => "pane::ResizeDown",
+                        _ => {
+                            return Err(labonair_control::ErrorObject {
+                                code: "invalid_params".into(),
+                                message: "direction must be left, right, up, or down".into(),
+                                data: None,
+                            })
+                        }
+                    },
+                    "pane.set_label" => "pane::SetLabel",
+                    "pane.send_text" => "pane::SendText",
+                    _ => "pane::SendKey",
+                };
+                let mut args = serde_json::Map::new();
+                match method {
+                    "pane.split" => {
+                        if let Some(value) = params.get("ratio") {
+                            let Some(ratio) = value.as_f64().filter(|v| *v > 0.0 && *v <= 0.9)
+                            else {
+                                return Err(labonair_control::ErrorObject {
+                                    code: "invalid_params".into(),
+                                    message: "ratio must be greater than 0 and at most 0.9".into(),
+                                    data: None,
+                                });
+                            };
+                            args.insert("ratio".into(), serde_json::json!(ratio));
+                        }
+                    }
+                    "pane.resize" => {
+                        if let Some(value) = params.get("amount") {
+                            let Some(amount) = value.as_f64().filter(|v| *v > 0.0 && *v <= 1.0)
+                            else {
+                                return Err(labonair_control::ErrorObject {
+                                    code: "invalid_params".into(),
+                                    message: "amount must be greater than 0 and at most 1".into(),
+                                    data: None,
+                                });
+                            };
+                            args.insert("amount".into(), serde_json::json!(amount));
+                        }
+                    }
+                    _ => {
+                        let key = if method == "pane.set_label" {
+                            "label"
+                        } else if method == "pane.send_text" {
+                            "text"
+                        } else {
+                            "key"
+                        };
+                        let max = if key == "text" {
+                            65_536
+                        } else if key == "key" {
+                            32
+                        } else {
+                            128
+                        };
+                        let Some(value) = params
+                            .get(key)
+                            .and_then(serde_json::Value::as_str)
+                            .filter(|v| v.len() <= max && (key != "key" || !v.is_empty()))
+                        else {
+                            return Err(labonair_control::ErrorObject {
+                                code: "invalid_params".into(),
+                                message: format!("{method} requires a valid `{key}` string"),
+                                data: None,
+                            });
+                        };
+                        args.insert(key.into(), serde_json::json!(value));
+                    }
+                }
+                send_control_action(
+                    &sender,
+                    ControlAction::Run {
+                        command: command.into(),
+                        args: serde_json::Value::Object(args),
+                        target,
+                    },
+                )
+                .await
+            }
+        }) {
+            tracing::error!(%error, method, "could not register direct pane method");
+        }
+    }
+    let notify_descriptor = labonair_control::MethodDescriptor {
+        name: "notify".into(),
+        description: "Show a notification through the Notifications owner".into(),
+        params_schema: serde_json::json!({
+            "type": "object",
+            "required": ["title", "body"],
+            "properties": {
+                "title": {"type": "string", "minLength": 1, "maxLength": 256},
+                "body": {"type": "string", "maxLength": 4096},
+                "level": {"enum": ["info", "warning", "error"]}
+            },
+            "additionalProperties": false
+        }),
+        result_schema: serde_json::json!({"type": "object", "properties": {"shown": {"type": "boolean"}}}),
+        example: serde_json::json!({"title": "Build complete", "body": "Tests passed", "level": "info"}),
+    };
+    let sender = commands.clone();
+    if let Err(error) = service.register(notify_descriptor, move |params| {
+        let sender = sender.clone();
+        async move {
+            reject_unknown_params(&params, &["title", "body", "level"])?;
+            for (key, max) in [("title", 256), ("body", 4096)] {
+                let Some(value) = params.get(key).and_then(serde_json::Value::as_str) else {
+                    return Err(labonair_control::ErrorObject {
+                        code: "invalid_params".into(),
+                        message: format!("notify requires string `{key}`"),
+                        data: None,
+                    });
+                };
+                if value.len() > max || (key == "title" && value.trim().is_empty()) {
+                    return Err(labonair_control::ErrorObject {
+                        code: "invalid_params".into(),
+                        message: format!("notify `{key}` exceeds its limit or is empty"),
+                        data: None,
+                    });
+                }
+            }
+            if params.get("level").is_some_and(|level| {
+                !["info", "warning", "error"].contains(&level.as_str().unwrap_or(""))
+            }) {
+                return Err(labonair_control::ErrorObject {
+                    code: "invalid_params".into(),
+                    message: "notify level must be info, warning, or error".into(),
+                    data: None,
+                });
+            }
+            send_control_action(
+                &sender,
+                ControlAction::Run {
+                    command: "notification::Push".into(),
+                    args: params,
+                    target: Default::default(),
+                },
+            )
+            .await
+        }
+    }) {
+        tracing::error!(%error, "could not register notification method");
+    }
+    for (name, description) in [
+        ("space.list", "List known Spaces"),
+        ("tab.list", "List open tabs"),
+        ("pane.list", "List open panes"),
+    ] {
+        let descriptor = labonair_control::MethodDescriptor {
+            name: name.into(),
+            description: description.into(),
+            params_schema: serde_json::json!({"type": "object", "additionalProperties": false}),
+            result_schema: serde_json::json!({"type": "array", "items": {"type": "object"}}),
+            example: serde_json::json!({}),
+        };
+        let sender = commands.clone();
+        if let Err(error) = service.register(descriptor, move |_| {
+            let sender = sender.clone();
+            async move { send_control_action(&sender, ControlAction::List(name)).await }
+        }) {
+            tracing::error!(%error, method = name, "could not register workspace list method");
+        }
+    }
+    let capture_descriptor = labonair_control::MethodDescriptor {
+        name: "pane.capture".into(),
+        description: "Capture recent terminal output from one pane".into(),
+        params_schema: serde_json::json!({
+            "type": "object",
+            "properties": {
+                "target": {"type": "object"},
+                "lines": {"type": "integer", "minimum": 1, "maximum": 10000},
+                "trim": {"type": "boolean"}
+            },
+            "additionalProperties": false
+        }),
+        result_schema: serde_json::json!({"type": "object", "properties": {"pane": {"type": "string"}, "lines": {"type": "array"}, "text": {"type": "string"}}}),
+        example: serde_json::json!({"target": {"pane": "watch"}, "lines": 100}),
+    };
+    let sender = commands.clone();
+    if let Err(error) = service.register(capture_descriptor, move |params| {
+        let sender = sender.clone();
+        async move {
+            reject_unknown_params(&params, &["target", "lines", "trim"])?;
+            let target = control_target(&params)?;
+            let lines = match params.get("lines") {
+                None => 200,
+                Some(value) => value
+                    .as_u64()
+                    .ok_or_else(|| labonair_control::ErrorObject {
+                        code: "invalid_params".into(),
+                        message: "`lines` must be an integer from 1 to 10000".into(),
+                        data: None,
+                    })? as usize,
+            };
+            if lines == 0 || lines > 10_000 {
+                return Err(labonair_control::ErrorObject {
+                    code: "invalid_params".into(),
+                    message: "`lines` must be an integer from 1 to 10000".into(),
+                    data: None,
+                });
+            }
+            let trim = match params.get("trim") {
+                None => false,
+                Some(value) => value
+                    .as_bool()
+                    .ok_or_else(|| labonair_control::ErrorObject {
+                        code: "invalid_params".into(),
+                        message: "`trim` must be a boolean".into(),
+                        data: None,
+                    })?,
+            };
+            send_control_action(
+                &sender,
+                ControlAction::Run {
+                    command: "pane::Capture".into(),
+                    args: serde_json::json!({"lines": lines, "trim": trim}),
+                    target,
+                },
+            )
+            .await
+        }
+    }) {
+        tracing::error!(%error, "could not register pane capture method");
+    }
+    for (method, command, description, supports_zoom) in [
+        ("pane.focus", "pane::Focus", "Focus one pane", false),
+        ("pane.close", "pane::Close", "Close one pane", false),
+        ("pane.zoom", "pane::Zoom", "Set or toggle pane zoom", true),
+    ] {
+        let descriptor = labonair_control::MethodDescriptor {
+            name: method.into(),
+            description: description.into(),
+            params_schema: serde_json::json!({
+                "type": "object",
+                "required": ["target"],
+                "properties": {
+                    "target": {"type": "object"},
+                    "on": {"type": "boolean"}
+                },
+                "additionalProperties": false
+            }),
+            result_schema: serde_json::json!({"type": "object"}),
+            example: if supports_zoom {
+                serde_json::json!({"target": {"pane": "watch"}, "on": true})
+            } else {
+                serde_json::json!({"target": {"pane": "watch"}})
+            },
+        };
+        let sender = commands.clone();
+        if let Err(error) = service.register(descriptor, move |params| {
+            let sender = sender.clone();
+            async move {
+                if supports_zoom {
+                    reject_unknown_params(&params, &["target", "on"])?;
+                } else {
+                    reject_unknown_params(&params, &["target"])?;
+                }
+                let target = control_target(&params)?;
+                if target.pane.is_none() || target.tab.is_some() {
+                    return Err(labonair_control::ErrorObject {
+                        code: "invalid_params".into(),
+                        message: format!(
+                            "{method} requires target.pane and does not accept target.tab"
+                        ),
+                        data: None,
+                    });
+                }
+                let mut args = serde_json::Map::new();
+                if supports_zoom {
+                    if let Some(value) = params.get("on") {
+                        if !value.is_boolean() {
+                            return Err(labonair_control::ErrorObject {
+                                code: "invalid_params".into(),
+                                message: "`on` must be a boolean".into(),
+                                data: None,
+                            });
+                        }
+                        args.insert("on".into(), value.clone());
+                    }
+                } else if params.get("on").is_some() {
+                    return Err(labonair_control::ErrorObject {
+                        code: "invalid_params".into(),
+                        message: format!("{method} does not accept `on`"),
+                        data: None,
+                    });
+                }
+                send_control_action(
+                    &sender,
+                    ControlAction::Run {
+                        command: command.into(),
+                        args: serde_json::Value::Object(std::mem::take(&mut args)),
+                        target,
+                    },
+                )
+                .await
+            }
+        }) {
+            tracing::error!(%error, method, "could not register pane control method");
+        }
+    }
+    for (method, command, description) in [
+        ("tab.focus", "tab::Focus", "Focus one tab"),
+        ("tab.close", "tab::Close", "Close one tab"),
+    ] {
+        let descriptor = labonair_control::MethodDescriptor {
+            name: method.into(),
+            description: description.into(),
+            params_schema: serde_json::json!({"type": "object", "required": ["target"], "properties": {"target": {"type": "object"}}, "additionalProperties": false}),
+            result_schema: serde_json::json!({"type": "object"}),
+            example: serde_json::json!({"target": {"tab": "editor"}}),
+        };
+        let sender = commands.clone();
+        if let Err(error) = service.register(descriptor, move |params| {
+            let sender = sender.clone();
+            async move {
+                reject_unknown_params(&params, &["target"])?;
+                let target = control_target(&params)?;
+                if target.tab.is_none() || target.pane.is_some() {
+                    return Err(labonair_control::ErrorObject {
+                        code: "invalid_params".into(),
+                        message: "tab methods require target.tab and do not accept target.pane"
+                            .into(),
+                        data: None,
+                    });
+                }
+                send_control_action(
+                    &sender,
+                    ControlAction::Run {
+                        command: command.into(),
+                        args: serde_json::json!({}),
+                        target,
+                    },
+                )
+                .await
+            }
+        }) {
+            tracing::error!(%error, method, "could not register tab control method");
+        }
+    }
+    for (method, command, description) in [
+        ("tab.new", "tab::NewTerminal", "Create a terminal tab"),
+        ("tab.rename", "tab::Rename", "Rename a tab"),
+    ] {
+        let descriptor = labonair_control::MethodDescriptor {
+            name: method.into(),
+            description: description.into(),
+            params_schema: serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "target": {"type": "object"},
+                    "cwd": {"type": "string"},
+                    "label": {"type": "string"},
+                    "argv": {"type": "array", "items": {"type": "string"}}
+                },
+                "additionalProperties": false
+            }),
+            result_schema: serde_json::json!({"type": ["object", "null"]}),
+            example: if method == "tab.new" {
+                serde_json::json!({"cwd": "/tmp", "argv": ["cargo", "check"]})
+            } else {
+                serde_json::json!({"target": {"tab": "editor"}, "label": "work"})
+            },
+        };
+        let sender = commands.clone();
+        if let Err(error) = service.register(descriptor, move |params| {
+            let sender = sender.clone();
+            async move {
+                reject_unknown_params(&params, &["target", "cwd", "label", "argv"])?;
+                let target = control_target(&params)?;
+                let args = if method == "tab.new" {
+                    let mut args = serde_json::Map::new();
+                    for key in ["cwd", "label", "argv"] {
+                        if let Some(value) = params.get(key) {
+                            args.insert(key.into(), value.clone());
+                        }
+                    }
+                    serde_json::Value::Object(args)
+                } else {
+                    if target.tab.is_none() || target.pane.is_some() {
+                        return Err(labonair_control::ErrorObject {
+                            code: "invalid_params".into(),
+                            message:
+                                "tab.rename requires target.tab and does not accept target.pane"
+                                    .into(),
+                            data: None,
+                        });
+                    }
+                    let Some(label) = params.get("label").and_then(serde_json::Value::as_str)
+                    else {
+                        return Err(labonair_control::ErrorObject {
+                            code: "invalid_params".into(),
+                            message: "tab.rename requires a string `label`".into(),
+                            data: None,
+                        });
+                    };
+                    serde_json::json!({"label": label})
+                };
+                send_control_action(
+                    &sender,
+                    ControlAction::Run {
+                        command: command.into(),
+                        args,
+                        target,
+                    },
+                )
+                .await
+            }
+        }) {
+            tracing::error!(%error, method, "could not register tab control method");
+        }
+    }
+    let descriptor = labonair_control::MethodDescriptor {
+        name: "command.run".into(),
+        description: "Run one registered Labonair command through its owner handler".into(),
+        params_schema: serde_json::json!({
+            "type": "object",
+            "required": ["command"],
+            "properties": {
+                "command": {"type": "string"},
+                "args": {"type": "object"},
+                "target": {
+                    "type": "object",
+                    "properties": {
+                        "space": {"type": "string"},
+                        "tab": {"type": "string"},
+                        "pane": {"type": "string"}
+                    },
+                    "additionalProperties": false
+                }
+            }
+        }),
+        result_schema: serde_json::json!({"type": ["object", "array", "string", "number", "boolean", "null"]}),
+        example: serde_json::json!({"command": "tab::NewTerminal", "args": {}}),
+    };
+    let sender = commands.clone();
+    if let Err(error) = service.register(descriptor, move |params| {
+        let sender = sender.clone();
+        async move {
+            let command = params
+                .get("command")
+                .and_then(serde_json::Value::as_str)
+                .filter(|command| !command.is_empty())
+                .ok_or_else(|| labonair_control::ErrorObject {
+                    code: "invalid_params".into(),
+                    message: "command.run requires a non-empty `command` string".into(),
+                    data: None,
+                })?;
+            let args = params
+                .get("args")
+                .cloned()
+                .unwrap_or_else(|| serde_json::json!({}));
+            if !args.is_object() {
+                return Err(labonair_control::ErrorObject {
+                    code: "invalid_params".into(),
+                    message: "command.run `args` must be an object".into(),
+                    data: None,
+                });
+            }
+            let target = control_target(&params)?;
+            send_control_action(
+                &sender,
+                ControlAction::Run {
+                    command: command.to_owned(),
+                    args,
+                    target,
+                },
+            )
+            .await
+        }
+    }) {
+        tracing::error!(%error, "could not register control command handler");
+    }
+    service
+}
+
+fn sync_control_server(
+    composition: &AppComposition,
+    tokio: &TokioHandle,
+    commands: tokio::sync::mpsc::Sender<ControlCommandRequest>,
+    command_descriptors: Vec<serde_json::Value>,
+    keybindings: Vec<serde_json::Value>,
+    cx: &App,
+) {
+    let enabled = AutomationSettings::try_get(cx).is_some_and(|settings| {
+        settings.control_socket()
+            == labonair_settings::content::automation::ControlSocketSetting::On
+    });
+    let manager = composition.control_server().clone();
+    let events = composition.automation_events().clone();
+    let service = control_service(events, commands, command_descriptors, keybindings);
+    let data_dir = labonair_filesystem::paths::data_dir();
+    tokio.spawn(async move {
+        if let Err(error) = manager.set_enabled(enabled, data_dir, service).await {
+            tracing::warn!(%error, "could not update the automation control socket");
+        }
+    });
+}
 
 /// Ask the platform for one project directory and apply the result through
 /// the workspace's explicit identity boundary. The shell owns the platform
@@ -229,6 +1266,8 @@ pub(crate) fn bootstrap(
 
     // User theme files: load, watch, and report skipped files (R10-002).
     crate::theme_loader::load_and_watch(&theme, cx);
+    crate::path_install::init(cx);
+    crate::agent_skill::init(cx);
 
     cx.observe(&background, |_, _, cx| cx.notify()).detach();
 
@@ -362,6 +1401,7 @@ pub(crate) fn bootstrap(
     let workspace = cx.new(|cx| {
         Workspace::new(
             registry,
+            composition.automation_events().clone(),
             theme.clone(),
             background_host,
             ssh_service.clone(),
@@ -676,6 +1716,196 @@ pub(crate) fn bootstrap(
     // default shortcut resolution must use the same descriptors that the
     // palette receives later.
     let shell = cx.entity();
+    let (control_command_tx, mut control_command_rx) =
+        tokio::sync::mpsc::channel::<ControlCommandRequest>(64);
+    cx.set_global(ScriptCommandClient {
+        commands: control_command_tx.clone(),
+    });
+    let control_shell = shell.clone();
+    let control_window = window.window_handle();
+    let control_database = composition.db().clone();
+    cx.spawn(async move |_, cx| {
+        while let Some(request) = control_command_rx.recv().await {
+            let ControlCommandRequest { action, reply } = request;
+            let (command, args, target, origin) = match action {
+                ControlAction::List(list) => {
+                    let result = cx.update_window(control_window, |_, _, cx| {
+                        control_shell.update(cx, |shell, cx| shell.control_list(list, cx))
+                    });
+                    let result = match result {
+                        Ok(Ok(value)) => Ok(value),
+                        Ok(Err(error)) => Err(labonair_control::ErrorObject {
+                            code: error.code.as_str().into(),
+                            message: error.message,
+                            data: None,
+                        }),
+                        Err(error) => Err(labonair_control::ErrorObject {
+                            code: "unavailable".into(),
+                            message: format!("could not read workspace state: {error}"),
+                            data: None,
+                        }),
+                    };
+                    let _ = reply.send(result);
+                    continue;
+                }
+                ControlAction::ReloadConfig => {
+                    let reload = cx.update_window(control_window, |_, _, cx| {
+                        labonair_settings::reload_user_layer(cx)
+                    });
+                    let reload = match reload {
+                        Ok(reload) => reload,
+                        Err(error) => {
+                            let _ = reply.send(Err(labonair_control::ErrorObject {
+                                code: "unavailable".into(),
+                                message: format!("could not start settings reload: {error}"),
+                                data: None,
+                            }));
+                            continue;
+                        }
+                    };
+                    if let Err(error) = reload.await {
+                        let _ = reply.send(Err(labonair_control::ErrorObject {
+                            code: "failed".into(),
+                            message: format!("could not reload user settings: {error}"),
+                            data: None,
+                        }));
+                        continue;
+                    }
+                    let keymap = cx.update_window(control_window, |_, _, cx| {
+                        control_shell.update(cx, |shell, cx| {
+                            crate::keymap_loader::reload_and_apply(cx, &shell.command_registry);
+                        })
+                    });
+                    match keymap {
+                        Ok(()) => {
+                            let _ = reply.send(Ok(serde_json::json!({
+                                "settings": "reloaded",
+                                "keymap": "reloaded"
+                            })));
+                        }
+                        Err(error) => {
+                            let _ = reply.send(Err(labonair_control::ErrorObject {
+                                code: "unavailable".into(),
+                                message: format!("could not reload key bindings: {error}"),
+                                data: None,
+                            }));
+                        }
+                    }
+                    continue;
+                }
+                ControlAction::ConfigCheck => {
+                    let result = cx.update_window(control_window, |_, _, cx| {
+                        control_shell.update(cx, |shell, cx| shell.control_config_check(cx))
+                    });
+                    let result = result.map_err(|error| labonair_control::ErrorObject {
+                        code: "unavailable".into(),
+                        message: format!("could not inspect loaded settings: {error}"),
+                        data: None,
+                    });
+                    let _ = reply.send(result);
+                    continue;
+                }
+                ControlAction::Run {
+                    command,
+                    args,
+                    target,
+                } => (
+                    command,
+                    args,
+                    target,
+                    labonair_command_palette_core::CommandOrigin::Cli,
+                ),
+                ControlAction::RunLua {
+                    command,
+                    args,
+                    target,
+                } => (
+                    command,
+                    args,
+                    target,
+                    labonair_command_palette_core::CommandOrigin::Lua,
+                ),
+            };
+            let host = cx.update_window(control_window, |_, _, cx| {
+                control_shell.update(cx, |shell, cx| {
+                    shell.control_command_host(&command, &target, cx)
+                })
+            });
+            let host = match host {
+                Ok(Ok(host)) => host,
+                Ok(Err(error)) => {
+                    let _ = reply.send(Err(labonair_control::ErrorObject {
+                        code: error.code.as_str().into(),
+                        message: error.message,
+                        data: None,
+                    }));
+                    continue;
+                }
+                Err(error) => {
+                    let _ = reply.send(Err(labonair_control::ErrorObject {
+                        code: "unavailable".into(),
+                        message: format!("could not resolve command target: {error}"),
+                        data: None,
+                    }));
+                    continue;
+                }
+            };
+            if let Some(host_id) = host {
+                let database = control_database.clone();
+                let policy = tokio::task::spawn_blocking(move || {
+                    labonair_hosts::store::host_blocks_agent_access(&database, &host_id)
+                })
+                .await;
+                match policy {
+                    Ok(Ok(false)) => {}
+                    Ok(Ok(true)) => {
+                        let _ = reply.send(Err(labonair_control::ErrorObject {
+                            code: "denied".into(),
+                            message: "automation access is blocked for this SSH host".into(),
+                            data: None,
+                        }));
+                        continue;
+                    }
+                    Ok(Err(error)) => {
+                        let _ = reply.send(Err(labonair_control::ErrorObject {
+                            code: "denied".into(),
+                            message: error,
+                            data: None,
+                        }));
+                        continue;
+                    }
+                    Err(error) => {
+                        let _ = reply.send(Err(labonair_control::ErrorObject {
+                            code: "denied".into(),
+                            message: format!("could not verify SSH host access policy: {error}"),
+                            data: None,
+                        }));
+                        continue;
+                    }
+                }
+            }
+            let result = cx.update_window(control_window, |_, window, cx| {
+                control_shell.update(cx, |shell, cx| {
+                    shell.run_control_command(&command, &args, target, origin, window, cx)
+                })
+            });
+            let result = match result {
+                Ok(Ok(value)) => Ok(value),
+                Ok(Err(error)) => Err(labonair_control::ErrorObject {
+                    code: error.code.as_str().into(),
+                    message: error.message,
+                    data: None,
+                }),
+                Err(error) => Err(labonair_control::ErrorObject {
+                    code: "unavailable".into(),
+                    message: format!("could not dispatch command: {error}"),
+                    data: None,
+                }),
+            };
+            let _ = reply.send(result);
+        }
+    })
+    .detach();
     let search_shell = shell.clone();
     let search_toggle: labonair_workspace::command_provider::SearchToggleHandler =
         Rc::new(move |window: &mut Window, app: &mut App| {
@@ -708,9 +1938,14 @@ pub(crate) fn bootstrap(
         clear_history: clear_palette_history,
     };
     let host_picker: labonair_hosts_ui::command_provider::HostPickerHandler =
-        Rc::new(move |window: &mut Window, app: &mut App| {
+        Rc::new(move |sftp: bool, window: &mut Window, app: &mut App| {
             host_picker_shell.update(app, |shell, cx| {
-                shell.show_command_palette(Some(CommandSubmenu::Hosts), window, cx);
+                let page = if sftp {
+                    CommandSubmenu::SftpHosts
+                } else {
+                    CommandSubmenu::Hosts
+                };
+                shell.show_command_palette(Some(page), window, cx);
             });
         });
     let mut command_registry = crate::commands::register_builtin_commands_for(
@@ -723,7 +1958,20 @@ pub(crate) fn bootstrap(
         onboarding_open,
     );
     crate::keymap_loader::reload_and_apply(cx, &command_registry);
-    crate::keymap_loader::watch(cx, command_registry.clone());
+    let keymap_control_registry = command_registry.clone();
+    let keymap_control_composition = composition.clone();
+    let keymap_control_tokio = tokio.clone();
+    let keymap_control_sender = control_command_tx.clone();
+    crate::keymap_loader::watch(cx, command_registry.clone(), move |cx| {
+        sync_control_server(
+            &keymap_control_composition,
+            &keymap_control_tokio,
+            keymap_control_sender.clone(),
+            control_command_descriptors(&keymap_control_registry, cx),
+            control_keybindings(&keymap_control_registry, cx),
+            cx,
+        );
+    });
     set_settings_deps(
         settings_services(
             cx.entity(),
@@ -1019,11 +2267,30 @@ pub(crate) fn bootstrap(
     // live for already-open terminals.
     if cx.has_global::<labonair_settings::SettingsStore>() {
         let workspace_for_settings = workspace.clone();
+        let control_composition = composition.clone();
+        let control_tokio = tokio.clone();
+        let control_registry = command_registry.clone();
+        sync_control_server(
+            &composition,
+            &tokio,
+            control_command_tx.clone(),
+            control_command_descriptors(&control_registry, cx),
+            control_keybindings(&control_registry, cx),
+            cx,
+        );
         cx.observe_global::<labonair_settings::SettingsStore>(move |_, cx| {
             workspace_for_settings.update(cx, |w, cx| {
                 w.sync_tabs_in_sidebar(cx);
                 w.reapply_terminal_settings(cx);
             });
+            sync_control_server(
+                &control_composition,
+                &control_tokio,
+                control_command_tx.clone(),
+                control_command_descriptors(&control_registry, cx),
+                control_keybindings(&control_registry, cx),
+                cx,
+            );
         })
         .detach();
     }
@@ -1042,6 +2309,9 @@ pub(crate) fn bootstrap(
     let status_bar = cx.new(|cx| StatusBar::new(workspace.clone(), theme.clone(), cx));
     let notification_toasts =
         labonair_notifications::toast_overlay_registration(&notifications, &theme, cx);
+
+    let key_sequence_hints =
+        cx.new(|cx| labonair_keymap_ui::hints::KeySequenceHints::new(theme.clone(), window, cx));
 
     let modal_layer = cx.new(|_| ModalLayer::new());
     let titlebar = cx.new(|cx| Titlebar::new(theme.clone(), workspace.clone(), cx));
@@ -1143,6 +2413,7 @@ pub(crate) fn bootstrap(
         panels,
         status_bar,
         notification_toasts,
+        key_sequence_hints,
         command_registry,
         modal_layer,
         live_bridge,

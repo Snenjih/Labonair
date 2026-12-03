@@ -6,12 +6,14 @@
 //! [`crate::pane_ops`]; this module applies it to the live pane store and
 //! reports problems through the notification center (no toasts).
 
-use gpui::{Context, Window};
+use gpui::{App, Context, Window};
 use labonair_notifications::Notification;
+use labonair_settings::Settings as _;
 use labonair_theme::PaneLayout;
 use labonair_ui_kit::PaneLayoutStyle;
 
-use crate::pane::{CloseOutcome, PaneId, SplitDirection};
+use crate::command_args::PaneLaunch;
+use crate::pane::{CloseOutcome, PaneId, SplitDirection, WorkspaceLayout};
 use crate::pane_kind::PaneKind;
 use crate::pane_ops::DropZone;
 use crate::tiling::{self, PxRect, SplitRejection, TilingMetrics, COMPACT_GAP};
@@ -91,21 +93,39 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Err((title, message)) =
+            self.try_split_pane(source, dir, fallback, None, None, true, window, cx)
+        {
+            self.notify_pane_problem(title, &message, cx);
+        }
+    }
+
+    /// The split itself, returning the new pane or `(title, message)`.
+    /// Without `focus` the focused pane and active tab stay as they are.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn try_split_pane(
+        &mut self,
+        source: PaneId,
+        dir: SplitDirection,
+        fallback: bool,
+        launch: Option<&PaneLaunch>,
+        ratio: Option<f32>,
+        focus: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<PaneId, (&'static str, String)> {
+        const CANNOT: &str = "Pane cannot be split";
         let Some(tab) = self.tab_of_pane(source) else {
-            return;
+            return Err((CANNOT, "The pane is not part of a tab.".to_string()));
         };
         let kind = self.pane_kind(source, cx);
         if !kind.can_split() {
-            self.notify_pane_problem(
-                "Pane cannot be split",
-                "This pane can be moved but not split.",
-                cx,
-            );
-            return;
+            return Err((CANNOT, "This pane can be moved but not split.".to_string()));
         }
         let Some(mut candidate) = self.layouts.get(&tab).cloned() else {
-            return;
+            return Err((CANNOT, "The tab has no panes.".to_string()));
         };
+        let previous = candidate.active;
         let (_, metrics) = self.pane_style(cx);
         let container = self.pane_container_px();
         let new_id = crate::pane::next_id();
@@ -137,29 +157,75 @@ impl Workspace {
         match result {
             Ok(()) => {}
             Err(SplitRejection::NoRoom) => {
-                self.notify_pane_problem(
+                return Err((
                     "No room to split",
-                    "A pane needs at least 240 x 120 px. Close a pane or enlarge the window.",
-                    cx,
-                );
-                return;
+                    "A pane needs at least 240 x 120 px. Close a pane or enlarge the window."
+                        .to_string(),
+                ));
             }
-            Err(_) => return,
+            Err(_) => return Err((CANNOT, "The pane cannot be split here.".to_string())),
         }
-        if let Err(error) = self.spawn_pane_clone(source, new_id, window, cx) {
+        if let Some(before) = self.layouts.get(&tab) {
+            self.settle_layout(before, &mut candidate, Some(source), cx);
+        }
+        if let Some(ratio) = ratio {
+            candidate.group.set_pair_ratio(source, new_id, ratio);
+        }
+        if let Err(error) = self.spawn_pane_clone(source, new_id, launch, window, cx) {
             let message = match error {
                 crate::pane_items::SplitCloneError::Unsupported(m) => m.to_string(),
                 crate::pane_items::SplitCloneError::Failed(m) => m,
             };
-            self.notify_pane_problem("Pane could not be split", &message, cx);
-            return;
+            return Err(("Pane could not be split", message));
+        }
+        if !focus {
+            if let Some(previous) = previous {
+                candidate.set_active(previous);
+            }
         }
         self.layouts.insert(tab, candidate);
         self.zoom.clear(tab);
         self.fresh_pane = Some(new_id);
         self.sync_tab_kind(tab, cx);
-        self.focus_pane(new_id, window, cx);
+        if focus {
+            // A targeted split may be in another tab; the default one is not.
+            if self.tabs.read(cx).active_id() == tab {
+                self.focus_pane(new_id, window, cx);
+            } else {
+                self.activate_pane(new_id, window, cx);
+            }
+        }
         cx.notify();
+        Ok(new_id)
+    }
+
+    /// Carry the user's dragged dividers from `before` into `after` and, with
+    /// `workspace.autobalanceSplits` on, equalise the other panes (see
+    /// [`crate::pane_balance`]). `anchor` is the pane new content went beside;
+    /// if equalising around it would push a pane below the minimum size, the
+    /// plain result of the operation stays.
+    pub(crate) fn settle_layout(
+        &self,
+        before: &WorkspaceLayout,
+        after: &mut WorkspaceLayout,
+        anchor: Option<PaneId>,
+        cx: &App,
+    ) {
+        let balance = labonair_settings::WorkspaceSettings::try_get(cx)
+            .is_some_and(|settings| settings.autobalance_splits());
+        let mut settled = after.clone();
+        settled.group.settle(&before.group, anchor, balance);
+        if balance && anchor.is_some() {
+            let (_, metrics) = self.pane_style(cx);
+            let container = self.pane_container_px();
+            let solve =
+                |layout: &WorkspaceLayout| tiling::solve(&layout.group, container, metrics.gap);
+            if !tiling::respects_minimum(&solve(before), &solve(&settled), &metrics) {
+                after.group.settle(&before.group, anchor, false);
+                return;
+            }
+        }
+        *after = settled;
     }
 
     /// Keep the tab's kind equal to the kind of its first pane (the tab strip
@@ -271,11 +337,18 @@ impl Workspace {
                 .find_map(|d| tiling::neighbor(&s.panes, pane, d, false))
             })
         };
+        let before = self.layouts.get(&tab).cloned();
         let outcome = self
             .layouts
             .get_mut(&tab)
             .map(|l| l.close_pane(pane))
             .unwrap_or(CloseOutcome::NotFound);
+        if let (CloseOutcome::Closed { .. }, Some(before)) = (outcome, before) {
+            if let Some(mut after) = self.layouts.remove(&tab) {
+                self.settle_layout(&before, &mut after, None, cx);
+                self.layouts.insert(tab, after);
+            }
+        }
         match outcome {
             CloseOutcome::LastPane => self.request_close(tab, window, cx),
             CloseOutcome::Closed { new_active } => {

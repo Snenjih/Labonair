@@ -68,6 +68,7 @@ mod option_card;
 mod palette;
 mod pane_bar;
 mod popover;
+mod popup_presence;
 mod presence;
 mod preview_tile;
 mod search_field;
@@ -121,6 +122,7 @@ pub use pane_bar::{
     canvas_backdrop, pane_bar, pane_frame, PaneAction, PaneBar, PaneLayoutStyle, PANE_GAP,
 };
 pub use popover::{popover, popover_with_exit};
+pub use popup_presence::take_popup_on_screen;
 pub use presence::{exit_duration, exit_fade, Presence, PresenceSlot, PresenceStep};
 pub use preview_tile::{
     preview_tile, preview_tile_group, selected_index, step_selection, ColorSchemeChoice,

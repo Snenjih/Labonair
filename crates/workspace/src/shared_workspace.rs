@@ -16,6 +16,7 @@ use labonair_workspace_storage::{
     WorkspaceChange, WorkspaceInstanceId, WorkspaceLease, WorkspaceStorage,
 };
 
+use crate::resume::AutoRunGate;
 use crate::session_lifecycle::{space_close_action, SpaceCloseAction};
 use crate::shared_session::SharedTabPayload;
 
@@ -316,9 +317,10 @@ impl crate::Workspace {
         cx: &mut gpui::Context<Self>,
     ) -> Vec<u64> {
         let mut restored = Vec::with_capacity(space.tabs.len());
+        let mut resume_gate = AutoRunGate::default();
         let mut unopened = Vec::new();
         for tab in &space.tabs {
-            if let Some(id) = self.restore_shared_tab(tab, window, cx) {
+            if let Some(id) = self.restore_shared_tab(tab, &mut resume_gate, window, cx) {
                 restored.push(id);
             } else {
                 unopened.push(tab.clone());
@@ -480,12 +482,8 @@ impl crate::Workspace {
     fn capture_shared_tab(&mut self, tab: &crate::tabs::Tab, cx: &gpui::App) -> Option<StoredTab> {
         let captured = std::cell::RefCell::new(Vec::new());
         let group = self.snapshot_tab(tab, cx, &captured, false)?;
-        let local_tab_id = tab.id;
         let payload = SharedTabPayload::capture(&group, |pane| {
-            *self
-                .shared_pane_ids
-                .entry((local_tab_id, pane))
-                .or_default()
+            *self.shared_pane_ids.entry(pane).or_default()
         });
         Some(StoredTab {
             id: tab.shared_id,
@@ -1150,6 +1148,7 @@ impl crate::Workspace {
             }
         }
 
+        let mut resume_gate = AutoRunGate::default();
         let mut unopened = Vec::new();
         for stored in &space.tabs {
             let local = self
@@ -1173,7 +1172,10 @@ impl crate::Workspace {
             }
             self.tabs
                 .update(cx, |tabs, _| tabs.set_current_space(local_space_id));
-            if self.restore_shared_tab(stored, window, cx).is_none() {
+            if self
+                .restore_shared_tab(stored, &mut resume_gate, window, cx)
+                .is_none()
+            {
                 unopened.push(stored.clone());
             }
         }

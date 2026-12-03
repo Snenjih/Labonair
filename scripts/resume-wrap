@@ -1,0 +1,3 @@
+#!/bin/sh
+# Reports argv/cwd, then execs the program without forwarding OSC7577_TOKEN.
+exec labonair resume wrap -- "$@"

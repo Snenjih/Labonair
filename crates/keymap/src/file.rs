@@ -22,15 +22,24 @@
 //! ```
 //! A binding may also carry one string argument, written as a two-element
 //! array: `"cmd-l": ["terminal::SendKeystroke", "ctrl-l"]`. Only the actions in
-//! [`ARGUMENT_ACTIONS`] take one.
+//! [`ARGUMENT_ACTIONS`] take one. Commands take an argument object instead,
+//! `["namespace::Action", { ... }]`, checked against their schema (ADR 0034).
+//!
+//! A block with `"mode": "<name>"` only applies while that key mode is active,
+//! and may set `"exclusive": true` to swallow unbound keys (ADR 0033).
 //!
 //! Chords need no bespoke parser: a keystrokes string is just passed through
 //! space-joined to `gpui::KeyBinding::new`/`load`, which already splits it.
 
+use labonair_command_palette_core::{
+    canonical_action_name, is_runtime_action_name, ArgSchema, CommandDescriptor,
+};
 use serde_json::Value;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
+
+use crate::modes;
 
 thread_local! {
     /// Last valid user document, retained when a later edit is malformed or
@@ -48,7 +57,11 @@ pub const TERMINAL_SEND_KEYSTROKE: &str = "terminal::SendKeystroke";
 /// Actions that require a string argument in `keymap.json`. They are not
 /// palette commands (a command needs a payload), so they are accepted here
 /// instead of coming from the command registry.
-pub const ARGUMENT_ACTIONS: [&str; 2] = [TERMINAL_SEND_TEXT, TERMINAL_SEND_KEYSTROKE];
+pub const ARGUMENT_ACTIONS: [&str; 3] = [
+    TERMINAL_SEND_TEXT,
+    TERMINAL_SEND_KEYSTROKE,
+    modes::ENTER_MODE,
+];
 
 /// One `{ context, bindings }` block in a keymap.json array.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -61,6 +74,13 @@ pub struct KeymapBlock {
     /// String argument of an argument-taking action, keyed by the binding's
     /// keystrokes (as written).
     pub args: BTreeMap<String, String>,
+    /// Typed command arguments (`["ns::Action", {...}]`, ADR 0034), keyed
+    /// like [`Self::args`].
+    pub params: BTreeMap<String, Value>,
+    /// Key mode the bindings belong to (ADR 0033); `None` = normal keymap.
+    pub mode: Option<String>,
+    /// Whether the block's mode swallows unbound keys; `None` = not stated.
+    pub exclusive: Option<bool>,
 }
 
 /// A parsed `keymap.json` document.
@@ -77,6 +97,8 @@ pub enum KeybindSource {
     /// `## Notizen`).
     BaseKeymap,
     User,
+    /// Runtime-only bindings contributed by the active user `init.lua`.
+    Script,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -115,6 +137,20 @@ impl KeymapDocument {
             source,
             parsed,
             issues,
+        }
+    }
+
+    /// Add the argument diagnostics of [`validate_arguments`] (idempotent).
+    pub fn check_arguments<'a>(
+        &mut self,
+        descriptors: impl IntoIterator<Item = &'a CommandDescriptor>,
+    ) {
+        if let Ok(file) = &self.parsed {
+            for issue in validate_arguments(file, descriptors, &self.source) {
+                if !self.issues.contains(&issue) {
+                    self.issues.push(issue);
+                }
+            }
         }
     }
 
@@ -264,7 +300,12 @@ pub fn remove_user_binding_override(
                 jsonc_parser::ast::Value::StringLit(lit) => Some(lit.value.to_string()),
                 _ => None,
             });
-        if normalize_context(&element_context) != wanted_context {
+        // Mode blocks are edited by hand only; a command reset leaves them.
+        let in_mode = object
+            .properties
+            .iter()
+            .any(|prop| prop.name.as_str() == "mode");
+        if in_mode || normalize_context(&element_context) != wanted_context {
             continue;
         }
         let Some(bindings_prop) = object
@@ -287,6 +328,11 @@ pub fn remove_user_binding_override(
                     jsonc_parser::ast::Value::StringLit(lit) => {
                         canonical(lit.value.as_ref()) == target
                     }
+                    jsonc_parser::ast::Value::Array(items) => matches!(
+                        items.elements.first(),
+                        Some(jsonc_parser::ast::Value::StringLit(lit))
+                            if canonical(lit.value.as_ref()) == target
+                    ),
                     jsonc_parser::ast::Value::NullKeyword(_) => {
                         default_norm.contains(&normalize_chord(chord))
                     }
@@ -436,6 +482,28 @@ pub fn parse_keymap_jsonc(text: &str) -> Result<KeymapFile, KeymapParseError> {
                 });
             }
         };
+        let mode = match obj.get("mode") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(name)) if modes::is_valid_mode_name(name) => Some(name.clone()),
+            Some(_) => {
+                return Err(KeymapParseError {
+                    message: format!("keymap block {i}: `mode` must be a name of `a-z0-9_-`"),
+                    line: line_for_needle(text, "\"mode\""),
+                });
+            }
+        };
+        let exclusive = match obj.get("exclusive") {
+            None => None,
+            Some(Value::Bool(value)) if mode.is_some() => Some(*value),
+            Some(_) => {
+                return Err(KeymapParseError {
+                    message: format!(
+                        "keymap block {i}: `exclusive` must be a boolean on a block with `mode`"
+                    ),
+                    line: line_for_needle(text, "\"exclusive\""),
+                });
+            }
+        };
         let bindings_value = obj
             .get("bindings")
             .cloned()
@@ -448,6 +516,7 @@ pub fn parse_keymap_jsonc(text: &str) -> Result<KeymapFile, KeymapParseError> {
         };
         let mut bindings = Vec::with_capacity(bindings_obj.len());
         let mut args = BTreeMap::new();
+        let mut params = BTreeMap::new();
         for (key, val) in bindings_obj.into_iter() {
             let action = match val {
                 Value::Null => None,
@@ -455,6 +524,19 @@ pub fn parse_keymap_jsonc(text: &str) -> Result<KeymapFile, KeymapParseError> {
                 Value::Array(items) => match items.as_slice() {
                     [Value::String(action), Value::String(arg)] => {
                         args.insert(key.clone(), arg.clone());
+                        Some(action.clone())
+                    }
+                    [Value::String(action), arg @ Value::Object(_)]
+                        if action == modes::ENTER_MODE =>
+                    {
+                        args.insert(key.clone(), arg.to_string());
+                        Some(action.clone())
+                    }
+                    [Value::String(action), arg @ Value::Object(_)]
+                        if !ARGUMENT_ACTIONS.contains(&action.as_str())
+                            && !modes::MODE_ACTIONS.contains(&action.as_str()) =>
+                    {
+                        params.insert(key.clone(), arg.clone());
                         Some(action.clone())
                     }
                     _ => {
@@ -481,6 +563,9 @@ pub fn parse_keymap_jsonc(text: &str) -> Result<KeymapFile, KeymapParseError> {
             context,
             bindings,
             args,
+            params,
+            mode,
+            exclusive,
         });
     }
     Ok(KeymapFile(blocks))
@@ -530,6 +615,17 @@ fn normalize_context(context: &Option<String>) -> String {
     context.as_deref().unwrap_or("").trim().to_string()
 }
 
+/// Identity of a binding across layers: mode, context, chord.
+type BindingKey = (Option<String>, String, String);
+
+fn binding_key(block: &KeymapBlock, keystrokes: &str) -> BindingKey {
+    (
+        block.mode.clone(),
+        normalize_context(&block.context),
+        normalize_chord(keystrokes),
+    )
+}
+
 /// One resolved binding after layering — what actually gets bound.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EffectiveBinding {
@@ -539,24 +635,35 @@ pub struct EffectiveBinding {
     pub action: String,
     /// The string argument of an [`ARGUMENT_ACTIONS`] binding.
     pub arg: Option<String>,
+    /// The argument object of a command binding.
+    pub params: Option<Value>,
     pub context: Option<String>,
     pub source: KeybindSource,
+    /// 1-based `init.lua` declaration line, when this binding came from Script.
+    pub source_line: Option<usize>,
+    /// Key mode the binding belongs to; `None` = normal keymap.
+    pub mode: Option<String>,
+    /// Whether [`Self::mode`] swallows unbound keys.
+    pub exclusive: bool,
 }
 
 /// Layer `layers` in the given order (later layers override earlier ones),
-/// keyed by `(normalized context, normalized keystrokes)`. A `None` action in
+/// keyed by `(mode, normalized context, normalized keystrokes)`. A `None` action in
 /// a later layer removes a prior entry with the same key (`"key": null`
 /// unbinds); it is a no-op if no prior entry existed. Order of the returned
 /// vec follows first-appearance order across the layers.
 pub fn merge_keymaps(layers: &[(KeybindSource, &KeymapFile)]) -> Vec<EffectiveBinding> {
-    let mut order: Vec<(String, String)> = Vec::new();
-    let mut map: HashMap<(String, String), Option<EffectiveBinding>> = HashMap::new();
+    let mut order: Vec<BindingKey> = Vec::new();
+    let mut map: HashMap<BindingKey, Option<EffectiveBinding>> = HashMap::new();
+    let mut exclusive = HashMap::<&str, bool>::new();
 
     for (source, file) in layers {
         for block in &file.0 {
-            let ctx_key = normalize_context(&block.context);
+            if let (Some(mode), Some(value)) = (&block.mode, block.exclusive) {
+                exclusive.insert(mode, value);
+            }
             for (keystrokes, action) in &block.bindings {
-                let key = (ctx_key.clone(), normalize_chord(keystrokes));
+                let key = binding_key(block, keystrokes);
                 if !map.contains_key(&key) {
                     order.push(key.clone());
                 }
@@ -564,8 +671,12 @@ pub fn merge_keymaps(layers: &[(KeybindSource, &KeymapFile)]) -> Vec<EffectiveBi
                     keystrokes: keystrokes.clone(),
                     action: a.clone(),
                     arg: block.args.get(keystrokes).cloned(),
+                    params: block.params.get(keystrokes).cloned(),
                     context: block.context.clone(),
                     source: *source,
+                    source_line: None,
+                    mode: block.mode.clone(),
+                    exclusive: false,
                 });
                 map.insert(key, resolved);
             }
@@ -575,6 +686,13 @@ pub fn merge_keymaps(layers: &[(KeybindSource, &KeymapFile)]) -> Vec<EffectiveBi
     order
         .into_iter()
         .filter_map(|key| map.remove(&key).flatten())
+        .map(|mut binding| {
+            binding.exclusive = binding
+                .mode
+                .as_deref()
+                .is_some_and(|mode| exclusive.get(mode) == Some(&true));
+            binding
+        })
         .collect()
 }
 
@@ -602,17 +720,27 @@ pub fn validate_keymap(
     text: &str,
 ) -> Vec<ValidationIssue> {
     let mut issues = Vec::new();
-    let mut seen: HashSet<(String, String)> = HashSet::new();
+    let mut seen: HashSet<BindingKey> = HashSet::new();
+    let defined_modes = file
+        .0
+        .iter()
+        .filter_map(|block| block.mode.as_deref())
+        .collect::<BTreeSet<_>>();
 
     for block in &file.0 {
-        let ctx_key = normalize_context(&block.context);
         for (keystrokes, action) in &block.bindings {
             if let Some(a) = action {
                 if !known_actions.contains(a.as_str()) {
+                    // Runtime commands may not be registered yet; their
+                    // bindings are skipped without rejecting the document.
                     issues.push(ValidationIssue {
                         message: format!("unknown action `{a}`"),
                         line: line_for_needle(text, a),
-                        severity: Severity::Error,
+                        severity: if is_runtime_action_name(a) {
+                            Severity::Warning
+                        } else {
+                            Severity::Error
+                        },
                     });
                 } else if ARGUMENT_ACTIONS.contains(&a.as_str())
                     != block.args.contains_key(keystrokes)
@@ -629,12 +757,66 @@ pub fn validate_keymap(
                     });
                 }
             }
-            let key = (ctx_key.clone(), normalize_chord(keystrokes));
-            if !seen.insert(key) {
+            if action.as_deref() == Some(modes::ENTER_MODE) {
+                if let Some(arg) = block.args.get(keystrokes) {
+                    let issue = match modes::parse_enter_mode(arg) {
+                        Err(message) => Some((message, Severity::Error)),
+                        Ok(enter) if !defined_modes.contains(enter.name.as_str()) => Some((
+                            format!("mode `{}` has no block in this file", enter.name),
+                            Severity::Warning,
+                        )),
+                        Ok(_) => None,
+                    };
+                    if let Some((message, severity)) = issue {
+                        issues.push(ValidationIssue {
+                            message,
+                            line: line_for_needle(text, keystrokes),
+                            severity,
+                        });
+                    }
+                }
+            }
+            if !seen.insert(binding_key(block, keystrokes)) {
                 issues.push(ValidationIssue {
                     message: format!("`{keystrokes}` is bound more than once in this context"),
                     line: line_for_needle(text, keystrokes),
                     severity: Severity::Warning,
+                });
+            }
+        }
+    }
+    issues
+}
+
+/// Check every command binding against the argument schema of its descriptor.
+/// Actions without a descriptor are [`validate_keymap`]'s concern.
+pub fn validate_arguments<'a>(
+    file: &KeymapFile,
+    descriptors: impl IntoIterator<Item = &'a CommandDescriptor>,
+    text: &str,
+) -> Vec<ValidationIssue> {
+    let schemas: HashMap<&str, &ArgSchema> = descriptors
+        .into_iter()
+        .map(|descriptor| (descriptor.id.action_name(), &descriptor.args))
+        .collect();
+    let mut issues = Vec::new();
+    for block in &file.0 {
+        for (keystrokes, action) in &block.bindings {
+            let Some(action) = action else { continue };
+            let name = canonical_action_name(action).unwrap_or(action);
+            let Some(schema) = schemas.get(name) else {
+                continue;
+            };
+            // A string argument on a command is already reported.
+            if block.args.contains_key(keystrokes) {
+                continue;
+            }
+            let params = block.params.get(keystrokes).unwrap_or(&Value::Null);
+            if let Err(error) = schema.validate(params) {
+                issues.push(ValidationIssue {
+                    message: format!("`{keystrokes}` -> `{action}`: {}", error.message),
+                    line: line_for_needle(text, keystrokes),
+                    severity: Severity::Error,
                 });
             }
         }
@@ -699,7 +881,7 @@ pub fn last_issues() -> Vec<ValidationIssue> {
 /// diagnostics to the presentation adapter. The caller supplies the current
 /// command vocabulary; the keymap module does not depend on feature registries.
 pub fn effective_bindings(known_actions: &BTreeSet<&'static str>) -> Vec<EffectiveBinding> {
-    effective_bindings_with_defaults(known_actions, &[])
+    effective_bindings_with_defaults(known_actions, &[], &[])
 }
 
 /// Load the effective file bindings while incorporating defaults contributed
@@ -709,6 +891,22 @@ pub fn effective_bindings(known_actions: &BTreeSet<&'static str>) -> Vec<Effecti
 pub fn effective_bindings_with_defaults(
     known_actions: &BTreeSet<&'static str>,
     owner_defaults: &[crate::runtime::KeymapBinding],
+    descriptors: &[CommandDescriptor],
+) -> Vec<EffectiveBinding> {
+    effective_bindings_with_script(
+        known_actions,
+        owner_defaults,
+        descriptors,
+        &KeymapFile::default(),
+    )
+}
+
+/// Merge the runtime-only script keymap after the persisted user layer.
+pub fn effective_bindings_with_script(
+    known_actions: &BTreeSet<&'static str>,
+    owner_defaults: &[crate::runtime::KeymapBinding],
+    descriptors: &[CommandDescriptor],
+    script: &KeymapFile,
 ) -> Vec<EffectiveBinding> {
     let default = match parse_keymap_jsonc(default_asset()) {
         Ok(file) => file,
@@ -718,11 +916,12 @@ pub fn effective_bindings_with_defaults(
         }
     };
     let owner_default_file = owner_defaults_file(owner_defaults);
-    let user = load_user_keymap(known_actions);
+    let user = load_user_keymap(known_actions, descriptors);
     merge_keymaps(&[
         (KeybindSource::Default, &default),
         (KeybindSource::Default, &owner_default_file),
         (KeybindSource::User, &user),
+        (KeybindSource::Script, script),
     ])
 }
 
@@ -740,12 +939,18 @@ fn owner_defaults_file(bindings: &[crate::runtime::KeymapBinding]) -> KeymapFile
                     Some(binding.command.action_name().to_string()),
                 )],
                 args: BTreeMap::new(),
+                params: BTreeMap::new(),
+                mode: None,
+                exclusive: None,
             })
             .collect(),
     )
 }
 
-fn load_user_keymap(known_actions: &BTreeSet<&'static str>) -> KeymapFile {
+fn load_user_keymap(
+    known_actions: &BTreeSet<&'static str>,
+    descriptors: &[CommandDescriptor],
+) -> KeymapFile {
     let path = user_keymap_path();
     let Ok(text) = std::fs::read_to_string(&path) else {
         LAST_ISSUES.with(|issues| issues.borrow_mut().clear());
@@ -753,7 +958,8 @@ fn load_user_keymap(known_actions: &BTreeSet<&'static str>) -> KeymapFile {
         return KeymapFile::default();
     };
 
-    let document = KeymapDocument::from_source(text, known_actions);
+    let mut document = KeymapDocument::from_source(text, known_actions);
+    document.check_arguments(descriptors);
     match document.parsed {
         Ok(file) => {
             let has_errors = document
@@ -847,6 +1053,24 @@ mod tests {
     }
 
     #[test]
+    fn script_bindings_override_user_bindings_when_merged_last() {
+        let default = parse_keymap_jsonc(r#"[{"bindings":{"ctrl-b c":"tab::NewTerminal"}}]"#)
+            .expect("parse default");
+        let user = parse_keymap_jsonc(r#"[{"bindings":{"ctrl-b c":"tab::NewEditor"}}]"#)
+            .expect("parse user");
+        let script = parse_keymap_jsonc(r#"[{"bindings":{"ctrl-b c":"tab::NewTerminal"}}]"#)
+            .expect("parse script");
+        let effective = merge_keymaps(&[
+            (KeybindSource::Default, &default),
+            (KeybindSource::User, &user),
+            (KeybindSource::Script, &script),
+        ]);
+        assert_eq!(effective.len(), 1);
+        assert_eq!(effective[0].action, "tab::NewTerminal");
+        assert_eq!(effective[0].source, KeybindSource::Script);
+    }
+
+    #[test]
     fn unknown_action_reports_correct_line() {
         let text = "[\n  { \"bindings\": { \"cmd-t\": \"bogus::Action\" } }\n]\n";
         let file = parse_keymap_jsonc(text).unwrap();
@@ -932,6 +1156,37 @@ mod tests {
     }
 
     #[test]
+    fn command_argument_objects_are_validated_against_the_schema() {
+        use labonair_command_palette_core::{ArgKind, ArgSpec, CommandId};
+
+        let descriptor = CommandDescriptor::new(CommandId::new("user::Say"), "Say", "User")
+            .with_arg(ArgSpec::required("text", ArgKind::String, "Text"));
+        let known: BTreeSet<&str> = ["user::Say"].into_iter().collect();
+        let check = |text: &str| {
+            let mut document = KeymapDocument::from_source(text, &known);
+            document.check_arguments([&descriptor]);
+            document
+        };
+
+        let good = check(r#"[{ "bindings": { "cmd-j": ["user::Say", { "text": "a" }] } }]"#);
+        assert!(good.issues.is_empty(), "{:?}", good.issues);
+        let effective =
+            merge_keymaps(&[(KeybindSource::User, good.parsed.as_ref().expect("parsed"))]);
+        assert_eq!(effective[0].params, Some(serde_json::json!({"text": "a"})));
+
+        for bad in [
+            r#"[{ "bindings": { "cmd-j": "user::Say" } }]"#,
+            r#"[{ "bindings": { "cmd-j": ["user::Say", { "text": 1 }] } }]"#,
+        ] {
+            assert!(!check(bad).is_valid(), "{bad}");
+        }
+        // Not registered (yet): reported, but the document stays usable.
+        let pending = check(r#"[{ "bindings": { "cmd-j": ["user::Later", {}] } }]"#);
+        assert!(pending.is_valid());
+        assert_eq!(pending.issues[0].severity, Severity::Warning);
+    }
+
+    #[test]
     fn argument_binding_shape_is_validated() {
         let known: BTreeSet<&str> = ARGUMENT_ACTIONS
             .into_iter()
@@ -952,6 +1207,126 @@ mod tests {
         ] {
             assert!(parse_keymap_jsonc(text).is_err(), "{text}");
         }
+    }
+
+    fn mode_known() -> BTreeSet<&'static str> {
+        modes::MODE_ACTIONS
+            .into_iter()
+            .chain(["pane::ResizeLeft", "pane::ResizeRight"])
+            .collect()
+    }
+
+    #[test]
+    fn mode_blocks_parse_merge_and_resolve_exclusivity() {
+        let base = parse_keymap_jsonc(
+            r#"[
+              { "bindings": { "h": "pane::ResizeLeft", "ctrl-r": ["keymap::EnterMode", "resize"],
+                              "ctrl-o": ["keymap::EnterMode", {"name": "resize", "once": true}] } },
+              { "mode": "resize", "exclusive": true,
+                "bindings": { "h": "pane::ResizeLeft", "l": "pane::ResizeRight" } }
+            ]"#,
+        )
+        .unwrap();
+        let user = parse_keymap_jsonc(
+            r#"[{ "mode": "resize", "bindings": { "h": "pane::ResizeRight", "l": null } }]"#,
+        )
+        .unwrap();
+        assert!(validate_keymap(&base, &mode_known(), "").is_empty());
+
+        let effective = merge_keymaps(&[
+            (KeybindSource::Default, &base),
+            (KeybindSource::User, &user),
+        ]);
+        let in_mode: Vec<_> = effective.iter().filter(|b| b.mode.is_some()).collect();
+        assert_eq!(in_mode.len(), 1, "`l` is unbound within the mode");
+        assert_eq!(in_mode[0].action, "pane::ResizeRight");
+        assert!(
+            in_mode[0].exclusive,
+            "unstated `exclusive` keeps the base value"
+        );
+        let normal_h = effective
+            .iter()
+            .find(|b| b.mode.is_none() && b.keystrokes == "h")
+            .unwrap();
+        assert_eq!(normal_h.action, "pane::ResizeLeft");
+        assert!(!normal_h.exclusive);
+    }
+
+    #[test]
+    fn same_chord_conflicts_only_within_one_mode() {
+        let file = parse_keymap_jsonc(
+            r#"[
+              { "bindings": { "h": "pane::ResizeLeft" } },
+              { "mode": "resize", "bindings": { "h": "pane::ResizeLeft" } },
+              { "mode": "resize", "bindings": { "h": "pane::ResizeRight" } }
+            ]"#,
+        )
+        .unwrap();
+        let issues = validate_keymap(&file, &mode_known(), "");
+        assert_eq!(issues.len(), 1);
+        assert_eq!(issues[0].severity, Severity::Warning);
+    }
+
+    #[test]
+    fn invalid_mode_documents_are_rejected() {
+        for text in [
+            r#"[{ "mode": "Resize", "bindings": {} }]"#,
+            r#"[{ "mode": "", "bindings": {} }]"#,
+            r#"[{ "mode": 1, "bindings": {} }]"#,
+            r#"[{ "exclusive": true, "bindings": {} }]"#,
+            r#"[{ "mode": "a", "exclusive": "yes", "bindings": {} }]"#,
+            r#"[{ "bindings": { "x": ["terminal::SendText", {"name": "a"}] } }]"#,
+        ] {
+            assert!(parse_keymap_jsonc(text).is_err(), "{text}");
+        }
+        for text in [
+            r#"[{ "bindings": { "x": "keymap::EnterMode" } }]"#,
+            r#"[{ "bindings": { "x": ["keymap::EnterMode", "No Good"] } }]"#,
+            r#"[{ "bindings": { "x": ["keymap::EnterMode", {"name": "a", "onec": true}] } }]"#,
+            r#"[{ "bindings": { "x": ["keymap::ExitMode", "a"] } }]"#,
+        ] {
+            assert!(
+                !KeymapDocument::from_source(text, &mode_known()).is_valid(),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn documented_resize_mode_example_is_valid() {
+        let docs = include_str!("../../../docs/settings.md");
+        let example = docs
+            .split("<!-- resize-mode-example -->\n```jsonc\n")
+            .nth(1)
+            .and_then(|rest| rest.split("```").next())
+            .unwrap();
+        let known: BTreeSet<&str> = modes::MODE_ACTIONS
+            .into_iter()
+            .chain([
+                "pane::ResizeLeft",
+                "pane::ResizeRight",
+                "pane::ResizeUp",
+                "pane::ResizeDown",
+                "pane::ResetSizes",
+            ])
+            .collect();
+        let document = KeymapDocument::from_source(example, &known);
+        assert!(document.is_valid(), "{:?}", document.issues);
+        assert!(document.issues.is_empty());
+    }
+
+    #[test]
+    fn invalid_mode_edit_keeps_the_document_invalid_for_reload() {
+        let document =
+            KeymapDocument::from_source(r#"[{ "mode": "A", "bindings": {} }]"#, &mode_known());
+        assert!(!document.is_valid());
+    }
+
+    #[test]
+    fn reset_leaves_mode_blocks_alone() {
+        let source = r#"[{ "mode": "resize", "bindings": { "h": "pane::ResizeLeft" } }]"#;
+        let updated = remove_user_binding_override(source, None, "pane::ResizeLeft", &[]).unwrap();
+        assert_eq!(updated, source);
     }
 
     #[test]

@@ -53,6 +53,17 @@ pub struct WorkspaceContent {
     pub show_editor_tab_git_status: Option<bool>,
     pub show_editor_tab_diagnostics: Option<bool>,
 
+    // ── Panes ──────────────────────────────────────────────────────────
+    /// Pointing at a pane focuses it.
+    pub focus_follows_mouse: Option<bool>,
+    /// Equalise pane sizes when a pane opens or closes, keeping dividers the
+    /// user moved.
+    pub autobalance_splits: Option<bool>,
+
+    // ── Keymap ─────────────────────────────────────────────────────────
+    /// After the first stroke of a key chord, list the possible continuations.
+    pub show_key_sequence_hints: Option<bool>,
+
     // ── Quit confirmation ──────────────────────────────────────────────
     /// Block the first quit attempt (and show a notification) while a
     /// terminal or SSH shell is still running; quitting again within a few
@@ -77,6 +88,9 @@ impl WorkspaceContent {
             show_tab_bar_buttons: Some(true),
             show_editor_tab_git_status: Some(true),
             show_editor_tab_diagnostics: Some(false),
+            focus_follows_mouse: Some(false),
+            autobalance_splits: Some(false),
+            show_key_sequence_hints: Some(true),
             confirm_quit_with_active_sessions: Some(true),
         }
     }

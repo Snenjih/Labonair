@@ -841,8 +841,18 @@ mod tests {
         let h = reg.handle(id).unwrap();
 
         // Remote output → emulator grid.
-        feed.feed(b"REMOTE_HELLO\r\n");
-        let _ = h.drain_events();
+        feed.feed(b"\x1b]0;remote title\x07\x1b]7;file:///tmp/remote\x07\x1b[?\x07\x1b]133;C\x07echo secret\x1b]133;D;0\x07REMOTE_HELLO\r\n");
+        let events = h.drain_events();
+        let public: Vec<_> = events
+            .iter()
+            .filter_map(crate::automation::event_kind)
+            .map(|event| event.name())
+            .collect();
+        assert!(public.contains(&"terminal.title_changed"));
+        assert!(public.contains(&"terminal.cwd_changed"));
+        assert!(public.contains(&"terminal.command_started"));
+        assert!(public.contains(&"terminal.command_finished"));
+        assert!(public.contains(&"terminal.bell"));
         assert!(h
             .with(|s| s.render().unwrap().to_text())
             .contains("REMOTE_HELLO"));

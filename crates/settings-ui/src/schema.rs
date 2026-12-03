@@ -79,6 +79,10 @@ pub enum FieldControl {
     Tiles(&'static [TileOption]),
     /// A colour stored as a hex string, edited with a colour picker.
     Color,
+    /// An ordered list of font family names (a JSON array of strings). Entries
+    /// can be moved and removed, a family is added from the system font list,
+    /// and names that are not installed are marked.
+    FontFamilyList,
 }
 
 /// One preview tile of a [`FieldControl::Tiles`] field. `token` is the stored
@@ -242,6 +246,55 @@ macro_rules! field {
     };
 }
 
+/// One switch of `terminal.agentStatusAlerts.<status>.<channel>`.
+macro_rules! agent_alert_field {
+    ($status:ident, $status_key:literal, $channel:ident, $channel_key:literal, $title:expr, $desc:expr) => {
+        AnyField {
+            json_path: concat!(
+                "terminal.agentStatusAlerts.",
+                $status_key,
+                ".",
+                $channel_key
+            ),
+            control: FieldControl::Switch,
+            meta: meta!($title, $desc),
+            get: |c| {
+                c.terminal
+                    .agent_status_alerts
+                    .as_ref()
+                    .and_then(|a| a.$status.as_ref())
+                    .and_then(|a| a.$channel)
+                    .map(Value::Bool)
+            },
+            set: |c, v| match v.as_bool() {
+                Some(on) => {
+                    c.terminal
+                        .agent_status_alerts
+                        .get_or_insert_with(Default::default)
+                        .$status
+                        .get_or_insert_with(Default::default)
+                        .$channel = Some(on);
+                    true
+                }
+                None => false,
+            },
+            clear: |c| {
+                if let Some(alerts) = &mut c.terminal.agent_status_alerts {
+                    if let Some(status) = &mut alerts.$status {
+                        status.$channel = None;
+                        if *status == Default::default() {
+                            alerts.$status = None;
+                        }
+                    }
+                    if *alerts == Default::default() {
+                        c.terminal.agent_status_alerts = None;
+                    }
+                }
+            },
+        }
+    };
+}
+
 /// The five typography settings of one role (ADR 0017). Every role gets the
 /// same fields, in the same order, with the same controls; only the area, the
 /// copy and the numeric bounds differ. Keep new typography settings here so no
@@ -332,7 +385,8 @@ macro_rules! typography_fields {
 /// (`pages.rs`) decides on-screen placement, not this list.
 pub fn all_fields() -> Vec<AnyField> {
     use FieldControl::{
-        Color, Float, Int, Segmented, Select, SftpColumns, Slider, Switch, Text, Tiles,
+        Color, Float, FontFamilyList, Int, Segmented, Select, SftpColumns, Slider, Switch, Text,
+        Tiles,
     };
     let mut fields = vec![
         // ── general ─────────────────────────────────────────────────────
@@ -572,6 +626,13 @@ pub fn all_fields() -> Vec<AnyField> {
             "Cleanup runs when the application starts."
         ),
         field!(
+            terminal.terminal_notifications,
+            "terminalNotifications",
+            Switch,
+            "Program notifications",
+            "Let programs in terminals, also remote ones, raise notifications (OSC 9 and OSC 777)."
+        ),
+        field!(
             terminal.terminal_cursor_style,
             "terminalCursorStyle",
             Select(&[
@@ -581,6 +642,13 @@ pub fn all_fields() -> Vec<AnyField> {
             ]),
             "Cursor style",
             "Shape of the terminal cursor."
+        ),
+        field!(
+            terminal.terminal_cursor_force_style,
+            "terminalCursorForceStyle",
+            Switch,
+            "Force cursor style",
+            "Ignore programs that change the cursor shape or blinking, so the cursor style and blink above always apply."
         ),
         field!(
             terminal.terminal_cursor_blink,
@@ -668,6 +736,33 @@ pub fn all_fields() -> Vec<AnyField> {
             "%",
             "Applies to terminal background surfaces."
         ),
+        field_with_details!(
+            terminal.terminal_padding_x,
+            "terminalPaddingX",
+            Int { min: -1, max: 64, step: 1 },
+            "Horizontal padding",
+            "Space left and right of the terminal text, scaled with the UI density.",
+            "px",
+            "-1 is automatic: the pane layout decides."
+        ),
+        field_with_details!(
+            terminal.terminal_padding_y,
+            "terminalPaddingY",
+            Int { min: -1, max: 64, step: 1 },
+            "Vertical padding",
+            "Space above and below the terminal text, scaled with the UI density.",
+            "px",
+            "-1 is automatic: the pane layout decides."
+        ),
+        field_with_details!(
+            terminal.terminal_minimum_contrast,
+            "terminalMinimumContrast",
+            Float { min_centi: 100, max_centi: 2100, step_centi: 50 },
+            "Minimum contrast",
+            "Lighten or darken terminal text that does not reach this contrast ratio against its background.",
+            ":1",
+            "1.0 is off; 4.5 is the WCAG AA level for text."
+        ),
         field!(
             terminal.terminal_environment_variables,
             "terminalEnvironmentVariables",
@@ -743,12 +838,106 @@ pub fn all_fields() -> Vec<AnyField> {
             "OpenCode",
             "Detect OpenCode in terminals."
         ),
-        field!(
-            terminal.agent_integration_notify,
-            "agentIntegrationNotify",
-            Switch,
-            "Notify when finished",
-            "Send a native OS notification when an agent finishes its work."
+        agent_alert_field!(
+            needs_input,
+            "needsInput",
+            tab_badge,
+            "tabBadge",
+            "Needs input: tab badge",
+            "Mark the tab when an agent waits for your input."
+        ),
+        agent_alert_field!(
+            needs_input,
+            "needsInput",
+            notification,
+            "notification",
+            "Needs input: notification",
+            "Notify when an agent waits for your input."
+        ),
+        agent_alert_field!(
+            needs_input,
+            "needsInput",
+            dock_badge,
+            "dockBadge",
+            "Needs input: Dock badge",
+            "Count agents in this state on the Dock icon (macOS only)."
+        ),
+        agent_alert_field!(
+            needs_input,
+            "needsInput",
+            sound,
+            "sound",
+            "Needs input: sound",
+            "Play a sound when an agent waits for your input (macOS only)."
+        ),
+        agent_alert_field!(
+            done,
+            "done",
+            tab_badge,
+            "tabBadge",
+            "Finished: tab badge",
+            "Mark the tab when an agent finishes its work."
+        ),
+        {
+            // Shows the legacy switch while the new key is unset; Reset
+            // removes both.
+            let mut field = agent_alert_field!(
+                done,
+                "done",
+                notification,
+                "notification",
+                "Finished: notification",
+                "Notify when an agent finishes its work."
+            );
+            field.get = |c| {
+                c.terminal
+                    .agent_status_alerts
+                    .as_ref()
+                    .and_then(|a| a.done.as_ref())
+                    .and_then(|a| a.notification)
+                    .or(c.terminal.agent_integration_notify)
+                    .map(Value::Bool)
+            };
+            field.clear = |c| {
+                c.terminal.agent_integration_notify = None;
+                if let Some(alerts) = &mut c.terminal.agent_status_alerts {
+                    if let Some(done) = &mut alerts.done {
+                        done.notification = None;
+                        if *done == Default::default() {
+                            alerts.done = None;
+                        }
+                    }
+                    if *alerts == Default::default() {
+                        c.terminal.agent_status_alerts = None;
+                    }
+                }
+            };
+            field
+        },
+        agent_alert_field!(
+            done,
+            "done",
+            dock_badge,
+            "dockBadge",
+            "Finished: Dock badge",
+            "Count agents in this state on the Dock icon (macOS only)."
+        ),
+        agent_alert_field!(
+            done,
+            "done",
+            sound,
+            "sound",
+            "Finished: sound",
+            "Play a sound when an agent finishes its work (macOS only)."
+        ),
+        field_with_details!(
+            terminal.agent_alert_volume,
+            "agentAlertVolume",
+            Float { min_centi: 0, max_centi: 100, step_centi: 5 },
+            "Alert sound volume",
+            "Loudness of agent alert sounds (macOS only).",
+            "",
+            "0 is silent, 1 is full volume."
         ),
         field!(
             terminal.agent_integration_keep_awake,
@@ -1813,6 +2002,27 @@ pub fn all_fields() -> Vec<AnyField> {
             "Show an error or warning marker when an open editor file has diagnostics."
         ),
         field!(
+            workspace.focus_follows_mouse,
+            "focusFollowsMouse",
+            Switch,
+            "Focus follows mouse",
+            "Focus a pane by pointing at it. Never while dragging, selecting, or while a menu, dialog or text field is open."
+        ),
+        field!(
+            workspace.autobalance_splits,
+            "autobalanceSplits",
+            Switch,
+            "Autobalance splits",
+            "Even out pane sizes when a pane opens or closes. Dividers you moved stay in place."
+        ),
+        field!(
+            workspace.show_key_sequence_hints,
+            "showKeySequenceHints",
+            Switch,
+            "Show key sequence hints",
+            "After the first key of a chord, list the keys that can follow."
+        ),
+        field!(
             workspace.confirm_quit_with_active_sessions,
             "confirmQuitWithActiveSessions",
             Switch,
@@ -1866,6 +2076,14 @@ pub fn all_fields() -> Vec<AnyField> {
             "Confirm public bind",
             "Ask for confirmation before a forward listens on a non-loopback address."
         ),
+        // ── automation ────────────────────────────────────────────────────
+        field!(
+            automation.control_socket,
+            "controlSocket",
+            Select(&[("off", "Off"), ("on", "On")]),
+            "Local control socket",
+            "Allow same-user local CLI and automation clients to control this app."
+        ),
     ];
     fields.extend(typography_fields!(
         appearance,
@@ -1893,6 +2111,13 @@ pub fn all_fields() -> Vec<AnyField> {
         line_height: (terminal_line_height, "terminalLineHeight", 80),
         ligatures: (terminal_font_ligatures, "terminalFontLigatures"),
         what: "terminal text",
+    ));
+    fields.push(field!(
+        terminal.terminal_font_fallbacks,
+        "terminalFontFallbacks",
+        FontFamilyList,
+        "Fallback fonts",
+        "Families tried, in order, for glyphs the terminal font lacks; they come before the built-in fallbacks. Families that are not installed are marked."
     ));
     // The background session host is unix-only.
     #[cfg(not(unix))]
@@ -1977,13 +2202,16 @@ mod tests {
     }
 
     #[test]
-    fn tab_bar_visibility_settings_are_exposed_switches() {
+    fn workspace_switch_settings_are_exposed() {
         let fields = all_fields();
         for path in [
             "workspace.showNavHistoryButtons",
             "workspace.showTabBarButtons",
             "workspace.showEditorTabGitStatus",
             "workspace.showEditorTabDiagnostics",
+            "workspace.focusFollowsMouse",
+            "workspace.autobalanceSplits",
+            "workspace.showKeySequenceHints",
         ] {
             let field = fields
                 .iter()
@@ -2394,6 +2622,131 @@ mod tests {
             .unwrap();
         assert!(!(font_size.set)(&mut content, Value::String("huge".into())));
         assert_eq!(content.terminal.terminal_font_size, Some(14));
+    }
+
+    #[test]
+    fn terminal_font_fallbacks_and_cursor_force_style_are_typed_rows() {
+        let fields = all_fields();
+        let find = |path: &str| {
+            fields
+                .iter()
+                .find(|f| f.json_path == path)
+                .copied()
+                .unwrap()
+        };
+        let fallbacks = find("terminal.terminalFontFallbacks");
+        assert!(matches!(fallbacks.control, FieldControl::FontFamilyList));
+        assert!(matches!(
+            find("terminal.terminalCursorForceStyle").control,
+            FieldControl::Switch
+        ));
+
+        let mut content = SettingsContent::defaults();
+        assert!((fallbacks.set)(
+            &mut content,
+            serde_json::json!(["Symbols Nerd Font", "Menlo"])
+        ));
+        assert_eq!(
+            content.terminal.terminal_font_fallbacks,
+            Some(vec!["Symbols Nerd Font".to_string(), "Menlo".to_string()])
+        );
+        assert!(!(fallbacks.set)(
+            &mut content,
+            Value::String("Menlo".to_owned())
+        ));
+        assert!(!(fallbacks.set)(&mut content, serde_json::json!([1])));
+        assert_eq!(
+            content.terminal.terminal_font_fallbacks,
+            Some(vec!["Symbols Nerd Font".to_string(), "Menlo".to_string()]),
+            "rejected writes keep the stored list"
+        );
+    }
+
+    #[test]
+    fn terminal_notifications_is_a_switch() {
+        let field = all_fields()
+            .iter()
+            .find(|f| f.json_path == "terminal.terminalNotifications")
+            .copied()
+            .unwrap();
+        assert!(matches!(field.control, FieldControl::Switch));
+    }
+
+    #[test]
+    fn agent_alert_rows_write_nested_keys_and_reset_cleanly() {
+        let fields = all_fields();
+        let find = |path: &str| {
+            fields
+                .iter()
+                .find(|f| f.json_path == path)
+                .copied()
+                .unwrap()
+        };
+        let sound = find("terminal.agentStatusAlerts.needsInput.sound");
+        let mut content = SettingsContent::default();
+        assert!(!(sound.set)(&mut content, Value::from("yes")));
+        assert!((sound.set)(&mut content, Value::Bool(true)));
+        assert_eq!(
+            serde_json::to_value(&content.terminal.agent_status_alerts).unwrap(),
+            serde_json::json!({"needsInput": {"sound": true}})
+        );
+        (sound.clear)(&mut content);
+        assert_eq!(content.terminal.agent_status_alerts, None);
+
+        let done = find("terminal.agentStatusAlerts.done.notification");
+        content.terminal.agent_integration_notify = Some(false);
+        assert_eq!((done.get)(&content), Some(Value::Bool(false)));
+        assert!((done.set)(&mut content, Value::Bool(true)));
+        assert_eq!((done.get)(&content), Some(Value::Bool(true)));
+        (done.clear)(&mut content);
+        assert_eq!((done.get)(&content), None);
+
+        let volume = find("terminal.agentAlertVolume");
+        assert!(matches!(
+            volume.control,
+            FieldControl::Float {
+                min_centi: 0,
+                max_centi: 100,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn terminal_padding_and_minimum_contrast_are_bounded_number_rows() {
+        let fields = all_fields();
+        let find = |path: &str| {
+            fields
+                .iter()
+                .find(|f| f.json_path == path)
+                .copied()
+                .unwrap()
+        };
+        let mut content = SettingsContent::defaults();
+        for path in ["terminal.terminalPaddingX", "terminal.terminalPaddingY"] {
+            let padding = find(path);
+            assert!(matches!(
+                padding.control,
+                FieldControl::Int {
+                    min: -1,
+                    max: 64,
+                    step: 1
+                }
+            ));
+            assert!((padding.set)(&mut content, Value::from(12)));
+            assert_eq!((padding.get)(&content), Some(Value::from(12)));
+        }
+        let contrast = find("terminal.terminalMinimumContrast");
+        assert!(matches!(
+            contrast.control,
+            FieldControl::Float {
+                min_centi: 100,
+                max_centi: 2100,
+                ..
+            }
+        ));
+        assert!((contrast.set)(&mut content, Value::from(4.5)));
+        assert_eq!((contrast.get)(&content), Some(Value::from(4.5)));
     }
 
     #[test]

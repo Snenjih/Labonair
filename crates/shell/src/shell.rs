@@ -18,6 +18,7 @@
 //! model now lives in `labonair-workspace` (`dock.rs`).
 
 pub mod actions;
+mod agent_skill;
 pub mod app_shell;
 pub mod assets;
 #[cfg(unix)]
@@ -33,6 +34,7 @@ mod local_terminal_access;
 pub mod menu;
 pub mod modals;
 mod onboarding;
+mod path_install;
 mod session_host;
 mod settings_services;
 pub mod status_items;
@@ -43,6 +45,7 @@ pub mod window_state;
 
 pub use app_shell::AppShell;
 pub use assets::Assets;
+pub use bootstrap::{script_command_client, ScriptCommandClient};
 pub use composition::AppComposition;
 #[cfg(any(debug_assertions, feature = "gallery"))]
 pub use gallery::{open_gallery_window, Gallery};
@@ -58,9 +61,66 @@ pub use titlebar::Titlebar;
 pub use labonair_activity_ui::init as init_activity;
 pub use labonair_background::init as init_background;
 pub use labonair_notifications::init as init_notifications;
-pub use labonair_settings::init as init_settings;
+pub use labonair_settings::{init as init_settings, init_with_script as init_settings_with_script};
 pub use labonair_theme::{init_fonts, init_theme};
 pub use labonair_theme_ui::{apply_window_blur, window_background};
+
+/// Apply the latest validated runtime settings contributed by `init.lua`.
+pub fn apply_script_settings(
+    cx: &mut gpui::App,
+    settings: labonair_settings::SettingsContent,
+    source_lines: std::collections::BTreeMap<String, usize>,
+) {
+    labonair_settings::apply_script_layer(cx, settings, source_lines);
+}
+
+/// Route failed transactional script loads through the Notifications owner.
+pub fn notify_script_error(cx: &mut gpui::App, path: &std::path::Path, message: impl Into<String>) {
+    let path = path.display().to_string();
+    let title = path
+        .rsplit(std::path::MAIN_SEPARATOR)
+        .next()
+        .filter(|name| !name.is_empty())
+        .unwrap_or("init.lua")
+        .to_owned();
+    let message = message.into();
+    labonair_notifications::notification_center(cx).update(cx, |center, cx| {
+        center.push(
+            labonair_notifications::Notification::error(title, message)
+                .source("Scripting")
+                .details(path)
+                .action("workspace.open-script-error-file", "Open file")
+                .dedupe_key("scripting.init-load-error"),
+            cx,
+        );
+    });
+}
+
+/// Watch the user configuration tree and an optional external init.lua parent
+/// for script source changes, routing debounced reload intent to the app.
+pub fn watch_user_script_files(
+    cx: &gpui::App,
+    config_dir: std::path::PathBuf,
+    entry: std::path::PathBuf,
+    on_change: impl Fn(&mut gpui::App) + Clone + 'static,
+) {
+    labonair_settings::watch_tree(
+        cx,
+        config_dir.clone(),
+        vec!["lua".into(), "luau".into()],
+        on_change.clone(),
+    );
+    if let Some(parent) = entry.parent() {
+        if parent != config_dir && parent.is_dir() {
+            labonair_settings::watch_tree(
+                cx,
+                parent.to_path_buf(),
+                vec!["lua".into(), "luau".into()],
+                on_change,
+            );
+        }
+    }
+}
 
 /// Forward native deep-links from the app bootstrap to the owning feature.
 pub fn handle_open_url(url: &str, cx: &mut gpui::App) -> bool {
