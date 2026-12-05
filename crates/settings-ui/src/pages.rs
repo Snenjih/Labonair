@@ -1193,7 +1193,7 @@ mod tests {
         assert_eq!(
             section_label_for_field(&pages, "terminal.terminalCursorStyle"),
             Some(FieldLocation {
-                page_index: 7,
+                page_index: 6,
                 sub_page_slug: None,
                 section: Some("Cursor"),
             })
@@ -1201,7 +1201,7 @@ mod tests {
         assert_eq!(
             section_label_for_field(&pages, "terminal.terminalCopyOnSelect"),
             Some(FieldLocation {
-                page_index: 7,
+                page_index: 6,
                 sub_page_slug: Some("advanced"),
                 section: Some("Input"),
             })
@@ -1242,11 +1242,11 @@ mod tests {
         assert_eq!(resolve_slug(&pages, "window-layout"), None);
         assert_eq!(
             resolve_slug(&pages, "terminal/does-not-exist"),
-            Some((7, None))
+            Some((6, None))
         );
         assert_eq!(
             resolve_slug(&pages, "terminal/advanced"),
-            Some((7, Some(2)))
+            Some((6, Some(2)))
         );
     }
 }
