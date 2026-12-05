@@ -1209,7 +1209,7 @@ mod tests {
         assert_eq!(
             section_label_for_field(&pages, "editor.editorFormatOnSave"),
             Some(FieldLocation {
-                page_index: 4,
+                page_index: 3,
                 sub_page_slug: None,
                 section: Some("Formatting & Save"),
             })
