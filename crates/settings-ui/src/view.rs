@@ -30,8 +30,8 @@ pub use labonair_ui_kit::{
     SELECT_SEARCH_THRESHOLD,
 };
 pub use labonair_ui_kit::{
-    category_chip, preview_tile, preview_tile_group, settings_group, settings_row, slider_control,
-    ChipHue, ListItem, SliderEvent, SliderState, SliderValue,
+    category_icon, preview_tile, preview_tile_group, settings_group, settings_row, slider_control,
+    CategoryIcon, ListItem, SliderEvent, SliderState, SliderValue,
 };
 
 pub use gpui_component::color_picker::{ColorPicker, ColorPickerEvent, ColorPickerState};
@@ -1711,25 +1711,8 @@ impl SettingsView {
     }
 }
 
-/// Chip hue and glyph for a sidebar category; owner pages and unknown keys
-/// fall back to a neutral gear.
-fn category_style(key: &str) -> (ChipHue, IconName) {
-    match key {
-        "general" => (ChipHue::GRAY, IconName::Settings),
-        "appearance" => (ChipHue::BLUE, IconName::Sparkles),
-        "themes" => (ChipHue::PINK, IconName::Palette),
-        "editor" => (ChipHue::ORANGE, IconName::Code),
-        "languages-tools" => (ChipHue::GREEN, IconName::ToolHammer),
-        "search-files" => (ChipHue::TEAL, IconName::Search),
-        "terminal" => (ChipHue::INDIGO, IconName::Terminal),
-        "keymap" => (ChipHue::AMBER, IconName::Keyboard),
-        "hosts" => (ChipHue::PURPLE, IconName::Server),
-        _ => (ChipHue::GRAY, IconName::Settings),
-    }
-}
-
 impl SettingsView {
-    /// Render one category row (colour chip, label, optional disclosure) plus
+    /// Render one category row (icon tile, label, optional disclosure) plus
     /// its section scroll anchors. Selection is the shared sunken fill with a
     /// semibold label; the whole row is keyboard focusable.
     fn render_area_navigation(
@@ -1762,7 +1745,6 @@ impl SettingsView {
         let view = cx.entity();
         let target = NavigationTarget::area(i);
         let focus_handle = self.navigation_focus_handle(target, cx);
-        let (hue, glyph) = category_style(page_key);
         let ring = c.ring;
         let palette = *c;
         let mut row = ListItem::new(
@@ -1770,7 +1752,7 @@ impl SettingsView {
             *c,
         )
         .selected(is_active)
-        .child(category_chip(*c, hue, glyph))
+        .child(category_icon(*c, CategoryIcon::for_page(page_key)))
         .child(
             div()
                 .flex_1()
@@ -1974,9 +1956,9 @@ impl Render for SettingsView {
             .collect();
         let mut sidebar_items: Vec<gpui::AnyElement> = Vec::new();
         for (i, (key, title)) in sidebar_pages.into_iter().enumerate() {
-            // Owner pages (Keymap, Hosts) sit below the value categories,
-            // set apart by a gap.
-            if i == labonair_settings::FIRST_OWNER_PAGE_INDEX {
+            // Three groups set apart by gaps: look and basics, the other value
+            // categories (from Editor on), and the owner pages.
+            if key == "editor" || i == labonair_settings::FIRST_OWNER_PAGE_INDEX {
                 sidebar_items.push(div().h(c.space(14.0)).into_any_element());
             }
             sidebar_items.push(self.render_area_navigation(i, key, title, &c, cx));

@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Snenjih
 
 //! Apple-style grouped Settings widgets (R10-002): [`settings_group`],
-//! [`settings_row`], [`slider_row`] and [`category_chip`].
+//! [`settings_row`], [`slider_row`] and [`category_icon`].
 //!
 //! A group is one rounded card; rows inside it are separated by hairlines and
 //! never draw their own border:
@@ -21,12 +21,11 @@
 //! through [`Palette::control_space`] so UI font size and density scale it.
 
 use gpui::{
-    div, prelude::FluentBuilder, px, AnyElement, Div, ElementId, Entity, FontWeight, Hsla,
+    div, img, prelude::FluentBuilder, px, AnyElement, Div, ElementId, Entity, FontWeight, Img,
     InteractiveElement, IntoElement, ParentElement, SharedString, Stateful, Styled,
 };
 
 use crate::divider::{divider, Axis};
-use crate::icon::IconName;
 use crate::palette::Palette;
 use crate::slider::{slider, SliderState};
 
@@ -278,62 +277,82 @@ pub fn slider_control(
         )
 }
 
-/// The hue of a [`category_chip`], in degrees on the colour wheel. The chip
-/// derives its fill from the hue and the light/dark mode, so one token reads
-/// well on both.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct ChipHue(pub f32);
+/// The artwork in front of a Settings category: a full-colour, glossy app-icon
+/// tile. The SVGs are served by the application's asset source from
+/// `assets/categories/`; they carry their own colours, so one set reads on
+/// light and dark surfaces.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CategoryIcon {
+    General,
+    Appearance,
+    Themes,
+    Editor,
+    Terminal,
+    LanguagesTools,
+    SearchFiles,
+    Keymap,
+    Hosts,
+    /// Fallback for pages without artwork of their own.
+    Other,
+}
 
-impl ChipHue {
-    pub const RED: Self = Self(2.0);
-    pub const ORANGE: Self = Self(26.0);
-    pub const AMBER: Self = Self(42.0);
-    pub const GREEN: Self = Self(140.0);
-    pub const TEAL: Self = Self(175.0);
-    pub const BLUE: Self = Self(215.0);
-    pub const INDIGO: Self = Self(250.0);
-    pub const PURPLE: Self = Self(280.0);
-    pub const PINK: Self = Self(330.0);
-    /// Neutral grey chip (no hue).
-    pub const GRAY: Self = Self(f32::NAN);
+impl CategoryIcon {
+    pub const ALL: [Self; 10] = [
+        Self::General,
+        Self::Appearance,
+        Self::Themes,
+        Self::Editor,
+        Self::Terminal,
+        Self::LanguagesTools,
+        Self::SearchFiles,
+        Self::Keymap,
+        Self::Hosts,
+        Self::Other,
+    ];
 
-    /// The chip fill for `hue`. Lightness is held low enough that the white
-    /// glyph keeps at least 3:1 contrast on every named hue in both modes.
-    pub fn fill(self, is_dark: bool) -> Hsla {
-        let lightness = if is_dark { 0.38 } else { 0.36 };
-        if self.0.is_nan() {
-            return Hsla {
-                h: 0.0,
-                s: 0.0,
-                l: lightness,
-                a: 1.0,
-            };
+    /// The artwork for a Settings page key.
+    pub fn for_page(key: &str) -> Self {
+        match key {
+            "general" => Self::General,
+            "appearance" => Self::Appearance,
+            "themes" => Self::Themes,
+            "editor" => Self::Editor,
+            "terminal" => Self::Terminal,
+            "languages-tools" => Self::LanguagesTools,
+            "search-files" => Self::SearchFiles,
+            "keymap" => Self::Keymap,
+            "hosts" => Self::Hosts,
+            _ => Self::Other,
         }
-        Hsla {
-            h: self.0.rem_euclid(360.0) / 360.0,
-            s: 0.62,
-            l: lightness,
-            a: 1.0,
+    }
+
+    /// Asset path of the tile.
+    pub fn path(self) -> &'static str {
+        match self {
+            Self::General => "categories/general.svg",
+            Self::Appearance => "categories/appearance.svg",
+            Self::Themes => "categories/themes.svg",
+            Self::Editor => "categories/editor.svg",
+            Self::Terminal => "categories/terminal.svg",
+            Self::LanguagesTools => "categories/languages-tools.svg",
+            Self::SearchFiles => "categories/search-files.svg",
+            Self::Keymap => "categories/keymap.svg",
+            Self::Hosts => "categories/hosts.svg",
+            Self::Other => "categories/other.svg",
         }
     }
 }
 
-/// Edge length of a [`category_chip`], before density scaling.
-const CHIP_SIZE: f32 = 22.0;
+/// Edge length of a [`category_icon`], before density scaling. Half the SVGs'
+/// intrinsic width, which GPUI rasterises at 2x: 1:1 pixels on retina.
+const CATEGORY_ICON_SIZE: f32 = 24.0;
 
-/// The 22px rounded colour badge in front of a Settings category, with a white
-/// glyph (white on the saturated fill is deliberate: the fill is chosen for it).
-pub fn category_chip(c: Palette, hue: ChipHue, glyph: IconName) -> Div {
-    div()
-        .flex()
+/// The app-icon tile in front of a Settings category. `img`, not `svg`: GPUI
+/// tints `svg` elements to a single colour.
+pub fn category_icon(c: Palette, icon: CategoryIcon) -> Img {
+    img(icon.path())
         .flex_shrink_0()
-        .items_center()
-        .justify_center()
-        .size(c.control_space(CHIP_SIZE))
-        // About 6px at the default radius scale; follows the corner-radius metric.
-        .rounded(px(c.radius.md * 0.75))
-        .bg(hue.fill(c.is_dark))
-        .child(glyph.svg(gpui::white()).size(c.control_space(14.0)))
+        .size(c.control_space(CATEGORY_ICON_SIZE))
 }
 
 #[cfg(test)]
@@ -341,33 +360,6 @@ mod tests {
     use super::*;
     use crate::test_support::test_palette;
     use gpui::{AppContext, TestAppContext};
-    use labonair_theme_tokens::contrast_ratio;
-
-    const NAMED: [ChipHue; 10] = [
-        ChipHue::RED,
-        ChipHue::ORANGE,
-        ChipHue::AMBER,
-        ChipHue::GREEN,
-        ChipHue::TEAL,
-        ChipHue::BLUE,
-        ChipHue::INDIGO,
-        ChipHue::PURPLE,
-        ChipHue::PINK,
-        ChipHue::GRAY,
-    ];
-
-    #[test]
-    fn chip_glyph_stays_readable_in_light_and_dark() {
-        for hue in NAMED {
-            for is_dark in [false, true] {
-                let ratio = contrast_ratio(gpui::white(), hue.fill(is_dark));
-                assert!(
-                    ratio >= 3.0,
-                    "white on {hue:?} (dark={is_dark}) has contrast {ratio:.2}"
-                );
-            }
-        }
-    }
 
     #[test]
     fn group_builds_with_and_without_title_and_rows() {
@@ -387,14 +379,11 @@ mod tests {
     }
 
     #[test]
-    fn chip_builds_for_each_mode() {
-        for is_dark in [false, true] {
-            let mut c = test_palette();
-            c.is_dark = is_dark;
-            for hue in NAMED {
-                let _ = category_chip(c, hue, IconName::Settings);
-            }
+    fn every_category_icon_builds_and_unknown_pages_fall_back() {
+        for icon in CategoryIcon::ALL {
+            let _ = category_icon(test_palette(), icon);
         }
+        assert_eq!(CategoryIcon::for_page("nope"), CategoryIcon::Other);
     }
 
     #[gpui::test]

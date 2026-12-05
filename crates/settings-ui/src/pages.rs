@@ -121,6 +121,34 @@ pub fn pages(surfaces: &[SettingsSurface]) -> Vec<SettingsPage> {
                 ),
             ],
         },
+        SettingsPage {
+            key: "terminal",
+            title: "Terminal",
+            slug: "terminal",
+            fallback_areas: &["terminal", "connections"],
+            body: PageBody::Generated(items_from_groups(TERMINAL_MAIN)),
+            sub_pages: vec![
+                #[cfg(unix)]
+                SubPage {
+                    title: "Background Hosts",
+                    slug: "background-hosts",
+                    description: "Host status and the sessions running in the background.",
+                    body: PageBody::Generated(items_from_groups(TERMINAL_BACKGROUND_HOST)),
+                },
+                SubPage {
+                    title: "Agent Integrations",
+                    slug: "agents",
+                    description: "Per-agent detection (Claude Code, Codex, Pi, OpenCode) and finish notifications.",
+                    body: PageBody::Generated(items_from_groups(TERMINAL_AGENTS)),
+                },
+                SubPage {
+                    title: "Advanced",
+                    slug: "advanced",
+                    description: "Input behaviour, tab confirmation and environment variables.",
+                    body: PageBody::Generated(items_from_groups(TERMINAL_ADVANCED)),
+                },
+            ],
+        },
         page(
             "languages-tools",
             "Languages & Tools",
@@ -153,34 +181,6 @@ pub fn pages(surfaces: &[SettingsSurface]) -> Vec<SettingsPage> {
                 ),
             ],
         ),
-        SettingsPage {
-            key: "terminal",
-            title: "Terminal",
-            slug: "terminal",
-            fallback_areas: &["terminal", "connections"],
-            body: PageBody::Generated(items_from_groups(TERMINAL_MAIN)),
-            sub_pages: vec![
-                #[cfg(unix)]
-                SubPage {
-                    title: "Background Hosts",
-                    slug: "background-hosts",
-                    description: "Host status and the sessions running in the background.",
-                    body: PageBody::Generated(items_from_groups(TERMINAL_BACKGROUND_HOST)),
-                },
-                SubPage {
-                    title: "Agent Integrations",
-                    slug: "agents",
-                    description: "Per-agent detection (Claude Code, Codex, Pi, OpenCode) and finish notifications.",
-                    body: PageBody::Generated(items_from_groups(TERMINAL_AGENTS)),
-                },
-                SubPage {
-                    title: "Advanced",
-                    slug: "advanced",
-                    description: "Input behaviour, tab confirmation and environment variables.",
-                    body: PageBody::Generated(items_from_groups(TERMINAL_ADVANCED)),
-                },
-            ],
-        },
     ];
     compose_owner_surfaces(&mut pages, surfaces);
     pages
@@ -1007,9 +1007,9 @@ mod tests {
                 "Appearance",
                 "Themes",
                 "Editor",
+                "Terminal",
                 "Languages & Tools",
                 "Search & Files",
-                "Terminal",
                 "Keymap",
             ]
         );
@@ -1158,10 +1158,11 @@ mod tests {
     #[test]
     fn field_section_lookup_routes_cross_group_placements() {
         let pages = pages();
+        let index = |key: &str| pages.iter().position(|page| page.key == key).unwrap();
         assert_eq!(
             section_label_for_field(&pages, "terminal.terminalCursorStyle"),
             Some(FieldLocation {
-                page_index: 6,
+                page_index: index("terminal"),
                 sub_page_slug: None,
                 section: Some("Cursor"),
             })
@@ -1169,7 +1170,7 @@ mod tests {
         assert_eq!(
             section_label_for_field(&pages, "terminal.terminalCopyOnSelect"),
             Some(FieldLocation {
-                page_index: 6,
+                page_index: index("terminal"),
                 sub_page_slug: Some("advanced"),
                 section: Some("Input"),
             })
@@ -1177,7 +1178,7 @@ mod tests {
         assert_eq!(
             section_label_for_field(&pages, "editor.editorFormatOnSave"),
             Some(FieldLocation {
-                page_index: 3,
+                page_index: index("editor"),
                 sub_page_slug: None,
                 section: Some("Files & Saving"),
             })
@@ -1206,15 +1207,19 @@ mod tests {
     #[test]
     fn resolve_slug_rejects_unknown_page_or_sub_page() {
         let pages = pages();
+        let terminal = pages
+            .iter()
+            .position(|page| page.key == "terminal")
+            .unwrap();
         assert_eq!(resolve_slug(&pages, "does-not-exist"), None);
         assert_eq!(resolve_slug(&pages, "window-layout"), None);
         assert_eq!(
             resolve_slug(&pages, "terminal/does-not-exist"),
-            Some((6, None))
+            Some((terminal, None))
         );
         assert_eq!(
             resolve_slug(&pages, "terminal/advanced"),
-            Some((6, Some(2)))
+            Some((terminal, Some(2)))
         );
     }
 }

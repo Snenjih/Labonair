@@ -34,12 +34,12 @@ use gpui_component::Root;
 use labonair_theme::{theme_store, ThemePreference, ThemeStore};
 
 use labonair_ui_kit::{
-    banner, button, category_chip, checkbox, context_menu_with_exit, dialog_surface, disclosure,
+    banner, button, category_icon, checkbox, context_menu_with_exit, dialog_surface, disclosure,
     divider, floating_tab_strip, h_stack, icon_button, indicator, kbd_row, keybinding_hint,
     list_header, menu_card_preview, modal_overlay_with_exit, number_field, pane_bar, pane_frame,
     preview_tile, preview_tile_group, segmented_control, select_trigger, settings_group,
     settings_row, slider, slider_control, slider_row, switch, tab_drop_marker, tab_group_gap,
-    tab_item, text_field_surface, Axis, ButtonSize, ButtonVariant, ChipHue, ColorSchemeChoice,
+    tab_item, text_field_surface, Axis, ButtonSize, ButtonVariant, CategoryIcon, ColorSchemeChoice,
     IconButtonShape, IconName, IndicatorSize, InterfaceStyleChoice, ListItem, MenuItem, MotionExt,
     MotionLevel, MotionPrefs, Palette, PaneAction, PaneLayoutStyle, Presence, PresenceStep,
     PreviewKind, SegmentSize, SegmentVariant, Severity, SliderState, TabDropSide, TabLayout,
@@ -1070,21 +1070,10 @@ impl Gallery {
             .tile(preview_tile("active", "Current", PreviewKind::Theme).colors(active, active))
             .on_select(select(|g| &mut g.tile_theme));
 
-        let chips = h_stack().gap_2().flex_wrap().children(
-            [
-                ChipHue::RED,
-                ChipHue::ORANGE,
-                ChipHue::AMBER,
-                ChipHue::GREEN,
-                ChipHue::TEAL,
-                ChipHue::BLUE,
-                ChipHue::INDIGO,
-                ChipHue::PURPLE,
-                ChipHue::PINK,
-                ChipHue::GRAY,
-            ]
-            .map(|hue| category_chip(c, hue, IconName::Settings)),
-        );
+        let chips = h_stack()
+            .gap_2()
+            .flex_wrap()
+            .children(CategoryIcon::ALL.map(|icon| category_icon(c, icon)));
 
         let group = settings_group("gs-group", c)
             .title("Appearance")
