@@ -126,7 +126,7 @@ pub use popup_presence::take_popup_on_screen;
 pub use presence::{exit_duration, exit_fade, Presence, PresenceSlot, PresenceStep};
 pub use preview_tile::{
     preview_tile, preview_tile_group, selected_index, step_selection, ColorSchemeChoice,
-    InterfaceStyleChoice, PreviewKind, PreviewTile, PreviewTileGroup, TileMock,
+    InterfaceStyleChoice, PreviewKind, PreviewTile, PreviewTileGroup, TabsLocationChoice, TileMock,
 };
 pub use search_field::{search_clear_button, search_field, search_input};
 pub use segmented::{segmented_control, SegmentSize, SegmentVariant, SegmentedControl};
