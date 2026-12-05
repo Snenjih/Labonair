@@ -121,8 +121,6 @@ pub struct AppearanceContent {
     pub tab_shape: Option<String>,
     /// Darken inactive panes so the active one stands out.
     pub dim_inactive_panes: Option<bool>,
-    /// Zen mode: show the window header bar.
-    pub zen_mode_show_header: Option<bool>,
     /// Zen mode: show the bottom status bar.
     pub zen_mode_show_statusbar: Option<bool>,
 }
@@ -156,7 +154,6 @@ impl AppearanceContent {
             tab_density: Some("comfortable".to_string()),
             tab_shape: Some("round".to_string()),
             dim_inactive_panes: Some(false),
-            zen_mode_show_header: Some(true),
             zen_mode_show_statusbar: Some(true),
         }
     }

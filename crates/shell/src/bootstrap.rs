@@ -2280,6 +2280,7 @@ pub(crate) fn bootstrap(
             workspace_for_settings.update(cx, |w, cx| {
                 w.sync_tabs_in_sidebar(cx);
                 w.reapply_terminal_settings(cx);
+                cx.notify();
             });
             sync_control_server(
                 &control_composition,
@@ -2313,6 +2314,14 @@ pub(crate) fn bootstrap(
 
     let modal_layer = cx.new(|_| ModalLayer::new());
     let titlebar = cx.new(|cx| Titlebar::new(theme.clone(), workspace.clone(), cx));
+    let drag_latch = std::rc::Rc::default();
+    let chrome = labonair_workspace::window_corner::WindowChrome {
+        menu: titlebar.clone().into(),
+        drag_region: std::rc::Rc::new(move |element| {
+            crate::window_drag::region(element, std::rc::Rc::clone(&drag_latch))
+        }),
+    };
+    workspace.update(cx, |w, _| w.set_window_chrome(chrome));
     cx.subscribe_in(
         &titlebar,
         window,

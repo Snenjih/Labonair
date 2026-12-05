@@ -29,6 +29,7 @@ use crate::frame_insets;
 use crate::pane::{Member, PaneId, SplitAxis, SplitDirection};
 use crate::pane_motion::Placed;
 use crate::tiling::{self, PxRect};
+use crate::window_corner::ControlsSide;
 use crate::{DragGhost, PaneResize, Workspace};
 
 /// Value carried while a pane is dragged by its bar. Wave 3 (drop zones,
@@ -593,6 +594,26 @@ impl Workspace {
         .close(action("Close pane", |this, _, pane, window, cx| {
             this.close_pane_id(pane, window, cx)
         }));
+        // The bar in the window-controls corner makes room for them.
+        if let Some(layout) = self.layouts.get(&tab_id).filter(|l| l.len() > 1) {
+            if let Some(side) = self.corner.map(|corner| corner.side) {
+                let target = ctx.zoomed.or_else(|| {
+                    layout
+                        .group
+                        .root
+                        .as_ref()
+                        .map(|root| crate::window_corner::corner_pane(root, side))
+                });
+                if target == Some(pane) {
+                    if let Some((side, inset)) = self.corner_bar_inset(cx) {
+                        bar = match side {
+                            ControlsSide::Left => bar.inset_start(inset),
+                            ControlsSide::Right => bar.inset_end(inset),
+                        };
+                    }
+                }
+            }
+        }
         {
             let ws = ws.clone();
             bar = bar.on_double_click(move |window, app| {

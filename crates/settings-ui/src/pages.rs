@@ -467,13 +467,7 @@ const APPEARANCE_GROUPS: &[Group] = &[
         ),
     ),
     ("Motion", paths!("appearance": "animations")),
-    (
-        "Zen Mode",
-        paths!("appearance":
-            "zenModeShowHeader",
-            "zenModeShowStatusbar"
-        ),
-    ),
+    ("Zen Mode", paths!("appearance": "zenModeShowStatusbar")),
 ];
 
 const APPEARANCE_PANE_FOCUS: &[Group] = &[(
@@ -1085,7 +1079,7 @@ mod tests {
             Some(("appearance", Some("Tabs")))
         );
         assert_eq!(
-            place("appearance.zenModeShowHeader"),
+            place("appearance.zenModeShowStatusbar"),
             Some(("appearance", Some("Zen Mode")))
         );
         assert_eq!(

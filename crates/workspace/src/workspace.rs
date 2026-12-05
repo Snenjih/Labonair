@@ -91,6 +91,7 @@ pub mod tabs;
 pub mod tabs_panel;
 pub mod tiling;
 pub mod views;
+pub mod window_corner;
 pub mod zoom;
 
 pub use pane_view::{DraggedPane, PaneDragChip};
@@ -1047,6 +1048,11 @@ pub struct Workspace {
     /// can add it back to a dock at runtime when `tabsLocation` flips to
     /// `"sidebar"`. Set once by [`Workspace::init_docks`].
     pub(crate) tabs_panel: Option<labonair_panel::AnyPanelHandle>,
+    /// Titlebar duties lent by the composition root, used while the tabs live
+    /// in the sidebar (ADR 0050).
+    pub(crate) window_chrome: Option<crate::window_corner::WindowChrome>,
+    /// This frame's window-controls inset; `None` while the titlebar is shown.
+    pub(crate) corner: Option<crate::window_corner::CornerInset>,
     /// SFTP session id per `Sftp` tab id — kept alongside the view so the
     /// session can be torn down from `retire_tab` (which has no `cx`).
     pub(crate) sftp_sessions: HashMap<u64, String>,
@@ -1472,6 +1478,8 @@ impl Workspace {
             right_dock: crate::dock::Dock::new(labonair_panel::DockPosition::Right),
             bottom_dock: crate::dock::Dock::new(labonair_panel::DockPosition::Bottom),
             tabs_panel: None,
+            window_chrome: None,
+            corner: None,
             sftp_sessions: HashMap::new(),
             remote_edits: HashMap::new(),
             pending_sftp: Vec::new(),
@@ -7812,9 +7820,33 @@ impl Workspace {
             .filter(|tab| tab.space_id == active_space)
             .cloned();
         let Some(active) = active else {
-            return self.render_empty_surface(cx).into_any_element();
+            let surface = self.render_empty_surface(cx).into_any_element();
+            return self.under_corner_strip(surface, cx);
         };
-        self.render_pane_area(active.id, window, cx)
+        self.ensure_layout(active.id, cx);
+        let content = self.render_pane_area(active.id, window, cx);
+        // Split panes inset their corner bar; a lone pane has no bar.
+        if self.layouts.get(&active.id).is_some_and(|l| l.len() > 1) {
+            return content;
+        }
+        self.under_corner_strip(content, cx)
+    }
+
+    fn under_corner_strip(
+        &mut self,
+        content: gpui::AnyElement,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        match self.corner_strip(crate::window_corner::CornerOwner::Center, cx) {
+            Some(strip) => div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .child(strip)
+                .child(div().flex_1().min_h_0().min_w_0().child(content))
+                .into_any_element(),
+            None => content,
+        }
     }
 
     fn placeholder(&self, title: &str, cx: &mut Context<Self>) -> impl IntoElement {
@@ -8323,6 +8355,7 @@ impl Workspace {
         pos: labonair_panel::DockPosition,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
+        use crate::window_corner::CornerOwner;
         use labonair_panel::DockPosition;
 
         let (sidebar_bg, sidebar_fg, sidebar_border) = {
@@ -8395,6 +8428,17 @@ impl Workspace {
                 )
         });
 
+        let strip = match pos {
+            DockPosition::Left => self.corner_strip(CornerOwner::LeftDock, cx),
+            DockPosition::Right => self.corner_strip(CornerOwner::RightDock, cx),
+            DockPosition::Bottom => None,
+        }
+        .map(IntoElement::into_any_element);
+        let body = match (&strip, body) {
+            (Some(_), Some(body)) => Some(div().flex_1().min_h_0().child(body).into_any_element()),
+            (_, body) => body,
+        };
+
         div()
             .relative()
             .flex_shrink_0()
@@ -8433,6 +8477,7 @@ impl Workspace {
             .when(!framed && is_bottom, |d| {
                 d.border_t_1().border_color(sidebar_border)
             })
+            .children(strip)
             .children(body)
             .children(handle)
     }
@@ -8533,6 +8578,7 @@ impl Render for Workspace {
         }
         self.prompt_shown = want_prompt;
 
+        self.update_corner(window, cx);
         let content = self.render_content(window, cx);
         let confirm = self
             .confirm_close

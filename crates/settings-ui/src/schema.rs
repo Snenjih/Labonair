@@ -577,13 +577,6 @@ pub fn all_fields() -> Vec<AnyField> {
             "Darken panes that are not active so the active one stands out."
         ),
         field!(
-            appearance.zen_mode_show_header,
-            "zenModeShowHeader",
-            Switch,
-            "Show header bar",
-            "Show the window header bar (zen mode off)."
-        ),
-        field!(
             appearance.zen_mode_show_statusbar,
             "zenModeShowStatusbar",
             Switch,

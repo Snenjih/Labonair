@@ -201,6 +201,8 @@ pub struct PaneBar {
     icon: IconName,
     title: SharedString,
     leading: Option<AnyElement>,
+    inset_start: Option<AnyElement>,
+    inset_end: Option<AnyElement>,
     trailing: Option<AnyElement>,
     active: bool,
     layout: PaneLayoutStyle,
@@ -226,6 +228,8 @@ pub fn pane_bar(
         icon,
         title: title.into(),
         leading: None,
+        inset_start: None,
+        inset_end: None,
         trailing: None,
         active: false,
         layout: PaneLayoutStyle::Comfortable,
@@ -240,6 +244,18 @@ pub fn pane_bar(
 }
 
 impl PaneBar {
+    /// Content in front of the icon, e.g. room for floating window controls.
+    pub fn inset_start(mut self, content: impl IntoElement) -> Self {
+        self.inset_start = Some(content.into_any_element());
+        self
+    }
+
+    /// Like [`Self::inset_start`], after the actions.
+    pub fn inset_end(mut self, content: impl IntoElement) -> Self {
+        self.inset_end = Some(content.into_any_element());
+        self
+    }
+
     /// A slot between the icon and the title (status dot, dirty marker).
     pub fn leading(mut self, content: impl IntoElement) -> Self {
         self.leading = Some(content.into_any_element());
@@ -314,6 +330,8 @@ impl PaneBar {
             icon,
             title,
             leading,
+            inset_start,
+            inset_end,
             trailing,
             active,
             layout,
@@ -388,6 +406,7 @@ impl PaneBar {
                         bar.text_color(c.muted).hover(|style| style.bg(c.accent))
                     })
             })
+            .children(inset_start)
             .child(
                 div().flex_shrink_0().child(
                     icon.svg(if active || layout.is_framed() {
@@ -439,6 +458,7 @@ impl PaneBar {
                     .children(buttons),
             );
         }
+        bar = bar.children(inset_end);
         if let Some(double_click) = double_click {
             bar = bar.on_click(move |event, window, cx| {
                 if event.click_count() > 1 {

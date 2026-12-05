@@ -7,7 +7,8 @@
 //! `render` composes a small fixed set of children, top to bottom:
 //!
 //! * the [`Titlebar`] entity (tab strip + `＋` new-tab menu + one right-hand
-//!   icon button; redesigned in T18-001);
+//!   icon button; redesigned in T18-001), absent with the tabs in the sidebar
+//!   (ADR 0050);
 //! * the [`Workspace`] entity — which now composes the three edge docks and the
 //!   split-pane [`PaneGroup`](labonair_workspace::pane_group) itself;
 //! * the [`StatusBar`] entity — renders purely from the workspace's
@@ -114,6 +115,11 @@ impl AppShell {
         // Re-render on theme changes; every other reactive edge is set up in
         // `bootstrap` (or self-managed by the child entities).
         cx.observe(&theme, |_, _, cx| cx.notify()).detach();
+        if cx.has_global::<labonair_settings::SettingsStore>() {
+            // `tabsLocation` adds or removes the titlebar.
+            cx.observe_global::<labonair_settings::SettingsStore>(|_, cx| cx.notify())
+                .detach();
+        }
         bridge_background_to_theme(&theme, &background, cx);
 
         // When the focused node vanishes (a context menu / popover item that
@@ -233,6 +239,9 @@ impl Render for AppShell {
         let show_statusbar = labonair_settings::ThemeSettings::try_get(cx)
             .map(|s| s.zen_mode_show_statusbar())
             .unwrap_or(true);
+        let titlebar = labonair_settings::ThemeSettings::try_get(cx)
+            .is_none_or(|s| s.tabs_location() != "sidebar")
+            .then(|| self.titlebar.clone());
         let can_split = self.workspace.read(cx).active_can_split(cx);
         let has_split = self.workspace.read(cx).active_has_split(cx);
 
@@ -253,7 +262,7 @@ impl Render for AppShell {
 
         root.children(canvas)
             .children(background_layer)
-            .child(self.titlebar.clone())
+            .children(titlebar)
             .child(
                 div()
                     .flex_1()

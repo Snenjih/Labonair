@@ -307,7 +307,6 @@ fn appearance_from(p: &Preferences) -> AppearanceContent {
         animations: p.reduce_motion.then_some(Animations::Off),
         corner_radius_scale: Some(p.app_corner_radius as f32 / 5.0),
         tabs_location: Some(p.tabs_location.clone()),
-        zen_mode_show_header: Some(p.zen_mode_show_header),
         zen_mode_show_statusbar: Some(p.zen_mode_show_statusbar),
         // T20-007 `theme_settings` fields have no legacy `Preferences` key —
         // they resolve to their `AppearanceContent::defaults()` on read.
@@ -1277,7 +1276,6 @@ mod tests {
             "sidebarGroupSingleTabs",
             "badgesAlwaysVisible",
             "titlebarsIconsPosition",
-            "zenModeShowHeader",
             "zenModeShowStatusbar",
             "statusBarShowExplorerButton",
             "statusBarShowSnippetsButton",
