@@ -23,7 +23,9 @@
 //! literal, which Rust coerces to a `fn` pointer automatically.
 
 use labonair_settings_content::SettingsContent;
-use labonair_ui_kit::{ColorSchemeChoice, InterfaceStyleChoice, PaneLayoutStyle, PreviewKind};
+use labonair_ui_kit::{
+    ColorSchemeChoice, InterfaceStyleChoice, PaneLayoutStyle, PreviewKind, TabsLocationChoice,
+};
 use serde_json::Value;
 
 /// Extra copy/behaviour a rendered field carries beyond title+description
@@ -150,13 +152,26 @@ const INTERFACE_STYLE_TILES: &[TileOption] = &[
 const PANE_LAYOUT_TILES: &[TileOption] = &[
     TileOption {
         token: "comfortable",
-        label: "Comfortable",
+        label: "Cards",
         preview: PreviewKind::PaneLayout(PaneLayoutStyle::Comfortable),
     },
     TileOption {
         token: "compact",
-        label: "Compact",
+        label: "Flush",
         preview: PreviewKind::PaneLayout(PaneLayoutStyle::Compact),
+    },
+];
+
+const TAB_LOCATION_TILES: &[TileOption] = &[
+    TileOption {
+        token: "titlebar",
+        label: "Tab bar",
+        preview: PreviewKind::TabsLocation(TabsLocationChoice::Titlebar),
+    },
+    TileOption {
+        token: "sidebar",
+        label: "Sidebar",
+        preview: PreviewKind::TabsLocation(TabsLocationChoice::Sidebar),
     },
 ];
 
@@ -407,7 +422,7 @@ pub fn all_fields() -> Vec<AnyField> {
         field!(
             general.default_startup_tab,
             "defaultStartupTab",
-            Select(&[("terminal", "Terminal"), ("empty", "Empty")]),
+            Segmented(&[("terminal", "Terminal"), ("empty", "Empty")]),
             "Startup tab",
             "What opens on launch when there is no session to restore."
         ),
@@ -452,8 +467,8 @@ pub fn all_fields() -> Vec<AnyField> {
             appearance.pane_layout,
             "paneLayout",
             Tiles(PANE_LAYOUT_TILES),
-            "Pane layout",
-            "Comfortable shows panes as floating rounded blocks with a gap; compact fills the area edge to edge."
+            "Pane style",
+            "Cards shows panes as floating rounded blocks with a gap; Flush fills the area edge to edge."
         ),
         field!(
             appearance.pane_highlight,
@@ -521,7 +536,7 @@ pub fn all_fields() -> Vec<AnyField> {
             "glassTransparency",
             Slider { min: 0.0, max: 100.0, step: 1.0, int: true },
             "Glass transparency",
-            "How see-through Glassy surfaces are. Only applies with the Glassy interface style.",
+            "How see-through Glassy surfaces are.",
             "%",
             "0% is opaque, 100% is the most transparent."
         ),
@@ -530,14 +545,14 @@ pub fn all_fields() -> Vec<AnyField> {
             "glassBlur",
             Slider { min: 0.0, max: 100.0, step: 1.0, int: true },
             "Glass blur",
-            "How strongly the desktop behind Glassy surfaces is blurred. Only applies with the Glassy interface style.",
+            "How strongly the desktop behind Glassy surfaces is blurred.",
             "%",
             "0% is a sharp see-through window, 100% is the strongest blur."
         ),
         field!(
             appearance.tabs_location,
             "tabsLocation",
-            Segmented(&[("titlebar", "Titlebar"), ("sidebar", "Sidebar")]),
+            Tiles(TAB_LOCATION_TILES),
             "Tab bar location",
             "Where the tab strip lives: in the titlebar above the content, or in the sidebar."
         ),
@@ -554,13 +569,6 @@ pub fn all_fields() -> Vec<AnyField> {
             Switch,
             "Tab bar background",
             "Draw the backdrop strip behind the row of tabs. The tabs keep their own backgrounds either way."
-        ),
-        field!(
-            appearance.tab_density,
-            "tabDensity",
-            Segmented(&[("comfortable", "Comfortable"), ("compact", "Compact")]),
-            "Tab density",
-            "How much space tabs take: height, horizontal padding and gaps."
         ),
         field!(
             appearance.tab_shape,
@@ -581,7 +589,7 @@ pub fn all_fields() -> Vec<AnyField> {
             "zenModeShowStatusbar",
             Switch,
             "Show status bar",
-            "Show the bottom status bar (zen mode off)."
+            "Show the bottom status bar. Zen Mode toggles it."
         ),
         // ── terminal ────────────────────────────────────────────────────
         field!(
@@ -1362,7 +1370,7 @@ pub fn all_fields() -> Vec<AnyField> {
         field!(
             editor.editor_diff_view_style,
             "editorDiffViewStyle",
-            Select(&[("split", "Split"), ("unified", "Unified")]),
+            Segmented(&[("split", "Split"), ("unified", "Unified")]),
             "Diff view style",
             "Show diffs side by side or as one unified column."
         ),
@@ -1601,7 +1609,7 @@ pub fn all_fields() -> Vec<AnyField> {
         field!(
             editor.editor_modal_mode,
             "editorMode",
-            Select(&[("normal", "Normal"), ("vim", "Vim"), ("helix", "Helix")]),
+            Segmented(&[("normal", "Normal"), ("vim", "Vim"), ("helix", "Helix")]),
             "Editor mode",
             "Choose normal, Vim, or selection-first Helix editing."
         ),
@@ -1930,7 +1938,7 @@ pub fn all_fields() -> Vec<AnyField> {
         field!(
             workspace.command_palette_position,
             "commandPalettePosition",
-            Select(&[
+            Segmented(&[
                 ("top", "Top"),
                 ("high", "High"),
                 ("center", "Center")

@@ -128,7 +128,8 @@ pub(crate) fn tab_display(tab: &Tab, workspace: &Workspace, cx: &App) -> TabDisp
 fn tab_look(cx: &App) -> (TabDensity, TabShape) {
     labonair_settings::ThemeSettings::try_get(cx).map_or_else(Default::default, |s| {
         (
-            TabDensity::from_setting(s.tab_density()),
+            // Compact UI density means compact tabs, anything else comfortable.
+            TabDensity::from_setting(s.ui_density()),
             TabShape::from_setting(s.tab_shape()),
         )
     })
