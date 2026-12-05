@@ -46,7 +46,7 @@ pub enum TabStyle {
     Floating,
 }
 
-/// How much room floating tabs get (`tabDensity` setting).
+/// How much room floating tabs get (derived from the `uiDensity` setting).
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum TabDensity {
     #[default]

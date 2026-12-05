@@ -1055,12 +1055,12 @@ impl Gallery {
         let layouts = preview_tile_group("gs-layout", c, self.tile_layout.clone())
             .tile(preview_tile(
                 "comfortable",
-                "Comfortable",
+                "Cards",
                 PreviewKind::PaneLayout(PaneLayoutStyle::Comfortable),
             ))
             .tile(preview_tile(
                 "compact",
-                "Compact",
+                "Flush",
                 PreviewKind::PaneLayout(PaneLayoutStyle::Compact),
             ))
             .on_select(select(|g| &mut g.tile_layout));
@@ -1144,7 +1144,7 @@ impl Gallery {
                 ))
                 .child(row("color scheme", c, schemes))
                 .child(row("interface style", c, styles))
-                .child(row("pane layout", c, layouts))
+                .child(row("pane style", c, layouts))
                 .child(row("theme", c, themes))
                 .child(row("category chips", c, chips)),
         )

@@ -7,4 +7,4 @@
 //! Future custom value surfaces can be added here without changing the
 //! navigation model.
 
-mod generic;
+pub(crate) mod generic;

@@ -179,7 +179,7 @@ mod render {
         });
         view.update(cx, |view, cx| {
             view.search = "font".to_owned();
-            view.refresh_search_results();
+            view.refresh_search_results(cx);
             cx.notify();
         });
         cx.draw(

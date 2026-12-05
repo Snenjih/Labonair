@@ -106,12 +106,20 @@ pub fn pages(surfaces: &[SettingsSurface]) -> Vec<SettingsPage> {
             slug: "editor",
             fallback_areas: &["editor"],
             body: PageBody::Generated(items_from_groups(EDITOR_GROUPS)),
-            sub_pages: vec![sub_page(
-                "Minimap & Scrollbar",
-                "minimap-scrollbar",
-                "Minimap placement and thumb, scrollbar markers and axes.",
-                EDITOR_MINIMAP_SCROLLBAR,
-            )],
+            sub_pages: vec![
+                sub_page(
+                    "Minimap & Scrollbar",
+                    "minimap-scrollbar",
+                    "Scrollbar markers and axes, minimap placement and thumb.",
+                    EDITOR_MINIMAP_SCROLLBAR,
+                ),
+                sub_page(
+                    "Diffs",
+                    "diffs",
+                    "Diff layout, base, context lines and hunk controls.",
+                    EDITOR_DIFFS,
+                ),
+            ],
         },
         page(
             "languages-tools",
@@ -119,9 +127,9 @@ pub fn pages(surfaces: &[SettingsSurface]) -> Vec<SettingsPage> {
             &[],
             LANGUAGE_GROUPS,
             vec![sub_page(
-                "Error Lens & Inlay Hints",
+                "Error Lens & Inlay Hint Details",
                 "inline-hints",
-                "Inline diagnostics, inlay hint kinds and their debounce timings.",
+                "Inline diagnostic layout, inlay hint kinds and their delays.",
                 LANGUAGE_INLINE,
             )],
         ),
@@ -399,75 +407,73 @@ fn items_from_groups(groups: &'static [Group]) -> Vec<SettingsPageItem> {
 const GENERAL_GROUPS: &[Group] = &[
     (
         "Startup",
-        paths!("general": "defaultStartupTab", "restoreWindowState", "sessionRestore"),
+        paths!("general": "sessionRestore", "defaultStartupTab", "restoreWindowState"),
     ),
-    ("Updates", paths!("general": "checkForUpdates")),
-    ("Automation", paths!("general": "controlSocket")),
     (
-        "Panes",
-        paths!("workspace": "focusFollowsMouse", "autobalanceSplits"),
+        "Workspace",
+        &[
+            "workspace.focusFollowsMouse",
+            "workspace.autobalanceSplits",
+            "workspace.confirmQuitWithActiveSessions",
+            "workspace.showKeySequenceHints",
+            ">command-palette",
+        ],
     ),
-    ("Keyboard", paths!("workspace": "showKeySequenceHints")),
-    ("Quit", paths!("workspace": "confirmQuitWithActiveSessions")),
-    ("Command Palette", &[">command-palette"]),
+    (
+        "Updates & Automation",
+        paths!("general": "checkForUpdates", "controlSocket"),
+    ),
 ];
 
-const GENERAL_PALETTE: &[Group] = &[(
-    "Command Palette",
-    paths!("workspace":
-        "commandPaletteOpacity",
-        "commandPalettePosition",
-        "commandPaletteSize",
-        "commandPaletteShowRecent",
-        "commandPaletteHistorySize",
-        "commandPaletteSearchMode",
-        "commandPalettePersonalizeSearch",
-        "commandPaletteCloseOnOverlayClick",
-        "commandPaletteWrapAround",
-        "commandPaletteGroupSections"
+const GENERAL_PALETTE: &[Group] = &[
+    (
+        "Search & results",
+        paths!("workspace": "commandPaletteSearchMode", "commandPalettePersonalizeSearch", "commandPaletteShowRecent", "commandPaletteHistorySize", "commandPaletteGroupSections", "commandPaletteWrapAround", "commandPaletteCloseOnOverlayClick"),
     ),
-)];
+    (
+        "Window",
+        paths!("workspace": "commandPalettePosition", "commandPaletteSize", "commandPaletteOpacity"),
+    ),
+];
 
-/// Appearance owns app-wide chrome only: colour scheme, tabs, panes, UI font
-/// and glyph smoothing (which affects UI, editor and terminal text alike), and
-/// Zen Mode. Editor and terminal fonts live on their own pages.
+/// Appearance owns app-wide chrome only: colour scheme and surface material,
+/// density and motion, panes and tabs, UI font and glyph smoothing (which
+/// affects UI, editor and terminal text alike). Editor and terminal fonts live
+/// on their own pages.
 const APPEARANCE_GROUPS: &[Group] = &[
-    // Colour scheme and interface-style tiles share one card, side by side.
+    // Adjacent tile fields share one card, side by side.
     (
         "Interface",
         &[
             "general.theme",
             "appearance.translucentSurfaces",
-            "appearance.uiDensity",
             "appearance.glassTransparency",
             "appearance.glassBlur",
+            "appearance.uiDensity",
+            "appearance.cornerRadiusScale",
+            "appearance.animations",
+            "appearance.zenModeShowStatusbar",
         ],
     ),
     (
-        "Tabs",
-        paths!("appearance": "tabsLocation", "tabFillSpace", "tabBarBackground", "tabDensity", "tabShape"),
-    ),
-    (
-        "Panes",
+        "Panes & Tabs",
         &[
             "appearance.paneLayout",
-            "appearance.cornerRadiusScale",
+            "appearance.tabsLocation",
+            "appearance.tabShape",
+            "appearance.tabFillSpace",
+            "appearance.tabBarBackground",
+            "workspace.showTabBarButtons",
+            "workspace.showNavHistoryButtons",
+            "workspace.showEditorTabGitStatus",
+            "workspace.showEditorTabDiagnostics",
             ">pane-focus",
         ],
     ),
     (
         "Typography",
-        paths!("appearance":
-            "appFontFamily",
-            "appFontSize",
-            "appFontWeight",
-            "appLineHeight",
-            "appFontLigatures",
-            "fontSmoothing"
-        ),
+        paths!("appearance": "appFontFamily", "appFontSize", "appFontWeight", "appLineHeight", "appFontLigatures", "fontSmoothing"),
     ),
-    ("Motion", paths!("appearance": "animations")),
-    ("Zen Mode", paths!("appearance": "zenModeShowStatusbar")),
 ];
 
 const APPEARANCE_PANE_FOCUS: &[Group] = &[(
@@ -490,105 +496,74 @@ const THEMES_SECTIONS: &[Group] = &[
 
 const EDITOR_GROUPS: &[Group] = &[
     (
-        "Keybindings",
-        paths!("editor":
-            "editorMode",
-            "editorRelativeLineNumbers",
-            "vimHlsearch",
-            "vimIncsearch",
-            "vimSmartcase"
-        ),
-    ),
-    ("Theme", paths!("editor": "editorTheme")),
-    (
         "Font",
-        paths!("editor":
-            "editorFontFamily",
-            "editorFontSize",
-            "editorFontWeight",
-            "editorLineHeight",
-            "editorFontLigatures"
-        ),
+        paths!("editor": "editorFontFamily", "editorFontSize", "editorFontWeight", "editorLineHeight", "editorFontLigatures", "editorTheme"),
     ),
     (
-        "Behaviour",
-        paths!("editor":
-            "editorTabSize",
-            "editorAutoCloseBrackets",
-            "editorAutoSurround",
-            "editorDragAndDropSelection"
-        ),
+        "Editing",
+        paths!("editor": "editorMode", "editorTabSize", "editorIndentWithTabs", "editorAutoCloseBrackets", "editorAutoSurround", "editorMultiCursorModifier", "editorDragAndDropSelection"),
     ),
-    ("Indentation", paths!("editor": "editorIndentWithTabs")),
     (
-        "Formatting & Save",
-        paths!("editor":
-            "editorFormatOnSave",
-            "editorAutoSave",
-            "editorAutoSaveDelay",
-            "editorTrimTrailingWhitespace",
-            "editorInsertFinalNewline"
-        ),
+        "Vim",
+        paths!("editor": "vimHlsearch", "vimIncsearch", "vimSmartcase", "vimCursorShapeNormal", "vimCursorShapeInsert", "vimCursorShapeReplace", "vimCursorShapeVisual"),
+    ),
+    (
+        "Files & Saving",
+        paths!("editor": "editorAutoSave", "editorAutoSaveDelay", "editorFormatOnSave", "editorTrimTrailingWhitespace", "editorInsertFinalNewline", "editorMaxFileSizeMb"),
     ),
     (
         "Display",
         &[
             "editor.editorLineNumbers",
+            "editor.editorRelativeLineNumbers",
             "editor.editorWordWrap",
             "editor.editorWhitespace",
+            "editor.editorWhitespaceSpace",
+            "editor.editorWhitespaceTab",
+            "editor.editorIndentationGuides",
             "editor.editorRulers",
-            "editor.editorScrollBeyondLastLine",
             "editor.editorStickyContext",
-            "editor.editorMouseWheelZoom",
-            "editor.editorScrollSensitivity",
-            "editor.editorFastScrollSensitivity",
-            "editor.editorVerticalScrollMargin",
             "editor.editorHighlightCurrentLine",
             "editor.editorBracketMatching",
-            "editor.editorShowCursorPosition",
-            "editor.editorShowSelectionStats",
+            "editor.editorSelectionHighlight",
+            "editor.editorRoundedSelection",
             ">minimap-scrollbar",
         ],
     ),
     (
-        "Caret",
-        paths!("editor":
-            "editorCursorStyle",
-            "editorCursorBlink",
-            "editorCursorBlinkIntervalMs"
-        ),
+        "Cursor",
+        paths!("editor": "editorCursorStyle", "editorCursorBlink", "editorCursorBlinkIntervalMs"),
     ),
     (
-        "Toolbar",
-        paths!("editor":
-            "editorToolbarBreadcrumbs",
-            "editorToolbarQuickActions",
-            "editorSelectionsMenu",
-            "editorToolbarCodeActions",
-            "editorShowOutline"
-        ),
+        "Scrolling & Mouse",
+        paths!("editor": "editorScrollBeyondLastLine", "editorVerticalScrollMargin", "editorScrollSensitivity", "editorFastScrollSensitivity", "editorMouseWheelZoom"),
+    ),
+    (
+        "Toolbar & Status",
+        paths!("editor": "editorToolbarBreadcrumbs", "editorToolbarQuickActions", "editorSelectionsMenu", "editorToolbarCodeActions", "editorShowOutline", "editorShowCursorPosition", "editorShowSelectionStats", "editorGitBlameStatus"),
     ),
     (
         "Git",
-        paths!("editor":
-            "editorGitGutter",
-            "editorGitWordDiff"
-        ),
+        &[
+            "editor.editorGitGutter",
+            "editor.editorGitWordDiff",
+            ">diffs",
+        ],
+    ),
+];
+
+const EDITOR_DIFFS: &[Group] = &[
+    (
+        "Diff view",
+        paths!("editor": "editorDiffViewStyle", "editorMinimumSplitDiffWidth", "editorDiffHunkStyle", "editorDiffShowStageRestoreButtons"),
+    ),
+    (
+        "Diff content",
+        paths!("editor": "editorDiffBase", "editorDiffSoloShowFullFile", "editorDiffCollapseUntracked", "editorDiffExcerptContextLines", "editorDiffExpandExcerptLines"),
     ),
 ];
 
 const EDITOR_MINIMAP_SCROLLBAR: &[Group] = &[
-    (
-        "Minimap",
-        paths!("editor":
-            "editorMinimap",
-            "editorMinimapDisplayIn",
-            "editorMinimapThumb",
-            "editorMinimapThumbBorder",
-            "editorMinimapCurrentLineHighlight",
-            "editorMinimapMaxWidthColumns"
-        ),
-    ),
     (
         "Scrollbar",
         paths!("editor":
@@ -603,71 +578,64 @@ const EDITOR_MINIMAP_SCROLLBAR: &[Group] = &[
             "editorScrollbarVertical"
         ),
     ),
+    (
+        "Minimap",
+        paths!("editor":
+            "editorMinimap",
+            "editorMinimapDisplayIn",
+            "editorMinimapThumb",
+            "editorMinimapThumbBorder",
+            "editorMinimapCurrentLineHighlight",
+            "editorMinimapMaxWidthColumns"
+        ),
+    ),
 ];
 
-const LANGUAGE_GROUPS: &[Group] = &[(
-    "Language Services",
-    &[
-        "editor.editorDiagnostics",
-        "editor.editorDiagnosticsMaxSeverity",
-        "editor.editorSemanticTokens",
-        "editor.editorCodeLens",
-        "editor.editorCompletion",
-        "editor.editorHover",
-        "editor.editorMaxFileSizeMb",
-        ">inline-hints",
-    ],
-)];
+const LANGUAGE_GROUPS: &[Group] = &[
+    (
+        "Code Intelligence",
+        paths!("editor": "editorCompletion", "editorAutocompleteDebounceMs", "editorHover", "editorSemanticTokens", "editorCodeLens", "editorLspDocumentColors"),
+    ),
+    (
+        "Diagnostics & Hints",
+        &[
+            "editor.editorDiagnostics",
+            "editor.editorDiagnosticsMaxSeverity",
+            "editor.editorErrorLens",
+            "editor.editorInlayHints",
+            ">inline-hints",
+        ],
+    ),
+];
 
 const LANGUAGE_INLINE: &[Group] = &[
     (
         "Error Lens",
-        paths!("editor":
-            "editorErrorLens",
-            "editorErrorLensDelayMs",
-            "editorErrorLensSpacing",
-            "editorErrorLensMinimumColumn"
-        ),
+        paths!("editor": "editorErrorLensDelayMs", "editorErrorLensSpacing", "editorErrorLensMinimumColumn"),
     ),
     (
         "Inlay Hints",
-        paths!("editor":
-            "editorInlayHints",
-            "editorInlayTypeHints",
-            "editorInlayParameterHints",
-            "editorInlayOtherHints",
-            "editorInlayShowBackground",
-            "editorInlayEditDebounceMs",
-            "editorInlayScrollDebounceMs"
-        ),
-    ),
-    (
-        "Completion",
-        paths!("editor": "editorAutocompleteDebounceMs"),
+        paths!("editor": "editorInlayTypeHints", "editorInlayParameterHints", "editorInlayOtherHints", "editorInlayShowBackground", "editorInlayEditDebounceMs", "editorInlayScrollDebounceMs"),
     ),
 ];
 
 const FILE_GROUPS: &[Group] = &[
     (
-        "Search",
-        paths!("editor":
-            "searchCaseSensitive",
-            "searchSmartCase",
-            "searchWholeWord",
-            "searchRegex",
-            "searchWrap",
-            "searchIncludeIgnored",
-            "searchOnType",
-            "searchSeedFromCursor"
-        ),
-    ),
-    (
         "Browsing",
         &[
             "file_manager.explorerShowHiddenByDefault",
+            "editor.imageViewerUnit",
             ">explorer",
             ">sftp",
         ],
+    ),
+    (
+        "Search",
+        paths!("editor": "searchCaseSensitive", "searchSmartCase", "searchWholeWord", "searchRegex", "searchWrap", "searchCenterOnMatch", "searchSeedFromCursor"),
+    ),
+    (
+        "Project Search",
+        paths!("editor": "searchOnType", "searchIncludeIgnored"),
     ),
 ];
 
@@ -702,77 +670,42 @@ const FILE_SFTP: &[Group] = &[(
 )];
 
 const TERMINAL_MAIN: &[Group] = &[
-    ("Shell", paths!("terminal": "terminalShell")),
     (
         "Font",
-        paths!("terminal":
-            "terminalFontFamily",
-            "terminalFontSize",
-            "terminalFontWeight",
-            "terminalLineHeight",
-            "terminalFontLigatures",
-            "terminalFontFallbacks"
-        ),
+        paths!("terminal": "terminalFontFamily", "terminalFontSize", "terminalFontWeight", "terminalLineHeight", "terminalFontLigatures", "terminalFontFallbacks"),
+    ),
+    (
+        "Appearance",
+        paths!("terminal": "terminalOpacity", "terminalPaddingX", "terminalPaddingY", "terminalMinimumContrast"),
     ),
     (
         "Cursor",
-        paths!("terminal":
-            "terminalCursorStyle",
-            "terminalCursorForceStyle",
-            "terminalCursorBlink",
-            "terminalCursorBlinkInterval"
-        ),
+        paths!("terminal": "terminalCursorStyle", "terminalCursorBlink", "terminalCursorBlinkInterval", "terminalCursorForceStyle"),
     ),
     (
-        "Scrolling",
-        paths!("terminal":
-            "terminalScrollback",
-            "terminalScrollSensitivity",
-            "terminalFastScrollModifier",
-            "sessionScrollbackLines",
-            "scrollbackMaxSizeMb",
-            "scrollbackRetentionDays"
-        ),
-    ),
-    ("Integrations", &["terminal.agentIntegrations", ">agents"]),
-    (
-        "Sessions",
+        "Shell & Sessions",
         &[
+            "terminal.terminalShell",
             "terminal.resumeOnRestore",
             "terminal.orphanSessions",
+            "terminal.confirmCloseTerminalTab",
             // The background session host is unix-only.
             #[cfg(unix)]
             ">background-hosts",
         ],
     ),
     (
-        "Bell",
+        "Scrolling",
+        paths!("terminal": "terminalScrollback", "terminalScrollSensitivity", "terminalFastScrollModifier", "sessionScrollbackLines", "scrollbackMaxSizeMb", "scrollbackRetentionDays"),
+    ),
+    (
+        "Notifications",
         paths!("terminal": "terminalBell", "terminalNotifications"),
     ),
+    ("Agents", &["terminal.agentIntegrations", ">agents"]),
     (
-        "Appearance",
-        paths!("terminal":
-            "terminalOpacity",
-            "terminalPaddingX",
-            "terminalPaddingY",
-            "terminalMinimumContrast"
-        ),
-    ),
-    (
-        "Connection",
-        paths!("connections":
-            "sshConnectTimeoutSecs",
-            "sshKeepaliveIntervalSecs",
-            "sshKeepaliveMaxFailures"
-        ),
-    ),
-    (
-        "Port forwards",
-        paths!("connections":
-            "forwardsDefaultListenHost",
-            "forwardsAutoReconnect",
-            "forwardsConfirmPublicBind"
-        ),
+        "Connections",
+        paths!("connections": "sshConnectTimeoutSecs", "sshKeepaliveIntervalSecs", "sshKeepaliveMaxFailures", "forwardsDefaultListenHost", "forwardsAutoReconnect", "forwardsConfirmPublicBind"),
     ),
     ("Advanced", &[">advanced"]),
 ];
@@ -821,7 +754,6 @@ const TERMINAL_ADVANCED: &[Group] = &[
             "terminalWordSeparator"
         ),
     ),
-    ("Tabs", paths!("terminal": "confirmCloseTerminalTab")),
     (
         "Environment",
         paths!("terminal":
@@ -921,6 +853,44 @@ mod tests {
     }
 
     #[test]
+    fn every_field_is_curated_and_no_page_has_an_other_section() {
+        let pages = pages();
+        let fields = all_fields();
+        for index in 0..pages.len() {
+            let leftover: Vec<_> = leftover_fields(index, &pages, &fields)
+                .iter()
+                .map(|field| field.json_path)
+                .filter(|path| {
+                    cfg!(unix)
+                        || !["terminal.sessionHost", "terminal.detachedScrollbackLines"]
+                            .contains(path)
+                })
+                .collect();
+            assert!(leftover.is_empty(), "{}: {leftover:?}", pages[index].key);
+        }
+    }
+
+    #[test]
+    fn appearance_pairs_its_visual_choices_in_tile_rows() {
+        let pages = pages();
+        let appearance = pages.iter().find(|page| page.key == "appearance").unwrap();
+        let PageBody::Generated(items) = &appearance.body;
+        let paths: Vec<_> = items
+            .iter()
+            .filter_map(|item| match item {
+                SettingsPageItem::Item(path) => Some(*path),
+                _ => None,
+            })
+            .collect();
+        for pair in [
+            ["general.theme", "appearance.translucentSurfaces"],
+            ["appearance.paneLayout", "appearance.tabsLocation"],
+        ] {
+            assert!(paths.windows(2).any(|w| w == pair), "{pair:?}");
+        }
+    }
+
+    #[test]
     fn every_role_has_the_same_typography_settings_in_the_same_order() {
         let pages = pages();
         let place = |path: &str| {
@@ -977,17 +947,21 @@ mod tests {
             }
             None
         };
-        assert_eq!(section_of_link("appearance", "pane-focus"), Some("Panes"));
+        assert_eq!(
+            section_of_link("appearance", "pane-focus"),
+            Some("Panes & Tabs")
+        );
+        assert_eq!(section_of_link("editor", "diffs"), Some("Git"));
         assert_eq!(
             section_of_link("editor", "minimap-scrollbar"),
             Some("Display")
         );
-        assert_eq!(section_of_link("terminal", "agents"), Some("Integrations"));
+        assert_eq!(section_of_link("terminal", "agents"), Some("Agents"));
         assert_eq!(section_of_link("search-files", "sftp"), Some("Browsing"));
         #[cfg(unix)]
         assert_eq!(
             section_of_link("terminal", "background-hosts"),
-            Some("Sessions")
+            Some("Shell & Sessions")
         );
     }
 
@@ -1076,11 +1050,11 @@ mod tests {
         };
         assert_eq!(
             place("appearance.tabsLocation"),
-            Some(("appearance", Some("Tabs")))
+            Some(("appearance", Some("Panes & Tabs")))
         );
         assert_eq!(
             place("appearance.zenModeShowStatusbar"),
-            Some(("appearance", Some("Zen Mode")))
+            Some(("appearance", Some("Interface")))
         );
         assert_eq!(
             place("appearance.translucentSurfaces"),
@@ -1088,18 +1062,18 @@ mod tests {
         );
         assert_eq!(
             place("appearance.paneLayout"),
-            Some(("appearance", Some("Panes")))
+            Some(("appearance", Some("Panes & Tabs")))
         );
         assert_eq!(
             place("appearance.animations"),
-            Some(("appearance", Some("Motion")))
+            Some(("appearance", Some("Interface")))
         );
         for path in ["workspace.focusFollowsMouse", "workspace.autobalanceSplits"] {
-            assert_eq!(place(path), Some(("general", Some("Panes"))), "{path}");
+            assert_eq!(place(path), Some(("general", Some("Workspace"))), "{path}");
         }
         assert_eq!(
             place("workspace.showKeySequenceHints"),
-            Some(("general", Some("Keyboard")))
+            Some(("general", Some("Workspace")))
         );
         assert_eq!(
             place("general.restoreWindowState"),
@@ -1126,7 +1100,7 @@ mod tests {
             "connections.sshKeepaliveIntervalSecs",
             "connections.sshKeepaliveMaxFailures",
         ] {
-            assert_eq!(place(ssh), Some(("terminal", Some("Connection"))));
+            assert_eq!(place(ssh), Some(("terminal", Some("Connections"))));
         }
     }
 
@@ -1205,7 +1179,7 @@ mod tests {
             Some(FieldLocation {
                 page_index: 3,
                 sub_page_slug: None,
-                section: Some("Formatting & Save"),
+                section: Some("Files & Saving"),
             })
         );
         assert_eq!(section_label_for_field(&pages, "terminal.notPresent"), None);

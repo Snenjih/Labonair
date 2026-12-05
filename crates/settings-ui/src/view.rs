@@ -231,6 +231,11 @@ pub struct SettingsView {
     /// State for the virtualized variable-height content list.
     pub(crate) content_list: ListState,
     pub(crate) content_list_key: Option<String>,
+    /// Block titles of the current content list, to splice (not reset) when a
+    /// visibility change adds or removes a section.
+    pub(crate) content_list_titles: Vec<Option<&'static str>>,
+    /// Rows that do not apply right now (`crate::visibility`).
+    pub(crate) hidden: HashSet<&'static str>,
     /// Live terminal sample above the Terminal page, built on first use.
     pub(crate) editor_preview: Option<Entity<crate::editor_preview::EditorPreview>>,
     pub(crate) terminal_preview: Option<Entity<crate::terminal_preview::TerminalPreview>>,
@@ -371,6 +376,8 @@ impl SettingsView {
             scroll_to_section: None,
             content_list: ListState::new(0, ListAlignment::Top, px(120.0)),
             content_list_key: None,
+            content_list_titles: Vec::new(),
+            hidden: HashSet::new(),
             editor_preview: None,
             terminal_preview: None,
             search_index,
@@ -768,27 +775,20 @@ impl SettingsView {
         cx.notify();
     }
 
-    /// Section labels shown under a top-level sidebar row: the curated
-    /// section headers of the area's generated main page, plus a trailing
+    /// Section labels shown under a top-level sidebar row: the sections of the
+    /// area's main page that have at least one applicable row, plus a trailing
     /// "Other" when leftover fields exist.
     pub(crate) fn section_labels_for_area(&self, area_idx: usize) -> Vec<&'static str> {
-        let mut out: Vec<&'static str> = Vec::new();
-        if let Some(page) = self.pages.get(area_idx) {
-            let PageBody::Generated(items) = &page.body;
-            for item in items {
-                if let SettingsPageItem::SectionHeader(label) = item {
-                    out.push(label);
-                }
-            }
-        }
-        if matches!(
-            self.pages.get(area_idx).map(|p| &p.body),
-            Some(PageBody::Generated(_))
-        ) && !crate::pages::leftover_fields(area_idx, &self.pages, &self.all_fields).is_empty()
-        {
-            out.push("Other");
-        }
-        out
+        let Some(page) = self.pages.get(area_idx) else {
+            return Vec::new();
+        };
+        let PageBody::Generated(items) = &page.body;
+        let leftover: Vec<AnyField> =
+            crate::pages::leftover_fields(area_idx, &self.pages, &self.all_fields)
+                .into_iter()
+                .copied()
+                .collect();
+        crate::panes::generic::section_titles(items, &self.all_fields, &leftover, &self.hidden)
     }
 
     pub(crate) fn go_back_to_main_page(&mut self, cx: &mut Context<Self>) {
@@ -832,8 +832,12 @@ impl SettingsView {
     /// acts on what's on screen. A no-op (empty results) when the query is
     /// empty, which is also how the sidebar knows to fall back to the normal
     /// category list.
-    pub(crate) fn refresh_search_results(&mut self) {
-        self.search_results = crate::search::search(&self.search_index, &self.search, 50);
+    pub(crate) fn refresh_search_results(&mut self, cx: &App) {
+        self.refresh_hidden(cx);
+        let rows = crate::search::search(&self.search_index, &self.search, 50);
+        let value = |path: &str| self.path_value(path, cx);
+        self.search_results =
+            crate::search::reveal_hidden(rows, &self.all_fields, &self.pages, &value);
         if self.search_selected >= self.search_results.len() {
             self.search_selected = self.search_results.len().saturating_sub(1);
         }
@@ -846,7 +850,14 @@ impl SettingsView {
     pub(crate) fn activate_search_hit(&mut self, target: SearchTarget, cx: &mut Context<Self>) {
         match target {
             SearchTarget::Field(idx) => {
-                let Some(field) = self.all_fields.get(idx).copied() else {
+                let Some(requested) = self.all_fields.get(idx).copied() else {
+                    return;
+                };
+                // A row that does not apply lands on the control that shows it.
+                let path = crate::visibility::reveal(requested.json_path, &|path| {
+                    self.path_value(path, cx)
+                });
+                let Some(field) = self.field_by_path(path).copied() else {
                     return;
                 };
                 let Some(location) =
@@ -922,6 +933,25 @@ impl SettingsView {
             });
         })
         .detach();
+    }
+
+    // ── visibility (ADR 0051) ───────────────────────────────────────────
+
+    /// The effective value of the field at `path`, for visibility rules.
+    fn path_value(&self, path: &str, cx: &App) -> Option<Value> {
+        self.field_by_path(path)
+            .and_then(|field| self.field_value(field, cx))
+    }
+
+    /// Recompute which rows do not apply. Called before every use, so a write
+    /// from any source shows or hides rows on the next frame.
+    pub(crate) fn refresh_hidden(&mut self, cx: &App) {
+        let value = |path: &str| self.path_value(path, cx);
+        self.hidden = crate::visibility::RULES
+            .iter()
+            .flat_map(|(rows, _, _)| rows.iter().copied())
+            .filter(|row| crate::visibility::hidden_by(row, &value).is_some())
+            .collect();
     }
 
     // ── generic field read/write (T19-004) ──────────────────────────────
@@ -1102,7 +1132,7 @@ impl SettingsView {
                 InputEvent::Change => {
                     this.search = input.read(cx).value().to_string();
                     this.search_selected = 0;
-                    this.refresh_search_results();
+                    this.refresh_search_results(cx);
                     cx.notify();
                 }
                 InputEvent::Focus => {
@@ -1645,7 +1675,7 @@ impl SettingsView {
             // focused, and accept both deletion key names emitted by GPUI.
             "backspace" | "delete" => {
                 self.search.pop();
-                self.refresh_search_results();
+                self.refresh_search_results(cx);
                 cx.notify();
             }
             "down" if !self.search_results.is_empty() => {
@@ -1672,7 +1702,7 @@ impl SettingsView {
                 }
                 if let Some(ch) = char_of(ks) {
                     self.search.push_str(&ch);
-                    self.refresh_search_results();
+                    self.refresh_search_results(cx);
                     cx.notify();
                 }
             }
@@ -1900,7 +1930,7 @@ impl Render for SettingsView {
         let searching = !self.search.trim().is_empty();
         // T19-007: recompute every render so Up/Down/Enter and mouse clicks
         // always act on what's currently on screen (cheap — ~200 entries).
-        self.refresh_search_results();
+        self.refresh_search_results(cx);
 
         let search_editor = self
             .search_input

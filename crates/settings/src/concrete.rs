@@ -162,11 +162,6 @@ impl ThemeSettings {
         self.0.tab_bar_background.unwrap_or(true)
     }
 
-    /// `"comfortable"` | `"compact"`.
-    pub fn tab_density(&self) -> &str {
-        self.0.tab_density.as_deref().unwrap_or("comfortable")
-    }
-
     /// `"round"` | `"soft"`.
     pub fn tab_shape(&self) -> &str {
         self.0.tab_shape.as_deref().unwrap_or("round")

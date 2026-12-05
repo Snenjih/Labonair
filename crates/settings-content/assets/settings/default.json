@@ -56,7 +56,6 @@
     "tabsLocation": "titlebar",
     "tabFillSpace": false,
     "tabBarBackground": true,
-    "tabDensity": "comfortable",
     "tabShape": "round",
     "dimInactivePanes": false,
     "zenModeShowStatusbar": true

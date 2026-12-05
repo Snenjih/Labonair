@@ -115,8 +115,6 @@ pub struct AppearanceContent {
     pub tab_fill_space: Option<bool>,
     /// Draw the backdrop strip behind the row of tabs.
     pub tab_bar_background: Option<bool>,
-    /// `"comfortable"` | `"compact"` — spacing of tabs.
-    pub tab_density: Option<String>,
     /// `"round"` | `"soft"` — corner shape of tabs.
     pub tab_shape: Option<String>,
     /// Darken inactive panes so the active one stands out.
@@ -151,7 +149,6 @@ impl AppearanceContent {
             tabs_location: Some("titlebar".to_string()),
             tab_fill_space: Some(false),
             tab_bar_background: Some(true),
-            tab_density: Some("comfortable".to_string()),
             tab_shape: Some("round".to_string()),
             dim_inactive_panes: Some(false),
             zen_mode_show_statusbar: Some(true),

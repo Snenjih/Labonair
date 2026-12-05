@@ -55,7 +55,7 @@ Typography is one pipeline for three roles (ADR 0017): **UI**, **editor**, **ter
 
 ## Translucent material
 
-By default every surface is opaque (`WindowBackgroundAppearance::Opaque`). `appearance.translucentSurfaces` (Settings › Appearance › Interface Style, Classic/Glassy tiles, default Classic) switches the main and Settings windows to GPUI's blurred material and paints surfaces with `labonair-theme-tokens::VibrancyLayer` opacities; it applies live to every open window (`labonair_theme_ui::window_background`). `appearance.glassTransparency` (0-100, default 30) scales how far Glassy fills sit below opaque (the table below is the default level; nothing drops under 0.2, dividers never change) and `appearance.glassBlur` (0-100, default 40, macOS) sets the blur strength.
+By default every surface is opaque (`WindowBackgroundAppearance::Opaque`). `appearance.translucentSurfaces` (Settings › Appearance › Interface › Interface style, Classic/Glassy tiles, default Classic) switches the main and Settings windows to GPUI's blurred material and paints surfaces with `labonair-theme-tokens::VibrancyLayer` opacities; it applies live to every open window (`labonair_theme_ui::window_background`). `appearance.glassTransparency` (0-100, default 30) scales how far Glassy fills sit below opaque (the table below is the default level; nothing drops under 0.2, dividers never change) and `appearance.glassBlur` (0-100, default 40, macOS) sets the blur strength.
 
 | Surface role | Glassy | Image + Classic | Image + Glassy | Use |
 |---|---:|---:|---:|---|
@@ -76,7 +76,7 @@ In the comfortable layout the canvas and every card on it are two stacked transl
 
 ## Floating layer
 
-The comfortable pane layout (`appearance.paneLayout = comfortable`, default) paints the window as a **canvas with cards on it**; `compact` keeps flat, opaque chrome. Five tokenized parts:
+The comfortable pane layout (`appearance.paneLayout = comfortable`, default; "Cards" in the UI, `compact` is "Flush") paints the window as a **canvas with cards on it**; `compact` keeps flat, opaque chrome. Five tokenized parts:
 
 1. **Canvas.** `ui-kit::canvas_backdrop` is the first child of the shell root: a vertical gradient `float.canvas_top` → `canvas_mid` (first 38 %) → `canvas_low` (next 32 %) → `canvas_bottom` (last 30 %), plus a horizontal `float.canvas_tint` wash over the right 65 %. In Glassy/image materials every stop's alpha scales with the `Canvas` opacity.
 2. **Cards.** A pane (`pane_frame`) and a dock are cards: `radius.lg` corners, a 1 px rim (`float.pane_border`, `pane_border_focused` when focused), the `float.pane` / `pane_focused` fill (docks keep `sidebar`), and the `pane` / `pane_focused` shadow. A single pane is a card too (no bar). Cards sit `PANE_GAP` = 8 px apart and 8 px from the window edge (a dock has the margin on its outer sides; the pane area supplies the inner one). Card fills are opaque by default because editor/terminal bodies paint their own opaque surface; lowering the alpha shows that body as a solid inset.
@@ -177,7 +177,7 @@ Comfortable: no divider, no fill, semibold title (72 % opacity unfocused), actio
 
 `settings_group` is a `radius.lg` card on the `card` fill with `line_subtle` hairlines between rows and an optional caption. `settings_row` puts title and description left and a control right with an optional reset slot (minimum height 44 px, scaled by `control_space`); `SettingsRow::extra` adds notes under the description. Rows use 16 px top/bottom padding, the last row in a section 40 px below, and dividers only between rows of one section. `slider_row` pairs the shared slider with a fixed-width read-out; `slider_control` is the control half with a `disabled` switch for project scope. Inline owner views embedded in a card are row stacks with `line_subtle` hairlines and draw no card. `category_chip` is the 22 px rounded colored badge before a category (fill from a `ChipHue` and light/dark mode, at least 3:1 contrast with its white glyph). The Settings sidebar uses `ListItem` rows with a chip; sections anchors are indented muted rows. Settings composes `TreeRow`, `NumberField`, search-field chrome, `text_field_surface`, buttons, segmented controls, select, `field_input`, badges, and `keybinding_hint`.
 
-`preview_tile_group` renders radio-style tiles with a mini-window mock from theme colors (`TileMock`): color scheme (auto: half light, half dark), interface style, pane layout, theme. The selected tile has a constant 2 px `primary` ring (no layout shift) and a bold label; it has no extra background fill when focused. An unselected keyboard-focused tile uses the focus color. Arrows move and select (wrapping), Enter/Space activate, the owner keeps the value.
+`preview_tile_group` renders radio-style tiles with a mini-window mock from theme colors (`TileMock`): color scheme (auto: half light, half dark), interface style, pane style, tab bar location, theme. Tiles are fluid: they grow up to a cap, shrink and wrap, so a tile card never exceeds the width of the other cards. The selected tile has a constant 2 px `primary` ring (no layout shift) and a bold label; it has no extra background fill when focused. An unselected keyboard-focused tile uses the focus color. Arrows move and select (wrapping), Enter/Space activate, the owner keeps the value.
 
 ## Floating tabs
 

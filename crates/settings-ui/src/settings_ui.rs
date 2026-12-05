@@ -24,6 +24,7 @@ mod search;
 mod services;
 mod terminal_preview;
 mod view;
+mod visibility;
 mod window;
 
 #[cfg(test)]

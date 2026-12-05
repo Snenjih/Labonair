@@ -82,3 +82,4 @@ Authority order when sources disagree: the user's current decision → these doc
 | [0048](adr/0048-defer-lua-ui-and-contribution-apis.md) | Defer Lua UI and dynamic contribution APIs | Accepted |
 | [0049](adr/0049-move-control-socket-setting-to-general.md) | Move the control socket setting to General | Accepted |
 | [0050](adr/0050-no-titlebar-with-sidebar-tabs.md) | No titlebar with sidebar tabs; remove the header Zen setting | Accepted |
+| [0051](adr/0051-settings-visibility-and-single-density.md) | Conditional Settings rows and one density control | Accepted |

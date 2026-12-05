@@ -9,6 +9,8 @@
 //!
 //! Part of `SettingsView` — see `crate::view`.
 
+use std::collections::HashSet;
+
 use crate::view::*;
 use labonair_settings::SettingsSurfaceMode;
 use labonair_settings_content::file_manager::{default_sftp_columns, SftpColumn};
@@ -903,17 +905,33 @@ impl SettingsView {
         c: &Palette,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
-        let mut row = div().flex().flex_row().w_full().p(c.control_space(16.0));
+        let mut row = div()
+            .flex()
+            .flex_row()
+            .w_full()
+            .min_w_0()
+            .p(c.control_space(16.0));
         for (i, field) in fields.iter().enumerate() {
             let value = self.field_value(field, cx);
             let disabled = field_disabled_in_scope(self.scope, field.json_path);
             let control = self.tile_group_control(field, value, disabled, c, cx);
             if i > 0 {
-                row = row.child(div().w(px(1.0)).mx(c.space(20.0)).bg(c.border));
+                row = row.child(
+                    div()
+                        .w(px(1.0))
+                        .flex_shrink_0()
+                        .mx(c.space(16.0))
+                        .bg(c.border),
+                );
+            }
+            // Each group takes a share by its tile count, so tiles of both
+            // groups stay the same width and the row ends at the card edge.
+            let mut column = v_stack().flex_1().min_w_0().gap(c.space(10.0));
+            if let FieldControl::Tiles(options) = field.control {
+                column.style().flex_grow = Some(options.len() as f32);
             }
             row = row.child(
-                v_stack()
-                    .gap(c.space(10.0))
+                column
                     .child(
                         div()
                             .text_size(c.control_space(13.0))
@@ -1381,7 +1399,7 @@ impl SettingsView {
             );
 
         if blocks.is_empty() {
-            self.prepare_content_list("search-empty".to_string(), 0);
+            self.prepare_content_list("search-empty".to_string(), &[]);
             return div()
                 .id("settings-search-scroll")
                 .flex_1()
@@ -1404,7 +1422,7 @@ impl SettingsView {
                 .into_any_element();
         }
 
-        self.prepare_content_list(format!("search:{query}"), blocks.len());
+        self.prepare_content_list(format!("search:{query}"), &blocks);
         let list = self.block_list(blocks, false, c, cx);
         div()
             .id("settings-search-scroll")
@@ -1436,6 +1454,13 @@ impl SettingsView {
         if let Some(view) = surface_id.and_then(|id| self.full_page_surface(id, window, cx)) {
             return view;
         }
+        // A sub-page whose entry row no longer applies falls back to its page.
+        if let Some(index) = self.active_subpage {
+            let link = format!(">{}", self.pages[self.active_area].sub_pages[index].slug);
+            if self.hidden.contains(link.as_str()) {
+                self.active_subpage = None;
+            }
+        }
         let PageBody::Generated(items) = self.active_body();
         // The trailing "Other" fallback belongs on the category's main page only —
         // a sub-page shows just its own curated groups.
@@ -1447,7 +1472,7 @@ impl SettingsView {
         } else {
             Vec::new()
         };
-        let mut blocks = section_blocks(items, &self.all_fields, &leftover);
+        let mut blocks = section_blocks(items, &self.all_fields, &leftover, &self.hidden);
         // Sub-page links resolve against the active page's sub-pages.
         let links: Vec<(&'static str, &'static str, &'static str)> = self.pages[self.active_area]
             .sub_pages
@@ -1527,7 +1552,7 @@ impl SettingsView {
                 self.active_area,
                 self.active_subpage.unwrap_or(usize::MAX)
             ),
-            blocks.len(),
+            &blocks,
         );
         if let Some(index) = scroll_to_block {
             self.content_list.scroll_to_reveal_item(index);
@@ -1576,13 +1601,30 @@ impl SettingsView {
         .into_any_element()
     }
 
-    fn prepare_content_list(&mut self, key: String, count: usize) {
+    /// Reset the list for a new page. When the same page gains or loses a
+    /// section, splice only the changed range so the scroll position holds.
+    /// Rows changing inside a section need nothing: visible items are measured
+    /// every frame.
+    fn prepare_content_list(&mut self, key: String, blocks: &[SectionBlock]) {
+        let titles: Vec<_> = blocks.iter().map(|block| block.title).collect();
+        let old = &self.content_list_titles;
         if self.content_list_key.as_deref() != Some(key.as_str())
-            || self.content_list.item_count() != count
+            || self.content_list.item_count() != old.len()
         {
-            self.content_list.reset(count);
+            self.content_list.reset(titles.len());
             self.content_list_key = Some(key);
+        } else if old.len() != titles.len() {
+            let head = old.iter().zip(&titles).take_while(|(a, b)| a == b).count();
+            let tail = old[head..]
+                .iter()
+                .rev()
+                .zip(titles[head..].iter().rev())
+                .take_while(|(a, b)| a == b)
+                .count();
+            self.content_list
+                .splice(head..old.len() - tail, titles.len() - tail - head);
         }
+        self.content_list_titles = titles;
     }
 
     /// Whether the active page is a `full_page` inline surface: it owns the
@@ -1890,6 +1932,19 @@ enum SectionItem {
     BackgroundHost(crate::background_host::HostItem),
 }
 
+/// The titles of the sections that have at least one applicable row.
+pub(crate) fn section_titles(
+    items: &[SettingsPageItem],
+    fields: &[AnyField],
+    leftover: &[AnyField],
+    hidden: &HashSet<&'static str>,
+) -> Vec<&'static str> {
+    section_blocks(items, fields, leftover, hidden)
+        .into_iter()
+        .filter_map(|block| block.title)
+        .collect()
+}
+
 /// Group a page's items into section cards. Rows before the first header form
 /// an untitled card; `leftover` fields become a trailing "Other" card; empty
 /// sections are dropped.
@@ -1897,6 +1952,7 @@ fn section_blocks(
     items: &[SettingsPageItem],
     fields: &[AnyField],
     leftover: &[AnyField],
+    hidden: &HashSet<&'static str>,
 ) -> Vec<SectionBlock> {
     let mut blocks: Vec<SectionBlock> = Vec::new();
     fn current(blocks: &mut Vec<SectionBlock>) -> &mut SectionBlock {
@@ -1936,6 +1992,13 @@ fn section_blocks(
         blocks.push(SectionBlock {
             title: Some("Other"),
             items: leftover.iter().copied().map(SectionItem::Field).collect(),
+        });
+    }
+    for block in &mut blocks {
+        block.items.retain(|item| match item {
+            SectionItem::Field(field) => !hidden.contains(field.json_path),
+            SectionItem::SubPageLink(slug, _, _) => !hidden.contains(format!(">{slug}").as_str()),
+            _ => true,
         });
     }
     blocks.retain(|block| !block.items.is_empty());
@@ -1998,11 +2061,28 @@ mod tests {
             SettingsPageItem::Item("general.missing"),
         ];
         let leftover = [fields[0]];
-        let blocks = section_blocks(&items, &fields, &leftover);
+        let blocks = section_blocks(&items, &fields, &leftover, &HashSet::new());
         assert_eq!(blocks.len(), 2);
         assert_eq!(blocks[0].title, Some("Startup"));
         assert_eq!(blocks[0].items.len(), 2);
         assert_eq!(blocks[1].title, Some("Other"));
+    }
+
+    #[test]
+    fn inapplicable_rows_and_emptied_sections_disappear() {
+        let fields = crate::schema::all_fields();
+        let items = [
+            SettingsPageItem::SectionHeader("Vim"),
+            SettingsPageItem::Item("editor.vimHlsearch"),
+            SettingsPageItem::SectionHeader("Hints"),
+            SettingsPageItem::Item("editor.editorInlayHints"),
+            SettingsPageItem::SubPageLink("inline-hints"),
+        ];
+        let hidden = HashSet::from(["editor.vimHlsearch", ">inline-hints"]);
+        let blocks = section_blocks(&items, &fields, &[], &hidden);
+        assert_eq!(blocks.len(), 1);
+        assert_eq!(blocks[0].title, Some("Hints"));
+        assert_eq!(blocks[0].items.len(), 1);
     }
 
     #[test]
