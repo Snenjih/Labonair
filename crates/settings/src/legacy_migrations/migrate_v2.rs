@@ -288,6 +288,7 @@ fn general_from(p: &Preferences) -> GeneralContent {
         default_startup_tab: Some(startup_tab(p.default_startup_tab)),
         check_for_updates: Some(p.check_for_updates),
         session_restore: Some(p.session_restore),
+        control_socket: None,
     }
 }
 

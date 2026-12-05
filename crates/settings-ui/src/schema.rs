@@ -425,6 +425,13 @@ pub fn all_fields() -> Vec<AnyField> {
             "Session restore",
             "Reopen all tabs, SSH connections, SFTP paths and editor files on the next launch."
         ),
+        field!(
+            general.control_socket,
+            "controlSocket",
+            Select(&[("off", "Off"), ("on", "On")]),
+            "Local control socket",
+            "Allow same-user local CLI and automation clients to control this app."
+        ),
         // ── appearance ──────────────────────────────────────────────────
         // Active app-theme selection and variant overrides remain persisted
         // values for the Themes owner, but are intentionally not Settings UI
@@ -2075,14 +2082,6 @@ pub fn all_fields() -> Vec<AnyField> {
             Switch,
             "Confirm public bind",
             "Ask for confirmation before a forward listens on a non-loopback address."
-        ),
-        // ── automation ────────────────────────────────────────────────────
-        field!(
-            automation.control_socket,
-            "controlSocket",
-            Select(&[("off", "Off"), ("on", "On")]),
-            "Local control socket",
-            "Allow same-user local CLI and automation clients to control this app."
         ),
     ];
     fields.extend(typography_fields!(

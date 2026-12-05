@@ -16,7 +16,6 @@ pub mod areas;
 pub mod fallible;
 
 pub mod appearance;
-pub mod automation;
 pub mod connections;
 pub mod editor;
 pub mod file_manager;
@@ -41,7 +40,6 @@ pub use labonair_settings_macros::MergeFrom;
 use serde::{Deserialize, Serialize};
 
 use appearance::AppearanceContent;
-use automation::AutomationContent;
 use connections::ConnectionsContent;
 use editor::EditorContent;
 use file_manager::FileManagerContent;
@@ -60,7 +58,6 @@ use workspace::WorkspaceContent;
 pub struct SettingsContent {
     pub general: GeneralContent,
     pub appearance: AppearanceContent,
-    pub automation: AutomationContent,
     pub terminal: TerminalContent,
     pub editor: EditorContent,
     #[serde(rename = "fileManager")]
@@ -77,7 +74,6 @@ impl SettingsContent {
         Self {
             general: GeneralContent::defaults(),
             appearance: AppearanceContent::defaults(),
-            automation: AutomationContent::defaults(),
             terminal: TerminalContent::defaults(),
             editor: EditorContent::defaults(),
             file_manager: FileManagerContent::defaults(),
@@ -99,7 +95,6 @@ mod tests {
     const FIELD_NAMES: &[&str] = &[
         "general",
         "appearance",
-        "automation",
         "terminal",
         "editor",
         "file_manager",

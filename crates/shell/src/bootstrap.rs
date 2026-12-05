@@ -43,8 +43,7 @@ use labonair_panel_git_graph::GitGraphView;
 use labonair_panel_scm::{GitPanelView, ScmEvent};
 use labonair_panel_snippets::SnippetsView;
 use labonair_settings::{
-    flush_user_settings_writes, AutomationSettings, GeneralSettings, Settings as _,
-    WorkspaceSettings,
+    flush_user_settings_writes, GeneralSettings, Settings as _, WorkspaceSettings,
 };
 use labonair_settings_ui::set_settings_deps;
 use labonair_workspace::agent_access::AgentAccessStore;
@@ -1091,9 +1090,8 @@ fn sync_control_server(
     keybindings: Vec<serde_json::Value>,
     cx: &App,
 ) {
-    let enabled = AutomationSettings::try_get(cx).is_some_and(|settings| {
-        settings.control_socket()
-            == labonair_settings::content::automation::ControlSocketSetting::On
+    let enabled = GeneralSettings::try_get(cx).is_some_and(|settings| {
+        settings.control_socket() == labonair_settings::content::general::ControlSocketSetting::On
     });
     let manager = composition.control_server().clone();
     let events = composition.automation_events().clone();
