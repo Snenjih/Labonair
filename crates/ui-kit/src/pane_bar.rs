@@ -9,7 +9,7 @@
 //! pane and wires the callbacks.
 //!
 //! ```ignore
-//! let bar = pane_bar("bar-3", c, IconName::Terminal, "zsh")
+//! let bar = pane_bar("bar-3", c, TabIcon("tabs/terminal.svg"), "zsh")
 //!     .layout(style)
 //!     .active(focused)
 //!     .trailing(cwd_label)
@@ -42,6 +42,7 @@ use crate::density::Density;
 use crate::icon::IconName;
 use crate::icon_button::{icon_button_builder, IconButtonShape};
 use crate::palette::Palette;
+use crate::tab_icon::{tab_icon, TabIcon};
 
 /// The gap between panes in the comfortable layout, in logical pixels before
 /// density scaling.
@@ -198,9 +199,11 @@ const CANNOT_SPLIT: &str = "This pane cannot be split";
 pub struct PaneBar {
     id: SharedString,
     c: Palette,
-    icon: IconName,
+    icon: TabIcon,
     title: SharedString,
     leading: Option<AnyElement>,
+    inset_start: Option<AnyElement>,
+    inset_end: Option<AnyElement>,
     trailing: Option<AnyElement>,
     active: bool,
     layout: PaneLayoutStyle,
@@ -217,7 +220,7 @@ pub struct PaneBar {
 pub fn pane_bar(
     id: impl Into<SharedString>,
     c: Palette,
-    icon: IconName,
+    icon: TabIcon,
     title: impl Into<SharedString>,
 ) -> PaneBar {
     PaneBar {
@@ -226,6 +229,8 @@ pub fn pane_bar(
         icon,
         title: title.into(),
         leading: None,
+        inset_start: None,
+        inset_end: None,
         trailing: None,
         active: false,
         layout: PaneLayoutStyle::Comfortable,
@@ -240,6 +245,18 @@ pub fn pane_bar(
 }
 
 impl PaneBar {
+    /// Content in front of the icon, e.g. room for floating window controls.
+    pub fn inset_start(mut self, content: impl IntoElement) -> Self {
+        self.inset_start = Some(content.into_any_element());
+        self
+    }
+
+    /// Like [`Self::inset_start`], after the actions.
+    pub fn inset_end(mut self, content: impl IntoElement) -> Self {
+        self.inset_end = Some(content.into_any_element());
+        self
+    }
+
     /// A slot between the icon and the title (status dot, dirty marker).
     pub fn leading(mut self, content: impl IntoElement) -> Self {
         self.leading = Some(content.into_any_element());
@@ -314,6 +331,8 @@ impl PaneBar {
             icon,
             title,
             leading,
+            inset_start,
+            inset_end,
             trailing,
             active,
             layout,
@@ -388,16 +407,8 @@ impl PaneBar {
                         bar.text_color(c.muted).hover(|style| style.bg(c.accent))
                     })
             })
-            .child(
-                div().flex_shrink_0().child(
-                    icon.svg(if active || layout.is_framed() {
-                        c.fg
-                    } else {
-                        c.muted
-                    })
-                    .size(c.control_space(14.5)),
-                ),
-            );
+            .children(inset_start)
+            .child(tab_icon(icon));
         if let Some(leading) = leading {
             bar = bar.child(div().flex_shrink_0().child(leading));
         }
@@ -439,6 +450,7 @@ impl PaneBar {
                     .children(buttons),
             );
         }
+        bar = bar.children(inset_end);
         if let Some(double_click) = double_click {
             bar = bar.on_click(move |event, window, cx| {
                 if event.click_count() > 1 {
@@ -503,7 +515,7 @@ mod tests {
 
     fn full_bar(active: bool, layout: PaneLayoutStyle, can_split: bool, zoomed: bool) {
         let c = test_palette();
-        let _ = pane_bar("bar", c, IconName::Terminal, "zsh")
+        let _ = pane_bar("bar", c, TabIcon("tabs/terminal.svg"), "zsh")
             .leading(div().child("*"))
             .trailing(div().child("~/code"))
             .active(active)
@@ -530,7 +542,7 @@ mod tests {
             }
         }
         // A bar with no actions or slots is valid too.
-        let _ = pane_bar("bare", test_palette(), IconName::File, "a.rs").render();
+        let _ = pane_bar("bare", test_palette(), TabIcon("tabs/editor.svg"), "a.rs").render();
     }
 
     #[test]

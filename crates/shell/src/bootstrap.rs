@@ -43,8 +43,7 @@ use labonair_panel_git_graph::GitGraphView;
 use labonair_panel_scm::{GitPanelView, ScmEvent};
 use labonair_panel_snippets::SnippetsView;
 use labonair_settings::{
-    flush_user_settings_writes, AutomationSettings, GeneralSettings, Settings as _,
-    WorkspaceSettings,
+    flush_user_settings_writes, GeneralSettings, Settings as _, WorkspaceSettings,
 };
 use labonair_settings_ui::set_settings_deps;
 use labonair_workspace::agent_access::AgentAccessStore;
@@ -1091,9 +1090,8 @@ fn sync_control_server(
     keybindings: Vec<serde_json::Value>,
     cx: &App,
 ) {
-    let enabled = AutomationSettings::try_get(cx).is_some_and(|settings| {
-        settings.control_socket()
-            == labonair_settings::content::automation::ControlSocketSetting::On
+    let enabled = GeneralSettings::try_get(cx).is_some_and(|settings| {
+        settings.control_socket() == labonair_settings::content::general::ControlSocketSetting::On
     });
     let manager = composition.control_server().clone();
     let events = composition.automation_events().clone();
@@ -2282,6 +2280,7 @@ pub(crate) fn bootstrap(
             workspace_for_settings.update(cx, |w, cx| {
                 w.sync_tabs_in_sidebar(cx);
                 w.reapply_terminal_settings(cx);
+                cx.notify();
             });
             sync_control_server(
                 &control_composition,
@@ -2315,6 +2314,14 @@ pub(crate) fn bootstrap(
 
     let modal_layer = cx.new(|_| ModalLayer::new());
     let titlebar = cx.new(|cx| Titlebar::new(theme.clone(), workspace.clone(), cx));
+    let drag_latch = std::rc::Rc::default();
+    let chrome = labonair_workspace::window_corner::WindowChrome {
+        menu: titlebar.clone().into(),
+        drag_region: std::rc::Rc::new(move |element| {
+            crate::window_drag::region(element, std::rc::Rc::clone(&drag_latch))
+        }),
+    };
+    workspace.update(cx, |w, _| w.set_window_chrome(chrome));
     cx.subscribe_in(
         &titlebar,
         window,

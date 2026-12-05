@@ -238,6 +238,58 @@ impl Workspace {
             })
     }
 
+    /// Rows for the saved tabs of a Space this window has not joined; clicking
+    /// one joins the Space and activates that tab. Empty for loaded Spaces,
+    /// whose live tabs the caller renders itself.
+    pub(crate) fn render_parked_tabs(
+        &mut self,
+        space: &Space,
+        sidebar: bool,
+        cx: &mut Context<Self>,
+    ) -> Vec<gpui::AnyElement> {
+        if space.loaded {
+            return Vec::new();
+        }
+        let c = Palette::from_theme(self.theme.read(cx));
+        let space_id = space.id;
+        space
+            .parked_tabs
+            .iter()
+            .enumerate()
+            .map(|(idx, tab)| {
+                let tab_id = tab.shared_id;
+                let icon = crate::tab_strip::unloaded_tab_icon(tab.kind, tab.ssh, cx);
+                ListItem::new(
+                    SharedString::from(format!("parked-tab-{space_id}-{idx}")),
+                    c,
+                )
+                .leading(labonair_ui_kit::tab_icon(icon))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .child(SharedString::from(tab.label.clone())),
+                )
+                .on_click(cx.listener(move |this, _, _w, cx| {
+                    this.close_spaces_menu(cx);
+                    this.activate_parked_tab(space_id, tab_id, cx);
+                }))
+                .extra(move |row| {
+                    let row = if sidebar {
+                        row
+                    } else {
+                        row.pl(px(NESTED_INDENT))
+                    };
+                    row.text_color(c.muted)
+                })
+                .into_any_element()
+            })
+            .collect()
+    }
+
     /// The collapsible "Recent Projects" section shared by the Spaces
     /// popover and the Tabs sidebar footer: project folders previously
     /// opened via a Space, independent of which Spaces are open right now —
@@ -526,6 +578,7 @@ impl Workspace {
             if self.collapsed_spaces.contains(&space.id) {
                 continue;
             }
+            rows.extend(self.render_parked_tabs(space, false, cx));
             for tab in tabs.iter().filter(|t| t.space_id == space.id) {
                 let tab_id = tab.id;
                 let space_id = space.id;
@@ -533,7 +586,7 @@ impl Workspace {
                 let display = crate::tab_strip::tab_display(tab, self, cx);
                 rows.push(
                     ListItem::new(("space-tab", tab_id), c)
-                        .leading(labonair_ui_kit::tab_tile_stack(&display.tiles, &c))
+                        .leading(labonair_ui_kit::tab_icon_stack(&display.icons))
                         .child(
                             div()
                                 .flex_1()

@@ -29,7 +29,7 @@ labonair events --filter EVENT_NAME
 labonair completion bash|zsh|fish
 ```
 
-`config check` works without a running app. It accepts JSONC and validates the typed settings areas. `--json config check PATH` writes a JSON result to stdout. Other diagnostics are written to stderr. API and event commands connect to the local control socket documented in [control-protocol.md](control-protocol.md); that socket is opt-in through the user-only `automation.controlSocket` setting.
+`config check` works without a running app. It accepts JSONC and validates the typed settings areas. `--json config check PATH` writes a JSON result to stdout. Other diagnostics are written to stderr. API and event commands connect to the local control socket documented in [control-protocol.md](control-protocol.md); that socket is opt-in through the user-only `general.controlSocket` setting.
 
 `do` runs a registered command through its owner handler. Arguments may be `key=value` pairs (JSON scalar values are typed) or a JSON object with `--args`; `@FILE` reads that object from a file. `api list -q` prints only method names. The optional `-s/--space`, `-t/--tab`, and `-p/--pane` selectors are passed as target fields for commands that support explicit targets. Pane selectors accept a public id, id suffix of at least four characters, case-insensitive label, or 1-based position. `--instance PID` selects a live app process by PID. Without it, the CLI honors a live `LABONAIR_SOCKET` path, then discovers live sockets; if several instances are available it asks you to choose one.
 

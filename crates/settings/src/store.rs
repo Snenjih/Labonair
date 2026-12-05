@@ -235,8 +235,43 @@ pub(crate) struct UserLayerLoad {
     schema_warnings: Vec<SettingsValidationError>,
 }
 
+fn migrate_control_socket_setting(raw: &str) -> Option<String> {
+    let value = jsonc_parser::parse_to_serde_value(raw, &Default::default()).ok()??;
+    let object = value.as_object()?;
+    let automation = object.get("automation")?.as_object()?;
+    let legacy = automation.get("controlSocket")?;
+    if !matches!(legacy.as_str(), Some("off" | "on")) {
+        return None;
+    }
+
+    let general_has_value = object
+        .get("general")
+        .and_then(Value::as_object)
+        .is_some_and(|general| general.contains_key("controlSocket"));
+    let mut text = raw.to_string();
+    if !general_has_value {
+        let (range, replacement) = labonair_settings_json::replace_value_in_json_text(
+            &text,
+            &["general", "controlSocket"],
+            labonair_settings_json::infer_json_indent_size(raw),
+            Some(legacy),
+        );
+        text.replace_range(range, &replacement);
+    }
+
+    let legacy_path: &[&str] = if automation.len() == 1 {
+        &["automation"]
+    } else {
+        &["automation", "controlSocket"]
+    };
+    let (range, replacement) =
+        labonair_settings_json::replace_value_in_json_text(&text, legacy_path, 0, None);
+    text.replace_range(range, &replacement);
+    Some(text)
+}
+
 pub(crate) fn load_user_layer(path: &Path) -> UserLayerLoad {
-    let Ok(raw) = std::fs::read_to_string(path) else {
+    let Ok(mut raw) = std::fs::read_to_string(path) else {
         return UserLayerLoad {
             content: Some(SettingsContent::default()),
             parse_errors: Vec::new(),
@@ -269,6 +304,15 @@ pub(crate) fn load_user_layer(path: &Path) -> UserLayerLoad {
         }
     };
 
+    if let Some(migrated) = migrate_control_socket_setting(&raw) {
+        let temp = path.with_extension("json.tmp");
+        if std::fs::write(&temp, &migrated).is_ok() && std::fs::rename(&temp, path).is_ok() {
+            raw = migrated;
+        } else {
+            let _ = std::fs::remove_file(temp);
+            tracing::warn!(path = %path.display(), "could not persist the control socket settings migration");
+        }
+    }
     let (content, parse_errors) = labonair_settings_content::parse(&raw);
     for error in &parse_errors {
         tracing::warn!(
@@ -277,7 +321,10 @@ pub(crate) fn load_user_layer(path: &Path) -> UserLayerLoad {
             "settings area failed to parse, using its default"
         );
     }
-    let instance = parsed_value.unwrap_or_else(|| Value::Object(Default::default()));
+    let instance = jsonc_parser::parse_to_serde_value(&raw, &Default::default())
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| parsed_value.unwrap_or_else(|| Value::Object(Default::default())));
     let (schema_errors, schema_warnings) = schema::validate(&instance, Some(&raw));
     for error in &schema_errors {
         tracing::warn!(

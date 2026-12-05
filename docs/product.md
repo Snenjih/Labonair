@@ -32,7 +32,7 @@ Labonair is a fast, keyboard-first Dev-Op workspace for local and remote work, c
 
 The permanent chrome has four zones and one overlay layer:
 
-1. **Titlebar** — tabs and one global menu button.
+1. **Titlebar** — tabs and one global menu button. Absent with the tabs in the sidebar ([ADR 0050](adr/0050-no-titlebar-with-sidebar-tabs.md)).
 2. **Workspace** — active tab content and split panes.
 3. **Docks** — registered panels on the left, right, or bottom.
 4. **Statusbar** — panel controls on the left; global status and information items on the right.

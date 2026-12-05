@@ -30,5 +30,6 @@ This is a backlog, not a gate: a direct user request always takes precedence. St
 | R14-010 power-user platform WP9 Agent Skill | Done | 26 CLI tests, shell/CLI check, crate graph, and diff check pass; native notification confirmation remains unverified on headless Linux |
 | R14-012 power-user platform WP11 Lua extensions | Deferred | Requires a new extensions security boundary, per-extension sandbox, permission membrane, and revocable registry contributions; see ADR 0046 |
 | R14-011 power-user platform WP10 P2/P3 settings | Deferred | See ADR 0046 for evidence and owner-contract re-entry conditions for WP10.1–10.11 |
+| R15-001 modular preview registry, audio and video | Open | Specified in `R15-001-preview-registry-spec.md`; nothing implemented; start with ADRs 0049/0050 |
 
 New work: copy [`TASK-TEMPLATE.md`](TASK-TEMPLATE.md).

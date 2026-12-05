@@ -11,7 +11,7 @@ use labonair_command_palette_core::{
 };
 use labonair_command_palette_runtime::{CommandHandlerRegistry, PaletteActionHandlerRegistry};
 
-use crate::{Settings as _, SettingsStore, ThemeSettings};
+use crate::SettingsStore;
 use labonair_settings_content::editor::EditorModalMode;
 use labonair_settings_content::SettingsContent;
 
@@ -33,10 +33,6 @@ fn toggle_setting_bool(key: &str, cx: &mut App) {
     let _ = cx
         .global_mut::<SettingsStore>()
         .update_user_settings(|c| match key {
-            "zenModeShowHeader" => {
-                c.appearance.zen_mode_show_header =
-                    Some(!c.appearance.zen_mode_show_header.unwrap_or(true));
-            }
             "zenModeShowStatusbar" => {
                 c.appearance.zen_mode_show_statusbar =
                     Some(!c.appearance.zen_mode_show_statusbar.unwrap_or(true));
@@ -310,21 +306,7 @@ pub fn set_choice(setting: &str, value: &str, cx: &mut App) -> bool {
 }
 
 fn toggle_zen_mode(cx: &mut App) {
-    let (show_header, show_statusbar) = ThemeSettings::try_get(cx)
-        .map(|settings| {
-            (
-                settings.zen_mode_show_header(),
-                settings.zen_mode_show_statusbar(),
-            )
-        })
-        .unwrap_or((true, true));
-    if cx.has_global::<SettingsStore>() {
-        let _ = cx.global_mut::<SettingsStore>().update_user_settings(|c| {
-            let next = !(show_header || show_statusbar);
-            c.appearance.zen_mode_show_header = Some(next);
-            c.appearance.zen_mode_show_statusbar = Some(next);
-        });
-    }
+    toggle_setting_bool("zenModeShowStatusbar", cx);
 }
 
 /// Register executable handlers for settings-owned toggle commands.
@@ -340,7 +322,6 @@ pub fn register_handlers(registry: &mut CommandHandlerRegistry) {
     }
 
     for (id, key) in [
-        (CommandId::ToggleZenModeHeader, "zenModeShowHeader"),
         (CommandId::ToggleZenModeStatusbar, "zenModeShowStatusbar"),
         (CommandId::ToggleEditorWordWrap, "editorWordWrap"),
         (CommandId::ToggleLineNumbers, "editorLineNumbers"),
@@ -442,12 +423,6 @@ impl CommandProvider for SettingsCommandProvider {
             CommandDescriptor::new(CommandId::ToggleZenMode, "Toggle: Zen Mode", "Settings")
                 .with_default_binding("cmd-shift-z", None)
                 .with_icon(CommandIcon::Eye),
-            CommandDescriptor::new(
-                CommandId::ToggleZenModeHeader,
-                "Toggle: Show Header Bar",
-                "Settings",
-            )
-            .with_icon(CommandIcon::Eye),
             CommandDescriptor::new(
                 CommandId::ToggleZenModeStatusbar,
                 "Toggle: Show Status Bar",

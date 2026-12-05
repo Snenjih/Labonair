@@ -272,6 +272,7 @@ impl crate::Workspace {
         self.cleanup_scrollback(cx);
         self.open_background_sessions(window, cx);
         self.start_shared_sync(cx);
+        self.refresh_parked_tabs(cx);
         cx.notify();
     }
 
@@ -308,6 +309,41 @@ impl crate::Workspace {
         if !was_ready && startup_opens_terminal(cx) {
             self.open_terminal_tab(window, cx);
         }
+    }
+
+    /// Reload the saved tabs of all Spaces off the UI thread, so the Spaces
+    /// popover and Tabs sidebar can list those of unjoined Spaces.
+    // ponytail: another window editing tabs of an unjoined Space without
+    // changing its catalog summary shows up on the next popover open.
+    pub(crate) fn refresh_parked_tabs(&mut self, cx: &mut gpui::Context<Self>) {
+        let Some(storage) = self.shared_storage.clone() else {
+            return;
+        };
+        let work = cx
+            .background_executor()
+            .spawn(async move { storage.load_spaces(now_seconds()) });
+        cx.spawn(async move |this, cx| match work.await {
+            Ok(stored) => {
+                let _ = this.update(cx, |this, cx| {
+                    this.spaces
+                        .update(cx, |s, cx| s.set_stored_tabs(&stored, cx));
+                    cx.notify();
+                });
+            }
+            Err(error) => tracing::warn!(%error, "could not list the tabs of other Spaces"),
+        })
+        .detach();
+    }
+
+    /// Join `space` and activate its saved tab `tab`.
+    pub(crate) fn activate_parked_tab(
+        &mut self,
+        space: crate::spaces::SpaceId,
+        tab: TabId,
+        cx: &mut gpui::Context<Self>,
+    ) {
+        self.pending_shared_tab = Some(tab);
+        self.switch_space(space, cx);
     }
 
     fn restore_shared_space_tabs(
@@ -1238,6 +1274,7 @@ impl crate::Workspace {
         if revision_changed {
             self.cleanup_scrollback(cx);
         }
+        self.refresh_parked_tabs(cx);
         cx.notify();
     }
 
@@ -1308,7 +1345,20 @@ impl crate::Workspace {
             self.select_tab(id, window, cx);
         }
         self.apply_space_switch(join.target_local_id, cx);
+        if let Some(wanted) = self.pending_shared_tab.take() {
+            let id = self
+                .tabs
+                .read(cx)
+                .tabs_in_space(join.target_local_id)
+                .into_iter()
+                .find(|tab| tab.shared_id == wanted)
+                .map(|tab| tab.id);
+            if let Some(id) = id {
+                self.select_tab(id, window, cx);
+            }
+        }
         self.open_background_sessions(window, cx);
+        self.refresh_parked_tabs(cx);
         if join.conflict {
             labonair_notifications::notification_center(cx).update(cx, |center, cx| {
                 center.push(

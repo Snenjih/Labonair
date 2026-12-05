@@ -93,6 +93,50 @@ fn build_index(
     out
 }
 
+/// Replace hits on rows that do not apply with the control that would show
+/// them, so a search never renders an inapplicable row nor loses the match.
+pub(crate) fn reveal_hidden(
+    rows: Vec<SearchRow>,
+    all_fields: &[AnyField],
+    pages: &[SettingsPage],
+    value: &dyn Fn(&str) -> Option<serde_json::Value>,
+) -> Vec<SearchRow> {
+    let mut out: Vec<SearchRow> = Vec::with_capacity(rows.len());
+    for mut row in rows {
+        if let SearchTarget::Field(index) = row.target {
+            let path = all_fields[index].json_path;
+            let shown = crate::visibility::reveal(path, value);
+            if shown != path {
+                let Some((index, location)) = all_fields
+                    .iter()
+                    .position(|field| field.json_path == shown)
+                    .and_then(|i| field_location(pages, &all_fields[i]).map(|l| (i, l)))
+                else {
+                    continue;
+                };
+                row = SearchRow {
+                    target: SearchTarget::Field(index),
+                    page_index: location.page_index,
+                    page_title: pages[location.page_index].title,
+                    section: location.section,
+                };
+            }
+        }
+        if !out.iter().any(|seen| seen.target == row.target) {
+            out.push(row);
+        }
+    }
+    // Keep hits grouped by page after redirects.
+    let mut order: Vec<usize> = Vec::new();
+    for row in &out {
+        if !order.contains(&row.page_index) {
+            order.push(row.page_index);
+        }
+    }
+    out.sort_by_key(|row| order.iter().position(|page| *page == row.page_index));
+    out
+}
+
 /// A built index, opaque to callers beyond [`search`].
 pub(crate) struct SearchIndex(Vec<SearchEntry>);
 
@@ -228,7 +272,7 @@ mod tests {
             );
         };
         expect("tab bar location", "appearance.tabsLocation", "Appearance");
-        expect("zen", "appearance.zenModeShowHeader", "Appearance");
+        expect("zen", "appearance.zenModeShowStatusbar", "Appearance");
         // Fields now shown as tiles, segmented controls and sliders.
         expect("color scheme", "general.theme", "Appearance");
         expect(
@@ -236,7 +280,7 @@ mod tests {
             "appearance.translucentSurfaces",
             "Appearance",
         );
-        expect("pane layout", "appearance.paneLayout", "Appearance");
+        expect("pane style", "appearance.paneLayout", "Appearance");
         expect("ui density", "appearance.uiDensity", "Appearance");
         expect(
             "corner radius",
@@ -262,7 +306,23 @@ mod tests {
             "Terminal",
         );
         expect("animations", "appearance.animations", "Appearance");
-        expect("pane layout", "appearance.paneLayout", "Appearance");
+    }
+
+    #[test]
+    fn hits_on_inapplicable_rows_point_at_their_controller_once() {
+        let fields = all_fields();
+        let pages = crate::pages::pages(&[]);
+        let find = |path: &str| fields.iter().position(|f| f.json_path == path).unwrap();
+        let content = labonair_settings_content::SettingsContent::defaults();
+        let value = |path: &str| (fields[find(path)].get)(&content);
+        let rows = search(&index(), "glass", 50);
+        let shown = reveal_hidden(rows, &fields, &pages, &value);
+        let targets: Vec<_> = shown.iter().map(|row| row.target).collect();
+        for hidden in ["appearance.glassBlur", "appearance.glassTransparency"] {
+            assert!(!targets.contains(&SearchTarget::Field(find(hidden))));
+        }
+        let style = SearchTarget::Field(find("appearance.translucentSurfaces"));
+        assert_eq!(targets.iter().filter(|t| **t == style).count(), 1);
     }
 
     /// An exact `json_path` query finds exactly that field.

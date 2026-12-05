@@ -24,12 +24,24 @@
 use gpui::EventEmitter;
 
 use crate::context::WorkspaceIdentity;
+use crate::tabs::TabKind;
 
 pub type SpaceId = u64;
 
 /// Local handle of the placeholder Space seeded at process start (adopted by
 /// the first claimed shared Space). Not permanent and not special.
 pub const DEFAULT_SPACE_ID: SpaceId = 1;
+
+/// Display row of a tab saved in a Space this window has not joined: it has no
+/// live [`crate::tabs::Tab`] here until the Space is joined.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ParkedTab {
+    pub shared_id: labonair_workspace_storage::TabId,
+    pub kind: TabKind,
+    /// Terminal tab on a remote host.
+    pub ssh: bool,
+    pub label: String,
+}
 
 /// One named group of tabs.
 #[derive(Debug, Clone, PartialEq)]
@@ -45,6 +57,8 @@ pub struct Space {
     pub in_catalog: bool,
     pub participants: u32,
     pub shared_tab_count: u32,
+    /// Saved tabs from the shared store; only meaningful while `!loaded`.
+    pub parked_tabs: Vec<ParkedTab>,
     pub name: String,
     pub identity: WorkspaceIdentity,
     /// Which tab to reactivate when switching back into this space. `None`
@@ -82,6 +96,7 @@ impl SpaceStore {
                 in_catalog: false,
                 participants: 1,
                 shared_tab_count: 0,
+                parked_tabs: Vec::new(),
                 name: "Default".to_string(),
                 identity: WorkspaceIdentity::Standalone,
                 last_active_tab: None,
@@ -133,6 +148,7 @@ impl SpaceStore {
             in_catalog: false,
             participants: 0,
             shared_tab_count: 0,
+            parked_tabs: Vec::new(),
             name: name.into(),
             identity,
             last_active_tab: None,
@@ -174,12 +190,39 @@ impl SpaceStore {
                 in_catalog: true,
                 participants: 1,
                 shared_tab_count: 0,
+                parked_tabs: Vec::new(),
                 name,
                 identity,
                 last_active_tab: None,
             });
             cx.notify();
             id
+        }
+    }
+
+    /// Record every Space's saved tabs, so unjoined Spaces can list them.
+    pub fn set_stored_tabs(
+        &mut self,
+        stored: &[labonair_workspace_storage::StoredSpace],
+        cx: &mut gpui::Context<Self>,
+    ) {
+        let mut changed = false;
+        for space in &mut self.spaces {
+            let Some(saved) = stored.iter().find(|s| s.id == space.shared_id) else {
+                continue;
+            };
+            let parked: Vec<_> = saved
+                .tabs
+                .iter()
+                .filter_map(crate::shared_session::parked_tab)
+                .collect();
+            if space.parked_tabs != parked {
+                space.parked_tabs = parked;
+                changed = true;
+            }
+        }
+        if changed {
+            cx.notify();
         }
     }
 
@@ -230,6 +273,7 @@ impl SpaceStore {
                     in_catalog: true,
                     participants: summary.participant_count,
                     shared_tab_count: summary.tab_count,
+                    parked_tabs: Vec::new(),
                     name: summary.name.clone(),
                     identity: serde_json::from_value(summary.identity.clone())
                         .unwrap_or(WorkspaceIdentity::Standalone),
@@ -296,6 +340,7 @@ impl SpaceStore {
                 in_catalog: true,
                 participants: summary.participant_count,
                 shared_tab_count: summary.tab_count,
+                parked_tabs: Vec::new(),
                 name: summary.name.clone(),
                 identity: serde_json::from_value(summary.identity.clone())
                     .unwrap_or(WorkspaceIdentity::Standalone),
@@ -560,6 +605,54 @@ mod tests {
                 assert_ne!(id_c, id_a, "ids are never reassigned");
                 assert_ne!(id_c, id_b);
                 assert_eq!(s.active_id(), id_b);
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn unjoined_spaces_list_their_saved_tabs(cx: &mut TestAppContext) {
+        use labonair_workspace_storage::{SpaceId as Shared, StoredSpace, StoredTab, TabId};
+        let tab = |title: Option<&str>, kind: &str, state: serde_json::Value| StoredTab {
+            id: TabId::new(),
+            payload: serde_json::json!({"version": 1, "title": title, "tree": {"root": {
+                "type": "pane", "id": labonair_workspace_storage::PaneId::new(),
+                "kind": kind, "state": state}}}),
+            scrollback_keys: Vec::new(),
+        };
+        cx.update(|cx| {
+            let store = cx.new(|_| SpaceStore::new());
+            store.update(cx, |s, cx| {
+                let (a, b) = (Shared::new(), Shared::new());
+                s.hydrate_shared(&[summary(a, "A"), summary(b, "B")], a, cx);
+                s.set_stored_tabs(
+                    &[StoredSpace {
+                        id: b,
+                        name: "B".into(),
+                        identity: serde_json::Value::Null,
+                        revision: 1,
+                        last_used_sequence: 0,
+                        participant_count: 0,
+                        tabs: vec![
+                            tab(
+                                Some("logs"),
+                                "terminal",
+                                serde_json::json!({"kind": "local"}),
+                            ),
+                            tab(
+                                None,
+                                "terminal",
+                                serde_json::json!({"kind": "local", "cwd": "/x/app"}),
+                            ),
+                            tab(None, "editor", serde_json::json!({"path": "/x/main.rs"})),
+                        ],
+                    }],
+                    cx,
+                );
+                let other = s.find_shared(b).unwrap();
+                assert!(!other.loaded);
+                let labels: Vec<_> = other.parked_tabs.iter().map(|t| t.label.as_str()).collect();
+                assert_eq!(labels, ["logs", "app", "main.rs"]);
+                assert_eq!(other.parked_tabs[2].kind, TabKind::Editor);
             });
         });
     }

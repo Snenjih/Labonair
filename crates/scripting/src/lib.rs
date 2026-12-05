@@ -1862,7 +1862,9 @@ mod tests {
         let path =
             std::env::temp_dir().join(format!("labonair-lua-{}-{sequence}", std::process::id()));
         std::fs::create_dir_all(path.join("lua")).expect("create temp config");
-        path
+        // `resolve_module_path` takes a resolved root; macOS temp dirs sit
+        // behind a symlink.
+        path.canonicalize().expect("resolve temp config")
     }
 
     #[test]

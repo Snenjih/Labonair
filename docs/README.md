@@ -67,7 +67,7 @@ Authority order when sources disagree: the user's current decision → these doc
 | [0033](adr/0033-key-modes-in-keymap-file.md) | Key modes in the keymap file format | Accepted |
 | [0034](adr/0034-typed-commands-and-public-ids.md) | Typed command arguments, explicit targets, results and public ids | Accepted |
 | [0035](adr/0035-public-automation-event-catalog.md) | Public automation event catalog | Accepted |
-| [0036](adr/0036-local-automation-control-socket-and-cli.md) | Local automation control socket and CLI | Accepted |
+| [0036](adr/0036-local-automation-control-socket-and-cli.md) | Local automation control socket and CLI | Accepted; settings path superseded in part by 0049 |
 | [0037](adr/0037-cli-settings-validation.md) | CLI settings validation | Accepted |
 | [0038](adr/0038-luau-user-scripting-runtime.md) | Dedicated Luau runtime for user scripting | Accepted; process/filesystem restriction superseded by 0047 |
 | [0039](adr/0039-async-user-settings-reload.md) | Asynchronous user settings reload | Accepted |
@@ -80,3 +80,7 @@ Authority order when sources disagree: the user's current decision → these doc
 | [0046](adr/0046-deferred-power-user-settings-and-extensions.md) | Deferred power-user settings and extensions | Accepted |
 | [0047](adr/0047-user-script-host-bridge.md) | User script host bridge | Accepted; remaining UI, dynamic status, function-binding, and layout APIs superseded by 0048 |
 | [0048](adr/0048-defer-lua-ui-and-contribution-apis.md) | Defer Lua UI and dynamic contribution APIs | Accepted |
+| [0049](adr/0049-move-control-socket-setting-to-general.md) | Move the control socket setting to General | Accepted |
+| [0050](adr/0050-no-titlebar-with-sidebar-tabs.md) | No titlebar with sidebar tabs; remove the header Zen setting | Accepted |
+| [0051](adr/0051-settings-visibility-and-single-density.md) | Conditional Settings rows and one density control | Accepted |
+| [0052](adr/0052-tab-icon-registry.md) | Tab-icon registry and tile artwork | Accepted |

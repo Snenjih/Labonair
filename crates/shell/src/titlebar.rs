@@ -22,14 +22,17 @@
 //! it zooms the window. Interactive children handle their own clicks; only a
 //! bare press-and-drag on empty background moves the window.
 //!
-//! `zen_mode_show_header` still gates the whole thing — when off, the titlebar
-//! renders nothing and the OS window frame / traffic lights take over.
+//!
+//! With `tabsLocation == "sidebar"` there is no titlebar (ADR 0050): this view
+//! then renders only the global menu button, which the workspace places in the
+//! sidebar footer or the window-controls corner.
+
+use std::{cell::Cell, rc::Rc};
 
 use gpui::{
-    canvas, div, point, prelude::FluentBuilder, px, App, Bounds, ClickEvent, Context, Entity,
-    EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Render,
-    StatefulInteractiveElement, Styled, Window, WindowControlArea,
+    canvas, div, point, prelude::FluentBuilder, px, App, Bounds, Context, Entity, EventEmitter,
+    FocusHandle, Focusable, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
+    ParentElement, Pixels, Point, Render, Styled, Window,
 };
 use labonair_command_palette::CommandSubmenu;
 use labonair_settings::{Settings as _, SettingsStore, ThemeSettings};
@@ -84,9 +87,8 @@ pub struct Titlebar {
     /// The `⋯` trigger's window-space bounds from the last paint, measured by
     /// a `canvas` probe. Drives [`global_menu_anchor`].
     trigger_bounds: Option<Bounds<Pixels>>,
-    /// Drag-to-move latch: set on a background press, consumed on the first
-    /// move (→ `start_window_move`), cleared on release.
-    should_move: bool,
+    /// Drag-to-move latch of [`crate::window_drag::region`].
+    drag_latch: Rc<Cell<bool>>,
     focus_handle: FocusHandle,
 }
 
@@ -108,7 +110,7 @@ impl Titlebar {
             menu_open: false,
             menu_anchor: point(px(0.0), px(HEADER_H)),
             trigger_bounds: None,
-            should_move: false,
+            drag_latch: Rc::default(),
             focus_handle: cx.focus_handle(),
         }
     }
@@ -247,15 +249,10 @@ impl Render for Titlebar {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let _span =
             tracing::trace_span!(target: "labonair::perf", "render", view = "titlebar").entered();
-        let show_header = ThemeSettings::try_get(cx)
-            .map(|s| s.zen_mode_show_header())
-            .unwrap_or(true);
-        if !show_header {
-            // `zen_mode_show_header == false`: no custom titlebar — the OS
-            // frame / traffic lights take over. On macOS the window still uses
-            // `appears_transparent`, so the tabs simply move into the Tabs
-            // sidebar panel via `tabs_location` if the user wants them.
-            return div().into_any_element();
+        let tabs_in_sidebar =
+            ThemeSettings::try_get(cx).is_some_and(|s| s.tabs_location() == "sidebar");
+        if tabs_in_sidebar {
+            return self.render_account_menu(cx).into_any_element();
         }
 
         // Floating layer (comfortable pane layout): the titlebar has no fill
@@ -270,17 +267,11 @@ impl Render for Titlebar {
             )
         };
 
-        // `tabsLocation === "sidebar"` moves the tab strip out of the titlebar
-        // and into the Tabs sidebar panel.
-        let tabs_in_sidebar = ThemeSettings::try_get(cx)
-            .map(|s| s.tabs_location() == "sidebar")
-            .unwrap_or(false);
-        let tabs = (!tabs_in_sidebar).then(|| {
-            self.workspace
-                .update(cx, |w, cx| w.render_tab_bar(cx).into_any_element())
-        });
+        let tabs = self
+            .workspace
+            .update(cx, |w, cx| w.render_tab_bar(cx).into_any_element());
 
-        div()
+        let bar = div()
             .id("titlebar")
             .relative()
             .flex()
@@ -294,37 +285,9 @@ impl Render for Titlebar {
             .when(!floating, |bar| {
                 bar.bg(toolbar).border_b_1().border_color(border)
             })
-            // The background is a window drag region; double-click zooms.
-            // Interactive children consume their own
-            // clicks, so this only fires on empty background.
-            .window_control_area(WindowControlArea::Drag)
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _: &MouseDownEvent, _w, cx| {
-                    this.should_move = true;
-                    cx.notify();
-                }),
-            )
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|this, _: &MouseUpEvent, _w, _cx| {
-                    this.should_move = false;
-                }),
-            )
-            .on_mouse_move(cx.listener(|this, _: &MouseMoveEvent, window, _cx| {
-                if this.should_move {
-                    this.should_move = false;
-                    crate::window_drag::start(window);
-                }
-            }))
-            .on_click(cx.listener(|_, ev: &ClickEvent, window, _cx| {
-                if ev.click_count() == 2 {
-                    window.titlebar_double_click();
-                }
-            }))
-            .child(div().flex_1().min_w_0().children(tabs))
-            .child(self.render_account_menu(cx))
-            .into_any_element()
+            .child(div().flex_1().min_w_0().child(tabs))
+            .child(self.render_account_menu(cx));
+        crate::window_drag::region(bar, self.drag_latch.clone()).into_any_element()
     }
 }
 

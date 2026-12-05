@@ -79,7 +79,7 @@ mod slider;
 mod stack;
 mod switch;
 mod tab;
-mod tab_tile;
+mod tab_icon;
 #[cfg(test)]
 mod test_support;
 mod text_field;
@@ -126,7 +126,7 @@ pub use popup_presence::take_popup_on_screen;
 pub use presence::{exit_duration, exit_fade, Presence, PresenceSlot, PresenceStep};
 pub use preview_tile::{
     preview_tile, preview_tile_group, selected_index, step_selection, ColorSchemeChoice,
-    InterfaceStyleChoice, PreviewKind, PreviewTile, PreviewTileGroup, TileMock,
+    InterfaceStyleChoice, PreviewKind, PreviewTile, PreviewTileGroup, TabsLocationChoice, TileMock,
 };
 pub use search_field::{search_clear_button, search_field, search_input};
 pub use segmented::{segmented_control, SegmentSize, SegmentVariant, SegmentedControl};
@@ -136,7 +136,7 @@ pub use select::{
     SELECT_SEARCH_THRESHOLD,
 };
 pub use settings_widgets::{
-    category_chip, settings_group, settings_row, slider_control, slider_row, ChipHue,
+    category_icon, settings_group, settings_row, slider_control, slider_row, CategoryIcon,
     SettingsGroup, SettingsRow, SETTINGS_ROW_MIN_HEIGHT,
 };
 pub use slider::{slider, SliderEvent, SliderState, SliderValue};
@@ -146,9 +146,8 @@ pub use tab::{
     floating_tab_strip, floating_tab_strip_styled, tab_drop_marker, tab_group_gap, tab_item,
     TabDensity, TabDropSide, TabItemBuilder, TabLayout, TabMetrics, TabShape, TabStyle,
 };
-pub use tab_tile::{
-    stack_width, tab_tile, tab_tile_stack, terminal_state_look, tile_colors, tile_rim, StateTint,
-    TabTileSpec, TerminalTabState, MAX_STACKED_TILES, TILE_SIZE,
+pub use tab_icon::{
+    stack_width, tab_icon, tab_icon_stack, TabIcon, MAX_STACKED_ICONS, TAB_ICON_SIZE,
 };
 pub use text_field::{
     caret, field_input, text_area_surface, text_field, text_field_surface,
