@@ -762,10 +762,15 @@ mod tests {
         ));
     }
 
+    /// macOS `temp_dir()` alone nearly fills the Unix socket path limit.
+    fn short_temp_dir() -> std::path::PathBuf {
+        std::path::PathBuf::from("/tmp")
+    }
+
     #[tokio::test]
     async fn private_listener_checks_modes_and_same_uid() {
         use std::os::unix::fs::MetadataExt;
-        let dir = std::env::temp_dir().join(format!(
+        let dir = short_temp_dir().join(format!(
             "labonair-control-{}-{}",
             std::process::id(),
             labonair_util::time::now_millis()
@@ -799,7 +804,7 @@ mod tests {
         if effective_uid() == 0 {
             return;
         }
-        let dir = std::env::temp_dir().join(format!(
+        let dir = short_temp_dir().join(format!(
             "labonair-control-manager-{}-{}",
             std::process::id(),
             labonair_util::time::now_millis()
