@@ -8381,6 +8381,7 @@ impl Workspace {
                 labonair_panel::DockPosition::Right => crate::frame_insets::DockEdge::Right,
                 labonair_panel::DockPosition::Bottom => crate::frame_insets::DockEdge::Bottom,
             },
+            Self::tabs_in_sidebar(cx),
         );
         let card = Palette::from_theme(self.theme.read(cx));
         let is_bottom = pos == DockPosition::Bottom;
