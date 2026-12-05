@@ -26,8 +26,9 @@
 use std::rc::Rc;
 
 use gpui::{
-    div, prelude::FluentBuilder, px, App, ClickEvent, Div, FontWeight, Hsla, InteractiveElement,
-    IntoElement, ParentElement, Pixels, SharedString, StatefulInteractiveElement, Styled, Window,
+    div, prelude::FluentBuilder, px, relative, App, ClickEvent, Div, FontWeight, Hsla,
+    InteractiveElement, IntoElement, ParentElement, Pixels, SharedString,
+    StatefulInteractiveElement, Styled, Window,
 };
 use labonair_theme_tokens::Theme;
 
@@ -36,8 +37,11 @@ use crate::pane_bar::PaneLayoutStyle;
 use crate::segmented::adjacent_segment_index;
 use crate::DISABLED_OPACITY;
 
-/// Mock width, before density scaling.
-const MOCK_WIDTH: f32 = 112.0;
+/// Narrowest comfortable tile width before density scaling: tiles share the
+/// row, grow up to [`MOCK_MAX_WIDTH`] and wrap only below this.
+const MOCK_MIN_WIDTH: f32 = 72.0;
+/// Widest a tile grows, before density scaling.
+const MOCK_MAX_WIDTH: f32 = 160.0;
 /// Mock height, before density scaling.
 const MOCK_HEIGHT: f32 = 72.0;
 
@@ -59,12 +63,22 @@ pub enum InterfaceStyleChoice {
     Glassy,
 }
 
+/// Where a [`PreviewKind::TabsLocation`] tile draws the tabs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TabsLocationChoice {
+    /// A row of tabs in the titlebar.
+    Titlebar,
+    /// A column of tabs in the sidebar, no titlebar.
+    Sidebar,
+}
+
 /// What a tile's mini-window depicts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PreviewKind {
     ColorScheme(ColorSchemeChoice),
     InterfaceStyle(InterfaceStyleChoice),
     PaneLayout(PaneLayoutStyle),
+    TabsLocation(TabsLocationChoice),
     /// A theme family: left half its light variant, right half its dark one.
     /// Supply both with [`PreviewTile::colors`].
     Theme,
@@ -234,7 +248,9 @@ impl IntoElement for PreviewTileGroup {
             .flex()
             .flex_row()
             .flex_wrap()
-            .gap(c.space(16.0))
+            .w_full()
+            .min_w_0()
+            .gap(c.space(12.0))
             .when(disabled, |group| group.opacity(DISABLED_OPACITY))
             .children(tiles.into_iter().enumerate().map(|(index, tile)| {
                 let on = tile.key == selected;
@@ -249,9 +265,15 @@ impl IntoElement for PreviewTileGroup {
                     .flex()
                     .flex_col()
                     .items_center()
+                    .flex_grow()
+                    .flex_shrink()
+                    .flex_basis(c.space(MOCK_MIN_WIDTH))
+                    .min_w_0()
+                    .max_w(c.space(MOCK_MAX_WIDTH))
                     .gap(c.space(6.0))
                     .child(
                         div()
+                            .w_full()
                             .p(px(2.0))
                             .border_2()
                             .rounded(px(c.radius.lg))
@@ -264,6 +286,8 @@ impl IntoElement for PreviewTileGroup {
                     )
                     .child(
                         div()
+                            .max_w_full()
+                            .text_center()
                             .text_size(c.control_space(12.0))
                             .text_color(if on { c.fg } else { c.muted })
                             .when(on, |label| label.font_weight(FontWeight::BOLD))
@@ -317,20 +341,22 @@ fn tile_colors(tile: &PreviewTile, c: &Palette) -> (TileMock, TileMock) {
             TileMock::from_theme(&Theme::light()),
             TileMock::from_theme(&Theme::dark()),
         ),
-        PreviewKind::InterfaceStyle(_) | PreviewKind::PaneLayout(_) => {
+        PreviewKind::InterfaceStyle(_)
+        | PreviewKind::PaneLayout(_)
+        | PreviewKind::TabsLocation(_) => {
             let current = TileMock::from_palette(c);
             (current, current)
         }
     }
 }
 
-/// The mini-window for `kind`.
+/// The mini-window for `kind`. It fills the tile's width.
 fn mock(c: &Palette, kind: PreviewKind, light: TileMock, dark: TileMock) -> Div {
-    let (width, height) = (c.space(MOCK_WIDTH), c.space(MOCK_HEIGHT));
+    let height = c.space(MOCK_HEIGHT);
     let frame = div()
         .relative()
         .flex_shrink_0()
-        .w(width)
+        .w_full()
         .h(height)
         .overflow_hidden()
         .rounded(px(c.radius.md))
@@ -338,64 +364,59 @@ fn mock(c: &Palette, kind: PreviewKind, light: TileMock, dark: TileMock) -> Div 
         .border_color(c.line_subtle);
     match kind {
         PreviewKind::ColorScheme(ColorSchemeChoice::Light) => {
-            frame.child(window_mock(c, width, height, light, None, None))
+            frame.child(window_mock(c, height, light, None, None, None))
         }
         PreviewKind::ColorScheme(ColorSchemeChoice::Dark) => {
-            frame.child(window_mock(c, width, height, dark, None, None))
+            frame.child(window_mock(c, height, dark, None, None, None))
         }
         PreviewKind::ColorScheme(ColorSchemeChoice::Auto) | PreviewKind::Theme => {
-            split_mock(frame, c, width, height, light, dark)
+            split_mock(frame, c, height, light, dark)
         }
         PreviewKind::InterfaceStyle(style) => {
-            frame.child(window_mock(c, width, height, light, Some(style), None))
+            frame.child(window_mock(c, height, light, Some(style), None, None))
         }
         PreviewKind::PaneLayout(layout) => {
-            frame.child(window_mock(c, width, height, light, None, Some(layout)))
+            frame.child(window_mock(c, height, light, None, Some(layout), None))
+        }
+        PreviewKind::TabsLocation(tabs) => {
+            frame.child(window_mock(c, height, light, None, None, Some(tabs)))
         }
     }
 }
 
 /// Left half `light`, right half `dark`: two clipped columns of the same mock.
-fn split_mock(
-    frame: Div,
-    c: &Palette,
-    width: Pixels,
-    height: Pixels,
-    light: TileMock,
-    dark: TileMock,
-) -> Div {
-    let half = width / 2.0;
-    let side = |colors: TileMock, shift: Pixels| {
+fn split_mock(frame: Div, c: &Palette, height: Pixels, light: TileMock, dark: TileMock) -> Div {
+    let side = |colors: TileMock, shift: f32| {
         div()
             .relative()
-            .flex_shrink_0()
-            .w(half)
+            .w(relative(0.5))
             .h_full()
             .overflow_hidden()
             .child(
                 div()
                     .absolute()
                     .top_0()
-                    .left(shift)
-                    .child(window_mock(c, width, height, colors, None, None)),
+                    .left(relative(shift))
+                    .w(relative(2.0))
+                    .child(window_mock(c, height, colors, None, None, None)),
             )
     };
     frame
         .flex()
         .flex_row()
-        .child(side(light, px(0.0)))
-        .child(side(dark, -half))
+        .child(side(light, 0.0))
+        .child(side(dark, -1.0))
 }
 
 /// A tiny application window: titlebar, sidebar and content, drawn from
 /// `colors`. `style` and `layout` vary the material and the pane arrangement.
 fn window_mock(
     c: &Palette,
-    width: Pixels,
     height: Pixels,
     colors: TileMock,
     style: Option<InterfaceStyleChoice>,
     layout: Option<PaneLayoutStyle>,
+    tabs: Option<TabsLocationChoice>,
 ) -> Div {
     let glassy = style == Some(InterfaceStyleChoice::Glassy);
     // GPUI clips to rectangles, so the mock rounds its own outer corners.
@@ -424,7 +445,13 @@ fn window_mock(
                 .size(c.space(3.0))
                 .rounded_full()
                 .bg(colors.muted.opacity(0.7))
-        }));
+        }))
+        .when(tabs == Some(TabsLocationChoice::Titlebar), |bar| {
+            bar.child(div().w(c.space(4.0)))
+                .child(line(18.0, colors.accent))
+                .child(line(18.0, colors.muted.opacity(0.5)))
+                .child(line(18.0, colors.muted.opacity(0.5)))
+        });
     let sidebar = div()
         .flex()
         .flex_col()
@@ -434,6 +461,17 @@ fn window_mock(
         .p(c.space(5.0))
         .rounded_bl(corner)
         .bg(surface(colors.sidebar))
+        .when(tabs == Some(TabsLocationChoice::Sidebar), |bar| {
+            // No titlebar: the window controls sit above the tab column.
+            bar.rounded_tl(corner)
+                .child(div().flex().gap(c.space(3.0)).children((0..3).map(|_| {
+                    div()
+                        .size(c.space(3.0))
+                        .rounded_full()
+                        .bg(colors.muted.opacity(0.7))
+                })))
+                .child(line(18.0, colors.accent))
+        })
         .child(line(16.0, colors.fg.opacity(0.55)))
         .child(line(12.0, colors.muted.opacity(0.5)))
         .child(line(14.0, colors.muted.opacity(0.5)));
@@ -479,7 +517,7 @@ fn window_mock(
     div()
         .flex()
         .flex_col()
-        .w(width)
+        .w_full()
         .h(height)
         .rounded(corner)
         .bg(if glassy {
@@ -487,7 +525,9 @@ fn window_mock(
         } else {
             colors.bg
         })
-        .child(titlebar)
+        .when(tabs != Some(TabsLocationChoice::Sidebar), |window| {
+            window.child(titlebar)
+        })
         .child(
             div()
                 .flex()
@@ -542,6 +582,8 @@ mod tests {
             PreviewKind::InterfaceStyle(InterfaceStyleChoice::Glassy),
             PreviewKind::PaneLayout(PaneLayoutStyle::Comfortable),
             PreviewKind::PaneLayout(PaneLayoutStyle::Compact),
+            PreviewKind::TabsLocation(TabsLocationChoice::Titlebar),
+            PreviewKind::TabsLocation(TabsLocationChoice::Sidebar),
             PreviewKind::Theme,
         ]
     }

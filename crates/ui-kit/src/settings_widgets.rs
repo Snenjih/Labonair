@@ -81,6 +81,7 @@ impl IntoElement for SettingsGroup {
             .flex()
             .flex_col()
             .w_full()
+            .min_w_0()
             .overflow_hidden()
             .rounded(px(c.radius.lg))
             .bg(c.card)
@@ -97,6 +98,7 @@ impl IntoElement for SettingsGroup {
             .flex()
             .flex_col()
             .w_full()
+            .min_w_0()
             .gap(c.space(8.0))
             .when_some(title, |group, title| {
                 group.child(
