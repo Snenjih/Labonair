@@ -67,8 +67,6 @@ macro_rules! paths {
     };
 }
 
-const AUTOMATION_GROUPS: &[Group] = &[("Control socket", paths!("automation": "controlSocket"))];
-
 /// Build the Settings navigation in its visible product order: the seven
 /// generated categories, then the owner pages (Keymap, Hosts) that owners
 /// contribute at [`labonair_settings::FIRST_OWNER_PAGE_INDEX`].
@@ -97,13 +95,6 @@ pub fn pages(surfaces: &[SettingsSurface]) -> Vec<SettingsPage> {
                 "Active-pane highlight colour and opacity, dimming of inactive panes.",
                 APPEARANCE_PANE_FOCUS,
             )],
-        ),
-        page(
-            "automation",
-            "Automation",
-            &["automation"],
-            AUTOMATION_GROUPS,
-            vec![],
         ),
         // Owner surfaces (colour theme, icon theme, background) are inserted
         // into these sections by `compose_owner_surfaces`; the page owns no
@@ -411,6 +402,7 @@ const GENERAL_GROUPS: &[Group] = &[
         paths!("general": "defaultStartupTab", "restoreWindowState", "sessionRestore"),
     ),
     ("Updates", paths!("general": "checkForUpdates")),
+    ("Automation", paths!("general": "controlSocket")),
     (
         "Panes",
         paths!("workspace": "focusFollowsMouse", "autobalanceSplits"),
@@ -1045,7 +1037,6 @@ mod tests {
             [
                 "General",
                 "Appearance",
-                "Automation",
                 "Themes",
                 "Editor",
                 "Languages & Tools",

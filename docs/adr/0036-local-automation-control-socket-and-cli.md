@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted
+Accepted; settings path superseded in part by [ADR 0049](0049-move-control-socket-setting-to-general.md).
 
 ## Context
 

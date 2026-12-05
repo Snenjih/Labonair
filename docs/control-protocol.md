@@ -1,6 +1,6 @@
 # Local control protocol
 
-The protocol is owned by `labonair-control` and defined by [ADR 0036](adr/0036-local-automation-control-socket-and-cli.md). The Unix socket is available only when the user-only `automation.controlSocket` setting is `"on"`. Each process binds `<data_dir>/control/c-<pid>.sock`; the CLI also recognizes legacy `c.sock` during migration. The directory is `0700`, the socket is `0600`, and each accepted connection must have the app's uid. Labonair refuses to start the listener as uid 0. No TCP listener or remote pairing is provided.
+The protocol is owned by `labonair-control` and defined by [ADR 0036](adr/0036-local-automation-control-socket-and-cli.md). The Unix socket is available only when the user-only `general.controlSocket` setting is `"on"`. Each process binds `<data_dir>/control/c-<pid>.sock`; the CLI also recognizes legacy `c.sock` during migration. The directory is `0700`, the socket is `0600`, and each accepted connection must have the app's uid. Labonair refuses to start the listener as uid 0. No TCP listener or remote pairing is provided.
 
 ## Framing and negotiation
 

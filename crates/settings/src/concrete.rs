@@ -13,7 +13,6 @@
 
 use labonair_settings_content::{
     appearance::{Animations, AppearanceContent, PaneLayout},
-    automation::{AutomationContent, ControlSocketSetting},
     connections::ConnectionsContent,
     editor::{
         EditorContent, EditorCursorStyle, EditorDiagnosticMaxSeverity, EditorDocumentColorMode,
@@ -22,7 +21,7 @@ use labonair_settings_content::{
         EditorScrollbarVisibility, MultiCursorModifier, SearchSeedBehavior, VimCursorShape,
     },
     file_manager::{default_sftp_columns, FileManagerContent, SftpColumn},
-    general::{GeneralContent, StartupTab, ThemePref},
+    general::{ControlSocketSetting, GeneralContent, StartupTab, ThemePref},
     terminal::{
         CursorStyle, FastScrollModifier, OrphanSessions, ResumeOnRestore, SessionHostMode,
         TerminalContent, DEFAULT_WORD_SEPARATOR,
@@ -42,24 +41,6 @@ fn bounded_finite_float(value: Option<f32>, default: f32, min: f32, max: f32) ->
         .clamp(min, max)
 }
 
-/// `automation` area — user-only local automation control policy.
-#[derive(Clone, Debug, PartialEq, RegisterSetting)]
-pub struct AutomationSettings(AutomationContent);
-
-impl Settings for AutomationSettings {
-    fn from_settings(content: &SettingsContent) -> Self {
-        let mut merged = AutomationContent::defaults();
-        merged.merge_from(&content.automation);
-        Self(merged)
-    }
-}
-
-impl AutomationSettings {
-    pub fn control_socket(&self) -> ControlSocketSetting {
-        self.0.control_socket.unwrap_or_default()
-    }
-}
-
 /// `general` area — startup / lifecycle behaviour (app color-mode preference,
 /// update checks, session restore, the startup tab).
 #[derive(Clone, Debug, PartialEq, RegisterSetting)]
@@ -76,6 +57,10 @@ impl Settings for GeneralSettings {
 impl GeneralSettings {
     pub fn content(&self) -> &GeneralContent {
         &self.0
+    }
+
+    pub fn control_socket(&self) -> ControlSocketSetting {
+        self.0.control_socket.unwrap_or_default()
     }
 
     /// App color-mode preference (`System` follows the OS appearance).

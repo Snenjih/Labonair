@@ -15,7 +15,8 @@
     // empty-workspace surface.
     "defaultStartupTab": "empty",
     "checkForUpdates": true,
-    "sessionRestore": true
+    "sessionRestore": true,
+    "controlSocket": "off"
   },
 
   "appearance": {
@@ -60,11 +61,6 @@
     "dimInactivePanes": false,
     "zenModeShowHeader": true,
     "zenModeShowStatusbar": true
-  },
-
-  "automation": {
-    // Same-user local control socket. Project settings cannot enable this.
-    "controlSocket": "off"
   },
 
   "terminal": {
