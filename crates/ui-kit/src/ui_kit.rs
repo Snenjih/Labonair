@@ -136,7 +136,7 @@ pub use select::{
     SELECT_SEARCH_THRESHOLD,
 };
 pub use settings_widgets::{
-    category_chip, settings_group, settings_row, slider_control, slider_row, ChipHue,
+    category_icon, settings_group, settings_row, slider_control, slider_row, CategoryIcon,
     SettingsGroup, SettingsRow, SETTINGS_ROW_MIN_HEIGHT,
 };
 pub use slider::{slider, SliderEvent, SliderState, SliderValue};

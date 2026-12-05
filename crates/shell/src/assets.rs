@@ -22,6 +22,7 @@ use rust_embed::RustEmbed;
 #[folder = "assets/"]
 #[include = "icons/*"]
 #[include = "brand/*"]
+#[include = "categories/*"]
 #[include = "icons/file_icons/*"]
 #[include = "icons/material_icon_theme/*"]
 pub struct EmbeddedAssets;
@@ -81,6 +82,13 @@ mod tests {
                 "missing asset for {icon:?} ({})",
                 icon.path()
             );
+        }
+    }
+
+    #[test]
+    fn every_category_icon_has_an_asset() {
+        for icon in labonair_ui_kit::CategoryIcon::ALL {
+            assert!(Assets.load(icon.path()).unwrap().is_some(), "{icon:?}");
         }
     }
 

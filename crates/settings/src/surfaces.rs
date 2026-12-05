@@ -21,8 +21,8 @@ impl SettingsSurfaceId {
 }
 
 /// Navigation index of the first owner page (Keymap, Hosts): the generated main
-/// categories (General, Appearance, Themes, Editor, Languages & Tools,
-/// Search & Files, Terminal) come first. `labonair-settings-ui`'s page tests pin
+/// categories (General, Appearance, Themes, Editor, Terminal,
+/// Languages & Tools, Search & Files) come first. `labonair-settings-ui`'s page tests pin
 /// this to the number of generated pages.
 pub const FIRST_OWNER_PAGE_INDEX: usize = 7;
 
