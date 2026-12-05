@@ -433,7 +433,9 @@ mod tests {
                     .as_nanos()
             ));
             std::fs::create_dir_all(&path).expect("create temp directory");
-            Self(path)
+            // Targets are resolved through symlinks; macOS temp dirs sit
+            // behind one (`/var` -> `/private/var`).
+            Self(std::fs::canonicalize(path).expect("resolve temp directory"))
         }
     }
     impl Drop for TempDir {
