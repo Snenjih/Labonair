@@ -1,15 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Snenjih
 
-//! Label, icon and hover list of a tab that is a pane group (R10-002).
+//! Label and hover list of a tab that is a pane group (R10-002).
 //!
 //! Rules (plan "Tab-Name/Icon einer Gruppe"):
 //!
-//! * single pane: the pane's own title and icon;
+//! * single pane: the pane's own title;
 //! * group: the user's `custom_title`, otherwise `"<active pane title> +N"`
 //!   where `N` is the number of *other* panes;
-//! * icon: the shared kind icon when every pane has the same [`PaneKind`],
-//!   otherwise [`GENERIC_PANES_ICON`];
+//! * icons come from [`crate::tab_icons`], not from here;
 //! * hover list: one [`PaneListEntry`] per pane in visual order, the active
 //!   one flagged.
 //!
@@ -20,19 +19,13 @@
 //! The functions are pure: they take the visual pane order and the
 //! [`PaneMetaStore`] and never touch GPUI.
 
-use labonair_ui_kit::IconName;
-
 use crate::pane::PaneId;
-use crate::pane_kind::{PaneKind, PaneMetaStore};
-
-/// Icon of a group whose panes are of mixed kinds.
-pub const GENERIC_PANES_ICON: IconName = IconName::Split;
+use crate::pane_kind::PaneMetaStore;
 
 /// One row of the hover popover.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PaneListEntry {
     pub id: PaneId,
-    pub icon: IconName,
     pub title: String,
     pub active: bool,
 }
@@ -41,7 +34,6 @@ pub struct PaneListEntry {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GroupLabel {
     pub title: String,
-    pub icon: IconName,
     /// Number of panes the label is computed from.
     pub pane_count: usize,
 }
@@ -67,7 +59,6 @@ pub fn pane_list(
         .filter_map(|id| {
             store.get(id).map(|m| PaneListEntry {
                 id,
-                icon: m.icon,
                 title: m.display_title().to_string(),
                 active: Some(id) == active,
             })
@@ -75,7 +66,7 @@ pub fn pane_list(
         .collect()
 }
 
-/// The group's tab label and icon.
+/// The group's tab label.
 pub fn group_label(
     order: &[PaneId],
     store: &PaneMetaStore,
@@ -88,7 +79,6 @@ pub fn group_label(
     let Some(current) = list.iter().find(|e| e.active) else {
         return GroupLabel {
             title: custom.unwrap_or("Empty").to_string(),
-            icon: GENERIC_PANES_ICON,
             pane_count: 0,
         };
     };
@@ -99,21 +89,7 @@ pub fn group_label(
         None => format!("{} +{}", current.title, pane_count - 1),
     };
 
-    let kinds: Vec<PaneKind> = list.iter().filter_map(|e| store.kind(e.id)).collect();
-    let uniform = kinds.windows(2).all(|w| w[0] == w[1]);
-    let icon = if pane_count == 1 {
-        // A single pane keeps its own icon, which an adapter may have refined.
-        current.icon
-    } else if uniform {
-        kinds.first().map_or(GENERIC_PANES_ICON, |k| k.icon())
-    } else {
-        GENERIC_PANES_ICON
-    };
-    GroupLabel {
-        title,
-        icon,
-        pane_count,
-    }
+    GroupLabel { title, pane_count }
 }
 
 /// Suppression conditions for the hover list (edge cases: no preview while a
@@ -134,7 +110,7 @@ pub fn hover_list_allowed(gate: HoverGate, pane_count: usize) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::pane_kind::PaneMeta;
+    use crate::pane_kind::{PaneKind, PaneMeta};
 
     fn store(items: &[(PaneId, PaneKind, &str)]) -> PaneMetaStore {
         let mut s = PaneMetaStore::new();
@@ -145,19 +121,11 @@ mod tests {
     }
 
     #[test]
-    fn single_pane_uses_its_own_label_and_icon() {
+    fn single_pane_uses_its_own_label() {
         let s = store(&[(1, PaneKind::Editor, "main.rs")]);
         let l = group_label(&[1], &s, Some(1), None);
         assert_eq!(l.title, "main.rs");
-        assert_eq!(l.icon, PaneKind::Editor.icon());
         assert_eq!(l.pane_count, 1);
-    }
-
-    #[test]
-    fn single_pane_keeps_a_refined_adapter_icon() {
-        let mut s = store(&[(1, PaneKind::Editor, "a")]);
-        s.set_icon(1, IconName::Globe);
-        assert_eq!(group_label(&[1], &s, Some(1), None).icon, IconName::Globe);
     }
 
     #[test]
@@ -169,20 +137,7 @@ mod tests {
         ]);
         let l = group_label(&[1, 2, 3], &s, Some(2), None);
         assert_eq!(l.title, "htop +2");
-        // Same kind everywhere -> that kind's icon.
-        assert_eq!(l.icon, PaneKind::Terminal.icon());
         assert_eq!(l.pane_count, 3);
-    }
-
-    #[test]
-    fn mixed_kinds_get_the_generic_icon() {
-        let s = store(&[
-            (1, PaneKind::Terminal, "zsh"),
-            (2, PaneKind::Editor, "a.rs"),
-        ]);
-        let l = group_label(&[1, 2], &s, Some(2), None);
-        assert_eq!(l.title, "a.rs +1");
-        assert_eq!(l.icon, GENERIC_PANES_ICON);
     }
 
     #[test]
@@ -219,7 +174,6 @@ mod tests {
         assert_eq!(list.iter().map(|e| e.id).collect::<Vec<_>>(), vec![3, 1, 2]);
         assert_eq!(list.iter().filter(|e| e.active).count(), 1);
         assert!(list[1].active);
-        assert_eq!(list[0].icon, PaneKind::Sftp.icon());
         assert_eq!(list[2].title, "a.rs");
     }
 
@@ -235,7 +189,6 @@ mod tests {
         assert!(list[0].active && !list[1].active);
         let empty = group_label(&[], &s, None, None);
         assert_eq!(empty.pane_count, 0);
-        assert_eq!(empty.icon, GENERIC_PANES_ICON);
         assert_eq!(group_label(&[], &s, None, Some("x")).title, "x");
     }
 

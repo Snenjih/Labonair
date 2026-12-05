@@ -70,15 +70,6 @@ pub(crate) struct AgentPane {
     tracker: Tracker,
 }
 
-pub(crate) fn icon(agent: Agent) -> IconName {
-    match agent {
-        Agent::ClaudeCode => IconName::AiClaude,
-        Agent::Codex => IconName::AiOpenAi,
-        Agent::Pi => IconName::AgentPi,
-        Agent::OpenCode => IconName::AiOpenCode,
-    }
-}
-
 /// Status badge after the tab title: spinner / yellow "!" / blue dot.
 pub(crate) fn badge(status: AgentStatus, c: &Palette) -> AnyElement {
     match status {
@@ -100,17 +91,6 @@ pub(crate) fn badge(status: AgentStatus, c: &Palette) -> AnyElement {
 }
 
 impl Workspace {
-    /// The agent to show for a tab: the pane with the most urgent status
-    /// (NeedsInput > Working > Done > no badge) among all of the tab's panes.
-    pub(crate) fn tab_agent(&self, tab_id: u64) -> Option<&AgentPane> {
-        self.layouts
-            .get(&tab_id)?
-            .leaves()
-            .into_iter()
-            .filter_map(|p| self.agents.get(&p))
-            .max_by_key(|a| a.status.map_or(0, urgency))
-    }
-
     /// The status badge of a tab, honouring `agentStatusAlerts.*.tabBadge`.
     pub(crate) fn tab_agent_badge(&self, tab_id: u64, cx: &gpui::App) -> Option<AgentStatus> {
         let statuses = self
@@ -136,7 +116,7 @@ impl Workspace {
         let ids: Vec<_> = self.panes.keys().copied().collect();
         for id in ids {
             let view = self.panes[&id].view.read(cx);
-            // Foreground program tile (node, python, htop ...); idle shell = none.
+            // Foreground program (node, python, htop ...): drives icon and label.
             let foreground = view.handle().foreground_process();
             let foreground_name = foreground.as_ref().map(|process| process.name.clone());
             let previous_name = self
@@ -144,6 +124,7 @@ impl Workspace {
                 .insert(id, foreground_name.clone())
                 .flatten();
             if previous_name != foreground_name {
+                changed = true;
                 let identity = self
                     .tab_of_pane(id)
                     .map(|tab| self.automation_identity(id, tab, cx))
@@ -158,18 +139,14 @@ impl Workspace {
                     identity,
                 );
             }
-            let program = foreground
-                .as_ref()
-                .and_then(|p| crate::program_tile::program_tile(&p.name));
             match foreground.as_ref().and_then(|p| {
-                crate::program_tile::program_label(&p.name, &view.shell_title().unwrap_or_default())
+                crate::program_label::program_label(
+                    &p.name,
+                    &view.shell_title().unwrap_or_default(),
+                )
             }) {
                 Some(l) => changed |= self.program_names.insert(id, l) != Some(l),
                 None => changed |= self.program_names.remove(&id).is_some(),
-            }
-            match program {
-                Some(tile) => changed |= self.programs.insert(id, tile) != Some(tile),
-                None => changed |= self.programs.remove(&id).is_some(),
             }
             // SSH panes have no foreground process: fall back to the screen.
             let is_ssh = self.ssh_tabs.values().any(|t| t.pane_id == id);

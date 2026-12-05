@@ -285,6 +285,7 @@ mod tests {
         assert!(!is_project_setting_allowed("general.autostart"));
         assert!(!is_project_setting_allowed("mcp.bridgePort"));
         assert!(!is_project_setting_allowed("automation.controlSocket"));
+        assert!(!is_project_setting_allowed("general.controlSocket"));
         assert!(!is_project_setting_allowed(
             "workspace.commandPalettePersonalizeSearch"
         ));

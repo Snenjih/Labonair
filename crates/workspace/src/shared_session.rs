@@ -14,7 +14,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::pane::SplitAxis;
-use crate::session_v3::{PaneGroupSnapshot, SerializedNode, SerializedPane, SerializedTree};
+use crate::session::PaneSessionKind;
+use crate::session_v3::{
+    PaneGroupSnapshot, PaneState, SerializedNode, SerializedPane, SerializedTree,
+};
 use labonair_workspace_storage::PaneId;
 
 const SHARED_TAB_VERSION: u32 = 1;
@@ -128,6 +131,46 @@ impl SharedTabPayload {
     pub(crate) fn from_value(value: Value) -> Result<Self, serde_json::Error> {
         serde_json::from_value(value)
     }
+}
+
+/// Label and kind of a saved tab without restoring it (for Spaces this window
+/// has not joined). `None` for a record with no readable pane.
+pub(crate) fn parked_tab(
+    stored: &labonair_workspace_storage::StoredTab,
+) -> Option<crate::spaces::ParkedTab> {
+    fn first_pane(node: &SharedNode) -> Option<(&SerializedPane, PaneState)> {
+        match node {
+            SharedNode::Pane { pane, .. } => Some((pane, pane.parse()?)),
+            SharedNode::Axis { members, .. } => members.iter().find_map(first_pane),
+            SharedNode::Unknown => None,
+        }
+    }
+    fn file_name(path: &str) -> Option<String> {
+        let name = std::path::Path::new(path).file_name()?;
+        Some(name.to_string_lossy().into_owned())
+    }
+    let payload = SharedTabPayload::from_value(stored.payload.clone()).ok()?;
+    let (pane, state) = first_pane(payload.tree.root.as_ref()?)?;
+    let kind = state.kind().tab_kind();
+    let (derived, ssh) = match &state {
+        PaneState::Terminal(t) => (
+            t.cwd.as_deref().and_then(file_name),
+            t.kind == PaneSessionKind::Ssh,
+        ),
+        PaneState::Editor(e) => (file_name(&e.path), false),
+        PaneState::Sftp(s) => (s.title.clone(), false),
+    };
+    Some(crate::spaces::ParkedTab {
+        shared_id: stored.id,
+        kind,
+        ssh,
+        label: payload
+            .title
+            .clone()
+            .or_else(|| pane.label.clone())
+            .or(derived)
+            .unwrap_or_else(|| kind.default_title().to_string()),
+    })
 }
 
 fn migrate_node(node: &SerializedNode, old_to_stable: &mut HashMap<u64, PaneId>) -> SharedNode {

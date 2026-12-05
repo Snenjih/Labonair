@@ -21,7 +21,7 @@ use labonair_ui_kit::{
     caret, context_menu_with_exit, divider, floating_tab_strip_styled, icon_button_builder,
     tab_drop_marker, tab_group_gap, tab_item, Axis, ButtonSize, Density, IconButtonShape, IconName,
     MenuItem, MotionExt, Palette, PaneLayoutStyle, SubmenuHoverSource, TabDensity, TabDropSide,
-    TabLayout, TabShape, TabStyle, TabTileSpec, TerminalTabState, Tooltip,
+    TabIcon, TabLayout, TabShape, TabStyle, Tooltip,
 };
 
 use crate::pane::PaneId;
@@ -30,6 +30,7 @@ use crate::pane_drop::tab_join_highlight;
 use crate::pane_group_naming::group_label;
 use crate::pane_kind::PaneKind;
 use crate::pane_view::PaneDragChip;
+use crate::tab_icons::{SshLink, TabIconQuery, TabIconRegistry};
 use crate::tabs::{Tab, TabDiagnosticStatus, TabGitStatus, TabKind};
 use crate::{relative_path_under_root, DraggedPane, DraggedTab, NewTabSubmenu, Workspace};
 
@@ -41,11 +42,9 @@ pub(crate) struct TabDisplay {
     pub label: SharedString,
     /// Full text for the tooltip of a (possibly truncated) title.
     pub tooltip: SharedString,
-    /// Kind icon, shown on non-editor tabs and in the sidebar.
-    pub icon: IconName,
-    /// Program tiles, one per pane, with the focused pane first and at most
-    /// three shown. Empty only if the tab has no pane.
-    pub tiles: Vec<TabTileSpec>,
+    /// Tab icons, one per pane, with the focused pane first and at most three
+    /// shown.
+    pub icons: Vec<TabIcon>,
     /// Git status marker of an editor tab, when enabled in settings.
     pub status_color: Option<Hsla>,
     /// Diagnostics marker of an editor tab, when enabled in settings.
@@ -99,24 +98,11 @@ pub(crate) fn tab_display(tab: &Tab, workspace: &Workspace, cx: &App) -> TabDisp
         TabDiagnosticStatus::Error => c.error,
         TabDiagnosticStatus::Warning => c.warning,
     });
-    // Agent integration: a terminal pane running a coding agent shows the
-    // agent's logo; the status badge is the most urgent one of the tab.
-    let agent = workspace.tab_agent(tab.id);
-    let tiles = workspace.tab_tiles(tab, &panes, cx);
     TabDisplay {
-        tiles,
+        icons: workspace.tab_icons(tab, &panes, cx),
         agent_status: workspace.tab_agent_badge(tab.id, cx),
         tooltip: label.clone(),
         label,
-        icon: group.map_or_else(
-            || {
-                agent.map_or_else(
-                    || tab.kind.indicator(),
-                    |a| crate::agent_integration::icon(a.agent),
-                )
-            },
-            |g| g.icon,
-        ),
         status_color,
         diagnostic_color,
         pane_count,
@@ -128,68 +114,56 @@ pub(crate) fn tab_display(tab: &Tab, workspace: &Workspace, cx: &App) -> TabDisp
 fn tab_look(cx: &App) -> (TabDensity, TabShape) {
     labonair_settings::ThemeSettings::try_get(cx).map_or_else(Default::default, |s| {
         (
-            TabDensity::from_setting(s.tab_density()),
+            // Compact UI density means compact tabs, anything else comfortable.
+            TabDensity::from_setting(s.ui_density()),
             TabShape::from_setting(s.tab_shape()),
         )
     })
 }
 
-/// Tile of a detected coding agent.
-pub(crate) fn agent_tile(agent: labonair_terminal::agent::Agent) -> TabTileSpec {
-    use labonair_terminal::agent::Agent;
-    match agent {
-        Agent::ClaudeCode => TabTileSpec::claude(),
-        Agent::Codex => TabTileSpec::codex(),
-        Agent::Pi => TabTileSpec::pi(),
-        Agent::OpenCode => TabTileSpec::opencode(),
-    }
+/// `(showNavHistoryButtons, showTabBarButtons)`.
+fn tab_bar_button_settings(cx: &App) -> (bool, bool) {
+    WorkspaceSettings::try_get(cx)
+        .map(|settings| {
+            (
+                settings.show_nav_history_buttons(),
+                settings.show_tab_bar_buttons(),
+            )
+        })
+        .unwrap_or((false, true))
 }
 
 impl Workspace {
-    /// Tile of one pane: detected agent, SSH host, foreground program or the
-    /// pane kind's tile.
-    pub(crate) fn pane_tile(&self, pane: PaneId, cx: &App) -> TabTileSpec {
-        if let Some(a) = self.agents.get(&pane) {
-            return agent_tile(a.agent);
-        }
-        let kind = self.pane_kind(pane, cx);
-        if kind != PaneKind::Terminal {
-            return kind_tile(kind.tab_kind(), false);
-        }
-        let c = Palette::from_theme(self.theme.read(cx));
-        let exited_failed =
-            self.panes
-                .get(&pane)
-                .and_then(|p| match p.view.read(cx).handle().status() {
-                    labonair_terminal::SessionStatus::Exited(code) => Some(code != 0),
-                    _ => None,
+    /// Icon of one pane, resolved by the tab-icon registry.
+    pub(crate) fn pane_icon(&self, pane: PaneId, cx: &App) -> TabIcon {
+        let mut query = TabIconQuery::new(self.pane_kind(pane, cx));
+        if query.kind == PaneKind::Terminal {
+            query.agent = self.agents.get(&pane).map(|a| a.agent);
+            if let Some(Some(process)) = self.foreground_names.get(&pane) {
+                query = query.with_process(process);
+            }
+            let exit =
+                self.panes
+                    .get(&pane)
+                    .and_then(|p| match p.view.read(cx).handle().status() {
+                        labonair_terminal::SessionStatus::Exited(code) => Some(code),
+                        _ => None,
+                    });
+            if let Some(host) = self.pane_ssh_host(pane) {
+                query.ssh = Some(SshLink {
+                    lost: exit.is_some(),
+                    host_icon: self
+                        .host_view
+                        .picker_rows(cx)
+                        .into_iter()
+                        .find(|r| r.id == host)
+                        .and_then(|r| r.icon),
                 });
-        if let Some(host) = self.pane_ssh_host(pane) {
-            let state = if exited_failed.is_some() {
-                TerminalTabState::SshDisconnected
             } else {
-                TerminalTabState::SshConnected
-            };
-            let tile = TabTileSpec::terminal_state(state, None, &c);
-            let icon = self
-                .host_view
-                .picker_rows(cx)
-                .into_iter()
-                .find(|r| r.id == host)
-                .and_then(|r| r.icon);
-            return match icon {
-                Some(key) => tile.with_glyph(labonair_hosts_ui::host_icon(Some(&key))),
-                None => tile,
-            };
+                query.failed = exit.is_some_and(|code| code != 0);
+            }
         }
-        self.programs.get(&pane).copied().unwrap_or_else(|| {
-            let state = if exited_failed == Some(true) {
-                TerminalTabState::Failed
-            } else {
-                TerminalTabState::Idle
-            };
-            TabTileSpec::terminal_state(state, None, &c)
-        })
+        TabIconRegistry::read(cx).resolve(&query)
     }
 
     /// Host id of the SSH session shown by terminal pane `pane`.
@@ -198,11 +172,11 @@ impl Workspace {
         self.ssh_tabs.get(session).map(|t| t.host_id.clone())
     }
 
-    /// Tiles of a tab: the focused pane in front, the rest behind in visual
+    /// Icons of a tab: the focused pane in front, the rest behind in visual
     /// order. A tab without panes falls back to its kind.
-    pub(crate) fn tab_tiles(&self, tab: &Tab, panes: &[PaneId], cx: &App) -> Vec<TabTileSpec> {
+    pub(crate) fn tab_icons(&self, tab: &Tab, panes: &[PaneId], cx: &App) -> Vec<TabIcon> {
         if panes.is_empty() {
-            return vec![kind_tile(tab.kind, tab.data.host_id.is_some())];
+            return vec![unloaded_tab_icon(tab.kind, tab.data.host_id.is_some(), cx)];
         }
         let front = self
             .layouts
@@ -212,26 +186,18 @@ impl Workspace {
             .unwrap_or(panes[0]);
         std::iter::once(front)
             .chain(panes.iter().copied().filter(|p| *p != front))
-            .take(labonair_ui_kit::MAX_STACKED_TILES)
-            .map(|p| self.pane_tile(p, cx))
+            .take(labonair_ui_kit::MAX_STACKED_ICONS)
+            .map(|p| self.pane_icon(p, cx))
             .collect()
     }
 }
 
-/// Tile of a tab kind; a terminal tab backed by a host uses the SSH colour.
-pub(crate) fn kind_tile(kind: TabKind, ssh: bool) -> TabTileSpec {
-    match kind {
-        TabKind::Workspace if ssh => TabTileSpec::ssh(),
-        TabKind::Workspace => TabTileSpec::terminal(),
-        TabKind::Editor => TabTileSpec::editor(),
-        TabKind::AiDiff => TabTileSpec::ai_diff(),
-        TabKind::Sftp => TabTileSpec::sftp(),
-        TabKind::GitGraph => TabTileSpec::git_graph(),
-        TabKind::Diff => TabTileSpec::diff(),
-        TabKind::CommitDiff => TabTileSpec::commit_diff(),
-        TabKind::Keymap => TabTileSpec::keymap(),
-        TabKind::Onboarding => TabTileSpec::onboarding(),
-    }
+/// Icon of a tab without live panes (a parked tab): its kind, and for a remote
+/// terminal the SSH icon.
+pub(crate) fn unloaded_tab_icon(kind: TabKind, ssh: bool, cx: &App) -> TabIcon {
+    let mut query = TabIconQuery::new(PaneKind::from(kind));
+    query.ssh = (ssh && kind == TabKind::Workspace).then(SshLink::default);
+    TabIconRegistry::read(cx).resolve(&query)
 }
 
 /// Strip-local view state: scroll handles and the drag-over marker.
@@ -347,13 +313,7 @@ impl Workspace {
 
         let view = cx.entity();
         let mut tab_item = tab_item(format!("workspace-tab-{id}"), c, label.clone());
-        if sidebar || tab.kind != TabKind::Editor || display.pane_count > 1 {
-            tab_item = if display.tiles.is_empty() {
-                tab_item.leading(display.icon)
-            } else {
-                tab_item.leading_tiles(display.tiles.clone())
-            };
-        }
+        tab_item = tab_item.leading_icons(display.icons.clone());
         if let Some(status) = display.agent_status {
             tab_item = tab_item.badge(crate::agent_integration::badge(status, &c));
         }
@@ -409,7 +369,7 @@ impl Workspace {
                 view.update(app, |this, cx| this.request_close(id, window, cx));
             });
         }
-        let tile = display.tiles.first().copied();
+        let icon = display.icons[0];
         let renaming = self.rename_tab.as_ref().is_some_and(|(rid, _)| *rid == id);
         let (join, strip_end) = self.tab_drop_hints(id, cx);
         let marker = self
@@ -473,12 +433,10 @@ impl Workspace {
                 DraggedTab {
                     id,
                     label: label.clone(),
-                    icon: display.icon,
+                    icon,
                 },
                 move |dragged, grab, _, cx| {
-                    cx.new(|_| {
-                        PaneDragChip::new(dragged.label.clone(), dragged.icon, c, grab).tile(tile)
-                    })
+                    cx.new(|_| PaneDragChip::new(dragged.label.clone(), dragged.icon, c, grab))
                 },
             )
             .on_drag_move(
@@ -532,6 +490,63 @@ impl Workspace {
             .motion_fade_in(("tab-in", id), c)
     }
 
+    /// Back / forward buttons (`showNavHistoryButtons`): editor history in an
+    /// editor, otherwise previous / next tab.
+    fn tab_history_buttons(
+        &mut self,
+        can_cycle_tabs: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let c = Palette::from_theme(self.theme.read(cx));
+        let editor_history = self.active_editor_history_state(cx);
+        let (can_go_back, can_go_forward) =
+            editor_history.unwrap_or((can_cycle_tabs, can_cycle_tabs));
+        let history_buttons_active = editor_history.is_some();
+        let workspace = cx.entity();
+        let previous = icon_button_builder("tab-previous", c, IconName::ArrowLeft)
+            .size(ButtonSize::Icon)
+            .shape(IconButtonShape::Square)
+            .disabled(!can_go_back)
+            .tooltip(if history_buttons_active {
+                "Back"
+            } else {
+                "Previous Tab"
+            })
+            .render()
+            .when(can_go_back, |button| {
+                button.on_click({
+                    let workspace = workspace.clone();
+                    move |_, window, app| {
+                        workspace.update(app, |this, cx| this.navigate_tab_bar(false, window, cx));
+                    }
+                })
+            });
+        let next = icon_button_builder("tab-next", c, IconName::ArrowRight)
+            .size(ButtonSize::Icon)
+            .shape(IconButtonShape::Square)
+            .disabled(!can_go_forward)
+            .tooltip(if history_buttons_active {
+                "Forward"
+            } else {
+                "Next Tab"
+            })
+            .render()
+            .when(can_go_forward, |button| {
+                button.on_click({
+                    let workspace = workspace.clone();
+                    move |_, window, app| {
+                        workspace.update(app, |this, cx| this.navigate_tab_bar(true, window, cx));
+                    }
+                })
+            });
+        div()
+            .id("tab-navigation")
+            .flex()
+            .items_center()
+            .child(previous)
+            .child(next)
+    }
+
     /// The tab strip. Rendered inside `AppShell`'s single overlay titlebar
     /// (the header) between the left/right bar-item buckets — mirrors the
     /// reference `Header.tsx` where the `TabBar` lives in the titlebar.
@@ -576,56 +591,8 @@ impl Workspace {
         }
 
         let active_space = self.spaces.read(cx).active().cloned();
-        let (show_nav_history_buttons, show_tab_bar_buttons) = WorkspaceSettings::try_get(cx)
-            .map(|settings| {
-                (
-                    settings.show_nav_history_buttons(),
-                    settings.show_tab_bar_buttons(),
-                )
-            })
-            .unwrap_or((false, true));
-        let editor_history = self.active_editor_history_state(cx);
-        let can_cycle_tabs = tabs.len() > 1;
-        let (can_go_back, can_go_forward) =
-            editor_history.unwrap_or((can_cycle_tabs, can_cycle_tabs));
-        let history_buttons_active = editor_history.is_some();
-        let workspace = cx.entity();
-        let previous = icon_button_builder("tab-previous", c, IconName::ArrowLeft)
-            .size(ButtonSize::Icon)
-            .shape(IconButtonShape::Square)
-            .disabled(!can_go_back)
-            .tooltip(if history_buttons_active {
-                "Back"
-            } else {
-                "Previous Tab"
-            })
-            .render()
-            .when(can_go_back, |button| {
-                button.on_click({
-                    let workspace = workspace.clone();
-                    move |_, window, app| {
-                        workspace.update(app, |this, cx| this.navigate_tab_bar(false, window, cx));
-                    }
-                })
-            });
-        let next = icon_button_builder("tab-next", c, IconName::ArrowRight)
-            .size(ButtonSize::Icon)
-            .shape(IconButtonShape::Square)
-            .disabled(!can_go_forward)
-            .tooltip(if history_buttons_active {
-                "Forward"
-            } else {
-                "Next Tab"
-            })
-            .render()
-            .when(can_go_forward, |button| {
-                button.on_click({
-                    let workspace = workspace.clone();
-                    move |_, window, app| {
-                        workspace.update(app, |this, cx| this.navigate_tab_bar(true, window, cx));
-                    }
-                })
-            });
+        let (show_nav_history_buttons, show_tab_bar_buttons) = tab_bar_button_settings(cx);
+        let history = self.tab_history_buttons(tabs.len() > 1, cx);
         let new_tab = icon_button_builder("tab-new", c, IconName::PlusBold)
             .size(ButtonSize::Icon)
             .shape(IconButtonShape::Square)
@@ -677,17 +644,7 @@ impl Workspace {
             .on_drop(cx.listener(|this, dragged: &DraggedPane, window, cx| {
                 this.drop_pane_on_strip(dragged, window, cx);
             }))
-            .when(show_nav_history_buttons, |bar| {
-                bar.child(
-                    div()
-                        .id("tab-navigation")
-                        .flex()
-                        .items_center()
-                        .h_full()
-                        .child(previous)
-                        .child(next),
-                )
-            })
+            .when(show_nav_history_buttons, |bar| bar.child(history.h_full()))
             .when(show_tab_bar_buttons, |bar| bar.child(spaces_trigger))
             .child(
                 floating_tab_strip_styled("tab-strip", c, TabLayout::Horizontal, density, shape)
@@ -754,6 +711,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.spaces_menu.open(anchor);
+        self.refresh_parked_tabs(cx);
         self.close_new_tab_menu(cx);
         self.close_tab_menu(cx);
     }
@@ -785,6 +743,7 @@ impl Workspace {
                     .into_any_element(),
             );
             if !self.collapsed_spaces.contains(&space.id) {
+                groups.extend(self.render_parked_tabs(space, true, cx));
                 let has_gap =
                     space_tabs.iter().any(|t| t.pinned) && space_tabs.iter().any(|t| !t.pinned);
                 let mut gap_done = false;
@@ -855,31 +814,65 @@ impl Workspace {
                 )
                 .children(groups),
             )
+            .child(self.render_sidebar_footer(cx))
+            .into_any_element()
+    }
+
+    /// The sidebar's bottom row. With the tabs in the sidebar there is no
+    /// titlebar, so its controls and the global menu live here (ADR 0050).
+    fn render_sidebar_footer(&mut self, cx: &mut Context<Self>) -> gpui::Div {
+        let c = Palette::from_theme(self.theme.read(cx));
+        let (show_nav_history_buttons, show_tab_bar_buttons) = tab_bar_button_settings(cx);
+        let in_sidebar = Self::tabs_in_sidebar(cx);
+        let space = self.spaces.read(cx).active_id();
+        let can_cycle_tabs = self.tabs.read(cx).tabs_in_space(space).len() > 1;
+        let history = (in_sidebar && show_nav_history_buttons)
+            .then(|| self.tab_history_buttons(can_cycle_tabs, cx));
+        let new_tab = (in_sidebar && show_tab_bar_buttons).then(|| {
+            icon_button_builder("sidebar-new-tab", c, IconName::PlusBold)
+                .size(ButtonSize::Icon)
+                .tooltip("New Tab")
+                .render()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, ev: &MouseDownEvent, _window, cx| {
+                        this.open_new_tab_menu(ev.position, cx);
+                    }),
+                )
+        });
+        // While the panel is off screen the window corner carries the menu.
+        let menu = self
+            .window_chrome
+            .as_ref()
+            .filter(|_| in_sidebar && self.tabs_panel_visible())
+            .map(|chrome| chrome.menu.clone());
+        div()
+            .flex_shrink_0()
+            .border_t_1()
+            .border_color(c.line_subtle)
+            .p_1p5()
+            .flex()
+            .items_center()
+            .gap_1()
+            .children(history)
+            .child(div().flex_1())
+            .children(new_tab)
             .child(
-                div()
-                    .flex_shrink_0()
-                    .border_t_1()
-                    .border_color(border)
-                    .p_1p5()
-                    .flex()
-                    .justify_end()
-                    .child(
-                        icon_button_builder("sidebar-new-space", c, IconName::FolderAdd)
-                            .size(ButtonSize::Icon)
-                            .tooltip("New Space")
-                            .render()
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|this, ev: &MouseDownEvent, window, cx| {
-                                    this.new_space_menu.open(ev.position);
-                                    this.new_space_search.clear();
-                                    window.focus(&this.new_space_search_focus);
-                                    cx.notify();
-                                }),
-                            ),
+                icon_button_builder("sidebar-new-space", c, IconName::FolderAdd)
+                    .size(ButtonSize::Icon)
+                    .tooltip("New Space")
+                    .render()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, ev: &MouseDownEvent, window, cx| {
+                            this.new_space_menu.open(ev.position);
+                            this.new_space_search.clear();
+                            window.focus(&this.new_space_search_focus);
+                            cx.notify();
+                        }),
                     ),
             )
-            .into_any_element()
+            .children(menu)
     }
 
     /// The "+" new-tab dropdown (port of `NewTabDropdownItems`): Terminal /
@@ -1434,16 +1427,6 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn ssh_terminal_tab_uses_ssh_tile_and_local_uses_terminal_tile() {
-        assert_eq!(kind_tile(TabKind::Workspace, true), TabTileSpec::ssh());
-        assert_eq!(
-            kind_tile(TabKind::Workspace, false),
-            TabTileSpec::terminal()
-        );
-        assert_ne!(kind_tile(TabKind::Editor, false), TabTileSpec::terminal());
-    }
 
     // (id, space id, pinned) in store order.
     const TABS: [(u64, u64, bool); 5] = [

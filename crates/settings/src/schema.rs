@@ -286,6 +286,15 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn a_removed_tab_density_key_only_warns() {
+        let old = serde_json::json!({"appearance": {"tabDensity": "compact"}});
+        let (errors, warnings) = validate(&old, None);
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(warnings.len(), 1);
+        assert!(serde_json::from_value::<SettingsContent>(old).is_ok());
+    }
+
+    #[test]
     fn schema_covers_every_area_and_an_enum() {
         let schema = json_schema();
         let props = schema["properties"].as_object().unwrap();

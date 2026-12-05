@@ -6,14 +6,12 @@
 //! Every [`TabKind`](crate::tabs::TabKind) becomes a pane kind: a tab is a
 //! pane group and each leaf of its tree is a pane of some [`PaneKind`]. This
 //! module is deliberately free of GPUI entities. It only carries the static
-//! per-kind facts (icon, label, singleton / split policy) and the
+//! per-kind facts (label, singleton / split policy) and the
 //! [`PaneMetaStore`], a plain map from [`PaneId`] to the display metadata the
 //! pane bar and the tab label need. The live views are owned by the adapters
 //! that wave 2 adds under `workspace/src/pane_items/`.
 
 use std::collections::BTreeMap;
-
-use labonair_ui_kit::IconName;
 
 use crate::pane::PaneId;
 use crate::tabs::TabKind;
@@ -60,12 +58,6 @@ impl PaneKind {
             PaneKind::Keymap => TabKind::Keymap,
             PaneKind::Onboarding => TabKind::Onboarding,
         }
-    }
-
-    /// The kind's icon. Identical to the tab-bar indicator so a tab turned
-    /// into a pane (and back) never changes its glyph.
-    pub fn icon(self) -> IconName {
-        self.tab_kind().indicator()
     }
 
     /// Default human label (`"Terminal"`, `"Git Graph"`, ...), used until the
@@ -118,18 +110,16 @@ pub struct PaneMeta {
     pub kind: PaneKind,
     /// Adapter-supplied title; empty means "use the kind's default label".
     pub title: String,
-    pub icon: IconName,
     /// Unsaved changes (editor panes); drives the per-pane close confirmation.
     pub dirty: bool,
 }
 
 impl PaneMeta {
-    /// Metadata with the kind's default icon, an empty title and `dirty == false`.
+    /// Metadata with an empty title and `dirty == false`.
     pub fn new(kind: PaneKind) -> Self {
         Self {
             kind,
             title: String::new(),
-            icon: kind.icon(),
             dirty: false,
         }
     }
@@ -209,11 +199,6 @@ impl PaneMetaStore {
         self.panes.get_mut(&id).map(|m| m.dirty = dirty).is_some()
     }
 
-    /// Returns `false` when `id` is unknown.
-    pub fn set_icon(&mut self, id: PaneId, icon: IconName) -> bool {
-        self.panes.get_mut(&id).map(|m| m.icon = icon).is_some()
-    }
-
     /// All panes of `kind`, ascending by id.
     pub fn ids_of_kind(&self, kind: PaneKind) -> Vec<PaneId> {
         self.panes
@@ -268,7 +253,6 @@ mod tests {
     fn tab_kind_round_trips_for_every_kind() {
         for kind in PaneKind::ALL {
             assert_eq!(PaneKind::from(kind.tab_kind()), kind);
-            assert_eq!(kind.icon(), kind.tab_kind().indicator());
             assert_eq!(kind.label(), kind.tab_kind().default_title());
         }
     }

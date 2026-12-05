@@ -70,6 +70,10 @@ Built-in themes ship with the app. The icon-theme catalog contains Labonair (`de
 
 `labonair-settings` owns the startup-scoped `SettingsSurfaceRegistry` for capability-owned Settings links. Each contribution has a stable `SettingsSurfaceId`, searchable row metadata, Settings page placement, and an open callback. IDs are unique in the Settings surface namespace; duplicate IDs, empty metadata, and conflicting page metadata are rejected. Contributions are static for the application lifetime and consumers receive an immutable snapshot used by navigation and search. Opening delegates to the canonical capability surface; Settings owns no linked feature's state or persistence, and the registry has no persistence or refresh. The root invokes each owner's registration function and injects the live window/workspace callback; it keeps no parallel row metadata, and adding a contribution does not touch the Settings renderer.
 
+## Tab-icon registry
+
+`labonair-workspace` owns `TabIconRegistry` ([ADR 0052](adr/0052-tab-icon-registry.md)), the only mapping from a pane to its icon. Rule ids are `namespace.name` (`program.node`, `ssh.zap.lost`, `agent.codex`); duplicates and rules without artwork are errors. Tiers rank `Agent` > `Activity` > `Kind`; within a tier the last registration wins. Conditions are `IconMatch` values (`Kind`, `Agent`, `Process`, `AnyProcess`, `ShellFailed`, `Ssh`, or a `When` predicate over `TabIconQuery`). Built-ins are the default; owners add rules at startup with `TabIconRegistry::contribute`. No persistence or refresh. To add a built-in icon: a glyph entry in `scripts/gen-tab-icons.py`, re-run it, add the rule.
+
 ## Panel and status-item registries
 
 Panels register identity, title, icon, supported docks, and a view factory. Status items register identity, placement metadata, badge behavior, and a view factory. The shell hosts the surface; feature modules own content and actions. Contracts live in `labonair-panel`.

@@ -139,12 +139,12 @@ impl Render for LookView {
         )
         .tile(preview_tile(
             "comfortable",
-            "Comfortable",
+            "Cards",
             PreviewKind::PaneLayout(PaneLayoutStyle::Comfortable),
         ))
         .tile(preview_tile(
             "compact",
-            "Compact",
+            "Flush",
             PreviewKind::PaneLayout(PaneLayoutStyle::Compact),
         ))
         .on_select(move |key, _window, cx| {
@@ -175,6 +175,6 @@ impl Render for LookView {
             .gap(c.space(16.0))
             .child(section("Color scheme", scheme_group.into_any_element()))
             .child(section("Interface", interface_group.into_any_element()))
-            .child(section("Pane layout", layout_group.into_any_element()))
+            .child(section("Pane style", layout_group.into_any_element()))
     }
 }

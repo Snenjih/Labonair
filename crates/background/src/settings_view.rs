@@ -580,95 +580,100 @@ impl Render for BackgroundSettingsView {
                         )
                     }),
             )
-            .child(hairline())
-            .child(
-                self.keyboard_slider(
-                    "background-opacity",
-                    BackgroundSlider::Opacity,
-                    slider_row(
-                        "background-opacity-row",
-                        c,
-                        "Opacity",
-                        &self.opacity,
-                        format!("{opacity_value} %"),
+            // The remaining options act on the chosen image.
+            .when(!selected.is_empty(), |view| {
+                view.child(hairline())
+                    .child(
+                        self.keyboard_slider(
+                            "background-opacity",
+                            BackgroundSlider::Opacity,
+                            slider_row(
+                                "background-opacity-row",
+                                c,
+                                "Opacity",
+                                &self.opacity,
+                                format!("{opacity_value} %"),
+                            )
+                            .description("How strongly the image shows through the interface."),
+                            c,
+                            cx,
+                        ),
                     )
-                    .description("How strongly the image shows through the interface."),
-                    c,
-                    cx,
-                ),
-            )
-            .child(hairline())
-            .child(self.keyboard_slider(
-                "background-blur",
-                BackgroundSlider::Blur,
-                slider_row(
-                    "background-blur-row",
-                    c,
-                    "Blur",
-                    &self.blur,
-                    format!("{blur_value} px"),
-                ),
-                c,
-                cx,
-            ))
-            .child(hairline())
-            .child(
-                settings_row("background-tint-color", c, "Tint color")
-                    .description("A color laid over the image.")
-                    .control(ColorPicker::new(&self.tint_picker)),
-            )
-            .child(hairline())
-            .child(self.keyboard_slider(
-                "background-tint-opacity",
-                BackgroundSlider::TintOpacity,
-                slider_row(
-                    "background-tint-opacity-row",
-                    c,
-                    "Tint opacity",
-                    &self.tint_opacity,
-                    format!("{tint_opacity_value} %"),
-                ),
-                c,
-                cx,
-            ))
-            .child(hairline())
-            .child(
-                settings_row("background-fit", c, "Image scaling").control(
-                    segmented_control("background-fit-control", c, selected_fit)
-                        .size(SegmentSize::Sm)
-                        .variant(SegmentVariant::Outline)
-                        .segment("cover", "Cover")
-                        .segment("contain", "Contain")
-                        .segment("tile", "Tile")
-                        .on_select(cx.listener(|this, key: &SharedString, _, cx| {
-                            let fit = match key.as_ref() {
-                                "contain" => BackgroundFit::Contain,
-                                "tile" => BackgroundFit::Tile,
-                                _ => BackgroundFit::Cover,
-                            };
-                            this.update_setting(cx, |store, cx| store.set_fit(fit, cx));
-                        })),
-                ),
-            )
-            .child(hairline())
-            .child(
-                settings_row("background-target", c, "Show behind").control(
-                    segmented_control("background-target-control", c, selected_target)
-                        .size(SegmentSize::Sm)
-                        .variant(SegmentVariant::Outline)
-                        .segment("both", "App + terminal")
-                        .segment("app", "App")
-                        .segment("terminal", "Terminal")
-                        .on_select(cx.listener(|this, key: &SharedString, _, cx| {
-                            let target = match key.as_ref() {
-                                "app" => BackgroundTarget::App,
-                                "terminal" => BackgroundTarget::Terminal,
-                                _ => BackgroundTarget::Both,
-                            };
-                            this.update_setting(cx, |store, cx| store.set_target(target, cx));
-                        })),
-                ),
-            )
+                    .child(hairline())
+                    .child(self.keyboard_slider(
+                        "background-blur",
+                        BackgroundSlider::Blur,
+                        slider_row(
+                            "background-blur-row",
+                            c,
+                            "Blur",
+                            &self.blur,
+                            format!("{blur_value} px"),
+                        ),
+                        c,
+                        cx,
+                    ))
+                    .child(hairline())
+                    .child(
+                        settings_row("background-tint-color", c, "Tint color")
+                            .description("A color laid over the image.")
+                            .control(ColorPicker::new(&self.tint_picker)),
+                    )
+                    .child(hairline())
+                    .child(self.keyboard_slider(
+                        "background-tint-opacity",
+                        BackgroundSlider::TintOpacity,
+                        slider_row(
+                            "background-tint-opacity-row",
+                            c,
+                            "Tint opacity",
+                            &self.tint_opacity,
+                            format!("{tint_opacity_value} %"),
+                        ),
+                        c,
+                        cx,
+                    ))
+                    .child(hairline())
+                    .child(
+                        settings_row("background-fit", c, "Image scaling").control(
+                            segmented_control("background-fit-control", c, selected_fit)
+                                .size(SegmentSize::Sm)
+                                .variant(SegmentVariant::Outline)
+                                .segment("cover", "Cover")
+                                .segment("contain", "Contain")
+                                .segment("tile", "Tile")
+                                .on_select(cx.listener(|this, key: &SharedString, _, cx| {
+                                    let fit = match key.as_ref() {
+                                        "contain" => BackgroundFit::Contain,
+                                        "tile" => BackgroundFit::Tile,
+                                        _ => BackgroundFit::Cover,
+                                    };
+                                    this.update_setting(cx, |store, cx| store.set_fit(fit, cx));
+                                })),
+                        ),
+                    )
+                    .child(hairline())
+                    .child(
+                        settings_row("background-target", c, "Show behind").control(
+                            segmented_control("background-target-control", c, selected_target)
+                                .size(SegmentSize::Sm)
+                                .variant(SegmentVariant::Outline)
+                                .segment("both", "App + terminal")
+                                .segment("app", "App")
+                                .segment("terminal", "Terminal")
+                                .on_select(cx.listener(|this, key: &SharedString, _, cx| {
+                                    let target = match key.as_ref() {
+                                        "app" => BackgroundTarget::App,
+                                        "terminal" => BackgroundTarget::Terminal,
+                                        _ => BackgroundTarget::Both,
+                                    };
+                                    this.update_setting(cx, |store, cx| {
+                                        store.set_target(target, cx)
+                                    });
+                                })),
+                        ),
+                    )
+            })
     }
 }
 

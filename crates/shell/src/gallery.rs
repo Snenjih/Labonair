@@ -34,16 +34,16 @@ use gpui_component::Root;
 use labonair_theme::{theme_store, ThemePreference, ThemeStore};
 
 use labonair_ui_kit::{
-    banner, button, category_chip, checkbox, context_menu_with_exit, dialog_surface, disclosure,
+    banner, button, category_icon, checkbox, context_menu_with_exit, dialog_surface, disclosure,
     divider, floating_tab_strip, h_stack, icon_button, indicator, kbd_row, keybinding_hint,
     list_header, menu_card_preview, modal_overlay_with_exit, number_field, pane_bar, pane_frame,
     preview_tile, preview_tile_group, segmented_control, select_trigger, settings_group,
     settings_row, slider, slider_control, slider_row, switch, tab_drop_marker, tab_group_gap,
-    tab_item, text_field_surface, Axis, ButtonSize, ButtonVariant, ChipHue, ColorSchemeChoice,
+    tab_item, text_field_surface, Axis, ButtonSize, ButtonVariant, CategoryIcon, ColorSchemeChoice,
     IconButtonShape, IconName, IndicatorSize, InterfaceStyleChoice, ListItem, MenuItem, MotionExt,
     MotionLevel, MotionPrefs, Palette, PaneAction, PaneLayoutStyle, Presence, PresenceStep,
-    PreviewKind, SegmentSize, SegmentVariant, Severity, SliderState, TabDropSide, TabLayout,
-    TabStyle, TextFieldState, TileMock,
+    PreviewKind, SegmentSize, SegmentVariant, Severity, SliderState, TabDropSide, TabIcon,
+    TabLayout, TabStyle, TextFieldState, TileMock,
 };
 
 fn noop_tab_activate(_: &mut Window, _: &mut App) {}
@@ -925,7 +925,7 @@ impl Gallery {
         let view = cx.entity();
         let demo = |style: PaneLayoutStyle, tag: &'static str| {
             let gap = style.gap(&c);
-            let bar = |id: String, icon: IconName, title: &'static str, active: bool| {
+            let bar = |id: String, icon: TabIcon, title: &'static str, active: bool| {
                 pane_bar(id, c, icon, title).layout(style).active(active)
             };
             let toggle_zoom = {
@@ -937,21 +937,26 @@ impl Gallery {
                     });
                 }
             };
-            let focused = bar(format!("gp-{tag}-a"), IconName::ToolTerminal, "zsh", true)
-                .trailing("~/Developer/Labonair")
-                .split_horizontal(PaneAction::new("Split right").on_click(|_, _| {}))
-                .split_vertical(PaneAction::new("Split down").on_click(|_, _| {}))
-                .zoom(
-                    PaneAction::new(if zoomed { "Restore pane" } else { "Zoom pane" })
-                        .on_click(toggle_zoom.clone()),
-                )
-                .zoomed(zoomed)
-                .close(PaneAction::new("Close pane").on_click(|_, _| {}))
-                .on_double_click(toggle_zoom)
-                .render();
+            let focused = bar(
+                format!("gp-{tag}-a"),
+                TabIcon("tabs/terminal.svg"),
+                "zsh",
+                true,
+            )
+            .trailing("~/Developer/Labonair")
+            .split_horizontal(PaneAction::new("Split right").on_click(|_, _| {}))
+            .split_vertical(PaneAction::new("Split down").on_click(|_, _| {}))
+            .zoom(
+                PaneAction::new(if zoomed { "Restore pane" } else { "Zoom pane" })
+                    .on_click(toggle_zoom.clone()),
+            )
+            .zoomed(zoomed)
+            .close(PaneAction::new("Close pane").on_click(|_, _| {}))
+            .on_double_click(toggle_zoom)
+            .render();
             let singleton = bar(
                 format!("gp-{tag}-b"),
-                IconName::GitGraph,
+                TabIcon("tabs/editor.svg"),
                 "Git Graph",
                 false,
             )
@@ -1055,12 +1060,12 @@ impl Gallery {
         let layouts = preview_tile_group("gs-layout", c, self.tile_layout.clone())
             .tile(preview_tile(
                 "comfortable",
-                "Comfortable",
+                "Cards",
                 PreviewKind::PaneLayout(PaneLayoutStyle::Comfortable),
             ))
             .tile(preview_tile(
                 "compact",
-                "Compact",
+                "Flush",
                 PreviewKind::PaneLayout(PaneLayoutStyle::Compact),
             ))
             .on_select(select(|g| &mut g.tile_layout));
@@ -1070,21 +1075,10 @@ impl Gallery {
             .tile(preview_tile("active", "Current", PreviewKind::Theme).colors(active, active))
             .on_select(select(|g| &mut g.tile_theme));
 
-        let chips = h_stack().gap_2().flex_wrap().children(
-            [
-                ChipHue::RED,
-                ChipHue::ORANGE,
-                ChipHue::AMBER,
-                ChipHue::GREEN,
-                ChipHue::TEAL,
-                ChipHue::BLUE,
-                ChipHue::INDIGO,
-                ChipHue::PURPLE,
-                ChipHue::PINK,
-                ChipHue::GRAY,
-            ]
-            .map(|hue| category_chip(c, hue, IconName::Settings)),
-        );
+        let chips = h_stack()
+            .gap_2()
+            .flex_wrap()
+            .children(CategoryIcon::ALL.map(|icon| category_icon(c, icon)));
 
         let group = settings_group("gs-group", c)
             .title("Appearance")
@@ -1144,7 +1138,7 @@ impl Gallery {
                 ))
                 .child(row("color scheme", c, schemes))
                 .child(row("interface style", c, styles))
-                .child(row("pane layout", c, layouts))
+                .child(row("pane style", c, layouts))
                 .child(row("theme", c, themes))
                 .child(row("category chips", c, chips)),
         )

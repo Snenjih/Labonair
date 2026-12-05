@@ -22,13 +22,14 @@ use gpui::{
 };
 use labonair_settings::Settings as _;
 use labonair_ui_kit::{
-    pane_bar, pane_frame, IconName, MotionExt, MotionLevel, Palette, PaneAction, PaneLayoutStyle,
+    pane_bar, pane_frame, MotionExt, MotionLevel, Palette, PaneAction, PaneLayoutStyle, TabIcon,
 };
 
 use crate::frame_insets;
 use crate::pane::{Member, PaneId, SplitAxis, SplitDirection};
 use crate::pane_motion::Placed;
 use crate::tiling::{self, PxRect};
+use crate::window_corner::ControlsSide;
 use crate::{DragGhost, PaneResize, Workspace};
 
 /// Value carried while a pane is dragged by its bar. Wave 3 (drop zones,
@@ -39,15 +40,14 @@ pub struct DraggedPane {
     pub pane_id: PaneId,
     pub tab_id: u64,
     pub label: SharedString,
-    pub icon: IconName,
+    pub icon: TabIcon,
 }
 
 /// Mini-chip drag image (icon and title) for [`DraggedPane`] and tab drags.
 pub struct PaneDragChip {
     label: SharedString,
-    icon: IconName,
+    icon: TabIcon,
     palette: Palette,
-    tile: Option<labonair_ui_kit::TabTileSpec>,
     /// Where the pointer grabbed the dragged element. GPUI places the drag
     /// image at the grab origin, so the chip is shifted by this much plus a
     /// small gap to sit just below-right of the pointer.
@@ -55,20 +55,13 @@ pub struct PaneDragChip {
 }
 
 impl PaneDragChip {
-    pub fn new(label: SharedString, icon: IconName, palette: Palette, grab: Point<Pixels>) -> Self {
+    pub fn new(label: SharedString, icon: TabIcon, palette: Palette, grab: Point<Pixels>) -> Self {
         Self {
             label,
             icon,
             palette,
-            tile: None,
             grab,
         }
-    }
-
-    /// Show a program tile instead of the plain icon.
-    pub fn tile(mut self, tile: Option<labonair_ui_kit::TabTileSpec>) -> Self {
-        self.tile = tile;
-        self
     }
 }
 
@@ -92,10 +85,7 @@ impl Render for PaneDragChip {
             .border_color(c.line_strong)
             .text_color(c.popover_fg)
             .text_size(labonair_ui_kit::ui_text(cx, 12.0))
-            .child(match self.tile {
-                Some(tile) => labonair_ui_kit::tab_tile(tile, &c).into_any_element(),
-                None => self.icon.svg(c.muted).into_any_element(),
-            })
+            .child(labonair_ui_kit::tab_icon(self.icon))
             .child(self.label.clone())
     }
 }
@@ -232,7 +222,7 @@ impl Workspace {
                 .child(probe)
                 .child(card);
             let area = self.with_pane_dnd(area, tab_id, cx);
-            return Self::pane_area(style, metrics.gap)
+            return Self::pane_area(style, metrics.gap, Self::tabs_in_sidebar(cx))
                 .child(area)
                 .into_any_element();
         }
@@ -283,7 +273,7 @@ impl Workspace {
         let inner = self.with_pane_dnd(inner, tab_id, cx);
         // Comfortable panes float: the whole area keeps a gap margin so the
         // outer frames do not touch the dock or titlebar.
-        Self::pane_area(style, metrics.gap)
+        Self::pane_area(style, metrics.gap, Self::tabs_in_sidebar(cx))
             .child(inner)
             .into_any_element()
     }
@@ -349,13 +339,14 @@ impl Workspace {
             });
         }
         let inner = self.with_pane_dnd(inner, tab_id, cx);
-        Self::pane_area(style, gap).child(inner).into_any_element()
+        Self::pane_area(style, gap, Self::tabs_in_sidebar(cx))
+            .child(inner)
+            .into_any_element()
     }
 
-    /// The padded box around the pane tree: horizontal gap only, so cards
-    /// reach the titlebar / statusbar like the flat layout (`frame_insets`).
-    fn pane_area(style: PaneLayoutStyle, gap: f32) -> gpui::Div {
-        let i = frame_insets::pane_area_insets(style.is_framed(), gap);
+    /// The padded box around the pane tree (`frame_insets`).
+    fn pane_area(style: PaneLayoutStyle, gap: f32, window_top: bool) -> gpui::Div {
+        let i = frame_insets::pane_area_insets(style.is_framed(), gap, window_top);
         div()
             .size_full()
             .pl(px(i.left))
@@ -593,6 +584,26 @@ impl Workspace {
         .close(action("Close pane", |this, _, pane, window, cx| {
             this.close_pane_id(pane, window, cx)
         }));
+        // The bar in the window-controls corner makes room for them.
+        if let Some(layout) = self.layouts.get(&tab_id).filter(|l| l.len() > 1) {
+            if let Some(side) = self.corner.map(|corner| corner.side) {
+                let target = ctx.zoomed.or_else(|| {
+                    layout
+                        .group
+                        .root
+                        .as_ref()
+                        .map(|root| crate::window_corner::corner_pane(root, side))
+                });
+                if target == Some(pane) {
+                    if let Some((side, inset)) = self.corner_bar_inset(cx) {
+                        bar = match side {
+                            ControlsSide::Left => bar.inset_start(inset),
+                            ControlsSide::Right => bar.inset_end(inset),
+                        };
+                    }
+                }
+            }
+        }
         {
             let ws = ws.clone();
             bar = bar.on_double_click(move |window, app| {

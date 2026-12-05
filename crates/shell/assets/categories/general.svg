@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 64 64">
+<!-- Original Labonair artwork (GPL-3.0-or-later). -->
+<defs>
+<linearGradient id="bg" x1="0" y1="0" x2="0" y2="1" ><stop offset="0" stop-color="#b9bec7"/><stop offset="1" stop-color="#5d626d"/></linearGradient>
+<linearGradient id="gloss" x1="0" y1="0" x2="0" y2="1" ><stop offset="0" stop-color="#fff" stop-opacity="0.34"/><stop offset="1" stop-color="#fff" stop-opacity="0.02"/></linearGradient>
+<linearGradient id="edge" x1="0" y1="0" x2="0" y2="1" ><stop offset="0" stop-color="#fff" stop-opacity="0.65"/><stop offset="0.35" stop-color="#fff" stop-opacity="0.16"/><stop offset="0.8" stop-color="#fff" stop-opacity="0.08"/><stop offset="1" stop-color="#fff" stop-opacity="0.28"/></linearGradient>
+<filter id="shadow" x="-30%" y="-30%" width="160%" height="170%"><feGaussianBlur stdDeviation="1.6"/></filter>
+<filter id="depth" x="-30%" y="-30%" width="160%" height="170%"><feDropShadow dx="0" dy="1.4" stdDeviation="1.1" flood-color="#000" flood-opacity="0.38"/></filter>
+<linearGradient id="ink" x1="0" y1="0" x2="0" y2="1" ><stop offset="0" stop-color="#ffffff"/><stop offset="1" stop-color="#dfe3ea"/></linearGradient>
+</defs>
+<path d="M26.20 1.5H37.80C55.90 1.5 61 6.60 61 24.70V36.30C61 54.40 55.90 59.5 37.80 59.5H26.20C8.10 59.5 3 54.40 3 36.30V24.70C3 6.60 8.10 1.5 26.20 1.5Z" transform="translate(0 2.2)" fill="#000" opacity="0.34" filter="url(#shadow)"/>
+<path d="M26.20 1.5H37.80C55.90 1.5 61 6.60 61 24.70V36.30C61 54.40 55.90 59.5 37.80 59.5H26.20C8.10 59.5 3 54.40 3 36.30V24.70C3 6.60 8.10 1.5 26.20 1.5Z" fill="url(#bg)"/>
+<path d="M3.75 24C4 7 8 2.25 20 2.25H44C56 2.25 60 7 60.25 24C50 32 14 32 3.75 24Z" fill="url(#gloss)"/>
+<g filter="url(#depth)"><path d="M49.80 31.50L52.95 32.98L52.60 35.60L49.17 36.20L48.45 38.31L50.79 40.89L49.46 43.17L46.06 42.41L44.59 44.09L45.76 47.36L43.67 48.96L40.82 46.96L38.81 47.95L38.65 51.42L36.10 52.10L34.23 49.16L32.00 49.30L30.52 52.45L27.90 52.10L27.30 48.67L25.19 47.95L22.61 50.29L20.33 48.96L21.09 45.56L19.41 44.09L16.14 45.26L14.54 43.17L16.54 40.32L15.55 38.31L12.08 38.15L11.40 35.60L14.34 33.73L14.20 31.50L11.05 30.02L11.40 27.40L14.83 26.80L15.55 24.69L13.21 22.11L14.54 19.83L17.94 20.59L19.41 18.91L18.24 15.64L20.33 14.04L23.18 16.04L25.19 15.05L25.35 11.58L27.90 10.90L29.77 13.84L32.00 13.70L33.48 10.55L36.10 10.90L36.70 14.33L38.81 15.05L41.39 12.71L43.67 14.04L42.91 17.44L44.59 18.91L47.86 17.74L49.46 19.83L47.46 22.68L48.45 24.69L51.92 24.85L52.60 27.40L49.66 29.27ZM18.6 31.5a13.4 13.4 0 1 0 26.8 0a13.4 13.4 0 1 0 -26.8 0Z" fill="url(#ink)" fill-rule="evenodd"/><g stroke="url(#ink)" stroke-width="3.2"><path d="M32 31.5L32.00 18.50"/><path d="M32 31.5L43.26 38.00"/><path d="M32 31.5L20.74 38.00"/></g><circle cx="32" cy="31.5" r="4.4" fill="url(#ink)"/></g><circle cx="32" cy="31.5" r="1.7" fill="#6b707b"/>
+<path d="M26.35 2.25H37.65C55.28 2.25 60.25 7.22 60.25 24.85V36.15C60.25 53.78 55.28 58.75 37.65 58.75H26.35C8.72 58.75 3.75 53.78 3.75 36.15V24.85C3.75 7.22 8.72 2.25 26.35 2.25Z" fill="none" stroke="url(#edge)" stroke-width="1.5"/>
+</svg>

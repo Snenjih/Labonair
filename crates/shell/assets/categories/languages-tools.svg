@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 64 64">
+<!-- Original Labonair artwork (GPL-3.0-or-later). -->
+<defs>
+<linearGradient id="bg" x1="0" y1="0" x2="0" y2="1" ><stop offset="0" stop-color="#53406e"/><stop offset="1" stop-color="#1b1228"/></linearGradient>
+<linearGradient id="gloss" x1="0" y1="0" x2="0" y2="1" ><stop offset="0" stop-color="#fff" stop-opacity="0.22"/><stop offset="1" stop-color="#fff" stop-opacity="0.02"/></linearGradient>
+<linearGradient id="edge" x1="0" y1="0" x2="0" y2="1" ><stop offset="0" stop-color="#fff" stop-opacity="0.65"/><stop offset="0.35" stop-color="#fff" stop-opacity="0.16"/><stop offset="0.8" stop-color="#fff" stop-opacity="0.08"/><stop offset="1" stop-color="#fff" stop-opacity="0.28"/></linearGradient>
+<filter id="shadow" x="-30%" y="-30%" width="160%" height="170%"><feGaussianBlur stdDeviation="1.6"/></filter>
+<filter id="depth" x="-30%" y="-30%" width="160%" height="170%"><feDropShadow dx="0" dy="1.4" stdDeviation="1.1" flood-color="#000" flood-opacity="0.38"/></filter>
+<linearGradient id="ink" x1="1" y1="0" x2="0" y2="1" ><stop offset="0" stop-color="#ffc15c"/><stop offset="0.5" stop-color="#ff5fa8"/><stop offset="1" stop-color="#a456f5"/></linearGradient>
+</defs>
+<path d="M26.20 1.5H37.80C55.90 1.5 61 6.60 61 24.70V36.30C61 54.40 55.90 59.5 37.80 59.5H26.20C8.10 59.5 3 54.40 3 36.30V24.70C3 6.60 8.10 1.5 26.20 1.5Z" transform="translate(0 2.2)" fill="#000" opacity="0.34" filter="url(#shadow)"/>
+<path d="M26.20 1.5H37.80C55.90 1.5 61 6.60 61 24.70V36.30C61 54.40 55.90 59.5 37.80 59.5H26.20C8.10 59.5 3 54.40 3 36.30V24.70C3 6.60 8.10 1.5 26.20 1.5Z" fill="url(#bg)"/>
+<path d="M3.75 24C4 7 8 2.25 20 2.25H44C56 2.25 60 7 60.25 24C50 32 14 32 3.75 24Z" fill="url(#gloss)"/>
+<g filter="url(#depth)"><path d="M16 22h8.500c1.2 0 1.800-1 1.300-2.100a6.3 6.3 0 1 1 11.400 0C36.700 21 37.300 22 38.500 22H43a3 3 0 0 1 3 3v5.500c0 1.200 1 1.800 2.100 1.300a6.3 6.3 0 1 1 0 11.4C47 42.7 46 43.3 46 44.500V49a3 3 0 0 1-3 3H16a3 3 0 0 1-3-3V25a3 3 0 0 1 3-3Z" fill="url(#ink)"/></g>
+<path d="M26.35 2.25H37.65C55.28 2.25 60.25 7.22 60.25 24.85V36.15C60.25 53.78 55.28 58.75 37.65 58.75H26.35C8.72 58.75 3.75 53.78 3.75 36.15V24.85C3.75 7.22 8.72 2.25 26.35 2.25Z" fill="none" stroke="url(#edge)" stroke-width="1.5"/>
+</svg>

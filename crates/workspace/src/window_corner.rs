@@ -1,0 +1,280 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Snenjih
+
+//! Window chrome without a titlebar (`tabsLocation == "sidebar"`, ADR 0050).
+//!
+//! The OS window controls float over one top corner. Exactly one surface owns
+//! that corner (the side dock on that edge, else the pane area) and insets
+//! itself; the inset doubles as a window drag region. While the Tabs panel is
+//! not on screen, it also carries the "show tabs" and global menu buttons, so
+//! neither depends on the statusbar.
+
+use std::rc::Rc;
+
+use gpui::prelude::FluentBuilder;
+use gpui::{
+    div, px, AnyView, Context, Div, InteractiveElement, IntoElement, ParentElement, Stateful,
+    StatefulInteractiveElement, Styled, Window,
+};
+use labonair_panel::DockPosition;
+use labonair_settings::Settings as _;
+use labonair_ui_kit::{icon_button_builder, ButtonSize, IconName, Palette};
+
+use crate::pane::{PaneId, SplitAxis};
+use crate::pane_group::Member;
+use crate::Workspace;
+
+/// Height of a corner strip; matches the titlebar the window controls are
+/// centred in.
+const STRIP_HEIGHT: f32 = 40.0;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Platform {
+    MacOs,
+    Windows,
+    Linux,
+}
+
+impl Platform {
+    pub fn current() -> Self {
+        if cfg!(target_os = "macos") {
+            Self::MacOs
+        } else if cfg!(target_os = "windows") {
+            Self::Windows
+        } else {
+            Self::Linux
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ControlsSide {
+    Left,
+    Right,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CornerOwner {
+    LeftDock,
+    RightDock,
+    /// The pane area (or the empty surface) between the side docks.
+    Center,
+}
+
+/// Which top corner the window controls occupy, and which surface sits there.
+/// The bottom dock never reaches the top.
+pub fn window_corner(
+    platform: Platform,
+    left_open: bool,
+    right_open: bool,
+) -> (ControlsSide, CornerOwner) {
+    match platform {
+        Platform::MacOs if left_open => (ControlsSide::Left, CornerOwner::LeftDock),
+        Platform::MacOs => (ControlsSide::Left, CornerOwner::Center),
+        Platform::Windows | Platform::Linux if right_open => {
+            (ControlsSide::Right, CornerOwner::RightDock)
+        }
+        Platform::Windows | Platform::Linux => (ControlsSide::Right, CornerOwner::Center),
+    }
+}
+
+/// Horizontal space the window controls cover. macOS hides the traffic lights
+/// in full screen.
+fn controls_width(platform: Platform, fullscreen: bool) -> f32 {
+    match platform {
+        _ if fullscreen => 0.0,
+        // Traffic lights at x = 19, 52px wide, plus breathing room.
+        Platform::MacOs => 84.0,
+        // Three 46px caption buttons.
+        Platform::Windows | Platform::Linux => 138.0,
+    }
+}
+
+/// The pane touching the top-left / top-right corner of a pane tree.
+pub(crate) fn corner_pane(node: &Member, side: ControlsSide) -> PaneId {
+    match node {
+        Member::Pane(id) => *id,
+        Member::Axis(axis) => {
+            let member = match (axis.axis, side) {
+                (SplitAxis::Horizontal, ControlsSide::Right) => axis.members.last(),
+                _ => axis.members.first(),
+            };
+            corner_pane(member.expect("an axis has members"), side)
+        }
+    }
+}
+
+/// Window chrome the composition root lends to the workspace: the platform
+/// drag handlers and the global menu button.
+#[derive(Clone)]
+pub struct WindowChrome {
+    pub menu: AnyView,
+    pub drag_region: Rc<dyn Fn(Stateful<Div>) -> Stateful<Div>>,
+}
+
+/// The corner inset of the current frame.
+#[derive(Clone, Copy)]
+pub(crate) struct CornerInset {
+    pub(crate) side: ControlsSide,
+    pub(crate) owner: CornerOwner,
+    controls: f32,
+    /// The Tabs panel is off screen, so the inset carries its buttons.
+    rescue: bool,
+}
+
+impl Workspace {
+    pub fn set_window_chrome(&mut self, chrome: WindowChrome) {
+        self.window_chrome = Some(chrome);
+    }
+
+    pub(crate) fn tabs_in_sidebar(cx: &gpui::App) -> bool {
+        labonair_settings::ThemeSettings::try_get(cx)
+            .is_some_and(|settings| settings.tabs_location() == "sidebar")
+    }
+
+    /// Whether the Tabs panel (and with it the sidebar footer) is on screen.
+    pub(crate) fn tabs_panel_visible(&self) -> bool {
+        self.dock_of_panel("tabs").is_some_and(|position| {
+            let dock = self.dock(position);
+            dock.is_open() && dock.active_name() == Some("tabs")
+        })
+    }
+
+    /// Recompute [`Workspace::corner`] for this frame.
+    pub(crate) fn update_corner(&mut self, window: &Window, cx: &gpui::App) {
+        self.corner = Self::tabs_in_sidebar(cx)
+            .then(|| {
+                let platform = Platform::current();
+                let open = |position| {
+                    let dock = self.dock(position);
+                    dock.is_open() && !dock.is_empty()
+                };
+                let (side, owner) = window_corner(
+                    platform,
+                    open(DockPosition::Left),
+                    open(DockPosition::Right),
+                );
+                CornerInset {
+                    side,
+                    owner,
+                    controls: controls_width(platform, window.is_fullscreen()),
+                    rescue: !self.tabs_panel_visible(),
+                }
+            })
+            .filter(|corner| corner.controls > 0.0 || corner.rescue);
+    }
+
+    /// The inset content: space for the window controls plus, when needed, the
+    /// rescue buttons on their inner side.
+    fn corner_content(
+        &mut self,
+        id: &'static str,
+        corner: CornerInset,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let c = Palette::from_theme(self.theme.read(cx));
+        let left = corner.side == ControlsSide::Left;
+        let controls = div().flex_none().w(px(corner.controls)).h_full();
+        let buttons = corner.rescue.then(|| {
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap_1()
+                .px_1()
+                .child(
+                    icon_button_builder("corner-show-tabs", c, IconName::Tab)
+                        .size(ButtonSize::Icon)
+                        .tooltip("Show Tabs Sidebar")
+                        .render()
+                        .on_click(cx.listener(|this, _, _, cx| this.open_panel("tabs", cx))),
+                )
+                .children(
+                    self.window_chrome
+                        .as_ref()
+                        .map(|chrome| chrome.menu.clone()),
+                )
+        });
+        let content = div()
+            .id(id)
+            .flex()
+            .items_center()
+            .flex_shrink_0()
+            .when(!left, |d| d.justify_end());
+        let content = if left {
+            content.child(controls).children(buttons)
+        } else {
+            content.children(buttons).child(controls)
+        };
+        match &self.window_chrome {
+            Some(chrome) => (chrome.drag_region)(content),
+            None => content,
+        }
+    }
+
+    /// A full-width drag strip for a surface with no bar of its own.
+    pub(crate) fn corner_strip(
+        &mut self,
+        owner: CornerOwner,
+        cx: &mut Context<Self>,
+    ) -> Option<impl IntoElement> {
+        let corner = self.corner.filter(|corner| corner.owner == owner)?;
+        Some(
+            self.corner_content("corner-strip", corner, cx)
+                .w_full()
+                .h(px(STRIP_HEIGHT)),
+        )
+    }
+
+    /// The inset for the pane bar in the corner, when the pane area owns it.
+    pub(crate) fn corner_bar_inset(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> Option<(ControlsSide, impl IntoElement)> {
+        let corner = self
+            .corner
+            .filter(|corner| corner.owner == CornerOwner::Center)?;
+        Some((
+            corner.side,
+            self.corner_content("corner-bar-inset", corner, cx).h_full(),
+        ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pane_group::PaneAxis;
+
+    #[test]
+    fn corner_owner_for_every_platform_and_dock_state() {
+        use ControlsSide::{Left, Right};
+        use CornerOwner::{Center, LeftDock, RightDock};
+        for (left, right) in [(false, false), (true, false), (false, true), (true, true)] {
+            let mac = if left { LeftDock } else { Center };
+            assert_eq!(window_corner(Platform::MacOs, left, right), (Left, mac));
+            let other = if right { RightDock } else { Center };
+            for platform in [Platform::Windows, Platform::Linux] {
+                assert_eq!(window_corner(platform, left, right), (Right, other));
+            }
+        }
+    }
+
+    #[test]
+    fn corner_pane_follows_rows_to_the_side_and_columns_to_the_top() {
+        let column = |id, a, b| {
+            Member::Axis(PaneAxis::new(
+                id,
+                SplitAxis::Vertical,
+                vec![Member::Pane(a), Member::Pane(b)],
+            ))
+        };
+        let tree = Member::Axis(PaneAxis::new(
+            1,
+            SplitAxis::Horizontal,
+            vec![column(2, 10, 11), column(3, 20, 21)],
+        ));
+        assert_eq!(corner_pane(&tree, ControlsSide::Left), 10);
+        assert_eq!(corner_pane(&tree, ControlsSide::Right), 20);
+    }
+}

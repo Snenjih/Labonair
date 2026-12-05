@@ -22,6 +22,8 @@ use rust_embed::RustEmbed;
 #[folder = "assets/"]
 #[include = "icons/*"]
 #[include = "brand/*"]
+#[include = "categories/*"]
+#[include = "tabs/*"]
 #[include = "icons/file_icons/*"]
 #[include = "icons/material_icon_theme/*"]
 pub struct EmbeddedAssets;
@@ -81,6 +83,29 @@ mod tests {
                 "missing asset for {icon:?} ({})",
                 icon.path()
             );
+        }
+    }
+
+    #[test]
+    fn every_category_icon_has_an_asset() {
+        for icon in labonair_ui_kit::CategoryIcon::ALL {
+            assert!(Assets.load(icon.path()).unwrap().is_some(), "{icon:?}");
+        }
+    }
+
+    #[test]
+    fn tab_icon_rules_and_assets_match_exactly() {
+        let used: std::collections::HashSet<&str> =
+            labonair_workspace::tab_icons::TabIconRegistry::builtin()
+                .rules()
+                .iter()
+                .flat_map(|r| r.art.icons().iter().map(|i| i.path()))
+                .collect();
+        for path in &used {
+            assert!(Assets.load(path).unwrap().is_some(), "missing {path}");
+        }
+        for p in EmbeddedAssets::iter().filter(|p| p.starts_with("tabs/")) {
+            assert!(used.contains(p.as_ref()), "tab icon without a rule: {p}");
         }
     }
 

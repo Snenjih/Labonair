@@ -165,7 +165,7 @@ impl CliError {
                 Self { kind, message }
             }
             error @ labonair_control::ClientError::Io(_) => Self::unreachable(format!(
-                "{error}. Enable automation.controlSocket in Settings to use control commands"
+                "{error}. Enable general.controlSocket in Settings to use control commands"
             )),
             error @ (labonair_control::ClientError::Closed
             | labonair_control::ClientError::Incompatible(_)) => {

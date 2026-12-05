@@ -115,9 +115,6 @@ pub struct Preferences {
     pub badges_always_visible: bool,
     /// Legacy titlebar icon side (`"auto"` | `"left"` | `"right"`).
     pub titlebars_icons_position: String,
-    /// Zen mode (T13-005): show the window header bar. Both zen flags visible =
-    /// zen mode off; `view.zenMode` toggles both together.
-    pub zen_mode_show_header: bool,
     /// Zen mode (T13-005): show the bottom status bar.
     pub zen_mode_show_statusbar: bool,
 
@@ -315,7 +312,6 @@ impl Default for Preferences {
             bar_layout_migrated: false,
             badges_always_visible: true,
             titlebars_icons_position: "auto".to_string(),
-            zen_mode_show_header: true,
             zen_mode_show_statusbar: true,
 
             status_bar_show_explorer_button: true,
@@ -563,7 +559,6 @@ mod tests {
             p.session_restore,
             "session restore is on by default (matches GeneralContent::defaults)"
         );
-        assert!(p.zen_mode_show_header, "header shown by default");
         assert!(p.zen_mode_show_statusbar, "status bar shown by default");
     }
 
@@ -571,16 +566,13 @@ mod tests {
     fn zen_mode_prefs_roundtrip() {
         let dir = tmp();
         let p = Preferences {
-            zen_mode_show_header: false,
             zen_mode_show_statusbar: false,
             ..Default::default()
         };
         save_to(&dir, &p).unwrap();
         let back = load_from(&dir);
-        assert!(!back.zen_mode_show_header);
         assert!(!back.zen_mode_show_statusbar);
         let json = serde_json::to_value(&p).unwrap();
-        assert_eq!(json["zenModeShowHeader"], false);
         assert_eq!(json["zenModeShowStatusbar"], false);
         std::fs::remove_dir_all(&dir).ok();
     }
