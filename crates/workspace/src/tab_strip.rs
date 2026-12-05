@@ -754,6 +754,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.spaces_menu.open(anchor);
+        self.refresh_parked_tabs(cx);
         self.close_new_tab_menu(cx);
         self.close_tab_menu(cx);
     }
@@ -785,6 +786,7 @@ impl Workspace {
                     .into_any_element(),
             );
             if !self.collapsed_spaces.contains(&space.id) {
+                groups.extend(self.render_parked_tabs(space, true, cx));
                 let has_gap =
                     space_tabs.iter().any(|t| t.pinned) && space_tabs.iter().any(|t| !t.pinned);
                 let mut gap_done = false;

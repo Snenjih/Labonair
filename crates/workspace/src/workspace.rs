@@ -881,6 +881,8 @@ pub struct Workspace {
     pub(crate) pane_labels: HashMap<PaneId, String>,
     /// `input` to type verbatim once an SSH session (by id) is connected.
     pub(crate) pending_input_ssh: HashMap<String, String>,
+    /// Saved tab to activate once the pending Space join lands.
+    pending_shared_tab: Option<labonair_workspace_storage::TabId>,
     shared_unopened_tabs:
         HashMap<labonair_workspace_storage::SpaceId, Vec<labonair_workspace_storage::StoredTab>>,
     pub(crate) shared_ready: bool,
@@ -1401,6 +1403,7 @@ impl Workspace {
             shared_pane_ids: HashMap::new(),
             pane_labels: HashMap::new(),
             pending_input_ssh: HashMap::new(),
+            pending_shared_tab: None,
             shared_unopened_tabs: HashMap::new(),
             shared_ready: false,
             shared_restore_enabled: false,
