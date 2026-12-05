@@ -8447,7 +8447,8 @@ impl Workspace {
             .when(!zoomed && !is_bottom, |d| d.w(px(size)))
             .when(!zoomed && is_bottom, |d| d.h(px(size)))
             .when(zoomed, |d| d.flex_1())
-            .when(!is_bottom, |d| d.h_full())
+            // Side docks get their height from the row's stretch: `h_full`
+            // plus the top margin would push the card into the statusbar.
             .when(is_bottom, |d| d.w_full())
             .bg(if framed { card.dock_card } else { sidebar_bg })
             .text_color(sidebar_fg)
