@@ -233,7 +233,7 @@ impl Workspace {
                 .child(probe)
                 .child(card);
             let area = self.with_pane_dnd(area, tab_id, cx);
-            return Self::pane_area(style, metrics.gap)
+            return Self::pane_area(style, metrics.gap, Self::tabs_in_sidebar(cx))
                 .child(area)
                 .into_any_element();
         }
@@ -284,7 +284,7 @@ impl Workspace {
         let inner = self.with_pane_dnd(inner, tab_id, cx);
         // Comfortable panes float: the whole area keeps a gap margin so the
         // outer frames do not touch the dock or titlebar.
-        Self::pane_area(style, metrics.gap)
+        Self::pane_area(style, metrics.gap, Self::tabs_in_sidebar(cx))
             .child(inner)
             .into_any_element()
     }
@@ -350,13 +350,14 @@ impl Workspace {
             });
         }
         let inner = self.with_pane_dnd(inner, tab_id, cx);
-        Self::pane_area(style, gap).child(inner).into_any_element()
+        Self::pane_area(style, gap, Self::tabs_in_sidebar(cx))
+            .child(inner)
+            .into_any_element()
     }
 
-    /// The padded box around the pane tree: horizontal gap only, so cards
-    /// reach the titlebar / statusbar like the flat layout (`frame_insets`).
-    fn pane_area(style: PaneLayoutStyle, gap: f32) -> gpui::Div {
-        let i = frame_insets::pane_area_insets(style.is_framed(), gap);
+    /// The padded box around the pane tree (`frame_insets`).
+    fn pane_area(style: PaneLayoutStyle, gap: f32, window_top: bool) -> gpui::Div {
+        let i = frame_insets::pane_area_insets(style.is_framed(), gap, window_top);
         div()
             .size_full()
             .pl(px(i.left))
