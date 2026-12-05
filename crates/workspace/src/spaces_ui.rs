@@ -258,12 +258,12 @@ impl Workspace {
             .enumerate()
             .map(|(idx, tab)| {
                 let tab_id = tab.shared_id;
-                let tile = crate::tab_strip::kind_tile(tab.kind, tab.ssh);
+                let icon = crate::tab_strip::unloaded_tab_icon(tab.kind, tab.ssh, cx);
                 ListItem::new(
                     SharedString::from(format!("parked-tab-{space_id}-{idx}")),
                     c,
                 )
-                .leading(labonair_ui_kit::tab_tile_stack(&[tile], &c))
+                .leading(labonair_ui_kit::tab_icon(icon))
                 .child(
                     div()
                         .flex_1()
@@ -586,7 +586,7 @@ impl Workspace {
                 let display = crate::tab_strip::tab_display(tab, self, cx);
                 rows.push(
                     ListItem::new(("space-tab", tab_id), c)
-                        .leading(labonair_ui_kit::tab_tile_stack(&display.tiles, &c))
+                        .leading(labonair_ui_kit::tab_icon_stack(&display.icons))
                         .child(
                             div()
                                 .flex_1()

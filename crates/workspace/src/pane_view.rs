@@ -22,7 +22,7 @@ use gpui::{
 };
 use labonair_settings::Settings as _;
 use labonair_ui_kit::{
-    pane_bar, pane_frame, IconName, MotionExt, MotionLevel, Palette, PaneAction, PaneLayoutStyle,
+    pane_bar, pane_frame, MotionExt, MotionLevel, Palette, PaneAction, PaneLayoutStyle, TabIcon,
 };
 
 use crate::frame_insets;
@@ -40,15 +40,14 @@ pub struct DraggedPane {
     pub pane_id: PaneId,
     pub tab_id: u64,
     pub label: SharedString,
-    pub icon: IconName,
+    pub icon: TabIcon,
 }
 
 /// Mini-chip drag image (icon and title) for [`DraggedPane`] and tab drags.
 pub struct PaneDragChip {
     label: SharedString,
-    icon: IconName,
+    icon: TabIcon,
     palette: Palette,
-    tile: Option<labonair_ui_kit::TabTileSpec>,
     /// Where the pointer grabbed the dragged element. GPUI places the drag
     /// image at the grab origin, so the chip is shifted by this much plus a
     /// small gap to sit just below-right of the pointer.
@@ -56,20 +55,13 @@ pub struct PaneDragChip {
 }
 
 impl PaneDragChip {
-    pub fn new(label: SharedString, icon: IconName, palette: Palette, grab: Point<Pixels>) -> Self {
+    pub fn new(label: SharedString, icon: TabIcon, palette: Palette, grab: Point<Pixels>) -> Self {
         Self {
             label,
             icon,
             palette,
-            tile: None,
             grab,
         }
-    }
-
-    /// Show a program tile instead of the plain icon.
-    pub fn tile(mut self, tile: Option<labonair_ui_kit::TabTileSpec>) -> Self {
-        self.tile = tile;
-        self
     }
 }
 
@@ -93,10 +85,7 @@ impl Render for PaneDragChip {
             .border_color(c.line_strong)
             .text_color(c.popover_fg)
             .text_size(labonair_ui_kit::ui_text(cx, 12.0))
-            .child(match self.tile {
-                Some(tile) => labonair_ui_kit::tab_tile(tile, &c).into_any_element(),
-                None => self.icon.svg(c.muted).into_any_element(),
-            })
+            .child(labonair_ui_kit::tab_icon(self.icon))
             .child(self.label.clone())
     }
 }

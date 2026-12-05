@@ -13,8 +13,8 @@ use gpui::{
 
 use crate::animation::{state_fill, MotionExt};
 use crate::{
-    icon_button_builder, indicator, tab_tile_stack, ButtonSize, ButtonVariant, IconButtonShape,
-    IconName, IndicatorSize, Palette, TabTileSpec, DISABLED_OPACITY,
+    icon_button_builder, indicator, tab_icon_stack, ButtonSize, ButtonVariant, IconButtonShape,
+    IconName, IndicatorSize, Palette, TabIcon, DISABLED_OPACITY,
 };
 
 type TabAction = Rc<dyn Fn(&mut Window, &mut App)>;
@@ -138,7 +138,7 @@ pub struct TabItemBuilder {
     label: SharedString,
     label_content: Option<AnyElement>,
     leading: Option<IconName>,
-    leading_tiles: Vec<TabTileSpec>,
+    leading_icons: Vec<TabIcon>,
     layout: TabLayout,
     style: TabStyle,
     density: TabDensity,
@@ -171,7 +171,7 @@ pub fn tab_item(
         label: label.into(),
         label_content: None,
         leading: None,
-        leading_tiles: Vec::new(),
+        leading_icons: Vec::new(),
         layout: TabLayout::Horizontal,
         style: TabStyle::Classic,
         density: TabDensity::default(),
@@ -222,14 +222,14 @@ impl TabItemBuilder {
         self
     }
 
-    pub fn leading_tile(mut self, tile: TabTileSpec) -> Self {
-        self.leading_tiles = vec![tile];
+    pub fn leading_icon(mut self, icon: TabIcon) -> Self {
+        self.leading_icons = vec![icon];
         self
     }
 
-    /// A stack of up to three tiles, the first in front (pane-group tab).
-    pub fn leading_tiles(mut self, tiles: Vec<TabTileSpec>) -> Self {
-        self.leading_tiles = tiles;
+    /// A stack of up to three tab icons, the first in front (pane-group tab).
+    pub fn leading_icons(mut self, icons: Vec<TabIcon>) -> Self {
+        self.leading_icons = icons;
         self
     }
 
@@ -325,7 +325,7 @@ impl TabItemBuilder {
             label,
             label_content,
             leading,
-            leading_tiles,
+            leading_icons,
             layout,
             style,
             density,
@@ -452,8 +452,8 @@ impl TabItemBuilder {
             ))
         };
 
-        if !leading_tiles.is_empty() {
-            row = row.child(tab_tile_stack(&leading_tiles, &palette));
+        if !leading_icons.is_empty() {
+            row = row.child(tab_icon_stack(&leading_icons));
         } else if let Some(icon) = leading {
             row = row.child(
                 div().flex_shrink_0().child(
@@ -714,7 +714,7 @@ mod tests {
                     let _ = tab_item("tab", test_palette(), "Editor")
                         .layout(layout)
                         .leading(IconName::SquarePen)
-                        .leading_tile(TabTileSpec::editor())
+                        .leading_icon(TabIcon("tabs/editor.svg"))
                         .selected(selected)
                         .disabled(disabled)
                         .dirty(true)

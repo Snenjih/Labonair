@@ -28,7 +28,7 @@ mod terminal;
 use gpui::{AnyElement, App, Context, Entity, IntoElement, SharedString, Styled, Window};
 use labonair_editor::EditorGroupId;
 use labonair_editor_ui::EditorView;
-use labonair_ui_kit::IconName;
+use labonair_ui_kit::TabIcon;
 
 use crate::pane::{PaneId, WorkspaceLayout};
 use crate::pane_kind::{PaneKind, PaneMeta};
@@ -49,7 +49,7 @@ pub(crate) struct EditorBinding {
 pub(crate) struct PaneSpec {
     pub kind: PaneKind,
     pub title: SharedString,
-    pub icon: IconName,
+    pub icon: TabIcon,
     pub dirty: bool,
     /// Path / cwd / host shown after the title.
     pub trailing: Option<SharedString>,
@@ -229,7 +229,7 @@ impl Workspace {
         let mut spec = PaneSpec {
             kind,
             title: SharedString::from(kind.label()),
-            icon: kind.icon(),
+            icon: self.pane_icon(pane, cx),
             dirty: false,
             trailing: None,
         };

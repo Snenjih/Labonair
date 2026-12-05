@@ -23,7 +23,6 @@
 use gpui::{Context, EventEmitter};
 
 use labonair_terminal::SessionId;
-use labonair_ui_kit::IconName;
 
 use crate::spaces::{SpaceId, DEFAULT_SPACE_ID};
 
@@ -69,22 +68,6 @@ pub enum TabKind {
 }
 
 impl TabKind {
-    /// The icon shown in the tab bar before the title (mirrors the reference
-    /// `tabUtils.tsx` per-kind Hugeicons).
-    pub fn indicator(&self) -> IconName {
-        match self {
-            TabKind::Workspace => IconName::Terminal,
-            TabKind::Editor => IconName::SquarePen,
-            TabKind::AiDiff => IconName::Sparkles,
-            TabKind::Sftp => IconName::FolderOpen,
-            TabKind::GitGraph => IconName::GitCompare,
-            TabKind::Diff => IconName::GitBranch,
-            TabKind::CommitDiff => IconName::GitBranch,
-            TabKind::Keymap => IconName::Command,
-            TabKind::Onboarding => IconName::Home,
-        }
-    }
-
     /// Plural label for "Close All {kind}" menu entries (port of
     /// `tabUtils.tsx` `pluralLabelFor`).
     pub fn plural_label(&self) -> &'static str {
