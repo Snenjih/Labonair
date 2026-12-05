@@ -8,10 +8,39 @@
 //! window through a dragged tab) and a drag on the empty titlebar background
 //! starts the move explicitly via `performWindowDragWithEvent:`.
 
-use gpui::Window;
+use std::{cell::Cell, rc::Rc};
+
+use gpui::{
+    Div, InteractiveElement, MouseButton, Stateful, StatefulInteractiveElement, Window,
+    WindowControlArea,
+};
+
+/// Make `element` act like a titlebar background: a press-and-drag moves the
+/// window, a double click zooms it. `latch` must outlive the frame.
+pub fn region(element: Stateful<Div>, latch: Rc<Cell<bool>>) -> Stateful<Div> {
+    let (down, up) = (latch.clone(), latch.clone());
+    element
+        .window_control_area(WindowControlArea::Drag)
+        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+            down.set(true);
+            // A pane bar below must not start a pane drag.
+            cx.stop_propagation();
+        })
+        .on_mouse_up(MouseButton::Left, move |_, _, _| up.set(false))
+        .on_mouse_move(move |_, window, _| {
+            if latch.replace(false) {
+                start(window);
+            }
+        })
+        .on_click(|event, window, _| {
+            if event.click_count() == 2 {
+                window.titlebar_double_click();
+            }
+        })
+}
 
 #[cfg(target_os = "macos")]
-pub fn start(_window: &Window) {
+fn start(_window: &Window) {
     use objc2::MainThreadMarker;
     use objc2_app_kit::NSApplication;
 
@@ -30,6 +59,6 @@ pub fn start(_window: &Window) {
 }
 
 #[cfg(not(target_os = "macos"))]
-pub fn start(window: &Window) {
+fn start(window: &Window) {
     window.start_window_move();
 }

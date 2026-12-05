@@ -274,8 +274,16 @@ pub fn canonical_action_name(name: &str) -> Option<&'static str> {
 /// are deliberately separate from [`known_action_names`] so they cannot be
 /// presented as discoverable commands.
 pub fn compatibility_action_names() -> std::collections::BTreeSet<&'static str> {
-    LEGACY_ALIASES.iter().map(|(name, _)| *name).collect()
+    LEGACY_ALIASES
+        .iter()
+        .map(|(name, _)| *name)
+        .chain(REMOVED_ACTIONS.iter().copied())
+        .collect()
 }
+
+/// Commands that no longer exist. Old keymaps naming them stay valid; the
+/// binding does nothing. Same removal condition as [`LEGACY_ALIASES`].
+const REMOVED_ACTIONS: &[&str] = &["view::ToggleZenModeHeader"];
 
 /// Every built-in discoverable action name.
 pub fn known_action_names() -> std::collections::BTreeSet<&'static str> {
@@ -322,7 +330,6 @@ impl CommandId {
     pub const OpenSettingsJson: Self = Self("settings::OpenUserJson");
     pub const CheckForUpdates: Self = Self("app::CheckForUpdates");
     pub const OpenOnboarding: Self = Self("app::OpenOnboarding");
-    pub const ToggleZenModeHeader: Self = Self("view::ToggleZenModeHeader");
     pub const ToggleZenModeStatusbar: Self = Self("view::ToggleZenModeStatusbar");
     pub const ToggleZenMode: Self = Self("view::ToggleZenMode");
     pub const ChangeAppTheme: Self = Self("view::ChangeAppTheme");
@@ -489,7 +496,6 @@ const BUILTIN: &[CommandId] = &[
     CommandId::OpenSettingsJson,
     CommandId::CheckForUpdates,
     CommandId::OpenOnboarding,
-    CommandId::ToggleZenModeHeader,
     CommandId::ToggleZenModeStatusbar,
     CommandId::ToggleZenMode,
     CommandId::ChangeAppTheme,

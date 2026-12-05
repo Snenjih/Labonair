@@ -145,6 +145,18 @@ pub(crate) fn agent_tile(agent: labonair_terminal::agent::Agent) -> TabTileSpec 
     }
 }
 
+/// `(showNavHistoryButtons, showTabBarButtons)`.
+fn tab_bar_button_settings(cx: &App) -> (bool, bool) {
+    WorkspaceSettings::try_get(cx)
+        .map(|settings| {
+            (
+                settings.show_nav_history_buttons(),
+                settings.show_tab_bar_buttons(),
+            )
+        })
+        .unwrap_or((false, true))
+}
+
 impl Workspace {
     /// Tile of one pane: detected agent, SSH host, foreground program or the
     /// pane kind's tile.
@@ -532,6 +544,63 @@ impl Workspace {
             .motion_fade_in(("tab-in", id), c)
     }
 
+    /// Back / forward buttons (`showNavHistoryButtons`): editor history in an
+    /// editor, otherwise previous / next tab.
+    fn tab_history_buttons(
+        &mut self,
+        can_cycle_tabs: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let c = Palette::from_theme(self.theme.read(cx));
+        let editor_history = self.active_editor_history_state(cx);
+        let (can_go_back, can_go_forward) =
+            editor_history.unwrap_or((can_cycle_tabs, can_cycle_tabs));
+        let history_buttons_active = editor_history.is_some();
+        let workspace = cx.entity();
+        let previous = icon_button_builder("tab-previous", c, IconName::ArrowLeft)
+            .size(ButtonSize::Icon)
+            .shape(IconButtonShape::Square)
+            .disabled(!can_go_back)
+            .tooltip(if history_buttons_active {
+                "Back"
+            } else {
+                "Previous Tab"
+            })
+            .render()
+            .when(can_go_back, |button| {
+                button.on_click({
+                    let workspace = workspace.clone();
+                    move |_, window, app| {
+                        workspace.update(app, |this, cx| this.navigate_tab_bar(false, window, cx));
+                    }
+                })
+            });
+        let next = icon_button_builder("tab-next", c, IconName::ArrowRight)
+            .size(ButtonSize::Icon)
+            .shape(IconButtonShape::Square)
+            .disabled(!can_go_forward)
+            .tooltip(if history_buttons_active {
+                "Forward"
+            } else {
+                "Next Tab"
+            })
+            .render()
+            .when(can_go_forward, |button| {
+                button.on_click({
+                    let workspace = workspace.clone();
+                    move |_, window, app| {
+                        workspace.update(app, |this, cx| this.navigate_tab_bar(true, window, cx));
+                    }
+                })
+            });
+        div()
+            .id("tab-navigation")
+            .flex()
+            .items_center()
+            .child(previous)
+            .child(next)
+    }
+
     /// The tab strip. Rendered inside `AppShell`'s single overlay titlebar
     /// (the header) between the left/right bar-item buckets — mirrors the
     /// reference `Header.tsx` where the `TabBar` lives in the titlebar.
@@ -576,56 +645,8 @@ impl Workspace {
         }
 
         let active_space = self.spaces.read(cx).active().cloned();
-        let (show_nav_history_buttons, show_tab_bar_buttons) = WorkspaceSettings::try_get(cx)
-            .map(|settings| {
-                (
-                    settings.show_nav_history_buttons(),
-                    settings.show_tab_bar_buttons(),
-                )
-            })
-            .unwrap_or((false, true));
-        let editor_history = self.active_editor_history_state(cx);
-        let can_cycle_tabs = tabs.len() > 1;
-        let (can_go_back, can_go_forward) =
-            editor_history.unwrap_or((can_cycle_tabs, can_cycle_tabs));
-        let history_buttons_active = editor_history.is_some();
-        let workspace = cx.entity();
-        let previous = icon_button_builder("tab-previous", c, IconName::ArrowLeft)
-            .size(ButtonSize::Icon)
-            .shape(IconButtonShape::Square)
-            .disabled(!can_go_back)
-            .tooltip(if history_buttons_active {
-                "Back"
-            } else {
-                "Previous Tab"
-            })
-            .render()
-            .when(can_go_back, |button| {
-                button.on_click({
-                    let workspace = workspace.clone();
-                    move |_, window, app| {
-                        workspace.update(app, |this, cx| this.navigate_tab_bar(false, window, cx));
-                    }
-                })
-            });
-        let next = icon_button_builder("tab-next", c, IconName::ArrowRight)
-            .size(ButtonSize::Icon)
-            .shape(IconButtonShape::Square)
-            .disabled(!can_go_forward)
-            .tooltip(if history_buttons_active {
-                "Forward"
-            } else {
-                "Next Tab"
-            })
-            .render()
-            .when(can_go_forward, |button| {
-                button.on_click({
-                    let workspace = workspace.clone();
-                    move |_, window, app| {
-                        workspace.update(app, |this, cx| this.navigate_tab_bar(true, window, cx));
-                    }
-                })
-            });
+        let (show_nav_history_buttons, show_tab_bar_buttons) = tab_bar_button_settings(cx);
+        let history = self.tab_history_buttons(tabs.len() > 1, cx);
         let new_tab = icon_button_builder("tab-new", c, IconName::PlusBold)
             .size(ButtonSize::Icon)
             .shape(IconButtonShape::Square)
@@ -677,17 +698,7 @@ impl Workspace {
             .on_drop(cx.listener(|this, dragged: &DraggedPane, window, cx| {
                 this.drop_pane_on_strip(dragged, window, cx);
             }))
-            .when(show_nav_history_buttons, |bar| {
-                bar.child(
-                    div()
-                        .id("tab-navigation")
-                        .flex()
-                        .items_center()
-                        .h_full()
-                        .child(previous)
-                        .child(next),
-                )
-            })
+            .when(show_nav_history_buttons, |bar| bar.child(history.h_full()))
             .when(show_tab_bar_buttons, |bar| bar.child(spaces_trigger))
             .child(
                 floating_tab_strip_styled("tab-strip", c, TabLayout::Horizontal, density, shape)
@@ -857,31 +868,65 @@ impl Workspace {
                 )
                 .children(groups),
             )
+            .child(self.render_sidebar_footer(cx))
+            .into_any_element()
+    }
+
+    /// The sidebar's bottom row. With the tabs in the sidebar there is no
+    /// titlebar, so its controls and the global menu live here (ADR 0050).
+    fn render_sidebar_footer(&mut self, cx: &mut Context<Self>) -> gpui::Div {
+        let c = Palette::from_theme(self.theme.read(cx));
+        let (show_nav_history_buttons, show_tab_bar_buttons) = tab_bar_button_settings(cx);
+        let in_sidebar = Self::tabs_in_sidebar(cx);
+        let space = self.spaces.read(cx).active_id();
+        let can_cycle_tabs = self.tabs.read(cx).tabs_in_space(space).len() > 1;
+        let history = (in_sidebar && show_nav_history_buttons)
+            .then(|| self.tab_history_buttons(can_cycle_tabs, cx));
+        let new_tab = (in_sidebar && show_tab_bar_buttons).then(|| {
+            icon_button_builder("sidebar-new-tab", c, IconName::PlusBold)
+                .size(ButtonSize::Icon)
+                .tooltip("New Tab")
+                .render()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, ev: &MouseDownEvent, _window, cx| {
+                        this.open_new_tab_menu(ev.position, cx);
+                    }),
+                )
+        });
+        // While the panel is off screen the window corner carries the menu.
+        let menu = self
+            .window_chrome
+            .as_ref()
+            .filter(|_| in_sidebar && self.tabs_panel_visible())
+            .map(|chrome| chrome.menu.clone());
+        div()
+            .flex_shrink_0()
+            .border_t_1()
+            .border_color(c.line_subtle)
+            .p_1p5()
+            .flex()
+            .items_center()
+            .gap_1()
+            .children(history)
+            .child(div().flex_1())
+            .children(new_tab)
             .child(
-                div()
-                    .flex_shrink_0()
-                    .border_t_1()
-                    .border_color(border)
-                    .p_1p5()
-                    .flex()
-                    .justify_end()
-                    .child(
-                        icon_button_builder("sidebar-new-space", c, IconName::FolderAdd)
-                            .size(ButtonSize::Icon)
-                            .tooltip("New Space")
-                            .render()
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|this, ev: &MouseDownEvent, window, cx| {
-                                    this.new_space_menu.open(ev.position);
-                                    this.new_space_search.clear();
-                                    window.focus(&this.new_space_search_focus);
-                                    cx.notify();
-                                }),
-                            ),
+                icon_button_builder("sidebar-new-space", c, IconName::FolderAdd)
+                    .size(ButtonSize::Icon)
+                    .tooltip("New Space")
+                    .render()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, ev: &MouseDownEvent, window, cx| {
+                            this.new_space_menu.open(ev.position);
+                            this.new_space_search.clear();
+                            window.focus(&this.new_space_search_focus);
+                            cx.notify();
+                        }),
                     ),
             )
-            .into_any_element()
+            .children(menu)
     }
 
     /// The "+" new-tab dropdown (port of `NewTabDropdownItems`): Terminal /

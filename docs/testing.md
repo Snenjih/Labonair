@@ -62,7 +62,8 @@ For a shell or layout change verify the applicable states: normal/ready, focused
 | normal | One active workspace tab. | Titlebar, tab strip, global-menu trigger, window controls without overlap. |
 | focused tab / multiple tabs | Open several tabs via registered commands; focus one. | Selection treatment, ordering, labels, close affordances, overflow coherent. |
 | narrow window | Resize to a narrow viewport. | Content usable; no permanent control clipped or duplicated. |
-| zen mode | `ToggleZenMode`. | Only the documented chrome changes; content usable. |
+| zen mode | `ToggleZenMode`. | Only the statusbar hides; content usable. |
+| tabs in sidebar | `tabsLocation = "sidebar"`, switched live; Tabs dock left, right, closed; split panes. | No titlebar; window controls overlap nothing; corner drags the window; menu reachable in every case, also in zen mode. |
 
 ### Global menu (`crates/shell/src/menu.rs`)
 

@@ -177,11 +177,6 @@ impl ThemeSettings {
         self.0.dim_inactive_panes.unwrap_or(false)
     }
 
-    /// Zen mode keeps the app header visible.
-    pub fn zen_mode_show_header(&self) -> bool {
-        self.0.zen_mode_show_header.unwrap_or(true)
-    }
-
     /// Zen mode keeps the status bar visible.
     pub fn zen_mode_show_statusbar(&self) -> bool {
         self.0.zen_mode_show_statusbar.unwrap_or(true)

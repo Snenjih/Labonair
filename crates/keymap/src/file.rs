@@ -997,6 +997,13 @@ mod tests {
     use gpui::{KeyBindingContextPredicate, KeyContext, Keystroke};
 
     #[test]
+    fn bindings_to_removed_commands_stay_valid() {
+        let known = labonair_command_palette_core::compatibility_action_names();
+        let text = r#"[{"bindings": {"cmd-alt-h": "view::ToggleZenModeHeader"}}]"#;
+        assert!(KeymapDocument::from_source(text, &known).is_valid());
+    }
+
+    #[test]
     fn chord_keystrokes_all_parse_individually() {
         for token in "cmd-k cmd-s".split_whitespace() {
             Keystroke::parse(token).unwrap_or_else(|e| panic!("bad keystroke {token:?}: {e:?}"));

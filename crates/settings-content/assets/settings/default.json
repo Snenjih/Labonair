@@ -59,7 +59,6 @@
     "tabDensity": "comfortable",
     "tabShape": "round",
     "dimInactivePanes": false,
-    "zenModeShowHeader": true,
     "zenModeShowStatusbar": true
   },
 
