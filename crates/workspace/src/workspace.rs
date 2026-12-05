@@ -65,8 +65,8 @@ pub(crate) mod pane_menu;
 pub mod pane_motion;
 pub mod pane_ops;
 pub mod pane_view;
+mod program_label;
 mod program_notifications;
-mod program_tile;
 pub mod project_multibuffer;
 pub mod project_search;
 pub mod recent_projects;
@@ -86,6 +86,7 @@ pub mod status_bar;
 pub mod status_items;
 pub mod status_placements;
 pub(crate) mod tab_hover;
+pub mod tab_icons;
 pub mod tab_strip;
 pub mod tabs;
 pub mod tabs_panel;
@@ -766,7 +767,7 @@ fn adopted_session_options(
 struct DraggedTab {
     id: u64,
     label: SharedString,
-    icon: labonair_ui_kit::IconName,
+    icon: labonair_ui_kit::TabIcon,
 }
 
 /// Value carried while dragging a split divider: which axis, and which
@@ -953,8 +954,6 @@ pub struct Workspace {
     pub(crate) agent_dock_badge: labonair_notifications::DockBadge,
     pub(crate) agent_keep_awake_until: Option<Instant>,
     pub(crate) agent_notification_targets: HashMap<u64, PaneId>,
-    /// Foreground-program tile per terminal pane (no entry = idle shell).
-    pub(crate) programs: HashMap<PaneId, labonair_ui_kit::TabTileSpec>,
     /// Clear name of each pane's foreground program (pane header title).
     pub(crate) program_names: HashMap<PaneId, &'static str>,
     foreground_names: HashMap<PaneId, Option<String>>,
@@ -1444,7 +1443,6 @@ impl Workspace {
             agent_dock_badge: labonair_notifications::DockBadge::new(),
             agent_keep_awake_until: None,
             agent_notification_targets: HashMap::new(),
-            programs: HashMap::new(),
             program_names: HashMap::new(),
             foreground_names: HashMap::new(),
             editors: HashMap::new(),

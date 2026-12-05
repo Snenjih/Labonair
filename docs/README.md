@@ -83,3 +83,4 @@ Authority order when sources disagree: the user's current decision → these doc
 | [0049](adr/0049-move-control-socket-setting-to-general.md) | Move the control socket setting to General | Accepted |
 | [0050](adr/0050-no-titlebar-with-sidebar-tabs.md) | No titlebar with sidebar tabs; remove the header Zen setting | Accepted |
 | [0051](adr/0051-settings-visibility-and-single-density.md) | Conditional Settings rows and one density control | Accepted |
+| [0052](adr/0052-tab-icon-registry.md) | Tab-icon registry and tile artwork | Accepted |

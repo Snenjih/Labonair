@@ -9,7 +9,7 @@
 //! pane and wires the callbacks.
 //!
 //! ```ignore
-//! let bar = pane_bar("bar-3", c, IconName::Terminal, "zsh")
+//! let bar = pane_bar("bar-3", c, TabIcon("tabs/terminal.svg"), "zsh")
 //!     .layout(style)
 //!     .active(focused)
 //!     .trailing(cwd_label)
@@ -42,6 +42,7 @@ use crate::density::Density;
 use crate::icon::IconName;
 use crate::icon_button::{icon_button_builder, IconButtonShape};
 use crate::palette::Palette;
+use crate::tab_icon::{tab_icon, TabIcon};
 
 /// The gap between panes in the comfortable layout, in logical pixels before
 /// density scaling.
@@ -198,7 +199,7 @@ const CANNOT_SPLIT: &str = "This pane cannot be split";
 pub struct PaneBar {
     id: SharedString,
     c: Palette,
-    icon: IconName,
+    icon: TabIcon,
     title: SharedString,
     leading: Option<AnyElement>,
     inset_start: Option<AnyElement>,
@@ -219,7 +220,7 @@ pub struct PaneBar {
 pub fn pane_bar(
     id: impl Into<SharedString>,
     c: Palette,
-    icon: IconName,
+    icon: TabIcon,
     title: impl Into<SharedString>,
 ) -> PaneBar {
     PaneBar {
@@ -407,16 +408,7 @@ impl PaneBar {
                     })
             })
             .children(inset_start)
-            .child(
-                div().flex_shrink_0().child(
-                    icon.svg(if active || layout.is_framed() {
-                        c.fg
-                    } else {
-                        c.muted
-                    })
-                    .size(c.control_space(14.5)),
-                ),
-            );
+            .child(tab_icon(icon));
         if let Some(leading) = leading {
             bar = bar.child(div().flex_shrink_0().child(leading));
         }
@@ -523,7 +515,7 @@ mod tests {
 
     fn full_bar(active: bool, layout: PaneLayoutStyle, can_split: bool, zoomed: bool) {
         let c = test_palette();
-        let _ = pane_bar("bar", c, IconName::Terminal, "zsh")
+        let _ = pane_bar("bar", c, TabIcon("tabs/terminal.svg"), "zsh")
             .leading(div().child("*"))
             .trailing(div().child("~/code"))
             .active(active)
@@ -550,7 +542,7 @@ mod tests {
             }
         }
         // A bar with no actions or slots is valid too.
-        let _ = pane_bar("bare", test_palette(), IconName::File, "a.rs").render();
+        let _ = pane_bar("bare", test_palette(), TabIcon("tabs/editor.svg"), "a.rs").render();
     }
 
     #[test]

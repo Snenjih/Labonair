@@ -42,8 +42,8 @@ use labonair_ui_kit::{
     tab_item, text_field_surface, Axis, ButtonSize, ButtonVariant, CategoryIcon, ColorSchemeChoice,
     IconButtonShape, IconName, IndicatorSize, InterfaceStyleChoice, ListItem, MenuItem, MotionExt,
     MotionLevel, MotionPrefs, Palette, PaneAction, PaneLayoutStyle, Presence, PresenceStep,
-    PreviewKind, SegmentSize, SegmentVariant, Severity, SliderState, TabDropSide, TabLayout,
-    TabStyle, TextFieldState, TileMock,
+    PreviewKind, SegmentSize, SegmentVariant, Severity, SliderState, TabDropSide, TabIcon,
+    TabLayout, TabStyle, TextFieldState, TileMock,
 };
 
 fn noop_tab_activate(_: &mut Window, _: &mut App) {}
@@ -925,7 +925,7 @@ impl Gallery {
         let view = cx.entity();
         let demo = |style: PaneLayoutStyle, tag: &'static str| {
             let gap = style.gap(&c);
-            let bar = |id: String, icon: IconName, title: &'static str, active: bool| {
+            let bar = |id: String, icon: TabIcon, title: &'static str, active: bool| {
                 pane_bar(id, c, icon, title).layout(style).active(active)
             };
             let toggle_zoom = {
@@ -937,21 +937,26 @@ impl Gallery {
                     });
                 }
             };
-            let focused = bar(format!("gp-{tag}-a"), IconName::ToolTerminal, "zsh", true)
-                .trailing("~/Developer/Labonair")
-                .split_horizontal(PaneAction::new("Split right").on_click(|_, _| {}))
-                .split_vertical(PaneAction::new("Split down").on_click(|_, _| {}))
-                .zoom(
-                    PaneAction::new(if zoomed { "Restore pane" } else { "Zoom pane" })
-                        .on_click(toggle_zoom.clone()),
-                )
-                .zoomed(zoomed)
-                .close(PaneAction::new("Close pane").on_click(|_, _| {}))
-                .on_double_click(toggle_zoom)
-                .render();
+            let focused = bar(
+                format!("gp-{tag}-a"),
+                TabIcon("tabs/terminal.svg"),
+                "zsh",
+                true,
+            )
+            .trailing("~/Developer/Labonair")
+            .split_horizontal(PaneAction::new("Split right").on_click(|_, _| {}))
+            .split_vertical(PaneAction::new("Split down").on_click(|_, _| {}))
+            .zoom(
+                PaneAction::new(if zoomed { "Restore pane" } else { "Zoom pane" })
+                    .on_click(toggle_zoom.clone()),
+            )
+            .zoomed(zoomed)
+            .close(PaneAction::new("Close pane").on_click(|_, _| {}))
+            .on_double_click(toggle_zoom)
+            .render();
             let singleton = bar(
                 format!("gp-{tag}-b"),
-                IconName::GitGraph,
+                TabIcon("tabs/editor.svg"),
                 "Git Graph",
                 false,
             )
