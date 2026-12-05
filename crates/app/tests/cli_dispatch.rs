@@ -3,8 +3,15 @@
 
 use std::process::Command;
 
+/// The binary with an empty home, so socket discovery (ADR 0040) can never
+/// reach a Labonair instance the developer has running.
 fn labonair() -> Command {
-    Command::new(env!("CARGO_BIN_EXE_labonair"))
+    let home = std::env::temp_dir().join(format!("labonair-cli-home-{}", std::process::id()));
+    let mut command = Command::new(env!("CARGO_BIN_EXE_labonair"));
+    command
+        .env("HOME", &home)
+        .env("XDG_DATA_HOME", home.join("data"));
+    command
 }
 
 #[test]
