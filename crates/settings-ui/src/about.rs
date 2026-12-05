@@ -87,7 +87,9 @@ impl SettingsView {
                 .on_click(move |_, _, cx| cx.open_url(&url))
         };
 
-        let mut identity = v_stack().gap(c.space(12.0)).child(
+        // Takes the leftover width, so the long legal notice wraps instead of
+        // pushing the link column out of the card.
+        let mut identity = v_stack().flex_1().min_w_0().gap(c.space(12.0)).child(
             div()
                 .flex()
                 .flex_row()
@@ -118,7 +120,7 @@ impl SettingsView {
         );
         if about.is_some() {
             identity = identity.child(
-                div().child(
+                h_stack().child(
                     button(
                         "about-check-updates",
                         *c,
@@ -167,6 +169,7 @@ impl SettingsView {
         identity = identity.child(legal);
 
         let links = v_stack()
+            .flex_shrink_0()
             .gap(c.space(4.0))
             .child(link(
                 "about-report",
@@ -198,8 +201,8 @@ impl SettingsView {
                 div()
                     .flex()
                     .flex_row()
-                    .justify_between()
                     .items_start()
+                    .gap(c.space(16.0))
                     .child(identity)
                     .child(links),
             )
