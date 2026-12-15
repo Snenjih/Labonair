@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Snenjih
 
-//! Provider + model catalog. Ported 1:1 from
-//! `reference-src/src/modules/ai/config.ts` (values adjusted only where the
-//! original relied on JS-SDK behaviour).
+//! Provider and model catalog.
 
 use serde::{Deserialize, Serialize};
 
@@ -89,23 +87,6 @@ impl ProviderId {
         }
     }
 
-    /// Keyring account name for the (legacy) single-key-per-provider store.
-    pub fn keyring_account(self) -> &'static str {
-        match self {
-            ProviderId::Openai => "openai-api-key",
-            ProviderId::Anthropic => "anthropic-api-key",
-            ProviderId::Google => "google-api-key",
-            ProviderId::Xai => "xai-api-key",
-            ProviderId::Cerebras => "cerebras-api-key",
-            ProviderId::Groq => "groq-api-key",
-            ProviderId::OpenaiCompatible => "openai-compatible-api-key",
-            ProviderId::Deepseek => "deepseek-api-key",
-            ProviderId::Mistral => "mistral-api-key",
-            ProviderId::Openrouter => "openrouter-api-key",
-            ProviderId::Lmstudio | ProviderId::Mlx | ProviderId::Ollama => "",
-        }
-    }
-
     /// Providers that run against a local server and need no API key.
     pub fn is_keyless(self) -> bool {
         matches!(
@@ -186,8 +167,7 @@ pub struct ModelInfo {
 
 use ModelTag::*;
 
-/// The pre-configured model catalog (mirrors the ~21 static entries in
-/// `config.ts::MODELS`; local providers expect a runtime model id).
+/// The pre-configured model catalog; local providers expect a runtime model id.
 pub const MODELS: &[ModelInfo] = &[
     ModelInfo {
         id: "gpt-5.4-mini",
@@ -391,7 +371,6 @@ mod tests {
     fn keyless_providers_have_no_account_and_a_base_url() {
         for p in ProviderId::ALL {
             if p.is_keyless() {
-                assert_eq!(p.keyring_account(), "");
                 assert!(!p.default_base_url().is_empty());
             }
         }

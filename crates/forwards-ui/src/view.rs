@@ -4,9 +4,12 @@
 //! Model entity behind the forwards statusbar item.
 
 use gpui::{Context, EventEmitter};
-use labonair_forwards::ForwardsUiEvent;
+use labonair_ssh::ForwardId;
 
-use crate::{primary_action, ForwardRow};
+use crate::{primary_action, ForwardRow, PrimaryAction};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ForwardPromptRequest(pub ForwardId);
 
 /// Holds the displayed rows and keyboard selection; emits typed requests.
 #[derive(Default)]
@@ -16,7 +19,7 @@ pub struct ForwardsView {
     open_requested: bool,
 }
 
-impl EventEmitter<ForwardsUiEvent> for ForwardsView {}
+impl EventEmitter<ForwardPromptRequest> for ForwardsView {}
 
 impl ForwardsView {
     pub fn new() -> Self {
@@ -53,7 +56,7 @@ impl ForwardsView {
     }
 
     /// Move the keyboard selection by `delta`, clamped to the rows.
-    pub fn move_selection(&mut self, delta: isize, cx: &mut Context<Self>) {
+    pub(crate) fn move_selection(&mut self, delta: isize, cx: &mut Context<Self>) {
         if self.rows.is_empty() {
             return;
         }
@@ -67,22 +70,26 @@ impl ForwardsView {
         cx.notify();
     }
 
-    pub fn clear_selection(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn clear_selection(&mut self, cx: &mut Context<Self>) {
         if self.selected.take().is_some() {
             cx.notify();
         }
     }
 
     /// Emit the primary action of the selected row (Enter).
-    pub fn activate_selected(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn activate_selected(&mut self, cx: &mut Context<Self>) {
         if let Some(row) = self.selected.and_then(|i| self.rows.get(i)) {
-            cx.emit(primary_action(row));
+            match primary_action(row) {
+                PrimaryAction::Prompt(id) => cx.emit(ForwardPromptRequest(id)),
+                PrimaryAction::Command { id, args } => {
+                    labonair_commands::dispatch_user(cx, id, args)
+                }
+            }
         }
     }
 
-    /// Emit a request on behalf of a button.
-    pub fn request(&mut self, event: ForwardsUiEvent, cx: &mut Context<Self>) {
-        cx.emit(event);
+    pub(crate) fn request_prompt(&mut self, id: ForwardId, cx: &mut Context<Self>) {
+        cx.emit(ForwardPromptRequest(id));
     }
 }
 
@@ -100,7 +107,7 @@ mod tests {
         let seen = Rc::new(RefCell::new(Vec::new()));
         let sink = seen.clone();
         cx.update(|cx| {
-            cx.subscribe(&view, move |_, e: &ForwardsUiEvent, _| {
+            cx.subscribe(&view, move |_, e: &ForwardPromptRequest, _| {
                 sink.borrow_mut().push(e.clone())
             })
             .detach();
@@ -118,15 +125,11 @@ mod tests {
             v.move_selection(1, cx);
             v.move_selection(5, cx);
             assert_eq!(v.selected(), Some(1));
-            v.activate_selected(cx);
-            v.request(ForwardsUiEvent::StopAll, cx);
+            v.request_prompt(ForwardId("a".into()), cx);
         });
         assert_eq!(
             *seen.borrow(),
-            vec![
-                ForwardsUiEvent::Restart(ForwardId("b".into())),
-                ForwardsUiEvent::StopAll
-            ]
+            vec![ForwardPromptRequest(ForwardId("a".into()))]
         );
     }
 }

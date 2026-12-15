@@ -94,8 +94,6 @@ SPARKLE = solid("M29 14c2 11 5 14 16 16-11 2-14 5-16 16-2-11-5-14-16-16 11-2 14-
                 "M46 11c.8 4 2 5.2 6 6-4 .8-5.2 2-6 6-.8-4-2-5.2-6-6 4-.8 5.2-2 6-6Z")
 FOLDERS = line("M14 20a3 3 0 0 1 3-3h9l5 5h16a3 3 0 0 1 3 3v17a3 3 0 0 1-3 3H17a3 3 0 0 1-3-3Z", w=4.6) + line(
     "M25 34h14", "M34 29l5 5-5 5", w=4)
-KEYBOARD = line("M16 19h32a4 4 0 0 1 4 4v16a4 4 0 0 1-4 4H16a4 4 0 0 1-4-4V23a4 4 0 0 1 4-4Z", "M24 36h16", w=4.4) + "".join(
-    dot(x, 27.5, 2.4) for x in (20, 28, 36, 44))
 HOME = line("M14 29 32 15l18 14", "M19 27v18h26V27", "M28 45V35h8v10")
 GLOBE = line("M14 30.5h36", "M32 13c-12 10-12 25 0 35 12-10 12-25 0-35Z", w=4.2, extra=circle(32, 30.5, 18))
 SERVER = line("M17 15h30a3 3 0 0 1 3 3v8a3 3 0 0 1-3 3H17a3 3 0 0 1-3-3v-8a3 3 0 0 1 3-3Z",
@@ -178,9 +176,6 @@ ICONS_TABLE = {
     "sftp": (ORANGE, WHITE, FOLDERS),
     "git-graph": (CORAL, WHITE, GRAPH),
     "diff": (FOREST, WHITE, DIFF),
-    "commit-diff": (CORAL, WHITE, COMMIT),
-    "ai-diff": (PURPLE, WHITE, SPARKLE),
-    "keymap": (GREY, WHITE, KEYBOARD),
     "onboarding": (YELLOW, WHITE, HOME),
     # Terminal activity
     "terminal-failed": (RED, WHITE, PROMPT),

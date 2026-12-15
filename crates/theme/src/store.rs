@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Snenjih
 
-//! Runtime theme provider and store (T02-002).
+//! Runtime theme provider and store.
 //!
 //! [`ThemeStore`] is a GPUI entity and the single source of truth for which
 //! [`Theme`] is currently active. It holds the user's [`ThemePreference`]
 //! (System / Light / Dark), the [`ThemeMode`] resolved from the system
 //! appearance, the default light/dark themes (built once from the design tokens
-//! in `labonair-theme`), and an optional imported custom theme (T02-003).
+//! in `labonair-theme`), and an optional imported custom theme.
 //!
 //! Access from UI components goes through the [`GlobalTheme`] global — see
 //! [`active_theme`] / [`theme_store`]. Components must never hold their own
@@ -18,7 +18,7 @@ use std::path::Path;
 use crate::registry::Appearance;
 use crate::{
     Animation, IconThemeContent, IconThemeMeta, IconThemeRegistry, RadiusScale, Shadows, Theme,
-    ThemeFile, ThemeMeta, ThemeRegistry,
+    ThemeMeta, ThemeRegistry,
 };
 use gpui::{App, AppContext, Context, Entity, Font, Global, Hsla, WindowAppearance};
 use labonair_theme_tokens::{
@@ -26,15 +26,12 @@ use labonair_theme_tokens::{
     VibrancyLayer,
 };
 
-pub use crate::import::ThemeFileConversion;
-/// Re-exported from the crate root (they live in `labonair-theme` since T16-004
-/// so the command-palette and settings crates can name them without depending
-/// on `crates/ui`). Existing `crate::theme::{EditorThemeId, ThemePreference}`
-/// paths in `crates/ui` keep working via the re-export shim there.
+/// Re-exported from the crate root so the command-palette and settings crates can name
+/// them without depending on the UI crates.
 pub use crate::{EditorThemeId, ThemePreference};
 
 // The `impl labonair_theme_tokens::UiTheme for ThemeStore` lives in
-// `crate::ui_theme_impl` (R08-008): the `UiTheme` contract moved to the
+// `crate::ui_theme_impl`: the `UiTheme` contract moved to the
 // foundation `labonair-theme-tokens` leaf, so this crate can own the impl.
 
 /// The concrete appearance mode after resolving [`ThemePreference::System`]
@@ -108,41 +105,36 @@ pub struct ThemeStore {
     /// Default themes, built once from the design tokens — never recomputed.
     light: Theme,
     dark: Theme,
-    /// An imported user theme, resolved for the current mode + font overrides.
-    /// When set it overrides the default theme (T02-003).
+    /// A resolved registry or directly set theme; overrides the default theme.
     custom: Option<Theme>,
     /// `custom` before the runtime font overrides are applied — the source the
-    /// overridden `custom` is rebuilt from when the overrides change (T13-003).
+    /// overridden `custom` is rebuilt from when the overrides change.
     custom_base: Option<Theme>,
-    /// The source file for `custom`, kept so the imported theme can be
-    /// re-resolved for the other mode when the appearance changes.
-    custom_file: Option<ThemeFile>,
     /// A transient live preview (command-palette theme hover) — overrides
     /// everything while set, never persisted. Cleared by `cancel_preview`.
     preview: Option<Theme>,
-    /// Selected named variant key for `custom_file` (e.g. Catppuccin `"mocha"`).
-    /// `None` = auto-pick the first variant of the resolved mode.
-    custom_variant: Option<String>,
-    /// The editor syntax-highlighting colour scheme (T06-002).
+    /// The editor syntax-highlighting colour scheme.
     editor_theme: EditorThemeId,
-    /// The theme family/variant registry (T20-005): the embedded built-in
+    /// The theme family/variant registry: the embedded built-in
     /// catalog. File loading remains an extension adapter and is not invoked
     /// by the current product workflow.
     registry: ThemeRegistry,
     /// The active registry family name (`None` = the built-in light/dark). When
     /// set it is resolved through [`ThemeRegistry::resolve_family_variant`] into
-    /// `custom` on every mode / appearance / registry change — the same slot the
-    /// legacy [`Self::import_theme_file`] path uses.
+    /// `custom` on every mode / appearance / registry change.
     active_family: Option<String>,
     /// The id last passed to [`Self::set_active_theme`] (`"default"` = built-in),
     /// so an unchanged re-selection is a no-op.
     selected_theme_id: String,
+    /// The theme ids chosen for light and dark mode. The one matching the
+    /// resolved mode is the active theme.
+    mode_themes: (String, String),
     /// Per-mode variant override for `active_family` (e.g. Catppuccin "Mocha").
     registry_variant: Option<String>,
     /// User theme files skipped by the last [`Self::reload_user_themes`], kept
     /// so Settings can list them next to the theme grid.
     rejected_themes: Vec<crate::registry::RejectedTheme>,
-    /// The icon-theme registry (T20-006): the embedded built-in catalog. File
+    /// The icon-theme registry: the embedded built-in catalog. File
     /// loading remains an extension adapter and is not invoked by the current
     /// product workflow.
     icon_registry: IconThemeRegistry,
@@ -152,9 +144,9 @@ pub struct ThemeStore {
     /// Transient icon-theme preview used by the command palette. It is never
     /// persisted and is discarded when the palette closes or changes page.
     preview_icon_theme: Option<String>,
-    /// The live metric layer (T20-007): font scales, UI density, corner-radius
+    /// The live metric layer: font scales, UI density, corner-radius
     /// scale, reduce-motion. Pushed in by the settings bridge via
-    /// [`Self::set_metrics`]; `ThemeMetrics::default()` reproduces pre-T20-007
+    /// [`Self::set_metrics`]; `ThemeMetrics::default()` reproduces the unscaled
     /// rendering.
     metrics: ThemeMetrics,
     /// Cached colour+metric combination — rebuilt by [`Self::rebuild_active`] on
@@ -173,13 +165,12 @@ impl ThemeStore {
             dark: Theme::dark(),
             custom: None,
             custom_base: None,
-            custom_file: None,
             preview: None,
-            custom_variant: None,
             editor_theme: EditorThemeId::default(),
             registry: ThemeRegistry::builtin(),
             active_family: None,
             selected_theme_id: "default".to_string(),
+            mode_themes: ("default".to_string(), "default".to_string()),
             registry_variant: None,
             rejected_themes: Vec::new(),
             icon_registry: IconThemeRegistry::builtin(),
@@ -191,8 +182,6 @@ impl ThemeStore {
         store.rebuild_active();
         store
     }
-
-    // --- Metric layer / ActiveTheme (T20-007) ------------------------------
 
     /// The live metric layer.
     pub fn metrics(&self) -> &ThemeMetrics {
@@ -235,10 +224,9 @@ impl ThemeStore {
     fn rebuild_active(&mut self) {
         let _span =
             tracing::trace_span!(target: "labonair::perf", "active_theme_recompute").entered();
-        self.active = ActiveTheme::new(self.theme().clone(), self.metrics.clone());
+        let theme = self.theme().clone();
+        self.active = ActiveTheme::new(theme, self.metrics.clone());
     }
-
-    // --- Icon-theme registry (T20-006) -------------------------------------
 
     /// The icon-theme registry.
     pub fn icon_registry(&self) -> &IconThemeRegistry {
@@ -320,21 +308,6 @@ impl ThemeStore {
         }
     }
 
-    /// Rescan the user icon-themes directory and rebuild the registry. If the
-    /// active theme vanished, fall back to the built-in set. Returns non-fatal
-    /// load warnings.
-    pub fn reload_user_icon_themes(&mut self, dir: &Path, cx: &mut Context<Self>) -> Vec<String> {
-        let warnings = self.icon_registry.load_user_icon_themes(dir);
-        if !self.icon_registry.contains(&self.active_icon_theme) {
-            self.active_icon_theme = crate::BUILTIN_ICON_THEME_ID.to_string();
-        }
-        self.preview_icon_theme = None;
-        cx.notify();
-        warnings
-    }
-
-    // --- Theme registry (T20-005) --------------------------------------------
-
     /// The theme family/variant registry.
     pub fn registry(&self) -> &ThemeRegistry {
         &self.registry
@@ -364,8 +337,7 @@ impl ThemeStore {
 
     /// Activate a registry theme by id (`"Family/Variant"`, a bare family name,
     /// or a flat variant name). `"default"` / `""` reverts to the built-in
-    /// light/dark themes. Clears any legacy imported [`ThemeFile`]. The caller
-    /// is responsible for persisting the id to `appearance.app_theme`.
+    /// light/dark themes. The caller is responsible for persisting the id to `appearance.app_theme`.
     pub fn set_active_theme(
         &mut self,
         id: impl Into<String>,
@@ -377,18 +349,19 @@ impl ThemeStore {
         } else {
             id
         };
+        // One theme for every mode; per-mode choices go through
+        // [`Self::set_mode_themes`].
+        self.mode_themes = (id.clone(), id.clone());
         // The settings bridge re-applies on every settings write; an unchanged
         // selection must not re-resolve the theme, drop a live preview or
         // re-render.
-        if id == self.selected_theme_id && self.custom_file.is_none() {
+        if id == self.selected_theme_id {
             return Ok(());
         }
         if id == "default" {
             self.selected_theme_id = id;
             self.active_family = None;
             self.registry_variant = None;
-            self.custom_file = None;
-            self.custom_variant = None;
             self.custom_base = None;
             self.rebuild_custom();
             cx.notify();
@@ -406,11 +379,47 @@ impl ThemeStore {
         self.selected_theme_id = id;
         self.active_family = Some(family);
         self.registry_variant = variant;
-        self.custom_file = None;
-        self.custom_variant = None;
         self.reresolve_custom();
         cx.notify();
         Ok(())
+    }
+
+    /// Choose the theme for light and dark mode; the one for the resolved mode
+    /// becomes active now and again whenever the mode changes.
+    pub fn set_mode_themes(
+        &mut self,
+        light: impl Into<String>,
+        dark: impl Into<String>,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let themes = (light.into(), dark.into());
+        let result = self.apply_mode_theme_of(&themes, cx);
+        self.mode_themes = themes;
+        result
+    }
+
+    /// The theme ids chosen for `(light, dark)` mode.
+    pub fn mode_themes(&self) -> (&str, &str) {
+        (&self.mode_themes.0, &self.mode_themes.1)
+    }
+
+    fn apply_mode_theme(&mut self, cx: &mut Context<Self>) -> Result<(), String> {
+        let themes = self.mode_themes.clone();
+        self.apply_mode_theme_of(&themes, cx)
+    }
+
+    fn apply_mode_theme_of(
+        &mut self,
+        themes: &(String, String),
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let id = match self.mode() {
+            ThemeMode::Light => themes.0.clone(),
+            ThemeMode::Dark => themes.1.clone(),
+        };
+        let result = self.set_active_theme(id, cx);
+        self.mode_themes = themes.clone();
+        result
     }
 
     /// Select a named variant of the active registry family (per-mode override).
@@ -434,13 +443,32 @@ impl ThemeStore {
     /// (unreadable, malformed, or missing a light/dark variant) so the caller
     /// can raise one notification per file.
     ///
-    /// Deferred boundary (R08-011): retained under test, not wired to any UI.
+    /// Deferred boundary: retained under test, not wired to any UI.
     pub fn reload_user_themes(
         &mut self,
         dir: &Path,
         cx: &mut Context<Self>,
     ) -> Vec<crate::registry::RejectedTheme> {
         let rejected = self.registry.load_user_themes(dir);
+        self.finish_user_theme_reload(rejected.clone(), cx);
+        rejected
+    }
+
+    pub fn replace_user_themes(
+        &mut self,
+        registry: ThemeRegistry,
+        rejected: Vec<crate::registry::RejectedTheme>,
+        cx: &mut Context<Self>,
+    ) {
+        self.registry = registry;
+        self.finish_user_theme_reload(rejected, cx);
+    }
+
+    fn finish_user_theme_reload(
+        &mut self,
+        rejected: Vec<crate::registry::RejectedTheme>,
+        cx: &mut Context<Self>,
+    ) {
         self.rejected_themes = rejected.clone();
         if let Some(fam) = self.active_family.clone() {
             if !self.registry.contains(&fam) {
@@ -451,7 +479,6 @@ impl ThemeStore {
         }
         self.reresolve_custom();
         cx.notify();
-        rejected
     }
 
     /// User theme files skipped by the last reload (unreadable, malformed, or
@@ -474,17 +501,10 @@ impl ThemeStore {
         cx.notify();
     }
 
-    /// Re-resolves the imported theme (if any) against the current mode.
+    /// Re-resolves the active registry theme (if any) against the current mode.
     fn reresolve_custom(&mut self) {
         self.preview = None;
-        if let Some(file) = self.custom_file.clone() {
-            let dark = self.mode() == ThemeMode::Dark;
-            if let Ok((theme, _warnings)) =
-                Theme::from_theme_file_variant(&file, dark, self.custom_variant.as_deref())
-            {
-                self.custom_base = Some(theme);
-            }
-        } else if let Some(fam) = self.active_family.clone() {
+        if let Some(fam) = self.active_family.clone() {
             let appearance = self.appearance();
             match self.registry.resolve_family_variant(
                 &fam,
@@ -549,6 +569,7 @@ impl ThemeStore {
             return;
         }
         self.preference = preference;
+        let _ = self.apply_mode_theme(cx);
         self.reresolve_custom();
         cx.notify();
     }
@@ -563,86 +584,21 @@ impl ThemeStore {
         let was_following = self.preference == ThemePreference::System;
         self.system_mode = mode;
         if was_following {
+            let _ = self.apply_mode_theme(cx);
             self.reresolve_custom();
             cx.notify();
         }
     }
 
     /// Directly sets a resolved custom theme (`Some`) or clears it (`None`).
-    /// Clears any imported [`ThemeFile`] source — use [`Self::import_theme_file`]
-    /// to keep mode-following behaviour.
     pub fn set_custom_theme(&mut self, theme: Option<Theme>, cx: &mut Context<Self>) {
-        if self.custom_base == theme && self.custom_file.is_none() {
+        if self.custom_base == theme {
             return;
         }
         self.custom_base = theme;
-        self.custom_file = None;
-        self.custom_variant = None;
         self.active_family = None;
         self.registry_variant = None;
         self.rebuild_custom();
-        cx.notify();
-    }
-
-    /// Imports a user [`ThemeFile`], resolves it for the current mode and
-    /// activates it. The file is validated first; a half-parsed theme is never
-    /// set active. Returns any non-fatal warnings (unknown tokens, unparseable
-    /// color values that fell back to defaults).
-    ///
-    /// Deferred boundary (R08-011): retained under test, not wired to any UI.
-    pub fn import_theme_file(
-        &mut self,
-        file: ThemeFile,
-        cx: &mut Context<Self>,
-    ) -> Result<Vec<String>, String> {
-        self.import_theme_file_variant(file, None, cx)
-    }
-
-    /// As [`Self::import_theme_file`], activating a specific named variant.
-    pub fn import_theme_file_variant(
-        &mut self,
-        file: ThemeFile,
-        variant_key: Option<String>,
-        cx: &mut Context<Self>,
-    ) -> Result<Vec<String>, String> {
-        file.validate()?;
-        let dark = self.mode() == ThemeMode::Dark;
-        let (theme, warnings) =
-            Theme::from_theme_file_variant(&file, dark, variant_key.as_deref())?;
-        self.custom_base = Some(theme);
-        self.custom_file = Some(file);
-        self.custom_variant = variant_key;
-        self.active_family = None;
-        self.registry_variant = None;
-        self.rebuild_custom();
-        cx.notify();
-        Ok(warnings)
-    }
-
-    /// The active imported theme file (for a variant picker), if any.
-    pub fn custom_theme_file(&self) -> Option<&ThemeFile> {
-        self.custom_file.as_ref()
-    }
-
-    /// Live-preview a theme file (or `None` to preview the built-in default)
-    /// without touching the persisted selection — command-palette hover.
-    pub fn preview_theme_file(
-        &mut self,
-        file: Option<&ThemeFile>,
-        variant_key: Option<&str>,
-        cx: &mut Context<Self>,
-    ) {
-        let dark = self.mode() == ThemeMode::Dark;
-        let theme = match file {
-            Some(f) => match Theme::from_theme_file_variant(f, dark, variant_key) {
-                Ok((t, _)) => t,
-                Err(_) => return,
-            },
-            None if dark => Theme::dark(),
-            None => Theme::light(),
-        };
-        self.preview = Some(theme);
-        self.rebuild_active();
         cx.notify();
     }
 
@@ -651,15 +607,20 @@ impl ThemeStore {
     /// built-in default for the resolved mode. No persistence — command-palette
     /// hover. Silently ignores an unknown id.
     pub fn preview_registry_theme(&mut self, id: &str, cx: &mut Context<Self>) {
-        if id.is_empty() || id == "default" {
-            self.preview_theme_file(None, None, cx);
-            return;
-        }
-        if let Ok((theme, _)) = self.registry.resolve(id, self.appearance()) {
-            self.preview = Some(theme);
-            self.rebuild_active();
-            cx.notify();
-        }
+        let theme = if id.is_empty() || id == "default" {
+            match self.mode() {
+                ThemeMode::Dark => Theme::dark(),
+                ThemeMode::Light => Theme::light(),
+            }
+        } else {
+            match self.registry.resolve(id, self.appearance()) {
+                Ok((theme, _)) => theme,
+                Err(_) => return,
+            }
+        };
+        self.preview = Some(theme);
+        self.rebuild_active();
+        cx.notify();
     }
 
     /// Drop any live preview, reverting to the persisted active theme.
@@ -668,43 +629,6 @@ impl ThemeStore {
             self.rebuild_active();
             cx.notify();
         }
-    }
-
-    /// The selected named variant key of the active imported theme, if any.
-    pub fn custom_variant_key(&self) -> Option<&str> {
-        self.custom_variant.as_deref()
-    }
-
-    /// Select a named variant of the active imported theme and re-resolve.
-    /// No-op when there is no imported theme or the key is unchanged.
-    pub fn set_custom_variant(&mut self, key: Option<String>, cx: &mut Context<Self>) {
-        if self.custom_file.is_none() || self.custom_variant == key {
-            return;
-        }
-        self.custom_variant = key;
-        self.reresolve_custom();
-        cx.notify();
-    }
-
-    /// Clears the active custom theme, reverting to the built-in light/dark
-    /// theme for the resolved mode.
-    pub fn clear_custom_theme(&mut self, cx: &mut Context<Self>) {
-        if self.custom.is_none() && self.custom_file.is_none() && self.active_family.is_none() {
-            return;
-        }
-        self.custom = None;
-        self.custom_base = None;
-        self.custom_file = None;
-        self.custom_variant = None;
-        self.active_family = None;
-        self.registry_variant = None;
-        self.rebuild_active();
-        cx.notify();
-    }
-
-    /// Serializes the active theme into a reusable [`ThemeFile`] for export.
-    pub fn active_theme_file(&self, name: impl Into<String>) -> ThemeFile {
-        self.theme().to_theme_file(name, "")
     }
 
     // --- Convenience accessors for UI components -------------------------
@@ -874,7 +798,7 @@ impl ThemeStore {
     }
 
     /// The active corner-radius scale — the theme's own [`RadiusScale`] after
-    /// the T20-007 `corner_radius_scale` metric (see [`Self::active_theme`]).
+    /// the `corner_radius_scale` metric (see [`Self::active_theme`]).
     pub fn radius(&self) -> RadiusScale {
         self.active.radius()
     }
@@ -884,22 +808,20 @@ impl ThemeStore {
     }
 
     /// Animation timings for the active theme — zero durations when the
-    /// `reduce_motion` metric is set (T20-007).
+    /// `reduce_motion` metric is set.
     pub fn animation(&self) -> &Animation {
         self.active.animation()
     }
 
     /// Canonical hover/focus fill for interactive rows, menu items and ghost
-    /// buttons. The reference `dropdown-menu` / `context-menu` / `select`
-    /// components all use `focus:bg-accent` (deferred visual item **D1** from
-    /// the T15-001 catalog — was an ad-hoc `fg.opacity(0.04..0.05)` tint).
+    /// buttons.
     pub fn hover_fill(&self) -> Hsla {
         self.accent()
     }
 
     /// Canonical selected/active fill for list selection (Explorer rows,
     /// command-palette results, active tab, active nav item): Ciel's
-    /// `--surface-sunken` (§8) — no accent tint; hover stays neutral
+    /// `--surface-sunken` — no accent tint; hover stays neutral
     /// ([`Self::hover_fill`]).
     pub fn selected_fill(&self) -> Hsla {
         self.theme().surface.sunken
@@ -912,10 +834,8 @@ impl ThemeStore {
     }
 
     /// Scrollbar thumb color for panels that keep a visible scrollbar
-    /// (Explorer, SFTP, Settings, Snippets, AI pickers). The reference
-    /// `.themed-scrollbar` thumb is `color-mix(in oklch, --foreground 22%,
-    /// transparent)` — i.e. the foreground at 22% alpha — rising to 34% on
-    /// hover (deferred visual item **D2**).
+    /// (Explorer, SFTP, Settings, Snippets, AI pickers): the foreground at 22%
+    /// alpha.
     pub fn scrollbar_thumb(&self) -> Hsla {
         self.foreground().opacity(0.22)
     }
@@ -924,7 +844,7 @@ impl ThemeStore {
         self.foreground().opacity(0.34)
     }
 
-    /// The resolved typography of `role` (ADR 0017).
+    /// The resolved typography of `role` (ADR 0010).
     pub fn font_spec(&self, role: FontRole) -> &FontSpec {
         self.metrics.typography.get(role)
     }
@@ -999,7 +919,7 @@ impl ThemeStore {
 pub fn init_fonts(cx: &mut App) {
     if let Err(err) = cx.text_system().add_fonts(crate::embedded_fonts()) {
         // Non-fatal: GPUI falls back to system fonts.
-        eprintln!("labonair-ui: failed to register bundled fonts: {err}");
+        tracing::warn!(error = %err, "failed to register bundled fonts");
     }
     crate::refresh_font_catalog(cx);
 }
@@ -1016,7 +936,7 @@ pub fn init(appearance: WindowAppearance, cx: &mut App) -> Entity<ThemeStore> {
     let store = cx.new(|_cx| ThemeStore::new(appearance));
     cx.set_global(GlobalTheme(store.clone()));
 
-    // T20-007: mirror the store's cached `ActiveTheme` into a global so
+    // mirror the store's cached `ActiveTheme` into a global so
     // `App`-level code can read colour+metric without the store entity. The
     // observer only fires on `cx.notify()` — i.e. a real colour or metric
     // change, never per frame.
@@ -1041,17 +961,13 @@ pub fn active_theme(cx: &App) -> &Theme {
 }
 
 /// The backdrop fill for modal overlays (command palette, dialogs, sheets,
-/// picker popovers). The reference paints every `DialogOverlay` /
-/// `AlertDialogOverlay` / `SheetOverlay` with the same `bg-black/30`
-/// (`src/components/ui/{dialog,alert-dialog,sheet}.tsx`), independent of the
-/// light/dark theme — so this is a fixed value, not a theme token.
+/// picker popovers): black at 30 % in both light and dark, so it is a fixed
+/// value, not a theme token.
 pub fn modal_scrim() -> Hsla {
     gpui::black().opacity(0.30)
 }
 
-/// Visible-scrollbar track/thumb thickness, in px. Matches the reference
-/// `.themed-scrollbar::-webkit-scrollbar { width: 10px }` (deferred visual
-/// item **D2** from the T15-001 catalog).
+/// Visible-scrollbar track/thumb thickness, in px.
 pub const SCROLLBAR_SIZE: f32 = 10.0;
 
 /// Popover/menu padding density (deferred visual item **D5**). Values are the
@@ -1062,14 +978,10 @@ pub const SCROLLBAR_SIZE: f32 = 10.0;
 pub mod menu_metrics {
     /// `dropdown-menu` / `context-menu` container `p-1.5`.
     pub const CONTAINER_PAD: f32 = 6.0;
-    /// `cmdk` command list container `p-1`.
-    pub const COMMAND_CONTAINER_PAD: f32 = 4.0;
     /// Menu / command item `px-3`.
     pub const ITEM_PAD_X: f32 = 12.0;
     /// Menu / command item `py-2`.
     pub const ITEM_PAD_Y: f32 = 8.0;
-    /// Menu item `gap-2.5`.
-    pub const ITEM_GAP: f32 = 10.0;
     /// `popover` shell `p-4` / `gap-4`.
     pub const POPOVER_PAD: f32 = 16.0;
 }
@@ -1081,8 +993,6 @@ mod tests {
 
     #[test]
     fn modal_scrim_matches_reference_dialog_overlay() {
-        // reference-src `dialog.tsx` / `alert-dialog.tsx` / `sheet.tsx` all use
-        // `bg-black/30` — one shared value, theme-independent.
         let s = modal_scrim();
         assert_eq!((s.h, s.s, s.l), (0.0, 0.0, 0.0));
         assert!((s.a - 0.30).abs() < 1e-6);
@@ -1174,22 +1084,14 @@ mod tests {
 
     #[gpui::test]
     fn hover_preview_overrides_then_reverts(cx: &mut TestAppContext) {
-        let json = r##"{
-            "name": "Preview",
-            "variants": {
-                "dark":  { "mode": "dark",  "colors": { "primary": "#abcdef" } },
-                "light": { "mode": "light", "colors": {} }
-            }
-        }"##;
-        let file = ThemeFile::from_json(json).unwrap();
         cx.update(|cx| {
             let store = cx.new(|_| ThemeStore::new(WindowAppearance::Dark));
             store.update(cx, |s, cx| {
-                let base = s.theme().core.primary;
-                s.preview_theme_file(Some(&file), None, cx);
-                assert_ne!(s.theme().core.primary, base, "preview overrides the theme");
+                s.set_custom_theme(Some(Theme::light()), cx);
+                s.preview_registry_theme("default", cx);
+                assert!(s.theme().is_dark, "preview overrides the theme");
                 s.cancel_preview(cx);
-                assert_eq!(s.theme().core.primary, base, "cancel reverts");
+                assert!(!s.theme().is_dark, "cancel reverts");
             });
         });
     }
@@ -1284,116 +1186,6 @@ mod tests {
         });
     }
 
-    const SAMPLE_THEME: &str = r##"{
-        "name": "Sample",
-        "variants": {
-            "dark":  { "mode": "dark",  "colors": { "primary": "#ff0000" } },
-            "light": { "mode": "light", "colors": { "primary": "#0000ff" } }
-        }
-    }"##;
-
-    #[gpui::test]
-    fn import_theme_file_activates_and_follows_mode(cx: &mut TestAppContext) {
-        cx.update(|cx| {
-            let store = cx.new(|_| ThemeStore::new(WindowAppearance::Dark));
-            store.update(cx, |s, cx| {
-                let file = ThemeFile::from_json(SAMPLE_THEME).unwrap();
-                let warnings = s.import_theme_file(file, cx).unwrap();
-                assert!(warnings.is_empty(), "{warnings:?}");
-                assert!(s.has_custom_theme());
-                assert_eq!(crate::to_rgb8(s.primary()), [0xff, 0x00, 0x00]);
-
-                // Switching the resolved mode re-resolves the imported theme.
-                s.set_preference(ThemePreference::Light, cx);
-                assert_eq!(crate::to_rgb8(s.primary()), [0x00, 0x00, 0xff]);
-
-                s.clear_custom_theme(cx);
-                assert!(!s.has_custom_theme());
-                assert_eq!(s.primary(), Theme::light().core.primary);
-            });
-        });
-    }
-
-    #[gpui::test]
-    fn import_rejects_invalid_file_without_activating(cx: &mut TestAppContext) {
-        cx.update(|cx| {
-            let store = cx.new(|_| ThemeStore::new(WindowAppearance::Dark));
-            store.update(cx, |s, cx| {
-                let bad = ThemeFile::from_json(
-                    r#"{ "name": "OnlyDark", "variants": { "d": { "mode": "dark", "colors": {} } } }"#,
-                )
-                .unwrap();
-                assert!(s.import_theme_file(bad, cx).is_err());
-                assert!(!s.has_custom_theme(), "invalid theme must not become active");
-            });
-        });
-    }
-
-    #[gpui::test]
-    fn export_then_import_round_trips(cx: &mut TestAppContext) {
-        cx.update(|cx| {
-            let store = cx.new(|_| ThemeStore::new(WindowAppearance::Dark));
-            store.update(cx, |s, cx| {
-                let exported = s.active_theme_file("Exported");
-                let json = exported.to_json().unwrap();
-                let reparsed = ThemeFile::from_json(&json).unwrap();
-                let warnings = s.import_theme_file(reparsed, cx).unwrap();
-                assert!(warnings.is_empty(), "{warnings:?}");
-                // Same colors as the dark default we exported from.
-                assert_eq!(
-                    crate::to_rgb8(s.background()),
-                    crate::to_rgb8(Theme::dark().core.background)
-                );
-            });
-        });
-    }
-
-    #[gpui::test]
-    fn community_theme_partial_import_round_trips_visually(cx: &mut TestAppContext) {
-        // D6 — a user-imported community theme that only overrides a handful of
-        // tokens must (a) apply exactly those, (b) leave every other token on
-        // the built-in default, and (c) survive an export→re-import cycle
-        // pixel-identically.
-        const COMMUNITY: &str = r##"{
-            "name": "Community Neon",
-            "variants": {
-                "dark":  { "mode": "dark",  "colors": { "primary": "#39ff14", "accent": "#1b1b1b" } },
-                "light": { "mode": "light", "colors": { "primary": "#0a7d00", "accent": "#eaeaea" } }
-            }
-        }"##;
-        cx.update(|cx| {
-            let store = cx.new(|_| ThemeStore::new(WindowAppearance::Dark));
-            store.update(cx, |s, cx| {
-                let file = ThemeFile::from_json(COMMUNITY).unwrap();
-                s.import_theme_file(file, cx).unwrap();
-                assert_eq!(crate::to_rgb8(s.primary()), [0x39, 0xff, 0x14]);
-                // Untouched token still equals the dark default.
-                assert_eq!(
-                    crate::to_rgb8(s.background()),
-                    crate::to_rgb8(Theme::dark().core.background)
-                );
-
-                // Export → re-import must not drift any visible channel.
-                let before = (
-                    crate::to_rgb8(s.primary()),
-                    crate::to_rgb8(s.accent()),
-                    crate::to_rgb8(s.background()),
-                    crate::to_rgb8(s.foreground()),
-                );
-                let json = s.active_theme_file("Community Neon").to_json().unwrap();
-                s.import_theme_file(ThemeFile::from_json(&json).unwrap(), cx)
-                    .unwrap();
-                let after = (
-                    crate::to_rgb8(s.primary()),
-                    crate::to_rgb8(s.accent()),
-                    crate::to_rgb8(s.background()),
-                    crate::to_rgb8(s.foreground()),
-                );
-                assert_eq!(before, after);
-            });
-        });
-    }
-
     #[gpui::test]
     fn set_active_theme_resolves_through_the_registry_and_follows_mode(cx: &mut TestAppContext) {
         // A user family with a light and a dark variant that only override
@@ -1438,6 +1230,42 @@ mod tests {
             });
         });
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[gpui::test]
+    fn each_mode_uses_its_own_theme_family(cx: &mut TestAppContext) {
+        let dir = std::env::temp_dir().join(format!("labonair-store-modes-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for (stem, light, dark) in [
+            ("neon", "#0a7d00", "#39ff14"),
+            ("rose", "#aa0044", "#ff3377"),
+        ] {
+            std::fs::write(
+                dir.join(format!("{stem}.json")),
+                format!(
+                    r##"{{ "name": "{stem}", "themes": [
+                    {{ "name": "{stem} Dark",  "appearance": "dark",  "colors": {{ "primary": "{dark}" }} }},
+                    {{ "name": "{stem} Light", "appearance": "light", "colors": {{ "primary": "{light}" }} }} ] }}"##
+                ),
+            )
+            .unwrap();
+        }
+
+        cx.update(|cx| {
+            let store = cx.new(|_| ThemeStore::new(WindowAppearance::Dark));
+            store.update(cx, |s, cx| {
+                s.reload_user_themes(&dir, cx);
+                s.set_mode_themes("rose", "neon", cx).unwrap();
+                assert_eq!(crate::to_rgb8(s.primary()), [0x39, 0xff, 0x14]);
+                s.set_preference(ThemePreference::Light, cx);
+                assert_eq!(crate::to_rgb8(s.primary()), [0xaa, 0x00, 0x44]);
+                s.set_preference(ThemePreference::Dark, cx);
+                assert_eq!(crate::to_rgb8(s.primary()), [0x39, 0xff, 0x14]);
+                assert_eq!(s.mode_themes(), ("rose", "neon"));
+            });
+        });
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1528,62 +1356,27 @@ mod tests {
     }
 
     #[gpui::test]
-    fn icon_theme_activates_and_live_reloads(cx: &mut TestAppContext) {
-        let dir = std::env::temp_dir().join(format!("labonair-store-icons-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("mono.json");
-        std::fs::write(
-            &path,
-            r#"{ "name": "Mono", "file_suffixes": { "rs": "binary" },
-                "file_icons": { "binary": { "path": "icons/file_icons/file.svg" } },
-                "directory": { "collapsed": "icons/file_icons/folder.svg", "expanded": "icons/file_icons/folder_open.svg" },
-                "chevron": { "collapsed": "icons/file_icons/chevron_right.svg", "expanded": "icons/file_icons/chevron_down.svg" },
-                "default_file": "default" }"#,
-        )
-        .unwrap();
+    fn icon_theme_previews_and_activates(cx: &mut TestAppContext) {
+        use crate::MATERIAL_ICON_THEME_ID;
 
         cx.update(|cx| {
             let store = cx.new(|_| ThemeStore::new(WindowAppearance::Dark));
             store.update(cx, |s, cx| {
-                // Built-in by default.
                 assert_eq!(s.active_icon_theme_id(), "default");
-                assert_eq!(
-                    s.icon_theme().file_icon_path("main.rs"),
-                    "icons/file_icons/rust.svg"
-                );
+                let builtin = s.icon_theme().file_icon_path("main.rs").to_string();
 
-                s.reload_user_icon_themes(&dir, cx);
-                assert!(s.list_icon_themes().iter().any(|m| m.id == "mono"));
-                s.preview_icon_theme(Some("mono"), cx).unwrap();
-                assert_eq!(
-                    s.icon_theme().file_icon_path("main.rs"),
-                    "icons/file_icons/file.svg"
-                );
+                s.preview_icon_theme(Some(MATERIAL_ICON_THEME_ID), cx)
+                    .unwrap();
+                assert_ne!(s.icon_theme().file_icon_path("main.rs"), builtin);
                 s.preview_icon_theme(Some("bogus"), cx).unwrap_err();
                 s.cancel_icon_theme_preview(cx);
-                s.set_active_icon_theme("mono", cx).unwrap();
-                assert_eq!(
-                    s.icon_theme().file_icon_path("main.rs"),
-                    "icons/file_icons/file.svg"
-                );
+                assert_eq!(s.icon_theme().file_icon_path("main.rs"), builtin);
 
-                // Unknown id → error, active unchanged.
+                s.set_active_icon_theme(MATERIAL_ICON_THEME_ID, cx).unwrap();
                 assert!(s.set_active_icon_theme("bogus", cx).is_err());
-                assert_eq!(s.active_icon_theme_id(), "mono");
-
-                // Delete the file, reload → falls back to the built-in set.
-                std::fs::remove_file(&path).unwrap();
-                s.reload_user_icon_themes(&dir, cx);
-                assert_eq!(s.active_icon_theme_id(), "default");
-                assert_eq!(
-                    s.icon_theme().file_icon_path("main.rs"),
-                    "icons/file_icons/rust.svg"
-                );
+                assert_eq!(s.active_icon_theme_id(), MATERIAL_ICON_THEME_ID);
             });
         });
-
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[gpui::test]

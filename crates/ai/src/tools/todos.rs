@@ -1,11 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Snenjih
 
-//! Per-session agent todo lists (T11-004).
+//! Per-session agent todo lists.
 //!
-//! Port of `reference-src/src/modules/ai/lib/todos.ts` +
-//! `store/todoStore.ts`. The agent uses `todo_write` to structure multi-step
-//! work; the list is persisted per chat session so it survives restarts.
+//! The agent uses `todo_write` to structure multi-step work; the list is
+//! persisted per chat session so it survives restarts.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -129,8 +128,7 @@ impl TodoStore {
         if let Some(dir) = self.path.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
-        let tmp = self.path.with_extension("json.tmp");
-        let _ = std::fs::write(&tmp, json).and_then(|()| std::fs::rename(&tmp, &self.path));
+        let _ = labonair_util::fs::atomic_write(&self.path, json.as_ref(), None);
     }
 }
 

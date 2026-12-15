@@ -1,19 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Snenjih
 
-//! User theme import/export (T02-003).
-//!
-//! **Deferred boundary (R08-011).** This module is retained under test but is
-//! not wired to any product surface: no palette action, Settings field, or
-//! file-watch reaches `ThemeStore::import_theme_file{,_variant}`,
-//! `reload_user_themes`, or `ThemeRegistry::load_user_themes`. The current
-//! product contract ships deterministic built-in catalogs only
-//! (`docs/capabilities.md`). Activation needs a concrete user flow owned by
-//! `labonair-theme-ui`; removal is safe if that flow is rejected.
-//!
-//! It owns the *conversion* between the on-disk JSON format ([`ThemeFile`])
-//! and the typed [`Theme`] the renderer consumes. It never executes anything
-//! from a theme file.
+//! The `variants` map theme file format ([`ThemeFile`]), read by
+//! [`crate::registry::ThemeRegistry::load_user_themes`], plus the color token
+//! table. It never executes anything from a theme file.
 //!
 //! # JSON schema (compatible with Labonair's existing theme files)
 //!
@@ -35,7 +25,7 @@
 //! formats: `#rgb` / `#rgba` / `#rrggbb` / `#rrggbbaa`, `rgb(…)` / `rgba(…)`,
 //! `oklch(…)`, and `transparent`. Unknown token names and unparseable color
 //! values are skipped (the built-in default value for that token is kept) and
-//! reported as warnings — a malformed file never aborts the import of the rest.
+//! reported as warnings — a malformed entry never aborts the rest.
 //! Any token the file omits keeps its built-in default. The full list of token
 //! names is in [`COLOR_TOKENS`].
 
@@ -43,7 +33,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use labonair_theme_tokens::{parse_color, to_hex, Theme};
+use labonair_theme_tokens::Theme;
 
 /// One color scheme inside a [`ThemeFile`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -78,14 +68,9 @@ impl ThemeFile {
         serde_json::from_str(json).map_err(|e| format!("invalid theme JSON: {e}"))
     }
 
-    /// Serialize back to pretty JSON.
-    pub fn to_json(&self) -> Result<String, String> {
-        serde_json::to_string_pretty(self).map_err(|e| format!("failed to serialize theme: {e}"))
-    }
-
     /// A theme file must carry a name and at least one `light` and one `dark`
     /// variant. Delegates to [`crate::registry::ThemeFamilyContent::validate`]
-    /// so the legacy and family formats share one rule.
+    /// so both formats share one rule.
     pub fn validate(&self) -> Result<(), String> {
         if let Some(v) = self
             .variants
@@ -101,136 +86,9 @@ impl ThemeFile {
             .validate()
             .map_err(|e| e.to_string())
     }
-
-    /// Resolve the variant to render. If `variant_key` names an existing
-    /// variant whose `mode` matches the requested appearance, it wins;
-    /// otherwise fall back to the first variant of the right mode. There is no
-    /// cross-mode fallback: a file without that mode yields `None`.
-    fn resolve_variant(&self, dark: bool, variant_key: Option<&str>) -> Option<&ThemeFileVariant> {
-        let want = if dark { "dark" } else { "light" };
-        if let Some(key) = variant_key {
-            if let Some(v) = self.variants.get(key) {
-                if v.mode == want {
-                    return Some(v);
-                }
-            }
-        }
-        self.variants.values().find(|v| v.mode == want)
-    }
-
-    /// The `(key, label)` pairs of every variant matching the given appearance,
-    /// in key order — for a variant picker.
-    pub fn variant_choices(&self, dark: bool) -> Vec<(String, String)> {
-        let want = if dark { "dark" } else { "light" };
-        self.variants
-            .iter()
-            .filter(|(_, v)| v.mode == want)
-            .map(|(k, v)| (k.clone(), v.label.clone().unwrap_or_else(|| k.clone())))
-            .collect()
-    }
 }
 
-/// `ThemeFile` ⇄ `Theme` conversion. An extension trait because `Theme` is
-/// foreign to this crate (it lives in `labonair-theme-tokens`); bring it into
-/// scope where you call `Theme::from_theme_file_variant` / `.to_theme_file`.
-pub trait ThemeFileConversion: Sized {
-    fn from_theme_file(file: &ThemeFile, dark: bool) -> Result<(Theme, Vec<String>), String>;
-    fn from_theme_file_variant(
-        file: &ThemeFile,
-        dark: bool,
-        variant_key: Option<&str>,
-    ) -> Result<(Theme, Vec<String>), String>;
-    fn to_theme_file(&self, name: impl Into<String>, author: impl Into<String>) -> ThemeFile;
-}
-
-impl ThemeFileConversion for Theme {
-    /// Build a renderable [`Theme`] from a [`ThemeFile`] for the given
-    /// appearance. Starts from the built-in default for that mode and overlays
-    /// every token the file provides. Unknown tokens / unparseable colors are
-    /// returned as warnings rather than failing the whole import.
-    fn from_theme_file(file: &ThemeFile, dark: bool) -> Result<(Theme, Vec<String>), String> {
-        Self::from_theme_file_variant(file, dark, None)
-    }
-
-    /// As [`Self::from_theme_file`], but selects a named variant when
-    /// `variant_key` matches an existing variant of the requested appearance.
-    fn from_theme_file_variant(
-        file: &ThemeFile,
-        dark: bool,
-        variant_key: Option<&str>,
-    ) -> Result<(Theme, Vec<String>), String> {
-        let variant = file
-            .resolve_variant(dark, variant_key)
-            .ok_or_else(|| "theme has no variants".to_string())?;
-
-        let mut theme = if dark { Theme::dark() } else { Theme::light() };
-        let mut warnings = Vec::new();
-
-        for (key, value) in &variant.colors {
-            match parse_color(value) {
-                Ok(color) => {
-                    if !set_token(&mut theme, key, color) {
-                        warnings.push(format!("unknown color token {key:?} — ignored"));
-                    }
-                }
-                Err(e) => warnings.push(format!(
-                    "bad color for {key:?} ({value:?}): {e} — kept default"
-                )),
-            }
-        }
-
-        // A theme that doesn't set the canvas gradient would inherit the
-        // built-in purple→gold one; derive it from its own hues instead.
-        if !variant
-            .colors
-            .keys()
-            .any(|k| norm(k).starts_with("canvas."))
-        {
-            let (bg, tint) = (theme.core.background, theme.core.primary);
-            let mix = |t: f32| bg.blend(tint.opacity(t));
-            theme.float.canvas_top = mix(0.10);
-            theme.float.canvas_mid = mix(0.05);
-            theme.float.canvas_low = bg;
-            theme.float.canvas_bottom = mix(0.07);
-            theme.float.canvas_tint = tint.opacity(0.08);
-        }
-
-        Ok((theme, warnings))
-    }
-
-    /// Serialize this theme's colors into a reusable [`ThemeFile`]. The same
-    /// color set is written to both a `light` and a `dark` variant so the
-    /// result always re-imports cleanly; edit the JSON afterwards to make the
-    /// two modes differ.
-    fn to_theme_file(&self, name: impl Into<String>, author: impl Into<String>) -> ThemeFile {
-        let colors: BTreeMap<String, String> = COLOR_TOKENS
-            .iter()
-            .map(|&token| (token.to_string(), to_hex(get_token(self, token))))
-            .collect();
-
-        let variant = |mode: &str, label: &str| ThemeFileVariant {
-            mode: mode.to_string(),
-            label: Some(label.to_string()),
-            colors: colors.clone(),
-        };
-
-        let mut variants = BTreeMap::new();
-        variants.insert("light".to_string(), variant("light", "Light"));
-        variants.insert("dark".to_string(), variant("dark", "Dark"));
-
-        ThemeFile {
-            name: name.into(),
-            author: author.into(),
-            author_url: String::new(),
-            version: String::new(),
-            description: String::new(),
-            variants,
-        }
-    }
-}
-
-/// Every color token name understood by [`Theme::from_theme_file`] /
-/// written by [`Theme::to_theme_file`]. Matches Labonair's dot-notation keys.
+/// Every color token name a theme file may set.
 pub const COLOR_TOKENS: &[&str] = &[
     "background",
     "foreground",
@@ -280,10 +138,7 @@ pub const COLOR_TOKENS: &[&str] = &[
     "pane.background_focused",
     "pane.border",
     "pane.border_focused",
-    "tabs.track",
-    "tabs.track_border",
     "tabs.active",
-    "tabs.separator",
     "state.hover",
     "state.pressed",
     "action",
@@ -397,10 +252,7 @@ pub(crate) fn set_token(theme: &mut Theme, key: &str, c: gpui::Hsla) -> bool {
         "pane.background_focused" => theme.float.pane_focused = c,
         "pane.border" => theme.float.pane_border = c,
         "pane.border_focused" => theme.float.pane_border_focused = c,
-        "tabs.track" => theme.float.track = c,
-        "tabs.track_border" => theme.float.track_border = c,
         "tabs.active" => theme.float.tab_active = c,
-        "tabs.separator" => theme.float.tab_separator = c,
         "state.hover" => theme.float.hover = c,
         "state.pressed" => theme.float.pressed = c,
         "action" => theme.surface.action = c,
@@ -514,10 +366,7 @@ pub(crate) fn get_token(theme: &Theme, key: &str) -> gpui::Hsla {
         "pane.background_focused" => theme.float.pane_focused,
         "pane.border" => theme.float.pane_border,
         "pane.border_focused" => theme.float.pane_border_focused,
-        "tabs.track" => theme.float.track,
-        "tabs.track_border" => theme.float.track_border,
         "tabs.active" => theme.float.tab_active,
-        "tabs.separator" => theme.float.tab_separator,
         "state.hover" => theme.float.hover,
         "state.pressed" => theme.float.pressed,
         "action" => theme.surface.action,
@@ -611,7 +460,6 @@ pub(crate) fn get_token(theme: &Theme, key: &str) -> gpui::Hsla {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use labonair_theme_tokens::to_rgb8;
 
     #[test]
     fn diff_tokens_override_the_derived_hunk_colors() {
@@ -626,88 +474,6 @@ mod tests {
         assert!(set_token(&mut theme, "diff_added_background", pinned));
         assert_eq!(get_token(&theme, "diff_added_background"), pinned);
         assert!(COLOR_TOKENS.contains(&"diff_deleted_hollow_border"));
-    }
-
-    const SAMPLE: &str = r##"{
-        "name": "Sample",
-        "author": "tester",
-        "variants": {
-            "dark":  { "mode": "dark",  "colors": { "background": "#101010", "primary": "#ff0000", "terminal.ansi.green": "#00ff00" } },
-            "light": { "mode": "light", "colors": { "background": "#fafafa", "primary": "#0000ff" } }
-        }
-    }"##;
-
-    #[test]
-    fn parses_and_converts_matching_variant() {
-        let file = ThemeFile::from_json(SAMPLE).unwrap();
-        file.validate().unwrap();
-
-        let (dark, warnings) = Theme::from_theme_file(&file, true).unwrap();
-        assert!(warnings.is_empty(), "{warnings:?}");
-        assert!(dark.is_dark);
-        assert_eq!(to_rgb8(dark.core.background), [0x10, 0x10, 0x10]);
-        assert_eq!(to_rgb8(dark.core.primary), [0xff, 0x00, 0x00]);
-        assert_eq!(to_rgb8(dark.terminal.normal.green), [0x00, 0xff, 0x00]);
-        // A token the file omits keeps the built-in dark default.
-        assert_eq!(dark.core.foreground, Theme::dark().core.foreground);
-
-        let (light, _) = Theme::from_theme_file(&file, false).unwrap();
-        assert_eq!(to_rgb8(light.core.primary), [0x00, 0x00, 0xff]);
-    }
-
-    #[test]
-    fn named_variant_selection_picks_the_requested_scheme() {
-        let json = r##"{
-            "name": "Catppuccin",
-            "variants": {
-                "latte":     { "mode": "light", "colors": { "primary": "#111111" } },
-                "frappe":    { "mode": "dark",  "label": "Frappé",    "colors": { "primary": "#222222" } },
-                "macchiato": { "mode": "dark",  "label": "Macchiato", "colors": { "primary": "#333333" } },
-                "mocha":     { "mode": "dark",  "label": "Mocha",     "colors": { "primary": "#444444" } }
-            }
-        }"##;
-        let file = ThemeFile::from_json(json).unwrap();
-        file.validate().unwrap();
-
-        // No key → first dark variant in key order (`frappe`).
-        let (def, _) = Theme::from_theme_file_variant(&file, true, None).unwrap();
-        assert_eq!(to_rgb8(def.core.primary), [0x22, 0x22, 0x22]);
-
-        // Explicit key applies that variant.
-        let (mocha, _) = Theme::from_theme_file_variant(&file, true, Some("mocha")).unwrap();
-        assert_eq!(to_rgb8(mocha.core.primary), [0x44, 0x44, 0x44]);
-
-        // Key of the wrong appearance is ignored (falls back to first dark).
-        let (fallback, _) = Theme::from_theme_file_variant(&file, true, Some("latte")).unwrap();
-        assert_eq!(to_rgb8(fallback.core.primary), [0x22, 0x22, 0x22]);
-
-        let choices = file.variant_choices(true);
-        assert_eq!(
-            choices,
-            vec![
-                ("frappe".to_string(), "Frappé".to_string()),
-                ("macchiato".to_string(), "Macchiato".to_string()),
-                ("mocha".to_string(), "Mocha".to_string()),
-            ]
-        );
-    }
-
-    #[test]
-    fn bad_and_unknown_values_become_warnings_not_errors() {
-        let json = r##"{
-            "name": "Broken",
-            "variants": {
-                "dark":  { "mode": "dark",  "colors": { "background": "not-a-color", "totally_made_up": "#fff", "primary": "#123456" } },
-                "light": { "mode": "light", "colors": {} }
-            }
-        }"##;
-        let file = ThemeFile::from_json(json).unwrap();
-        let (theme, warnings) = Theme::from_theme_file(&file, true).unwrap();
-        assert_eq!(warnings.len(), 2);
-        // valid token still applied
-        assert_eq!(to_rgb8(theme.core.primary), [0x12, 0x34, 0x56]);
-        // invalid one fell back to the default
-        assert_eq!(theme.core.background, Theme::dark().core.background);
     }
 
     #[test]
@@ -736,39 +502,8 @@ mod tests {
     }
 
     #[test]
-    fn missing_mode_has_no_cross_mode_fallback() {
-        let only_dark = r#"{ "name": "X", "variants": { "d": { "mode": "dark", "colors": {} } } }"#;
-        let file = ThemeFile::from_json(only_dark).unwrap();
-        assert!(Theme::from_theme_file(&file, false).is_err());
-        assert!(Theme::from_theme_file(&file, true).is_ok());
-    }
-
-    #[test]
-    fn export_round_trips() {
-        let original = Theme::dark();
-        let file = original.to_theme_file("Round Trip", "me");
-        file.validate().expect("exported theme must be valid");
-
-        let json = file.to_json().unwrap();
-        let reparsed = ThemeFile::from_json(&json).unwrap();
-        let (restored, warnings) = Theme::from_theme_file(&reparsed, true).unwrap();
-        assert!(warnings.is_empty(), "{warnings:?}");
-
-        for &token in COLOR_TOKENS {
-            let a = to_rgb8(get_token(&original, token));
-            let b = to_rgb8(get_token(&restored, token));
-            assert!(
-                a.iter()
-                    .zip(b.iter())
-                    .all(|(x, y)| (*x as i32 - *y as i32).abs() <= 1),
-                "token {token} drifted: {a:?} vs {b:?}"
-            );
-        }
-    }
-
-    #[test]
     fn every_canonical_token_is_settable() {
-        // COLOR_TOKENS must round-trip through set_token too (export/import parity).
+        // COLOR_TOKENS must round-trip through set_token too (get/set parity).
         let mut theme = Theme::light();
         for &token in COLOR_TOKENS {
             assert!(

@@ -13,7 +13,7 @@
 use gpui::Keystroke;
 
 /// Serialize a captured chord into its binding string.
-pub fn to_binding_string(keys: &[Keystroke]) -> String {
+pub(crate) fn to_binding_string(keys: &[Keystroke]) -> String {
     keys.iter().map(one_keystroke).collect::<Vec<_>>().join(" ")
 }
 
@@ -42,7 +42,7 @@ fn one_keystroke(keystroke: &Keystroke) -> String {
 /// Whether a keystroke carries only a modifier key (the user is still
 /// composing). Such an event is never a complete binding and is dropped during
 /// capture.
-pub fn is_modifier_only(keystroke: &Keystroke) -> bool {
+pub(crate) fn is_modifier_only(keystroke: &Keystroke) -> bool {
     matches!(
         keystroke.key.as_str(),
         "" | "control"

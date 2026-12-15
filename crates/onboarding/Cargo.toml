@@ -20,8 +20,11 @@ labonair-ui-kit = { path = "../ui-kit" }
 labonair-notifications = { path = "../notifications" }
 labonair-settings = { path = "../settings" }
 labonair-ssh = { path = "../ssh" }
-labonair-command-palette-core = { path = "../command-palette-core" }
-labonair-command-palette-runtime = { path = "../command-palette-runtime" }
+labonair-commands = { path = "../commands" }
+labonair-commands-core = { path = "../commands-core" }
 
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }
+
+[lints]
+workspace = true

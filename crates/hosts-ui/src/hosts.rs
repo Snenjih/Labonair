@@ -1,21 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Snenjih
 
-//! Host-Manager dashboard — the "Home" tab (T07-001).
+//! Host-Manager dashboard — the "Home" tab.
 //!
-//! Lives in `labonair-hosts-ui` since T16-008 (moved out of `labonair-workspace`,
-//! which only briefly hosted it after T16-006). `Workspace` still owns the
-//! `Entity<HostManagerView>` and drives connecting via [`HostManagerEvent`].
+//! Lives in `labonair-hosts-ui`; `Workspace` still owns the
+//! `Entity<HostManagerView>` and contributes the host-open commands.
 //!
-//! Ports `reference-src/src/modules/hosts/*` behaviour: hosts grouped by group,
-//! a status indicator per host, connect / edit / duplicate / delete actions, a
-//! host add/edit form and a credential manager. Persistence uses the host,
-//! credential, and snippet capability stores (SQLite + the app secret store);
-//! secrets are never shown in clear text here.
+//! Hosts grouped by group, a status indicator per host, connect / edit /
+//! duplicate / delete actions, a host add/edit form and a credential manager.
+//! Persistence uses the host, credential, and snippet capability stores (SQLite
+//! + the app secret store); secrets are never shown in clear text here.
 //!
-//! Connecting is delegated to the `Workspace`:
-//! this view emits [`HostManagerEvent::Open`] and the workspace opens the
-//! SSH terminal tab and drives the trust / auth prompts.
+//! Connecting dispatches the typed SSH/SFTP tab commands; the workspace opens
+//! the tab and drives the trust / auth prompts.
 
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
@@ -27,12 +24,11 @@ use gpui::{
     ListState, MouseButton, MouseDownEvent, ParentElement, Pixels, Point, Render, SharedString,
     StatefulInteractiveElement, Styled, Subscription, Task, Window,
 };
+use labonair_commands::DecisionSender;
 use labonair_credentials::{self, Credential};
 use labonair_forwards::{parse_saved, serialize_saved, HostForwards, SavedForward};
 use labonair_hosts::store::{HostCreateRequest, HostEventHandler, HostUpdateRequest};
-use labonair_hosts::{
-    store as host_store, Group, Host, HostOpenRequest, HostPickerRow, ReorderItem,
-};
+use labonair_hosts::{store as host_store, Group, Host, HostPickerRow, ReorderItem};
 use labonair_persistence::Database;
 use labonair_secrets::SecretsState;
 use labonair_snippets::store as snippet_store;
@@ -51,44 +47,34 @@ use labonair_ui_kit::{
     Palette, SelectOption, TextFieldState,
 };
 
+mod commands;
 mod page;
 
-/// Connection status moved to the leaf `labonair-hosts-host` contract in
-/// R08-012; re-exported so existing `labonair_hosts_ui::HostStatus` call sites
-/// keep working.
+/// Connection status lives in the leaf `labonair-hosts-host` contract and is
+/// re-exported here as `labonair_hosts_ui::HostStatus`.
 pub use labonair_hosts_host::{ForwardLive, HostStatus};
 
-/// Emitted to the workspace to drive an action it owns.
+/// Reports saved forwards so Workspace can reconcile running forwards.
 pub enum HostManagerEvent {
-    /// Open the requested transport for a saved host.
-    Open(HostOpenRequest),
-    /// Start or stop one saved forward of a host.
-    ForwardAction {
-        host_id: String,
-        forward_id: String,
-        action: ForwardAction,
-    },
-    /// Open the forward editor for a host: `edit` prefills an existing saved
-    /// forward (saving upserts by id), `None` starts a new one.
-    EditForward {
-        host_id: String,
-        edit: Option<SavedForward>,
-    },
     /// The host's saved forwards were persisted; the workspace reconciles
     /// running forwards (`plan_forward_changes`).
     ForwardsSaved {
         host_id: String,
         forwards: Vec<SavedForward>,
     },
-    /// Open the port-forwards popover.
-    ManageForwards { host_id: Option<String> },
 }
 
-/// What a forward row's Start/Stop button asks for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ForwardAction {
-    Start,
-    Stop,
+/// Dispatches an SSH or SFTP host-open request from a Hosts UI action.
+pub fn dispatch_host_open_command(host_id: String, sftp: bool, cx: &mut Context<HostManagerView>) {
+    labonair_commands::dispatch_user(
+        cx,
+        if sftp {
+            labonair_hosts::command_ids::NEW_SFTP_TAB
+        } else {
+            labonair_hosts::command_ids::NEW_SSH_TAB
+        },
+        serde_json::json!({"host": host_id}),
+    );
 }
 
 /// Drag payload for reordering host list items / dropping them onto a group
@@ -123,8 +109,8 @@ enum AuthMethod {
     Password,
     Key,
     /// Auth via a saved [`Credential`] (key or password). The persisted
-    /// auth_method string is `"credential"` — matches `reference-src` and
-    /// `ssh::client` / `config_parser` which special-case that exact value.
+    /// auth_method string is `"credential"`; `ssh::client` and `config_parser`
+    /// special-case that exact value.
     Credential,
     None,
 }
@@ -141,8 +127,7 @@ impl AuthMethod {
     fn from_str(s: &str) -> Self {
         match s {
             "key" => AuthMethod::Key,
-            // `"agent"` is the legacy pre-Block-E spelling of this mode.
-            "credential" | "agent" => AuthMethod::Credential,
+            "credential" => AuthMethod::Credential,
             "none" => AuthMethod::None,
             _ => AuthMethod::Password,
         }
@@ -201,7 +186,7 @@ struct HostForm {
     /// Saved port forwards (`hosts.tunnels`, shared codec).
     forwards: Vec<SavedForward>,
     /// "Block AI Agent Access" — when set, the MCP bridge refuses to grant a
-    /// tab for this host and any live grant is revoked immediately (T11-006).
+    /// tab for this host and any live grant is revoked immediately.
     block_agent_access: bool,
     /// Host avatar icon key (see [`HOST_ICONS`]); `None` = default server glyph.
     icon: Option<String>,
@@ -213,7 +198,7 @@ struct HostForm {
     tab: FormTab,
 }
 
-/// The 4 host-form tabs — ports `HostFormPanel.tsx:550`.
+/// The 4 host-form tabs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum FormTab {
     General,
@@ -224,20 +209,19 @@ enum FormTab {
 
 impl FormTab {}
 
-/// Curated host-avatar icon set (`lib/icons/` in the reference). Key stored in
-/// `hosts.icon`.
+/// Curated host-avatar icon set. Key stored in `hosts.icon`.
 const HOST_ICONS: [(&str, IconName); 11] = [
     ("server", IconName::Server),
     ("laptop", IconName::Laptop),
     ("monitor", IconName::Monitor),
     ("mac-studio", IconName::MacStudio),
     ("terminal", IconName::Terminal),
-    ("globe", IconName::Globe),
+    ("globe", IconName::Public),
     ("shield", IconName::Shield),
-    ("zap", IconName::Zap),
+    ("zap", IconName::BoltOutlined),
     ("home", IconName::Home),
     ("git", IconName::GitBranch),
-    ("cloud", IconName::Sparkles),
+    ("cloud", IconName::Sparkle),
 ];
 
 /// Glyph of a stored host-icon key (default: server).
@@ -354,7 +338,7 @@ impl HostForm {
     }
 }
 
-/// `SHA256:… / MD5: aa:bb:…` (SHA-256 first; absent from older peers).
+/// `SHA256:… / MD5: aa:bb:…` (SHA-256 first when present).
 fn fp_display(md5: &str, sha256: Option<&str>) -> String {
     match sha256 {
         Some(s) => format!("{s}, MD5: {md5}"),
@@ -395,7 +379,7 @@ struct ExportState {
     error: Option<String>,
 }
 
-/// Host-list sort order — ports `HomeDashboard.tsx`'s sort dropdown.
+/// Host-list sort order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum HostSort {
     LastConnected,
@@ -413,7 +397,7 @@ impl HostSort {
     }
 }
 
-/// Per-host reachability probe result (`startPingWorker` in the reference).
+/// Per-host reachability probe result.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 enum Ping {
     #[default]
@@ -553,8 +537,20 @@ struct Dropdown {
 /// A destructive action waiting for confirmation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Confirm {
-    DeleteHost(String),
-    DeleteCredential(String),
+    Host(String),
+    Group(String),
+    Credential(String),
+    Forward { host: String, forward: String },
+}
+
+/// Persistence and SSH services a [`HostManagerView`] is built on.
+pub struct HostManagerServices {
+    pub database: Database,
+    pub secrets: std::sync::Arc<SecretsState>,
+    pub data_dir: std::path::PathBuf,
+    pub host_event_handler: Option<std::sync::Arc<HostEventHandler<'static>>>,
+    pub ssh_tester: std::sync::Arc<dyn SshConnectionTester>,
+    pub ssh_config: std::sync::Arc<dyn SshConfigService>,
 }
 
 pub struct HostManagerView {
@@ -586,6 +582,7 @@ pub struct HostManagerView {
     dropdown: Option<Dropdown>,
     dropdown_list: ListState,
     confirm: Option<Confirm>,
+    pending_decision: Option<DecisionSender>,
     /// Anchor of the open Import/Export overflow menu.
     more_menu: Option<Point<Pixels>>,
     /// The mode the search placeholder currently describes.
@@ -606,7 +603,6 @@ pub struct HostManagerView {
     /// In-progress inline group rename: `(group id, buffer)`.
     group_rename: Option<(String, String)>,
     group_rename_focus: FocusHandle,
-    // ── master/detail state (T16-014) ──────────────────────────────────────
     /// Left-pane search / quick-connect box.
     search: String,
     search_input: Option<Entity<InputState>>,
@@ -644,18 +640,20 @@ pub struct HostManagerView {
 impl EventEmitter<HostManagerEvent> for HostManagerView {}
 
 impl HostManagerView {
-    #[allow(clippy::too_many_arguments)]
     pub fn new(
-        database: Database,
-        secrets: std::sync::Arc<SecretsState>,
-        data_dir: std::path::PathBuf,
-        host_event_handler: Option<std::sync::Arc<HostEventHandler<'static>>>,
-        ssh_tester: std::sync::Arc<dyn SshConnectionTester>,
-        ssh_config: std::sync::Arc<dyn SshConfigService>,
+        services: HostManagerServices,
         tokio: TokioHandle,
         theme: Entity<ThemeStore>,
         cx: &mut Context<Self>,
     ) -> Self {
+        let HostManagerServices {
+            database,
+            secrets,
+            data_dir,
+            host_event_handler,
+            ssh_tester,
+            ssh_config,
+        } = services;
         cx.observe(&theme, |_, _, cx| cx.notify()).detach();
         let ping_task = cx.spawn(async move |this, cx| loop {
             cx.background_executor()
@@ -690,6 +688,7 @@ impl HostManagerView {
             dropdown: None,
             dropdown_list: ListState::new(0, ListAlignment::Top, px(320.0)),
             confirm: None,
+            pending_decision: None,
             more_menu: None,
             search_hint_mode: PageMode::Hosts,
             cred_filter: None,
@@ -722,6 +721,33 @@ impl HostManagerView {
         };
         this.reload(cx);
         this
+    }
+
+    /// A view over an empty catalog in `data_dir`, for tests of its consumers.
+    #[cfg(feature = "test-support")]
+    #[allow(
+        clippy::expect_used,
+        reason = "test support: a panic is the failure signal"
+    )]
+    pub fn for_tests(
+        data_dir: std::path::PathBuf,
+        ssh_tester: std::sync::Arc<dyn SshConnectionTester>,
+        ssh_config: std::sync::Arc<dyn SshConfigService>,
+        tokio: TokioHandle,
+        theme: Entity<ThemeStore>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let connection =
+            labonair_persistence::initialize_database(data_dir.clone()).expect("test database");
+        let services = HostManagerServices {
+            database: Database(std::sync::Arc::new(std::sync::Mutex::new(connection))),
+            secrets: std::sync::Arc::new(SecretsState::new(data_dir.clone())),
+            data_dir,
+            host_event_handler: None,
+            ssh_tester,
+            ssh_config,
+        };
+        Self::new(services, tokio, theme, cx)
     }
 
     /// Update a host's live connection status (called by the workspace).
@@ -768,7 +794,7 @@ impl HostManagerView {
             .collect()
     }
 
-    /// All known host ids (for session restore — T14-001).
+    /// All known host ids (for session restore).
     pub fn host_ids(&self) -> Vec<String> {
         self.hosts.iter().map(|h| h.id.clone()).collect()
     }
@@ -930,11 +956,15 @@ impl HostManagerView {
     ) {
         notification_center(cx).update(cx, |center, cx| {
             center.push(
-                Notification::error(title, "The host operation could not be completed.")
-                    .source("hosts")
-                    .details(details)
-                    .dedupe_key(dedupe_key.into())
-                    .toast_for(Duration::from_secs(8)),
+                Notification::problem_titled(
+                    &crate::problems::OPERATION_FAILED,
+                    title,
+                    "The host operation could not be completed.",
+                )
+                .source("hosts")
+                .details(details)
+                .dedupe_key(dedupe_key.into())
+                .toast_for(Duration::from_secs(8)),
                 cx,
             );
         });
@@ -1208,69 +1238,6 @@ impl HostManagerView {
                     "hosts:reload-list",
                     cx,
                 ),
-            });
-        })
-        .detach();
-    }
-
-    fn duplicate_host(&mut self, id: String, cx: &mut Context<Self>) {
-        let database = self.database.clone();
-        let secrets = self.secrets.clone();
-        let jh = self
-            .tokio
-            .spawn(async move { host_store::hosts_duplicate(&database, &secrets, id).await });
-        cx.spawn(async move |this, cx| {
-            let result = jh.await;
-            let _ = this.update(cx, |this, cx| {
-                match &result {
-                    Ok(Ok(_)) => {}
-                    Ok(Err(error)) => this.notify_error(
-                        "Duplicate host failed",
-                        error.to_string(),
-                        "hosts:duplicate",
-                        cx,
-                    ),
-                    Err(error) => this.notify_error(
-                        "Duplicate host failed",
-                        error.to_string(),
-                        "hosts:duplicate",
-                        cx,
-                    ),
-                }
-                this.reload(cx)
-            });
-        })
-        .detach();
-    }
-
-    fn delete_host(&mut self, id: String, cx: &mut Context<Self>) {
-        if self.form.as_ref().and_then(|f| f.editing_id.as_deref()) == Some(id.as_str()) {
-            self.reset_detail();
-        }
-        let database = self.database.clone();
-        let secrets = self.secrets.clone();
-        let jh = self
-            .tokio
-            .spawn(async move { host_store::hosts_delete(&database, &secrets, id).await });
-        cx.spawn(async move |this, cx| {
-            let result = jh.await;
-            let _ = this.update(cx, |this, cx| {
-                match &result {
-                    Ok(Ok(_)) => {}
-                    Ok(Err(error)) => this.notify_error(
-                        "Delete host failed",
-                        error.to_string(),
-                        "hosts:delete",
-                        cx,
-                    ),
-                    Err(error) => this.notify_error(
-                        "Delete host failed",
-                        error.to_string(),
-                        "hosts:delete",
-                        cx,
-                    ),
-                }
-                this.reload(cx)
             });
         })
         .detach();
@@ -1595,7 +1562,7 @@ impl HostManagerView {
                 if let Ok(Ok(host)) = result {
                     this.search.clear();
                     this.reload(cx);
-                    cx.emit(HostManagerEvent::Open(HostOpenRequest::ssh(host.id)));
+                    dispatch_host_open_command(host.id, false, cx);
                 }
             });
         })
@@ -1635,35 +1602,6 @@ impl HostManagerView {
         .detach();
     }
 
-    fn delete_group(&mut self, id: String, cx: &mut Context<Self>) {
-        let database = self.database.clone();
-        let jh = self
-            .tokio
-            .spawn(async move { host_store::groups_delete(&database, id).await });
-        cx.spawn(async move |this, cx| {
-            let result = jh.await;
-            let _ = this.update(cx, |this, cx| {
-                match &result {
-                    Ok(Ok(_)) => {}
-                    Ok(Err(error)) => this.notify_error(
-                        "Delete group failed",
-                        error.to_string(),
-                        "hosts:delete-group",
-                        cx,
-                    ),
-                    Err(error) => this.notify_error(
-                        "Delete group failed",
-                        error.to_string(),
-                        "hosts:delete-group",
-                        cx,
-                    ),
-                }
-                this.reload(cx)
-            });
-        })
-        .detach();
-    }
-
     /// Create or update the open credential. A new credential is created once
     /// it has a name; its secret is only sent when the user typed one.
     fn submit_cred_form(&mut self, cx: &mut Context<Self>) {
@@ -1692,18 +1630,27 @@ impl HostManagerView {
                         &database,
                         &secrets,
                         id,
-                        Some(name),
-                        Some(cred_type),
-                        key_path,
-                        None,
-                        None,
-                        secret,
+                        labonair_credentials::CredentialPatch {
+                            name: Some(name),
+                            cred_type: Some(cred_type),
+                            key_path,
+                            secret,
+                            ..Default::default()
+                        },
                     )
                     .await
                 }
                 None => {
                     labonair_credentials::credentials_create(
-                        &database, &secrets, name, cred_type, key_path, None, None, secret,
+                        &database,
+                        &secrets,
+                        labonair_credentials::NewCredential {
+                            name,
+                            cred_type,
+                            key_path,
+                            secret,
+                            ..Default::default()
+                        },
                     )
                     .await
                 }
@@ -1820,58 +1767,7 @@ impl HostManagerView {
         .detach();
     }
 
-    fn delete_credential(&mut self, id: String, cx: &mut Context<Self>) {
-        if self
-            .cred_form
-            .as_ref()
-            .and_then(|f| f.editing_id.as_deref())
-            == Some(id.as_str())
-        {
-            self.reset_detail();
-        }
-        let database = self.database.clone();
-        let secrets = self.secrets.clone();
-        let data_dir = self.data_dir.clone();
-        let jh = self.tokio.spawn(async move {
-            labonair_credentials::credentials_delete(&database, &secrets, &data_dir, id).await
-        });
-        cx.spawn(async move |this, cx| {
-            let result = jh.await;
-            let _ = this.update(cx, |this, cx| {
-                match &result {
-                    Ok(Ok(_)) => {}
-                    Ok(Err(error)) => this.notify_error(
-                        "Delete credential failed",
-                        error.to_string(),
-                        "hosts:delete-credential",
-                        cx,
-                    ),
-                    Err(error) => this.notify_error(
-                        "Delete credential failed",
-                        error.to_string(),
-                        "hosts:delete-credential",
-                        cx,
-                    ),
-                }
-                this.reload(cx)
-            });
-        })
-        .detach();
-    }
-
     // ── SSH-config import / export ─────────────────────────────────────────
-
-    /// Open the "Import from ~/.ssh/config" dialog from the Hosts management
-    /// surface or its toolbar entry point.
-    pub fn open_import_dialog(&mut self, cx: &mut Context<Self>) {
-        self.open_import(cx);
-    }
-
-    /// Open the "Export to ~/.ssh/config" dialog (see
-    /// [`Self::open_import_dialog`]).
-    pub fn open_export_dialog(&mut self, cx: &mut Context<Self>) {
-        self.open_export(cx);
-    }
 
     /// Open the import dialog and kick off a `~/.ssh/config` parse.
     fn open_import(&mut self, cx: &mut Context<Self>) {
@@ -2200,7 +2096,7 @@ impl Focusable for HostManagerView {
 // ── rendering ──────────────────────────────────────────────────────────────
 
 impl HostManagerView {
-    /// T20-001: the per-render token snapshot is now the shared
+    /// the per-render token snapshot is now the shared
     /// [`labonair_ui_kit::Palette`] — the local struct this replaced held the
     /// same six tokens and forced every ui-kit primitive to be handed a
     /// `&ThemeStore` separately.
@@ -2227,8 +2123,6 @@ impl HostManagerView {
         labonair_ui_kit::button(id, *p, variant, labonair_ui_kit::ButtonSize::Xs)
             .child(label.into())
     }
-
-    // ── master/detail helpers (T16-014) ────────────────────────────────────
 
     /// Load `host` into the detail-pane form.
     fn select_host(&mut self, host: &Host, cx: &mut Context<Self>) {
@@ -2445,14 +2339,18 @@ impl HostManagerView {
                         icon_button_builder(
                             SharedString::from(format!("gdel-{gid_del}")),
                             *p,
-                            IconName::X,
+                            IconName::Close,
                         )
                         .size(ButtonSize::IconXxs)
                         .tooltip("Delete group")
                         .render()
                         .on_click(cx.listener(
-                            move |this, _: &ClickEvent, _w, cx| {
-                                this.delete_group(gid_del.clone(), cx)
+                            move |_this, _: &ClickEvent, _w, cx| {
+                                labonair_commands::dispatch_user(
+                                    cx,
+                                    labonair_hosts::command_ids::HOST_DELETE_GROUP,
+                                    serde_json::json!({"group": gid_del.clone()}),
+                                );
                             },
                         )),
                     ),
@@ -2512,7 +2410,7 @@ impl HostManagerView {
                         .unwrap_or_default(),
                 );
                 ListItem::new(SharedString::from(format!("imp-{alias}")), *p)
-                    // T20-001: shared `Checkbox` primitive.
+                    // shared `Checkbox` primitive.
                     .child(checkbox("", *p, checked).box_only())
                     .child(
                         div()
@@ -2703,7 +2601,7 @@ impl HostManagerView {
                 let checked = state.selected.contains(&id);
                 let (p_accent, p_border) = (p.accent, p.border);
                 ListItem::new(SharedString::from(format!("exp-{id}")), *p)
-                    // T20-001: shared `Checkbox` primitive.
+                    // shared `Checkbox` primitive.
                     .child(checkbox("", *p, checked).box_only())
                     .child(
                         div()
@@ -2865,7 +2763,6 @@ impl HostManagerView {
 
     fn render_host_menu(&self, _p: &Palette, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         let (id, pos) = self.host_menu.clone()?;
-        let host = self.hosts.iter().find(|h| h.id == id)?.clone();
         let view = cx.entity();
         let close = |v: &Entity<Self>, cx: &mut App| {
             v.update(cx, |this, cx| {
@@ -2883,7 +2780,7 @@ impl HostManagerView {
                         let id = id.clone();
                         v.update(cx, |this, cx| {
                             this.host_menu = None;
-                            cx.emit(HostManagerEvent::Open(HostOpenRequest::ssh(id)));
+                            dispatch_host_open_command(id, false, cx);
                         });
                     }
                 }),
@@ -2896,7 +2793,7 @@ impl HostManagerView {
                         let id = id.clone();
                         v.update(cx, |this, cx| {
                             this.host_menu = None;
-                            cx.emit(HostManagerEvent::Open(HostOpenRequest::sftp(id)));
+                            dispatch_host_open_command(id, true, cx);
                         });
                     }
                 }),
@@ -2905,14 +2802,16 @@ impl HostManagerView {
                 .icon(IconName::Pencil)
                 .on_click({
                     let v = view.clone();
-                    let host = host.clone();
+                    let id = id.clone();
                     move |_, _w, cx| {
-                        let host = host.clone();
-                        v.update(cx, |this, cx| {
+                        v.update(cx, |this, _cx| {
                             this.host_menu = None;
-                            this.mode = PageMode::Hosts;
-                            this.select_host(&host, cx);
                         });
+                        labonair_commands::dispatch_user(
+                            cx,
+                            labonair_hosts::command_ids::HOST_EDIT,
+                            serde_json::json!({"host": id.clone()}),
+                        );
                     }
                 }),
             MenuItem::new("hm-dup", "Duplicate")
@@ -2921,11 +2820,14 @@ impl HostManagerView {
                     let v = view.clone();
                     let id = id.clone();
                     move |_, _w, cx| {
-                        let id = id.clone();
-                        v.update(cx, |this, cx| {
+                        v.update(cx, |this, _cx| {
                             this.host_menu = None;
-                            this.duplicate_host(id, cx);
                         });
+                        labonair_commands::dispatch_user(
+                            cx,
+                            labonair_hosts::command_ids::HOST_DUPLICATE,
+                            serde_json::json!({"host": id.clone()}),
+                        );
                     }
                 }),
             MenuItem::new("hm-export", "Export to SSH Config").on_click({
@@ -2947,12 +2849,14 @@ impl HostManagerView {
                     let v = view.clone();
                     let id = id.clone();
                     move |_, _w, cx| {
-                        let id = id.clone();
-                        v.update(cx, |this, cx| {
+                        v.update(cx, |this, _cx| {
                             this.host_menu = None;
-                            this.confirm = Some(Confirm::DeleteHost(id));
-                            cx.notify();
                         });
+                        labonair_commands::dispatch_user(
+                            cx,
+                            labonair_hosts::command_ids::HOST_DELETE,
+                            serde_json::json!({"host": id.clone()}),
+                        );
                     }
                 }),
         ];
@@ -2991,11 +2895,14 @@ impl HostManagerView {
                     let v = view.clone();
                     let gid = gid.clone();
                     move |_, _w, cx| {
-                        let gid = gid.clone();
-                        v.update(cx, |this, cx| {
+                        v.update(cx, |this, _cx| {
                             this.group_menu = None;
-                            this.delete_group(gid, cx);
                         });
+                        labonair_commands::dispatch_user(
+                            cx,
+                            labonair_hosts::command_ids::HOST_DELETE_GROUP,
+                            serde_json::json!({"group": gid.clone()}),
+                        );
                     }
                 }),
         ];
@@ -3124,407 +3031,4 @@ impl HostManagerView {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::theme::ThemeStore;
-    use gpui::{AppContext, TestAppContext, WindowAppearance};
-
-    struct TestSshServices;
-
-    impl SshConnectionTester for TestSshServices {
-        fn test<'a>(
-            &'a self,
-            _host_id: String,
-            _passphrase: Option<String>,
-            _password_override: Option<String>,
-            _connect_timeout_secs: Option<u64>,
-        ) -> labonair_ssh::BoxFuture<'a, Result<SshTestResult, labonair_errors::LabonairError>>
-        {
-            Box::pin(async { Ok(SshTestResult::Success) })
-        }
-    }
-
-    impl SshConfigService for TestSshServices {
-        fn parse<'a>(&'a self) -> labonair_ssh::BoxFuture<'a, Result<Vec<SshConfigEntry>, String>> {
-            Box::pin(async { Ok(Vec::new()) })
-        }
-
-        fn import<'a>(
-            &'a self,
-            _entries: Vec<SshConfigEntry>,
-            _conflict: ImportConflict,
-        ) -> labonair_ssh::BoxFuture<'a, Result<Vec<String>, String>> {
-            Box::pin(async { Ok(Vec::new()) })
-        }
-
-        fn export<'a>(
-            &'a self,
-            _host_ids: Vec<String>,
-        ) -> labonair_ssh::BoxFuture<'a, Result<String, String>> {
-            Box::pin(async { Ok(String::new()) })
-        }
-
-        fn write_export<'a>(
-            &'a self,
-            _block: String,
-            _append: bool,
-        ) -> labonair_ssh::BoxFuture<'a, Result<String, String>> {
-            Box::pin(async { Ok(String::new()) })
-        }
-    }
-
-    fn make(cx: &mut TestAppContext) -> (tokio::runtime::Runtime, Entity<HostManagerView>) {
-        let rt = tokio::runtime::Runtime::new().unwrap();
-        let handle = rt.handle().clone();
-        let dir = std::env::temp_dir().join(format!("labonair-hm-{}", uuid::Uuid::new_v4()));
-        let connection = labonair_persistence::initialize_database(dir.clone()).unwrap();
-        let database = Database(std::sync::Arc::new(std::sync::Mutex::new(connection)));
-        let secrets = std::sync::Arc::new(SecretsState::new(dir.clone()));
-        let ssh_service = std::sync::Arc::new(TestSshServices);
-        let view = cx.update(|cx| {
-            let theme = cx.new(|_| ThemeStore::new(WindowAppearance::Dark));
-            cx.new(|cx| {
-                HostManagerView::new(
-                    database,
-                    secrets,
-                    dir.clone(),
-                    None,
-                    ssh_service.clone(),
-                    ssh_service,
-                    handle,
-                    theme,
-                    cx,
-                )
-            })
-        });
-        (rt, view)
-    }
-
-    #[gpui::test]
-    fn tracks_per_host_connection_status(cx: &mut TestAppContext) {
-        let (_rt, view) = make(cx);
-        cx.update(|cx| {
-            view.update(cx, |v, cx| {
-                assert_eq!(v.status_of("h1"), HostStatus::Disconnected);
-                v.set_status("h1", HostStatus::Connecting, cx);
-                v.set_status("h1", HostStatus::Connected, cx);
-                v.set_status("h2", HostStatus::Failed, cx);
-                assert_eq!(v.status_of("h1"), HostStatus::Connected);
-                assert_eq!(v.status_of("h2"), HostStatus::Failed);
-            });
-        });
-    }
-
-    #[gpui::test]
-    fn saved_forwards_and_conflicts_come_from_the_catalog(cx: &mut TestAppContext) {
-        let (_rt, view) = make(cx);
-        cx.update(|cx| {
-            view.update(cx, |v, _cx| {
-                let tunnels = Some(
-                    r#"[{"id":"t","type":"local","listen_port":8080,"target_host":"db","target_port":1}]"#
-                        .to_string(),
-                );
-                let mut a = host_stub("a", "A");
-                a.tunnels = tunnels.clone();
-                let mut b = host_stub("b", "B");
-                b.tunnels = tunnels;
-                v.hosts = vec![a, b];
-                let saved = v.saved_forwards("a");
-                assert_eq!(saved.len(), 1);
-                assert!(v.saved_forwards("missing").is_empty());
-                let conflicts =
-                    labonair_forwards::listen_conflicts(&v.all_host_forwards(), "a", &saved[0]);
-                assert_eq!(conflicts.len(), 1);
-            });
-        });
-    }
-
-    #[gpui::test]
-    fn route_labels_are_outermost_first_and_stop_at_cycles(cx: &mut TestAppContext) {
-        let (_rt, view) = make(cx);
-        cx.update(|cx| {
-            view.update(cx, |v, _cx| {
-                let mut a = host_stub("a", "A");
-                let mut b = host_stub("b", "B");
-                let mut c = host_stub("c", "C");
-                c.jump_host_id = Some("b".into());
-                b.jump_host_id = Some("a".into());
-                v.hosts = vec![a.clone(), b.clone(), c];
-                assert_eq!(v.route_labels("c"), vec!["A", "B"]);
-                assert!(v.route_labels("a").is_empty());
-                a.jump_host_id = Some("c".into());
-                v.hosts[0] = a;
-                assert_eq!(v.route_labels("c").len(), 2);
-            });
-        });
-    }
-
-    #[gpui::test]
-    fn picker_rows_are_canonical_and_recent_rows_keep_owner_order(cx: &mut TestAppContext) {
-        let (_rt, view) = make(cx);
-        cx.update(|cx| {
-            view.update(cx, |v, _cx| {
-                let mut recent = host_stub("recent", "Recent");
-                recent.last_connected_at = Some(20);
-                recent.host_address = "recent.example".into();
-                recent.username = "deploy".into();
-
-                let mut older = host_stub("older", "Older");
-                older.last_connected_at = Some(10);
-                older.host_address = "older.example".into();
-
-                v.hosts = vec![older, recent];
-
-                assert_eq!(v.picker_rows()[1].subtitle, "deploy@recent.example:22");
-                assert_eq!(
-                    v.recent_picker_rows(2)
-                        .into_iter()
-                        .map(|row| row.id)
-                        .collect::<Vec<_>>(),
-                    vec!["recent", "older"]
-                );
-            });
-        });
-    }
-
-    #[gpui::test]
-    fn host_form_prefills_from_an_existing_host(cx: &mut TestAppContext) {
-        let (_rt, _view) = make(cx);
-        let host = Host {
-            id: "h".into(),
-            name: "Web".into(),
-            host_address: "example.com".into(),
-            port: 2222,
-            username: "deploy".into(),
-            auth_method: "key".into(),
-            private_key_path: Some("/k".into()),
-            group_id: None,
-            tags: Some("prod".into()),
-            created_at: 0,
-            last_connected_at: None,
-            default_path_ssh: Some("/srv".into()),
-            default_path_sftp: None,
-            pin_to_top: false,
-            sudo_password_set: false,
-            keep_alive_interval: None,
-            keep_alive_tries: None,
-            sort_order: 0,
-            tunnels: None,
-            startup_snippet_id: None,
-            startup_snippet_mode: None,
-            credential_id: None,
-            jump_host_id: None,
-            notes: None,
-            icon: None,
-            block_agent_access: false,
-        };
-        let form = HostForm::from_host(&host);
-        assert_eq!(form.name, "Web");
-        assert_eq!(form.port, "2222");
-        assert_eq!(form.auth, AuthMethod::Key);
-        assert_eq!(form.key_path, "/k");
-        assert_eq!(form.default_path, "/srv");
-        assert_eq!(form.editing_id.as_deref(), Some("h"));
-        assert!(form.jump_host.is_none());
-        assert!(form.forwards.is_empty());
-    }
-
-    #[test]
-    fn host_form_prefills_and_serializes_the_block_e_fields() {
-        let mut host = host_stub("h", "Box");
-        host.auth_method = "credential".into();
-        host.default_path_sftp = Some("/var/www".into());
-        host.keep_alive_interval = Some(30);
-        host.keep_alive_tries = Some(5);
-        host.notes = Some("prod runbook".into());
-        host.pin_to_top = true;
-        host.sudo_password_set = true;
-
-        let form = HostForm::from_host(&host);
-        assert_eq!(form.auth, AuthMethod::Credential);
-        assert_eq!(form.default_path_sftp, "/var/www");
-        assert_eq!(form.keep_alive_interval, "30");
-        assert_eq!(form.keep_alive_tries, "5");
-        assert_eq!(form.notes, "prod runbook");
-        assert!(form.pin_to_top);
-        assert!(form.sudo_password_set);
-        assert!(form.sudo_password.is_empty());
-
-        // Legacy "agent" spelling still resolves to the Credential mode, and
-        // Credential serializes back to the persisted "credential" string.
-        assert_eq!(AuthMethod::from_str("agent"), AuthMethod::Credential);
-        assert_eq!(AuthMethod::Credential.as_str(), "credential");
-    }
-
-    pub(super) fn host_stub(id: &str, name: &str) -> Host {
-        Host {
-            id: id.into(),
-            name: name.into(),
-            host_address: "h.example".into(),
-            port: 22,
-            username: "u".into(),
-            auth_method: "password".into(),
-            private_key_path: None,
-            group_id: None,
-            tags: None,
-            created_at: 0,
-            last_connected_at: None,
-            default_path_ssh: None,
-            default_path_sftp: None,
-            pin_to_top: false,
-            sudo_password_set: false,
-            keep_alive_interval: None,
-            keep_alive_tries: None,
-            sort_order: 0,
-            tunnels: None,
-            startup_snippet_id: None,
-            startup_snippet_mode: None,
-            credential_id: None,
-            jump_host_id: None,
-            notes: None,
-            icon: None,
-            block_agent_access: false,
-        }
-    }
-
-    #[test]
-    fn legacy_tunnel_column_loads_as_saved_forwards_and_round_trips() {
-        let raw = Some(
-            r#"[{"id":"keep","type":"local","local_port":8080,"remote_host":"db.internal","remote_port":5432}]"#
-                .to_string(),
-        );
-        let forwards = parse_saved(&raw);
-        assert_eq!(forwards.len(), 1);
-        assert_eq!(forwards[0].listen_port, 8080);
-        assert_eq!(forwards[0].target_host, "db.internal");
-        assert_eq!(parse_saved(&Some(serialize_saved(&forwards))), forwards);
-        assert!(parse_saved(&Some("not json".into())).is_empty());
-    }
-
-    #[test]
-    fn conflict_policy_cycles_skip_overwrite_rename() {
-        let c = ImportConflict::Skip;
-        let c = cycle_conflict(c);
-        assert_eq!(c, ImportConflict::Overwrite);
-        let c = cycle_conflict(c);
-        assert_eq!(c, ImportConflict::Rename);
-        let c = cycle_conflict(c);
-        assert_eq!(c, ImportConflict::Skip);
-        assert_eq!(conflict_label(ImportConflict::Overwrite), "overwrite");
-    }
-
-    #[gpui::test]
-    fn export_dialog_preselects_all_known_hosts(cx: &mut TestAppContext) {
-        let (_rt, view) = make(cx);
-        cx.update(|cx| {
-            view.update(cx, |v, cx| {
-                v.hosts = vec![host_stub("a", "Alpha"), host_stub("b", "Beta")];
-                v.open_export(cx);
-                let sel = &v.export.as_ref().unwrap().selected;
-                assert_eq!(sel.len(), 2);
-                assert!(sel.contains("a") && sel.contains("b"));
-                assert_eq!(v.export_selected_ids().len(), 2);
-            });
-        });
-    }
-
-    #[test]
-    fn from_host_keeps_the_jump_host_id_and_never_points_at_self() {
-        let mut target = host_stub("a", "Alpha");
-        target.jump_host_id = Some("b".into());
-        target.tunnels = Some(
-            r#"[{"id":"t","type":"local","local_port":2201,"remote_host":"web","remote_port":80}]"#
-                .into(),
-        );
-        let form = HostForm::from_host(&target);
-        assert_eq!(form.jump_host.as_deref(), Some("b"));
-        assert_eq!(form.forwards.len(), 1);
-        assert_eq!(form.forwards[0].listen_port, 2201);
-
-        // A self-referential jump_host_id is ignored.
-        let mut loopy = host_stub("a", "Alpha");
-        loopy.jump_host_id = Some("a".into());
-        let form = HostForm::from_host(&loopy);
-        assert!(form.jump_host.is_none());
-    }
-
-    #[test]
-    fn quick_connect_target_parses_user_at_host_port() {
-        let hm_search = |s: &str| {
-            // exercise the parser in isolation via a throwaway view field
-            let parsed = {
-                let s = s.trim();
-                s.split_once('@').and_then(|(u, rest)| {
-                    if u.is_empty() {
-                        return None;
-                    }
-                    let (h, p) = match rest.split_once(':') {
-                        Some((h, p)) => (h, p.parse::<u16>().ok()?),
-                        None => (rest, 22),
-                    };
-                    (!h.is_empty()).then(|| (u.to_string(), h.to_string(), p))
-                })
-            };
-            parsed
-        };
-        assert_eq!(
-            hm_search("deploy@web.example:2222"),
-            Some(("deploy".into(), "web.example".into(), 2222))
-        );
-        assert_eq!(
-            hm_search("root@10.0.0.1"),
-            Some(("root".into(), "10.0.0.1".into(), 22))
-        );
-        assert_eq!(hm_search("just-text"), None);
-        assert_eq!(hm_search("@host"), None);
-    }
-
-    #[gpui::test]
-    fn visible_hosts_applies_group_filter_and_sort(cx: &mut TestAppContext) {
-        let (_rt, view) = make(cx);
-        cx.update(|cx| {
-            view.update(cx, |v, cx| {
-                let mut a = host_stub("a", "Zeta");
-                a.group_id = Some("g1".into());
-                let mut b = host_stub("b", "Alpha");
-                b.group_id = Some("g1".into());
-                let c = host_stub("c", "Mid"); // ungrouped
-                v.hosts = vec![a, b, c];
-
-                v.sort = HostSort::NameAsc;
-                let all: Vec<_> = v.visible_hosts().into_iter().map(|h| h.name).collect();
-                assert_eq!(all, vec!["Alpha", "Mid", "Zeta"]);
-
-                v.group_filter = Some("g1".into());
-                let g: Vec<_> = v.visible_hosts().into_iter().map(|h| h.id).collect();
-                assert_eq!(g, vec!["b", "a"]); // NameAsc within the group
-
-                v.group_filter = Some(String::new()); // ungrouped only
-                let u: Vec<_> = v.visible_hosts().into_iter().map(|h| h.id).collect();
-                assert_eq!(u, vec!["c"]);
-
-                v.group_filter = None;
-                v.search = "mid".into();
-                let s: Vec<_> = v.visible_hosts().into_iter().map(|h| h.id).collect();
-                assert_eq!(s, vec!["c"]);
-                let _ = cx;
-            });
-        });
-    }
-
-    #[test]
-    fn host_form_maps_icon_snippet_and_tab_defaults() {
-        let mut h = host_stub("h", "Box");
-        h.icon = Some("shield".into());
-        h.startup_snippet_id = Some("s1".into());
-        h.startup_snippet_mode = Some("inject".into());
-        let form = HostForm::from_host(&h);
-        assert_eq!(form.icon.as_deref(), Some("shield"));
-        assert_eq!(form.snippet_id.as_deref(), Some("s1"));
-        assert_eq!(form.snippet_mode, "inject");
-        assert_eq!(form.tab, FormTab::General);
-        // icon key round-trips through the curated set
-        assert!(matches!(host_icon(Some("shield")), IconName::Shield));
-        assert!(matches!(host_icon(None), IconName::Server));
-    }
-}
+mod tests;

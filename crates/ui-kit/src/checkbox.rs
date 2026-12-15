@@ -3,12 +3,8 @@
 
 //! `Checkbox` — a square, checked/unchecked toggle with an optional label.
 //!
-//! Port of `reference-src/src/components/ui/checkbox.tsx`: `size-4`,
-//! `rounded-[5px]`, transparent border over `bg-input/90`, checked flips to
-//! `border-primary bg-primary text-primary-foreground` with a tick glyph and
-//! reduced opacity when disabled.
-//! Replaces the two hand-rolled `SquareCheck`/`Square` icon pairs in
-//! `crates/hosts-ui/src/hosts.rs` (SSH-config import list, host export list).
+//! A 16px square with a 5px radius; checked fills with the primary color and a
+//! tick glyph, disabled reduces opacity.
 //!
 //! ```ignore
 //! checkbox("row-1", c, selected)
@@ -28,6 +24,8 @@ use crate::icon::IconName;
 use crate::palette::Palette;
 use crate::DISABLED_OPACITY;
 
+type ToggleFn = Rc<dyn Fn(&bool, &mut Window, &mut App)>;
+
 /// A checkbox. Build with [`checkbox`].
 pub struct Checkbox {
     id: ElementId,
@@ -35,8 +33,7 @@ pub struct Checkbox {
     checked: bool,
     disabled: bool,
     label: Option<SharedString>,
-    #[allow(clippy::type_complexity)]
-    on_click: Option<Rc<dyn Fn(&bool, &mut Window, &mut App)>>,
+    on_click: Option<ToggleFn>,
 }
 
 /// A [`Checkbox`] in `checked` state.
@@ -99,7 +96,7 @@ impl Checkbox {
             .child(
                 div()
                     .relative()
-                    .child(IconName::SquareCheck.svg(c.primary_fg).size(px(12.0)))
+                    .child(IconName::Check.svg(c.primary_fg).size(px(12.0)))
                     .motion_state_fade((self.id.clone(), "tick"), c, self.checked),
             )
     }
@@ -138,30 +135,5 @@ impl IntoElement for Checkbox {
                     }),
                 None => d,
             })
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::test_support::test_palette;
-
-    #[test]
-    fn builds_in_every_state() {
-        let c = test_palette();
-        for checked in [true, false] {
-            for disabled in [true, false] {
-                let _ = checkbox("cb", c, checked)
-                    .label("Label")
-                    .disabled(disabled)
-                    .on_click(|_, _, _| {})
-                    .into_element();
-            }
-        }
-    }
-
-    #[test]
-    fn box_only_drops_the_row_wrapper() {
-        let _ = checkbox("cb", test_palette(), true).box_only();
     }
 }

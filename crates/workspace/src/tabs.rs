@@ -1,25 +1,23 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Snenjih
 
-//! Tab data model and tab store (T04-001).
+//! Tab data model and tab store.
 //!
 //! Labonair's tab system is the central navigation element. A *tab* is a light
-//! descriptor with a [`TabKind`] discriminant (`workspace`, `editor`,
-//! `preview`, `sftp`, `git-graph`, `git-diff`, `commit-diff`, `ai-diff`,
-//! `keymap`) plus kind-specific data in [`TabData`]. The reference keeps this in the
-//! `useTabs` Zustand store; here it is the GPUI [`TabStore`] entity. Host
+//! descriptor with a [`PaneKind`] discriminant (`workspace`, `editor`,
+//! `preview`, `sftp`, `git-graph`, `git-diff`) plus kind-specific data in
+//! [`TabData`]. The state lives in
+//! the GPUI [`TabStore`] entity. Host
 //! management is not a tab: it is the Hosts page in Settings, while
 //! connecting is the command palette's `Page::Hosts`.
 //!
-//! "Tab" and "session" are deliberately **not** the same thing (mirrors the
-//! React version): the visible workspace tab is backed by a local PTY session
-//! that lives independently in the [`TerminalRegistry`](labonair_terminal::TerminalRegistry)
-//! and keeps running regardless of which tab is on screen. The tab only holds
-//! that session's [`SessionId`].
-//!
-//! Splitting a workspace tab into multiple panes is T04-002; for now a
-//! workspace tab owns exactly one session.
+//! "Tab" and "session" are deliberately **not** the same thing: the visible
+//! workspace tab is backed by a local PTY session that lives independently in
+//! the [`TerminalRegistry`](labonair_terminal::TerminalRegistry) and keeps
+//! running regardless of which tab is on screen. The tab only holds that
+//! session's [`SessionId`].
 
+use crate::pane_kind::PaneKind;
 use gpui::{Context, EventEmitter};
 
 use labonair_terminal::SessionId;
@@ -41,65 +39,6 @@ pub enum TabDiagnosticStatus {
     Warning,
 }
 
-/// The category of a tab. Content views for most kinds arrive in later phases;
-/// the model already covers them so the tab bar and store are stable.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum TabKind {
-    /// A local (or, later, SSH) terminal workspace.
-    Workspace,
-    /// A code editor tab (Phase 05).
-    Editor,
-    /// An AI-proposed diff awaiting approval (Phase 10).
-    AiDiff,
-    /// An SFTP file browser (Phase 07).
-    Sftp,
-    /// A commit-graph view (Phase 09).
-    GitGraph,
-    /// The one workspace diff surface — working-tree changes or a read-only
-    /// committed change, per the request's `DiffSource` (Phase 08 / Phase-1
-    /// diff-surface consolidation).
-    Diff,
-    /// Reserved: a dedicated committed-change tab. Currently folded into `Diff`.
-    CommitDiff,
-    /// The keymap management surface (browse + rebind every command).
-    Keymap,
-    /// The first-run onboarding page, hosted from a view the shell supplies.
-    Onboarding,
-}
-
-impl TabKind {
-    /// Plural label for "Close All {kind}" menu entries (port of
-    /// `tabUtils.tsx` `pluralLabelFor`).
-    pub fn plural_label(&self) -> &'static str {
-        match self {
-            TabKind::Workspace => "Terminals",
-            TabKind::Editor => "Editors",
-            TabKind::AiDiff => "AI Diffs",
-            TabKind::Sftp => "SFTP Tabs",
-            TabKind::GitGraph => "Git Graphs",
-            TabKind::Diff => "Diffs",
-            TabKind::CommitDiff => "Commit Diffs",
-            TabKind::Keymap => "Keymaps",
-            TabKind::Onboarding => "Onboarding",
-        }
-    }
-
-    /// The default title used before anything more specific is known.
-    pub fn default_title(&self) -> &'static str {
-        match self {
-            TabKind::Workspace => "Terminal",
-            TabKind::Editor => "Untitled",
-            TabKind::AiDiff => "AI Diff",
-            TabKind::Sftp => "SFTP",
-            TabKind::GitGraph => "Git Graph",
-            TabKind::Diff => "Diff",
-            TabKind::CommitDiff => "Commit",
-            TabKind::Keymap => "Keymap",
-            TabKind::Onboarding => "Onboarding",
-        }
-    }
-}
-
 /// Kind-specific tab payload. A flat optional bag rather than a per-kind enum so
 /// later phases can add fields without a churny match everywhere; each field
 /// documents which kinds populate it.
@@ -115,9 +54,9 @@ pub struct TabData {
     pub path: Option<String>,
     /// Remote host id (`Sftp`, remote `Editor`).
     pub host_id: Option<String>,
-    /// Repository path (`GitGraph`, `Diff`, `CommitDiff`).
+    /// Repository path (`GitGraph`, `Diff`).
     pub repo_path: Option<String>,
-    /// Target URL (legacy; no tab kind sets it any more).
+    /// Target URL; no tab kind sets it.
     pub url: Option<String>,
 }
 
@@ -128,7 +67,7 @@ pub struct Tab {
     pub id: u64,
     /// Stable Workspace-owned identity persisted across application processes.
     pub shared_id: labonair_workspace_storage::TabId,
-    pub kind: TabKind,
+    pub kind: PaneKind,
     /// Fallback title. Real label comes from [`Tab::label`].
     pub title: String,
     /// User-set title (via rename) — frozen, wins over everything.
@@ -144,20 +83,20 @@ pub struct Tab {
     /// Highest error/warning severity reported for this editor file.
     pub diagnostic_status: Option<TabDiagnosticStatus>,
     pub data: TabData,
-    /// The Space this tab belongs to (T20-008 Spaces). Set once, from
+    /// The Space this tab belongs to. Set once, from
     /// [`TabStore::current_space`], at creation time — there is no such thing
     /// as a tab outside every space.
     pub space_id: SpaceId,
 }
 
 impl Tab {
-    /// The label to render, mirroring the reference `labelFor`: custom title →
-    /// process title → cwd basename (workspace) → fallback title.
+    /// The label to render: custom title → process title → cwd basename
+    /// (workspace) → fallback title.
     pub fn label(&self) -> String {
         if let Some(custom) = &self.custom_title {
             return custom.clone();
         }
-        if self.kind == TabKind::Workspace {
+        if self.kind == PaneKind::Terminal {
             if let Some(pt) = self.data.process_title.as_deref().filter(|s| !s.is_empty()) {
                 return pt.to_string();
             }
@@ -174,7 +113,7 @@ impl Tab {
 
     /// Whether this tab has an "are you sure?" close (unsaved editor).
     pub fn needs_close_confirm(&self) -> bool {
-        self.kind == TabKind::Editor && self.dirty
+        self.kind == PaneKind::Editor && self.dirty
     }
 }
 
@@ -220,7 +159,7 @@ impl TabStore {
         self.current_space
     }
 
-    pub fn set_current_space(&mut self, id: SpaceId) {
+    pub(crate) fn set_current_space(&mut self, id: SpaceId) {
         self.current_space = id;
     }
 
@@ -269,21 +208,21 @@ impl TabStore {
     }
 
     /// All tabs of a given kind, in tab order.
-    pub fn tabs_by_kind(&self, kind: TabKind) -> Vec<&Tab> {
+    pub fn tabs_by_kind(&self, kind: PaneKind) -> Vec<&Tab> {
         self.tabs.iter().filter(|t| t.kind == kind).collect()
     }
 
     /// Open a new tab and activate it. Returns its id.
-    pub fn open(&mut self, kind: TabKind, data: TabData, cx: &mut Context<Self>) -> u64 {
+    pub(crate) fn open(&mut self, kind: PaneKind, data: TabData, cx: &mut Context<Self>) -> u64 {
         let id = self.open_in_background(kind, data, cx);
         self.set_active(id, cx);
         id
     }
 
     /// [`Self::open`] without changing the active tab.
-    pub fn open_in_background(
+    pub(crate) fn open_in_background(
         &mut self,
-        kind: TabKind,
+        kind: PaneKind,
         data: TabData,
         cx: &mut Context<Self>,
     ) -> u64 {
@@ -306,7 +245,11 @@ impl TabStore {
         id
     }
 
-    pub fn set_shared_id(&mut self, id: u64, shared_id: labonair_workspace_storage::TabId) -> bool {
+    pub(crate) fn set_shared_id(
+        &mut self,
+        id: u64,
+        shared_id: labonair_workspace_storage::TabId,
+    ) -> bool {
         let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id) else {
             return false;
         };
@@ -315,14 +258,14 @@ impl TabStore {
     }
 
     /// Open a workspace tab backed by `session_id`, inheriting `cwd`.
-    pub fn open_workspace(
+    pub(crate) fn open_workspace(
         &mut self,
         session_id: SessionId,
         cwd: Option<String>,
         cx: &mut Context<Self>,
     ) -> u64 {
         self.open(
-            TabKind::Workspace,
+            PaneKind::Terminal,
             TabData {
                 session_id: Some(session_id),
                 cwd,
@@ -333,7 +276,7 @@ impl TabStore {
     }
 
     /// Make `id` the active tab (no-op if unknown or already active).
-    pub fn set_active(&mut self, id: u64, cx: &mut Context<Self>) {
+    pub(crate) fn set_active(&mut self, id: u64, cx: &mut Context<Self>) {
         if self.active_id == id || !self.tabs.iter().any(|t| t.id == id) {
             return;
         }
@@ -343,7 +286,7 @@ impl TabStore {
     }
 
     /// Clear the active tab when the current Space has no tabs of its own.
-    pub fn clear_active(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn clear_active(&mut self, cx: &mut Context<Self>) {
         if self.active_id == 0 {
             return;
         }
@@ -354,19 +297,19 @@ impl TabStore {
 
     /// Activate the next / previous tab within the active tab's own Space,
     /// wrapping around. Scoped to one space so cycling never silently jumps
-    /// you into a different project's Explorer/Git root (T20-008 Spaces).
-    pub fn cycle(&mut self, forward: bool, cx: &mut Context<Self>) {
+    /// you into a different project's Explorer/Git root.
+    pub(crate) fn cycle(&mut self, forward: bool, cx: &mut Context<Self>) {
         if let Some(next) = self.adjacent_in_space(self.active_id, forward) {
             self.set_active(next, cx);
         }
     }
 
     /// Close a tab. Any tab can be closed — closing the last one leaves the
-    /// store empty and the workspace shows its empty surface (T17-009). If the
+    /// store empty and the workspace shows its empty surface. If the
     /// active tab is closed, its left neighbour (or the new first tab) becomes
     /// active; an emptied store reports no active tab. Returns the removed tab
     /// so the caller can tear down its session.
-    pub fn close(&mut self, id: u64, cx: &mut Context<Self>) -> Option<Tab> {
+    pub(crate) fn close(&mut self, id: u64, cx: &mut Context<Self>) -> Option<Tab> {
         let idx = self.tabs.iter().position(|t| t.id == id)?;
         let removed = self.tabs.remove(idx);
         if self.active_id == id {
@@ -388,23 +331,10 @@ impl TabStore {
         Some(removed)
     }
 
-    /// Close every tab except `keep`. Returns removed tabs. If `keep` is not a
-    /// real tab the store ends up empty.
-    pub fn close_others(&mut self, keep: u64, cx: &mut Context<Self>) -> Vec<Tab> {
-        let (kept, removed): (Vec<Tab>, Vec<Tab>) = std::mem::take(&mut self.tabs)
-            .into_iter()
-            .partition(|t| t.id == keep);
-        self.tabs = kept;
-        if !self.tabs.iter().any(|t| t.id == self.active_id) {
-            self.activate_fallback(cx);
-        }
-        cx.notify();
-        removed
-    }
-
     /// Close every tab of a given kind. Returns removed tabs. May empty the
     /// store.
-    pub fn close_by_kind(&mut self, kind: TabKind, cx: &mut Context<Self>) -> Vec<Tab> {
+    #[cfg(test)]
+    pub(crate) fn close_by_kind(&mut self, kind: PaneKind, cx: &mut Context<Self>) -> Vec<Tab> {
         let (removed, kept): (Vec<Tab>, Vec<Tab>) = std::mem::take(&mut self.tabs)
             .into_iter()
             .partition(|t| t.kind == kind);
@@ -417,9 +347,9 @@ impl TabStore {
     }
 
     /// Close every tab belonging to `space_id`. Returns removed tabs. Used
-    /// when a Space is closed (T20-008); may leave the store with tabs in
+    /// when a Space is closed; may leave the store with tabs in
     /// other spaces still active, or empty it entirely.
-    pub fn close_by_space(&mut self, space_id: SpaceId, cx: &mut Context<Self>) -> Vec<Tab> {
+    pub(crate) fn close_by_space(&mut self, space_id: SpaceId, cx: &mut Context<Self>) -> Vec<Tab> {
         let (removed, kept): (Vec<Tab>, Vec<Tab>) = std::mem::take(&mut self.tabs)
             .into_iter()
             .partition(|t| t.space_id == space_id);
@@ -433,7 +363,8 @@ impl TabStore {
 
     /// Close every tab, leaving the store empty. Returns all removed tabs so
     /// the caller can tear down their sessions.
-    pub fn close_all(&mut self, cx: &mut Context<Self>) -> Vec<Tab> {
+    #[cfg(test)]
+    pub(crate) fn close_all(&mut self, cx: &mut Context<Self>) -> Vec<Tab> {
         let removed = std::mem::take(&mut self.tabs);
         if !removed.is_empty() {
             self.active_id = 0;
@@ -450,7 +381,7 @@ impl TabStore {
     }
 
     /// Move the tab `dragged` to the position currently held by `target`.
-    pub fn reorder(&mut self, dragged: u64, target: u64, cx: &mut Context<Self>) {
+    pub(crate) fn reorder(&mut self, dragged: u64, target: u64, cx: &mut Context<Self>) {
         let (Some(from), Some(to)) = (
             self.tabs.iter().position(|t| t.id == dragged),
             self.tabs.iter().position(|t| t.id == target),
@@ -470,9 +401,63 @@ impl TabStore {
         cx.notify();
     }
 
+    pub(crate) fn move_to_space(
+        &mut self,
+        id: u64,
+        space_id: SpaceId,
+        index: usize,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(from) = self.tabs.iter().position(|tab| tab.id == id) else {
+            return false;
+        };
+        let source_space = self.tabs[from].space_id;
+        let destination_len = self
+            .tabs
+            .iter()
+            .filter(|tab| tab.space_id == space_id)
+            .count();
+        let destination_pinned = self
+            .tabs
+            .iter()
+            .filter(|tab| tab.space_id == space_id && tab.pinned)
+            .count();
+        let pinned = self.tabs[from].pinned;
+        let position = if pinned {
+            index.min(destination_pinned)
+        } else {
+            index.max(destination_pinned)
+        };
+        let mut tab = self.tabs.remove(from);
+        let destination_index = self
+            .tabs
+            .iter()
+            .enumerate()
+            .filter_map(|(index, candidate)| (candidate.space_id == space_id).then_some(index))
+            .nth(position.min(destination_len))
+            .unwrap_or_else(|| {
+                self.tabs
+                    .iter()
+                    .rposition(|candidate| candidate.space_id == space_id)
+                    .map_or(self.tabs.len(), |index| index + 1)
+            });
+        tab.space_id = space_id;
+        self.tabs.insert(destination_index, tab);
+        if self.active_id == id && source_space != space_id {
+            self.active_id = self
+                .tabs
+                .iter()
+                .find(|tab| tab.space_id == source_space)
+                .map_or(0, |tab| tab.id);
+            cx.emit(ActiveTabChanged(self.active_id));
+        }
+        cx.notify();
+        true
+    }
+
     /// Reorder only one Space's tabs to match the shared Workspace sequence,
     /// leaving every other Space's local tab order untouched.
-    pub fn reorder_shared_space(
+    pub(crate) fn reorder_shared_space(
         &mut self,
         space_id: SpaceId,
         ordered: &[labonair_workspace_storage::TabId],
@@ -527,7 +512,7 @@ impl TabStore {
         }
     }
 
-    pub fn set_title(&mut self, id: u64, title: impl Into<String>, cx: &mut Context<Self>) {
+    pub(crate) fn set_title(&mut self, id: u64, title: impl Into<String>, cx: &mut Context<Self>) {
         let title = title.into();
         self.with_tab(id, cx, |t| {
             let changed = t.title != title;
@@ -537,7 +522,12 @@ impl TabStore {
     }
 
     /// Set (or clear) the user rename. A set value freezes the label.
-    pub fn set_custom_title(&mut self, id: u64, title: Option<String>, cx: &mut Context<Self>) {
+    pub(crate) fn set_custom_title(
+        &mut self,
+        id: u64,
+        title: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
         self.with_tab(id, cx, |t| {
             let changed = t.custom_title != title;
             t.custom_title = title;
@@ -545,16 +535,8 @@ impl TabStore {
         });
     }
 
-    pub fn set_url(&mut self, id: u64, url: Option<String>, cx: &mut Context<Self>) {
-        self.with_tab(id, cx, |t| {
-            let changed = t.data.url != url;
-            t.data.url = url;
-            changed
-        });
-    }
-
     /// Bind a restored terminal tab to its first session.
-    pub fn set_session(
+    pub(crate) fn set_session(
         &mut self,
         id: u64,
         session_id: SessionId,
@@ -569,7 +551,7 @@ impl TabStore {
     }
 
     /// Re-point a tab at the kind of its first pane (pane groups).
-    pub fn set_kind(&mut self, id: u64, kind: TabKind, cx: &mut Context<Self>) {
+    pub(crate) fn set_kind(&mut self, id: u64, kind: PaneKind, cx: &mut Context<Self>) {
         self.with_tab(id, cx, |t| {
             let changed = t.kind != kind;
             t.kind = kind;
@@ -577,7 +559,7 @@ impl TabStore {
         });
     }
 
-    pub fn set_dirty(&mut self, id: u64, dirty: bool, cx: &mut Context<Self>) {
+    pub(crate) fn set_dirty(&mut self, id: u64, dirty: bool, cx: &mut Context<Self>) {
         self.with_tab(id, cx, |t| {
             let changed = t.dirty != dirty;
             t.dirty = dirty;
@@ -585,7 +567,7 @@ impl TabStore {
         });
     }
 
-    pub fn set_peek(&mut self, id: u64, peek: bool, cx: &mut Context<Self>) {
+    pub(crate) fn set_peek(&mut self, id: u64, peek: bool, cx: &mut Context<Self>) {
         self.with_tab(id, cx, |t| {
             let peek = peek && !t.pinned;
             let changed = t.peek != peek;
@@ -595,7 +577,7 @@ impl TabStore {
     }
 
     /// Update the Git status marker for a file-backed tab.
-    pub fn set_git_status(
+    pub(crate) fn set_git_status(
         &mut self,
         id: u64,
         status: Option<TabGitStatus>,
@@ -612,7 +594,7 @@ impl TabStore {
     }
 
     /// Update the diagnostic marker for an editor tab.
-    pub fn set_diagnostic_status(
+    pub(crate) fn set_diagnostic_status(
         &mut self,
         id: u64,
         status: Option<TabDiagnosticStatus>,
@@ -630,7 +612,7 @@ impl TabStore {
 
     /// Pin a tab into the front group in its Space. Pinning promotes a peek
     /// tab; unpinning keeps it permanent rather than restoring preview state.
-    pub fn set_pinned(&mut self, id: u64, pinned: bool, cx: &mut Context<Self>) {
+    pub(crate) fn set_pinned(&mut self, id: u64, pinned: bool, cx: &mut Context<Self>) {
         let Some(space_id) = self
             .tabs
             .iter()
@@ -673,7 +655,7 @@ impl TabStore {
         cx.notify();
     }
 
-    pub fn set_path(&mut self, id: u64, path: Option<String>, cx: &mut Context<Self>) {
+    pub(crate) fn set_path(&mut self, id: u64, path: Option<String>, cx: &mut Context<Self>) {
         self.with_tab(id, cx, |t| {
             let changed = t.data.path != path;
             t.data.path = path;
@@ -682,7 +664,7 @@ impl TabStore {
     }
 
     /// Update the live cwd/process-title of a workspace tab from its terminal.
-    pub fn sync_workspace_meta(
+    pub(crate) fn sync_workspace_meta(
         &mut self,
         id: u64,
         cwd: Option<String>,
@@ -690,7 +672,7 @@ impl TabStore {
         cx: &mut Context<Self>,
     ) {
         self.with_tab(id, cx, |t| {
-            if t.kind != TabKind::Workspace {
+            if t.kind != PaneKind::Terminal {
                 return false;
             }
             let changed = t.data.cwd != cwd || t.data.process_title != process_title;
@@ -715,10 +697,10 @@ mod tests {
 
     #[test]
     fn plural_labels_match_reference() {
-        assert_eq!(TabKind::Workspace.plural_label(), "Terminals");
-        assert_eq!(TabKind::Editor.plural_label(), "Editors");
-        assert_eq!(TabKind::Sftp.plural_label(), "SFTP Tabs");
-        assert_eq!(TabKind::GitGraph.plural_label(), "Git Graphs");
+        assert_eq!(PaneKind::Terminal.plural_label(), "Terminals");
+        assert_eq!(PaneKind::Editor.plural_label(), "Editors");
+        assert_eq!(PaneKind::Sftp.plural_label(), "SFTP Tabs");
+        assert_eq!(PaneKind::GitGraph.plural_label(), "Git Graphs");
     }
 
     #[gpui::test]
@@ -726,9 +708,9 @@ mod tests {
         cx.update(|cx| {
             let store = cx.new(|_| TabStore::new());
             store.update(cx, |s, cx| {
-                let a = s.open(TabKind::Workspace, ws(1), cx);
-                let b = s.open(TabKind::Workspace, ws(2), cx);
-                let c = s.open(TabKind::Editor, TabData::default(), cx);
+                let a = s.open(PaneKind::Terminal, ws(1), cx);
+                let b = s.open(PaneKind::Terminal, ws(2), cx);
+                let c = s.open(PaneKind::Editor, TabData::default(), cx);
                 assert_eq!(s.len(), 3);
                 assert_eq!(s.active_id(), c);
 
@@ -749,9 +731,9 @@ mod tests {
         cx.update(|cx| {
             let store = cx.new(|_| TabStore::new());
             store.update(cx, |s, cx| {
-                let a = s.open(TabKind::Workspace, ws(1), cx);
-                let b = s.open(TabKind::Workspace, ws(2), cx);
-                let c = s.open(TabKind::Workspace, ws(3), cx);
+                let a = s.open(PaneKind::Terminal, ws(1), cx);
+                let b = s.open(PaneKind::Terminal, ws(2), cx);
+                let c = s.open(PaneKind::Terminal, ws(3), cx);
                 s.set_active(b, cx);
                 s.close(b, cx);
                 assert_eq!(s.active_id(), a, "left neighbour becomes active");
@@ -768,9 +750,9 @@ mod tests {
         cx.update(|cx| {
             let store = cx.new(|_| TabStore::new());
             store.update(cx, |s, cx| {
-                let default_tab = s.open(TabKind::Workspace, ws(1), cx);
+                let default_tab = s.open(PaneKind::Terminal, ws(1), cx);
                 s.set_current_space(42);
-                let other_space_tab = s.open(TabKind::Editor, TabData::default(), cx);
+                let other_space_tab = s.open(PaneKind::Editor, TabData::default(), cx);
 
                 s.close(other_space_tab, cx);
 
@@ -786,8 +768,8 @@ mod tests {
         cx.update(|cx| {
             let store = cx.new(|_| TabStore::new());
             store.update(cx, |s, cx| {
-                let a = s.open(TabKind::Workspace, ws(1), cx);
-                let b = s.open(TabKind::Sftp, TabData::default(), cx);
+                let a = s.open(PaneKind::Terminal, ws(1), cx);
+                let b = s.open(PaneKind::Sftp, TabData::default(), cx);
                 assert!(s.close(a, cx).is_some());
                 assert!(s.close(b, cx).is_some(), "the last tab closes too");
                 assert!(s.is_empty());
@@ -801,8 +783,8 @@ mod tests {
         cx.update(|cx| {
             let store = cx.new(|_| TabStore::new());
             store.update(cx, |s, cx| {
-                s.open(TabKind::Workspace, ws(1), cx);
-                s.open(TabKind::Editor, TabData::default(), cx);
+                s.open(PaneKind::Terminal, ws(1), cx);
+                s.open(PaneKind::Editor, TabData::default(), cx);
                 let removed = s.close_all(cx);
                 assert_eq!(removed.len(), 2);
                 assert!(s.is_empty());
@@ -837,13 +819,13 @@ mod tests {
         cx.update(|cx| {
             let store = cx.new(|_| TabStore::new());
             store.update(cx, |s, cx| {
-                let first = s.open(TabKind::Workspace, ws(1), cx);
-                let second = s.open(TabKind::Editor, TabData::default(), cx);
-                let only = s.open(TabKind::Editor, TabData::default(), cx);
+                let first = s.open(PaneKind::Terminal, ws(1), cx);
+                let second = s.open(PaneKind::Editor, TabData::default(), cx);
+                let only = s.open(PaneKind::Editor, TabData::default(), cx);
 
                 s.set_current_space(42);
-                let third = s.open(TabKind::Sftp, TabData::default(), cx);
-                let fourth = s.open(TabKind::GitGraph, TabData::default(), cx);
+                let third = s.open(PaneKind::Sftp, TabData::default(), cx);
+                let fourth = s.open(PaneKind::GitGraph, TabData::default(), cx);
 
                 assert_eq!(s.adjacent_in_space(first, true), Some(second));
                 assert_eq!(s.adjacent_in_space(second, true), Some(only));
@@ -861,9 +843,9 @@ mod tests {
         cx.update(|cx| {
             let store = cx.new(|_| TabStore::new());
             store.update(cx, |s, cx| {
-                let first = s.open(TabKind::Editor, TabData::default(), cx);
-                let preview = s.open(TabKind::Editor, TabData::default(), cx);
-                let last = s.open(TabKind::Workspace, ws(1), cx);
+                let first = s.open(PaneKind::Editor, TabData::default(), cx);
+                let preview = s.open(PaneKind::Editor, TabData::default(), cx);
+                let last = s.open(PaneKind::Terminal, ws(1), cx);
                 s.set_peek(preview, true, cx);
 
                 s.set_pinned(preview, true, cx);
@@ -891,9 +873,9 @@ mod tests {
         cx.update(|cx| {
             let store = cx.new(|_| TabStore::new());
             store.update(cx, |s, cx| {
-                let first = s.open(TabKind::Editor, TabData::default(), cx);
-                let second = s.open(TabKind::Editor, TabData::default(), cx);
-                let pinned = s.open(TabKind::Editor, TabData::default(), cx);
+                let first = s.open(PaneKind::Editor, TabData::default(), cx);
+                let second = s.open(PaneKind::Editor, TabData::default(), cx);
+                let pinned = s.open(PaneKind::Editor, TabData::default(), cx);
                 s.set_pinned(pinned, true, cx);
 
                 s.reorder(first, pinned, cx);
@@ -921,7 +903,7 @@ mod tests {
         cx.update(|cx| {
             let store = cx.new(|_| TabStore::new());
             store.update(cx, |s, cx| {
-                let a = s.open(TabKind::Workspace, ws(1), cx);
+                let a = s.open(PaneKind::Terminal, ws(1), cx);
                 assert_eq!(s.get(a).unwrap().label(), "Terminal");
 
                 s.sync_workspace_meta(a, Some("/home/me/project".into()), None, cx);
@@ -946,9 +928,9 @@ mod tests {
         cx.update(|cx| {
             let store = cx.new(|_| TabStore::new());
             store.update(cx, |s, cx| {
-                let a = s.open(TabKind::Workspace, ws(1), cx);
-                let b = s.open(TabKind::Workspace, ws(2), cx);
-                let c = s.open(TabKind::Workspace, ws(3), cx);
+                let a = s.open(PaneKind::Terminal, ws(1), cx);
+                let b = s.open(PaneKind::Terminal, ws(2), cx);
+                let c = s.open(PaneKind::Terminal, ws(3), cx);
                 s.reorder(c, a, cx);
                 let order: Vec<u64> = s.tabs().iter().map(|t| t.id).collect();
                 assert_eq!(order, vec![c, a, b]);
@@ -961,8 +943,8 @@ mod tests {
         cx.update(|cx| {
             let store = cx.new(|_| TabStore::new());
             store.update(cx, |s, cx| {
-                let _a = s.open(TabKind::Workspace, ws(1), cx);
-                let e = s.open(TabKind::Editor, TabData::default(), cx);
+                let _a = s.open(PaneKind::Terminal, ws(1), cx);
+                let e = s.open(PaneKind::Editor, TabData::default(), cx);
                 assert!(!s.get(e).unwrap().needs_close_confirm());
                 s.set_dirty(e, true, cx);
                 assert!(s.get(e).unwrap().needs_close_confirm());
@@ -977,15 +959,50 @@ mod tests {
         cx.update(|cx| {
             let store = cx.new(|_| TabStore::new());
             store.update(cx, |s, cx| {
-                s.open(TabKind::Workspace, ws(1), cx);
-                s.open(TabKind::Workspace, ws(2), cx);
-                let keep = s.open(TabKind::Editor, TabData::default(), cx);
-                assert_eq!(s.tabs_by_kind(TabKind::Workspace).len(), 2);
+                s.open(PaneKind::Terminal, ws(1), cx);
+                s.open(PaneKind::Terminal, ws(2), cx);
+                let keep = s.open(PaneKind::Editor, TabData::default(), cx);
+                assert_eq!(s.tabs_by_kind(PaneKind::Terminal).len(), 2);
 
-                let removed = s.close_by_kind(TabKind::Workspace, cx);
+                let removed = s.close_by_kind(PaneKind::Terminal, cx);
                 assert_eq!(removed.len(), 2);
                 assert_eq!(s.len(), 1);
                 assert_eq!(s.active_id(), keep);
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn moving_a_tab_to_an_empty_space_succeeds(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let store = cx.new(|_| TabStore::new());
+            store.update(cx, |tabs, cx| {
+                let tab = tabs.open(PaneKind::Editor, TabData::default(), cx);
+                assert!(tabs.move_to_space(tab, 42, 0, cx));
+                assert_eq!(tabs.get(tab).unwrap().space_id, 42);
+                assert_eq!(tabs.active_id(), 0);
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn moving_between_spaces_keeps_pinned_tabs_first(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let store = cx.new(|_| TabStore::new());
+            store.update(cx, |tabs, cx| {
+                let moving = tabs.open(PaneKind::Editor, TabData::default(), cx);
+                tabs.set_current_space(42);
+                let pinned = tabs.open(PaneKind::Editor, TabData::default(), cx);
+                tabs.set_pinned(pinned, true, cx);
+
+                assert!(tabs.move_to_space(moving, 42, 0, cx));
+                assert_eq!(
+                    tabs.tabs_in_space(42)
+                        .iter()
+                        .map(|tab| tab.id)
+                        .collect::<Vec<_>>(),
+                    [pinned, moving]
+                );
             });
         });
     }

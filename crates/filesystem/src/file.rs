@@ -44,21 +44,6 @@ pub struct FileStat {
     pub kind: StatKind,
 }
 
-/// Resolves symlinks and returns the canonical absolute path. Used by the AI
-/// tool layer (`src/modules/ai/lib/security.ts`'s `checkReadableResolved`/
-/// `checkWritableResolved`) to re-check the deny-list against a symlink's
-/// actual target, not just the literal path the model asked for.
-pub async fn fs_realpath(path: String) -> Result<String, String> {
-    tokio::task::spawn_blocking(move || {
-        let p = super::paths::expand_home(&path)?;
-        std::fs::canonicalize(&p)
-            .map(|c| c.to_string_lossy().to_string())
-            .map_err(|e| e.to_string())
-    })
-    .await
-    .map_err(|e| e.to_string())?
-}
-
 pub async fn fs_read_file(path: String, max_bytes: Option<u64>) -> Result<ReadResult, String> {
     let limit = max_bytes.unwrap_or(MAX_READ_BYTES);
     tokio::task::spawn_blocking(move || {
@@ -104,36 +89,8 @@ pub async fn fs_read_file(path: String, max_bytes: Option<u64>) -> Result<ReadRe
 pub async fn fs_write_file(path: String, content: String) -> Result<(), String> {
     tokio::task::spawn_blocking(move || {
         let target = super::paths::expand_home(&path)?;
-        let parent = target
-            .parent()
-            .ok_or_else(|| "path has no parent".to_string())?;
-        let file_name = target
-            .file_name()
-            .and_then(|s| s.to_str())
-            .ok_or_else(|| "path has no file name".to_string())?;
-
-        let tmp = parent.join(format!(".{file_name}.labonair.tmp"));
-
-        {
-            let mut f = std::fs::File::create(&tmp).map_err(|e| {
-                log::debug!("fs_write_file create({}) failed: {e}", tmp.display());
-                e.to_string()
-            })?;
-            f.write_all(content.as_bytes()).map_err(|e| {
-                log::debug!("fs_write_file write({}) failed: {e}", tmp.display());
-                e.to_string()
-            })?;
-            f.sync_all().map_err(|e| e.to_string())?;
-        }
-
-        std::fs::rename(&tmp, &target).map_err(|e| {
-            log::warn!(
-                "fs_write_file rename({} -> {}) failed: {e}",
-                tmp.display(),
-                target.display()
-            );
-            // Best-effort cleanup of the staged temp.
-            let _ = std::fs::remove_file(&tmp);
+        labonair_util::fs::atomic_write(&target, content.as_bytes(), None).map_err(|e| {
+            log::warn!("fs_write_file({}) failed: {e}", target.display());
             e.to_string()
         })?;
 
@@ -143,34 +100,6 @@ pub async fn fs_write_file(path: String, content: String) -> Result<(), String> 
     .map_err(|e| e.to_string())?
 }
 
-pub async fn fs_stat(path: String) -> Result<FileStat, String> {
-    tokio::task::spawn_blocking(move || {
-        let p = super::paths::expand_home(&path)?;
-        let meta = std::fs::metadata(&p).map_err(|e| e.to_string())?;
-        let kind = if meta.is_dir() {
-            StatKind::Dir
-        } else if meta.file_type().is_symlink() {
-            StatKind::Symlink
-        } else {
-            StatKind::File
-        };
-        let mtime = meta
-            .modified()
-            .ok()
-            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-            .map(|d| d.as_millis() as u64)
-            .unwrap_or(0);
-        Ok(FileStat {
-            size: meta.len(),
-            mtime,
-            kind,
-        })
-    })
-    .await
-    .map_err(|e| e.to_string())?
-}
-
-// --- Blocking, in-process variants for the code editor (T06-001). ---
 // Same semantics as `fs_read_file` / `fs_write_file`, minus the async wrapper;
 // the GPUI editor view runs these on `cx.background_executor().spawn`. They also
 // surface the mtime so the editor can detect external changes.
@@ -926,26 +855,6 @@ pub fn save_editor_file_sync(path: &str, content: &str) -> Result<u64, String> {
     )
     .map(|saved| saved.identity.modified_ms)
     .map_err(|error| error.to_string())
-}
-
-pub async fn fs_file_exists(path: String) -> bool {
-    tokio::task::spawn_blocking(move || {
-        let p = if path == "~" {
-            dirs::home_dir().unwrap_or_else(|| std::path::PathBuf::from(&path))
-        } else if let Some(stripped) = path.strip_prefix("~/") {
-            dirs::home_dir()
-                .map(|mut h| {
-                    h.push(stripped);
-                    h
-                })
-                .unwrap_or_else(|| std::path::PathBuf::from(&path))
-        } else {
-            std::path::PathBuf::from(&path)
-        };
-        p.exists()
-    })
-    .await
-    .unwrap_or(false)
 }
 
 #[cfg(test)]

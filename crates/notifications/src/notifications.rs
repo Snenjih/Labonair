@@ -19,6 +19,7 @@ pub use labonair_notifications_core::{NotificationAction, NotificationActionTarg
 use labonair_notifications_core::{NotificationDraft, NotificationKind, NotificationRegistry};
 
 mod attention;
+pub mod command_provider;
 mod os_notify;
 mod status_item;
 mod toast_overlay;
@@ -101,6 +102,37 @@ impl Notification {
 
     pub fn error(title: impl Into<SharedString>, body: impl Into<SharedString>) -> Self {
         Self::new(Severity::Error, title, body)
+    }
+
+    /// A notification for a registered transient problem (ADR 0004): title,
+    /// severity and default actions come from the spec; `summary` is the
+    /// situation-specific text.
+    pub fn problem(
+        spec: &'static labonair_problems::ProblemSpec,
+        summary: impl Into<SharedString>,
+    ) -> Self {
+        labonair_problems::register(spec);
+        let mut n = match spec.severity {
+            labonair_problems::Severity::Info => Self::info(spec.title, summary),
+            labonair_problems::Severity::Warning => Self::warning(spec.title, summary),
+            labonair_problems::Severity::Error => Self::error(spec.title, summary),
+        };
+        for a in spec.actions {
+            n = n.action(a.id, a.label);
+        }
+        n
+    }
+
+    /// Like [`Self::problem`] with a situation-specific title (generic specs
+    /// such as "operation failed").
+    pub fn problem_titled(
+        spec: &'static labonair_problems::ProblemSpec,
+        title: impl Into<SharedString>,
+        summary: impl Into<SharedString>,
+    ) -> Self {
+        let mut n = Self::problem(spec, summary);
+        n.title = title.into();
+        n
     }
 
     pub fn source(mut self, source: impl Into<SharedString>) -> Self {
@@ -200,16 +232,6 @@ impl NotificationCenter {
             .detach();
         }
         Some(id)
-    }
-
-    /// Compatibility alias for callers that distinguish action results. All
-    /// user-visible messages now use the same retained registry.
-    pub fn push_action_result(
-        &mut self,
-        notif: Notification,
-        cx: &mut Context<Self>,
-    ) -> Option<u64> {
-        self.push(notif, cx)
     }
 
     /// Insert with an explicit clock value for deterministic adapter tests.
@@ -373,11 +395,6 @@ pub fn notification_center(cx: &App) -> Entity<NotificationCenter> {
     cx.global::<GlobalNotificationCenter>().0.clone()
 }
 
-/// Fire-and-forget native OS notification without a click target.
-pub fn notify_os(title: &str, body: &str) {
-    os_notify::notify_os_with_target(title, body, None);
-}
-
 /// Turns a `Result<T, String>` into a retained error notification.
 pub fn notify_err<T>(
     title: impl Into<SharedString>,
@@ -390,7 +407,7 @@ pub fn notify_err<T>(
             let title = title.into();
             let dedupe_key = format!("{}:{message}", title);
             notification_center(cx).update(cx, |center, cx| {
-                center.push_action_result(
+                center.push(
                     Notification::error(title, "Operation failed")
                         .details(message)
                         .dedupe_key(dedupe_key),

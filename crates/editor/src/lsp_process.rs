@@ -47,17 +47,7 @@ pub enum FrameError {
     TruncatedInput,
 }
 
-impl FrameError {
-    pub fn to_language_service_error(&self) -> LanguageServiceError {
-        LanguageServiceError::MalformedFrame(match self {
-            Self::MissingContentLength => "missing Content-Length header".to_string(),
-            Self::InvalidContentLength => "invalid Content-Length header".to_string(),
-            Self::BodyTooLarge(length) => format!("Content-Length exceeds limit ({length} bytes)"),
-            Self::HeaderTooLarge => "LSP header exceeds the configured limit".to_string(),
-            Self::TruncatedInput => "truncated LSP frame at end of input".to_string(),
-        })
-    }
-}
+impl FrameError {}
 
 /// Incremental, recoverable LSP Content-Length framer.
 #[derive(Debug)]
@@ -200,6 +190,10 @@ pub struct ProcessServerConfig {
     pub server: LanguageServerId,
     pub timeouts: LanguageServerTimeoutPolicy,
     pub max_frame_bytes: usize,
+    /// Further languages the same process serves.
+    pub additional_languages: Vec<LanguageId>,
+    /// Server-specific `initializationOptions`; `Null` sends none.
+    pub initialization_options: Value,
 }
 
 /// Compatibility name for the public local adapter handle.  The canonical
@@ -278,6 +272,8 @@ pub enum LanguageServiceEvent {
         generation: u64,
         diagnostics: Vec<Diagnostic>,
     },
+    /// The server asks the client to pull diagnostics again.
+    DiagnosticsRefresh { server: LanguageServerId },
     MalformedFrame {
         server: LanguageServerId,
         process_generation: u64,
@@ -447,6 +443,11 @@ impl LocalLanguageServiceProcess {
         self.inner.config.language
     }
 
+    pub fn languages(&self) -> impl Iterator<Item = LanguageId> + '_ {
+        std::iter::once(self.inner.config.language)
+            .chain(self.inner.config.additional_languages.iter().copied())
+    }
+
     pub fn server_id(&self) -> LanguageServerId {
         self.inner.config.server.clone()
     }
@@ -457,26 +458,6 @@ impl LocalLanguageServiceProcess {
 
     pub async fn edit_capabilities(&self) -> LanguageServiceEditCapabilities {
         self.inner.state.lock().await.edit_capabilities
-    }
-
-    /// Resolve the URI only when the process has one document at the requested
-    /// revision.  The runtime uses this for its legacy edit request boundary,
-    /// which intentionally does not expose a URI to Workspace.
-    pub async fn unique_document_uri(
-        &self,
-        version: DocumentVersion,
-        generation: u64,
-    ) -> Option<String> {
-        let state = self.inner.state.lock().await;
-        let mut matches = state.documents.iter().filter(|(_, document)| {
-            document.version == version && document.generation == generation
-        });
-        let (uri, _) = matches.next()?;
-        if matches.next().is_none() {
-            Some(uri.clone())
-        } else {
-            None
-        }
     }
 
     pub async fn lifecycle(&self) -> ProcessLifecycleState {
@@ -494,6 +475,13 @@ impl LocalLanguageServiceProcess {
         self.ensure_language(language)?;
         {
             let mut state = self.inner.state.lock().await;
+            if state
+                .documents
+                .get(&uri)
+                .is_some_and(|document| document.generation > generation)
+            {
+                return Ok(());
+            }
             state.documents.insert(
                 uri.clone(),
                 DocumentState {
@@ -506,7 +494,7 @@ impl LocalLanguageServiceProcess {
                 },
             );
         }
-        let language_id = language.language().label().to_ascii_lowercase();
+        let language_id = language.language().lsp_id(&uri);
         self.send_notification(
             "textDocument/didOpen",
             json!({
@@ -756,7 +744,7 @@ impl LocalLanguageServiceProcess {
     }
 
     fn ensure_language(&self, language: LanguageId) -> Result<(), LanguageServiceError> {
-        if language == self.inner.config.language {
+        if self.languages().any(|served| served == language) {
             Ok(())
         } else {
             Err(LanguageServiceError::UnsupportedLanguage(language))
@@ -840,12 +828,13 @@ impl LocalLanguageServiceProcess {
             watch_process(waiter_inner, process_generation, child, stop_rx).await
         });
 
-        let root_uri = path_to_uri(&config.cwd);
+        let root_uri = file_uri(&config.cwd);
         let initialized = self
             .request_value(
                 "initialize",
                 json!({
                     "processId": Value::Null,
+                    "initializationOptions": config.initialization_options,
                     "rootUri": root_uri,
                     "capabilities": {
                         "textDocument": {
@@ -863,9 +852,12 @@ impl LocalLanguageServiceProcess {
                             "publishDiagnostics": {},
                             "synchronization": { "dynamicRegistration": false },
                         },
-                        "workspace": { "workspaceFolders": true },
+                        "workspace": {
+                            "workspaceFolders": true,
+                            "diagnostics": { "refreshSupport": true },
+                        },
                     },
-                    "workspaceFolders": [{ "uri": path_to_uri(&config.cwd), "name": config.language.language().label() }],
+                    "workspaceFolders": [{ "uri": file_uri(&config.cwd), "name": config.language.language().label() }],
                 }),
                 &CancellationToken::default(),
                 config.timeouts.initialize,
@@ -905,7 +897,7 @@ impl LocalLanguageServiceProcess {
                 json!({
                     "textDocument": {
                         "uri": uri,
-                        "languageId": language.language().label().to_ascii_lowercase(),
+                        "languageId": language.language().lsp_id(&uri),
                         "version": version.value(),
                         "text": text,
                     }
@@ -1458,6 +1450,17 @@ async fn handle_message(inner: &Arc<ProcessInner>, process_generation: u64, mess
     }
     if let Some(id) = message.get("id").and_then(Value::as_u64) {
         if message.get("method").is_some() {
+            if message.get("method").and_then(Value::as_str) == Some("workspace/diagnostic/refresh")
+            {
+                if let Some(writer) = inner.state.lock().await.writer.clone() {
+                    let reply = json!({ "jsonrpc": "2.0", "id": id, "result": null });
+                    let _ = write_message(&writer, &reply).await;
+                }
+                let _ = inner.events.send(LanguageServiceEvent::DiagnosticsRefresh {
+                    server: inner.config.server.clone(),
+                });
+                return;
+            }
             let error = json!({
                 "jsonrpc": "2.0",
                 "id": id,
@@ -1771,8 +1774,17 @@ fn range_value(range: LspRange) -> Value {
     json!({ "start": position_value(range.start), "end": position_value(range.end) })
 }
 
-fn path_to_uri(path: &std::path::Path) -> String {
-    format!("file://{}", path.to_string_lossy())
+/// `file://` URI of a local path, percent-encoded the way servers echo it back.
+pub fn file_uri(path: &std::path::Path) -> String {
+    let mut uri = String::from("file://");
+    for byte in path.to_string_lossy().bytes() {
+        if byte.is_ascii_alphanumeric() || b"/-._~!$&'()*+,;=:@".contains(&byte) {
+            uri.push(char::from(byte));
+        } else {
+            uri.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    uri
 }
 
 fn parse_diagnostics(inner: &ProcessInner, value: &Value) -> Vec<Diagnostic> {

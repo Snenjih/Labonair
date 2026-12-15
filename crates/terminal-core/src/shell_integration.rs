@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Snenjih
 
-//! Shell-integration bootstrap (T03-004).
+//! Shell-integration bootstrap.
 //!
 //! Configures a [`CommandBuilder`] so the spawned login shell loads Labonair's
 //! integration rc-files. Those scripts emit:
@@ -14,10 +14,9 @@
 //! * **OSC 0** reset at each prompt — clears a title a foreground TUI set, so
 //!   the tab falls back to a cwd-derived title.
 //!
-//! Ported from `reference-src/src-tauri/src/modules/pty/shell_init.rs`, stripped
-//! of the Tauri-specific `build_command` wrapper (the [`crate::session`] layer
-//! owns shell selection, cwd and extra env). The rc-file contents live as real
-//! files under `scripts/` and are inlined with [`include_str!`].
+//! The rc-file contents live as real files under `scripts/` and are inlined
+//! with [`include_str!`]; the [`crate::session`] layer owns shell selection,
+//! cwd and extra env.
 
 use std::ffi::OsString;
 use std::fs;
@@ -76,7 +75,7 @@ pub fn configure(cmd: &mut CommandBuilder, shell: &str, blocks: bool) -> Shell {
                 }
                 Err(e) => {
                     // Non-fatal: spawn without integration.
-                    eprintln!("labonair: zsh shell integration disabled: {e}");
+                    tracing::warn!(error = %e, "zsh shell integration disabled");
                 }
             }
             // Login shell so /etc/zprofile runs (path_helper on macOS).
@@ -89,7 +88,7 @@ pub fn configure(cmd: &mut CommandBuilder, shell: &str, blocks: bool) -> Shell {
                     cmd.arg(rc);
                 }
                 Err(e) => {
-                    eprintln!("labonair: bash shell integration disabled: {e}");
+                    tracing::warn!(error = %e, "bash shell integration disabled");
                 }
             }
             // NOT -l: bash ignores --rcfile for login shells; the rcfile

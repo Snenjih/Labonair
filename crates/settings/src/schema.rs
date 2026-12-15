@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Snenjih
 
-//! JSON-Schema generation + `settings.json` validation (T19-006).
+//! JSON-Schema generation + `settings.json` validation.
 //!
 //! [`json_schema`] derives a `serde_json::Value` JSON Schema straight from
 //! [`SettingsContent`]'s `#[derive(schemars::JsonSchema)]` (already present
-//! since T19-001 — every area struct, enum, and doc-comment description is
+//! — every area struct, enum, and doc-comment description is
 //! covered because schemars walks the real Rust types, so this can never
 //! drift the way a hand-maintained schema file would). [`validate`] then
 //! checks a parsed `settings.json` value against that schema with the
@@ -14,8 +14,8 @@
 //! `labonair_settings_ui::schema::AnyField::json_path`'s convention, plus a
 //! best-effort line/column found via `labonair_settings_json::
 //! find_value_range` when the raw text is available) and a separate,
-//! non-fatal list of unknown-key warnings (Anweisung #2's "unbekannte Keys
-//! sind Warnungen, nicht fatal" — `jsonschema`'s own `additionalProperties`
+//! non-fatal list of unknown-key warnings (unknown keys warn, never fail).
+//! `jsonschema`'s own `additionalProperties`
 //! keyword isn't used for this since schemars doesn't emit `false` for it on
 //! plain structs, so unknown keys are walked separately in
 //! [`unknown_key_warnings`]).
@@ -49,18 +49,21 @@ impl std::fmt::Display for SettingsValidationError {
 /// `serde_json::Value` (schemars' own `RootSchema` serializes to exactly
 /// this shape — draft-07, `definitions` for every nested struct/enum,
 /// `$ref`/`allOf` for cross-references). Regenerated on every call; schema
-/// construction is cheap (no I/O), and this task's write-once-at-startup
+/// construction is cheap (no I/O), and the write-once-at-startup
 /// schema file (`Store::write_schema_file`) and the on-load validation below
 /// are the only two callers.
 pub fn json_schema() -> Value {
     let root = schemars::schema_for!(SettingsContent);
-    serde_json::to_value(root).expect("SettingsContent's derived JsonSchema always serializes")
+    serde_json::to_value(root).unwrap_or_else(|error| {
+        tracing::error!(%error, "could not serialize the settings JSON schema");
+        Value::Null
+    })
 }
 
 /// Validate `instance` (a parsed `settings.json`-shaped value, e.g. from
 /// `jsonc_parser::parse_to_serde_value`) against [`json_schema`]. `raw_text`,
 /// if given, is used to look up a best-effort line/column for each error
-/// (Warnung: "ohne Position trotzdem den `json_path` liefern" — a lookup
+/// (a lookup
 /// miss just leaves `line`/`col` as `None`, it never drops the error).
 ///
 /// Returns `(errors, warnings)`: `errors` are type/enum mismatches (the
@@ -115,7 +118,7 @@ pub fn validate(
 /// `&["terminal", "terminalFontSize"]`) — the field's own doc-comment
 /// description if it has one (schemars attaches it to the field's schema
 /// node), else the nearest ancestor's, else `None`. Used by the settings
-/// editor's schema-hover helper (T19-006 Anweisung #5) so hovering a key in
+/// editor's schema-hover helper so hovering a key in
 /// `config.json` shows the same text a Settings-UI row for that
 /// field would.
 pub fn description_for_path(json_path: &[&str]) -> Option<String> {
@@ -204,11 +207,33 @@ fn resolve<'a>(node: &'a Value, defs: &'a Map<String, Value>) -> &'a Value {
     node
 }
 
+/// Top-level `config.json` keys persisted by capabilities other than
+/// Settings. They are owned (and read) by those capabilities, so they are not
+/// Settings warnings. Everything else unknown warns.
+const CAPABILITY_OWNED_TOP_LEVEL_KEYS: &[&str] = &[
+    // MCP bridge preferences (`labonair-mcp-core`).
+    "mcp",
+    // Status-bar and panel-toggle state (`labonair-workspace::status_placements`).
+    "statusBarItemPlacements",
+    "panelToggleVisibility",
+    // Background rendering preferences (`labonair-background`).
+    "backgroundImage",
+    "backgroundOpacity",
+    "backgroundBlur",
+    "backgroundTintColor",
+    "backgroundTintOpacity",
+    "backgroundFit",
+    "backgroundTarget",
+];
+
+fn is_capability_owned_key(path: &[String]) -> bool {
+    matches!(path, [key] if CAPABILITY_OWNED_TOP_LEVEL_KEYS.contains(&key.as_str()))
+}
+
 /// Walk `instance` alongside `schema`, collecting one warning per object key
-/// that isn't in the matching schema node's `properties` set. Known
-/// migration-only and capability-owned paths are filtered through the single
-/// Settings compatibility boundary in `legacy_migrations`; genuinely new
-/// paths still produce warnings. Nodes shaped as a map
+/// that isn't in the matching schema node's `properties` set. Keys owned by
+/// other capabilities are skipped; genuinely unknown paths still produce
+/// warnings. Nodes shaped as a map
 /// (`additionalProperties` is a schema, `properties` is absent — schemars'
 /// output for `HashMap<String, T>`/`BTreeMap<String, T>` fields) are recursed
 /// into by *value*, never flagged on their keys — those keys are user data
@@ -250,7 +275,7 @@ fn walk_unknown_keys(
                     walk_unknown_keys(value, sub_schema, defs, path, raw_text, out);
                 }
                 None => {
-                    if crate::legacy_migrations::is_known_legacy_path(path) {
+                    if is_capability_owned_key(path) {
                         path.pop();
                         continue;
                     }
@@ -333,17 +358,12 @@ mod tests {
     }
 
     #[test]
-    fn legacy_font_weight_word_passes_schema_validation() {
+    fn font_weight_words_are_schema_errors() {
         let value = json!({"terminal": {"terminalFontWeight": "bold"}});
         let (errors, warnings) = validate(&value, None);
-        assert!(errors.is_empty(), "{errors:?}");
-        assert!(warnings.is_empty(), "{warnings:?}");
-
-        let parsed: SettingsContent = serde_json::from_value(value).unwrap();
-        assert_eq!(
-            parsed.terminal.terminal_font_weight,
-            Some(labonair_settings_content::typography::FontWeight(700))
-        );
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert_eq!(errors[0].json_path, "terminal.terminalFontWeight");
+        assert!(warnings.is_empty());
     }
 
     #[test]
@@ -375,44 +395,31 @@ mod tests {
     }
 
     #[test]
-    fn unknown_top_level_legacy_key_is_a_warning() {
-        let instance = json!({"preferences": {}, "general": {}});
+    fn pre_release_top_level_keys_now_warn() {
+        let instance = json!({"preferences": {}, "hostsMigrated": true, "general": {}});
         let (errors, warnings) = validate(&instance, None);
         assert!(errors.is_empty());
-        assert!(
-            warnings.is_empty(),
-            "known migration input is quiet: {warnings:?}"
+        assert_eq!(
+            warnings
+                .iter()
+                .map(|w| w.json_path.as_str())
+                .collect::<Vec<_>>(),
+            vec!["preferences", "hostsMigrated"]
         );
     }
 
     #[test]
-    fn known_legacy_and_capability_owned_paths_are_quiet() {
+    fn capability_owned_top_level_keys_are_quiet() {
         let instance = json!({
-            "schemaVersion": 2,
-            "sparsified": true,
-            "preferences": {"removedField": true},
-            "preferences_legacy": {"anything": true},
-            "hosts": {"entries": []},
-            "ai": {"aiEnabled": true},
             "mcp": {"bridgeEnabled": true},
             "statusBarItemPlacements": {"cwd": {"side": "left"}},
             "panelToggleVisibility": {"explorer": true},
             "backgroundImage": "wallpaper.png",
-            "appearance": {"appCornerRadius": 5, "backgroundOpacity": 40},
-            "terminal": {"terminalUseWebgl": true},
-            "editor": {"vimMode": true, "tabstop": 4},
-            "fileManager": {"sftpShowHiddenFiles": true},
-            "workspace": {"bookmarksEnabled": true, "sidebarWidth": 260}
+            "backgroundOpacity": 40
         });
         let (errors, warnings) = validate(&instance, None);
-        assert!(
-            errors.is_empty(),
-            "legacy values must not be schema errors: {errors:?}"
-        );
-        assert!(
-            warnings.is_empty(),
-            "known legacy paths are quiet: {warnings:?}"
-        );
+        assert!(errors.is_empty(), "{errors:?}");
+        assert!(warnings.is_empty(), "owned keys are quiet: {warnings:?}");
     }
 
     #[test]

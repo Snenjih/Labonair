@@ -23,6 +23,10 @@ fn main() -> io::Result<()> {
         .any(|argument| argument == "no-organize-imports");
     let slow = arguments.iter().any(|argument| argument == "slow");
     let malformed = arguments.iter().any(|argument| argument == "malformed");
+    let refresh_diagnostics = arguments
+        .iter()
+        .any(|argument| argument == "refresh-diagnostics");
+    let mut refreshed = false;
     let crash_after_open = arguments
         .iter()
         .any(|argument| argument == "crash-after-open");
@@ -100,6 +104,18 @@ fn main() -> io::Result<()> {
             "textDocument/completion" => write_message(
                 &json!({ "jsonrpc": "2.0", "id": message.get("id"), "result": { "isIncomplete": false, "items": [{ "label": "fixture", "kind": 3 }] } }),
             )?,
+            "textDocument/diagnostic" if refresh_diagnostics && !refreshed => {
+                refreshed = true;
+                write_message(&json!({
+                    "jsonrpc": "2.0",
+                    "id": message.get("id"),
+                    "result": { "kind": "full", "items": [] },
+                }))?;
+                write_message(&json!({
+                    "jsonrpc": "2.0", "id": 9000,
+                    "method": "workspace/diagnostic/refresh",
+                }))?;
+            }
             "textDocument/diagnostic" => {
                 let previous_result_id = message
                     .get("params")

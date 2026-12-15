@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Snenjih
 
-//! Shell hosting for the first-run onboarding (ADR 0008).
+//! Shell hosting for the first-run onboarding.
 //!
 //! The `labonair-onboarding` crate owns steps, progress and the page; the
 //! shell only builds its services, opens the page as a workspace tab, closes
@@ -26,8 +26,9 @@ pub(crate) struct Onboarding {
 impl Onboarding {
     pub(crate) fn new(services: OnboardingServices, progress_path: PathBuf) -> Self {
         let mut registry = OnboardingRegistry::new();
-        register_builtin_steps(&mut registry, &services)
-            .expect("built-in onboarding step ids are unique");
+        if let Err(error) = register_builtin_steps(&mut registry, &services) {
+            tracing::error!(%error, "duplicate built-in onboarding step id");
+        }
         Self {
             registry: Rc::new(registry),
             progress_path,

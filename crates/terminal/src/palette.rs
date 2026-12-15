@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Snenjih
 
-//! Bridge from the design-token [`TerminalPalette`] (T02-001) to the engine's
-//! [`TerminalColors`] (T02-004).
+//! Bridge from the design-token [`TerminalPalette`] to the engine's
+//! [`TerminalColors`].
 //!
 //! The color model itself is GPUI-free and lives in `labonair-terminal-core`;
 //! this module converts the theme's Oklch-derived [`gpui::Hsla`] colors into it.

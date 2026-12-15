@@ -1,0 +1,36 @@
+[package]
+name = "labonair-sftp-ui"
+version.workspace = true
+edition = "2021"
+license = "GPL-3.0-or-later"
+
+[lib]
+name = "labonair_sftp_ui"
+path = "src/lib.rs"
+
+[dependencies]
+dirs = { workspace = true }
+gpui = { workspace = true }
+tokio = { workspace = true }
+labonair-activity-ui = { path = "../activity-ui" }
+labonair-commands = { path = "../commands" }
+labonair-commands-core = { path = "../commands-core" }
+labonair-filesystem = { path = "../filesystem" }
+labonair-notifications = { path = "../notifications" }
+labonair-problems = { path = "../problems" }
+labonair-settings = { path = "../settings" }
+labonair-sftp = { path = "../sftp" }
+labonair-ssh = { path = "../ssh" }
+labonair-theme = { path = "../theme" }
+labonair-transfers = { path = "../transfers" }
+labonair-ui-kit = { path = "../ui-kit" }
+labonair-util = { path = "../util" }
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }
+labonair-commands = { path = "../commands", features = ["test-support"] }
+
+[lints]
+workspace = true

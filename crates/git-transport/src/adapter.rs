@@ -216,6 +216,18 @@ impl GitService for GitTransportService {
         })
     }
 
+    fn status(
+        &self,
+        path: String,
+        session_id: Option<String>,
+    ) -> GitFuture<labonair_git::GitStatus> {
+        let ssh_state = self.ssh_state.clone();
+        let events = self.events.clone();
+        Box::pin(async move {
+            super::git_get_status(path, session_id, &ssh_state, events.clone()).await
+        })
+    }
+
     fn workspace_state(
         &self,
         path: String,
@@ -268,12 +280,15 @@ impl GitService for GitTransportService {
         let events = self.events.clone();
         Box::pin(async move {
             super::git_get_diff(
-                path,
-                file,
-                staged,
-                ignore_whitespace,
-                is_untracked,
-                session_id,
+                super::DiffRequest {
+                    path,
+                    file,
+                    staged,
+                    ignore_whitespace,
+                    is_untracked,
+                    context: None,
+                    session_id,
+                },
                 &ssh_state,
                 events.clone(),
             )
@@ -293,13 +308,15 @@ impl GitService for GitTransportService {
         let events = self.events.clone();
         Box::pin(async move {
             super::git_get_diff_with_context(
-                path,
-                file,
-                staged,
-                Some(false),
-                is_untracked,
-                Some(FULL_CONTEXT_LINES),
-                session_id,
+                super::DiffRequest {
+                    path,
+                    file,
+                    staged,
+                    ignore_whitespace: Some(false),
+                    is_untracked,
+                    context: Some(FULL_CONTEXT_LINES),
+                    session_id,
+                },
                 &ssh_state,
                 events.clone(),
             )
@@ -550,27 +567,49 @@ impl GitService for GitTransportService {
         path: String,
         remote: Option<String>,
         branch: Option<String>,
+        force: bool,
         session_id: Option<String>,
     ) -> GitFuture<String> {
         let ssh_state = self.ssh_state.clone();
         let events = self.events.clone();
         Box::pin(async move {
-            super::git_push(path, remote, branch, session_id, &ssh_state, events.clone()).await
+            super::git_push(
+                path,
+                remote,
+                branch,
+                force,
+                session_id,
+                &ssh_state,
+                events.clone(),
+            )
+            .await
         })
     }
 
-    fn pull(&self, path: String, session_id: Option<String>) -> GitFuture<String> {
+    fn pull(
+        &self,
+        path: String,
+        remote: Option<String>,
+        session_id: Option<String>,
+    ) -> GitFuture<String> {
         let ssh_state = self.ssh_state.clone();
         let events = self.events.clone();
-        Box::pin(async move { super::git_pull(path, session_id, &ssh_state, events.clone()).await })
+        Box::pin(async move {
+            super::git_pull(path, remote, session_id, &ssh_state, events.clone()).await
+        })
     }
 
-    fn fetch(&self, path: String, session_id: Option<String>) -> GitFuture<String> {
+    fn fetch(
+        &self,
+        path: String,
+        remote: Option<String>,
+        session_id: Option<String>,
+    ) -> GitFuture<String> {
         let ssh_state = self.ssh_state.clone();
         let events = self.events.clone();
-        Box::pin(
-            async move { super::git_fetch(path, session_id, &ssh_state, events.clone()).await },
-        )
+        Box::pin(async move {
+            super::git_fetch(path, remote, session_id, &ssh_state, events.clone()).await
+        })
     }
 
     fn abort(&self, path: String, session_id: Option<String>) -> GitFuture<()> {

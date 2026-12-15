@@ -3,9 +3,8 @@
 
 //! Lightweight language identification from a file path.
 //!
-//! T06-001 only needs the *identity* of the language (for the status bar and to
-//! prepare the architecture); actual syntax highlighting via Tree-sitter is
-//! T06-002, which will hang a grammar off each variant.
+//! Only the *identity* of the language is needed here (for the status bar).
+//! Syntax highlighting lives in the `syntax` module.
 
 use std::path::Path;
 
@@ -61,6 +60,15 @@ impl Language {
         Self::Swift,
         Self::Kotlin,
     ];
+
+    /// The `languageId` a language server expects for `uri`.
+    pub(crate) fn lsp_id(self, uri: &str) -> &'static str {
+        match self {
+            Self::TypeScript if uri.ends_with(".tsx") => "typescriptreact",
+            Self::JavaScript if uri.ends_with(".jsx") => "javascriptreact",
+            _ => self.id(),
+        }
+    }
 
     /// Stable token used when a typed UI control crosses a string boundary.
     pub fn id(self) -> &'static str {

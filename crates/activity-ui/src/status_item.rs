@@ -181,7 +181,7 @@ impl ActivityStatusItem {
                         icon_button_builder(
                             SharedString::from(format!("activity-x-{id}")),
                             palette,
-                            IconName::X,
+                            IconName::Close,
                         )
                         .size(ButtonSize::IconXxs)
                         .tooltip(label)

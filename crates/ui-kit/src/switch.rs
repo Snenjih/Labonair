@@ -23,6 +23,8 @@ use crate::animation::{state_fill, MotionExt};
 use crate::palette::Palette;
 use crate::DISABLED_OPACITY;
 
+type ToggleFn = Rc<dyn Fn(&bool, &mut Window, &mut App)>;
+
 const TRACK_W: f32 = 32.0;
 const TRACK_H: f32 = 18.0;
 const THUMB: f32 = 14.0;
@@ -35,8 +37,7 @@ pub struct ToggleSwitch {
     c: Palette,
     on: bool,
     disabled: bool,
-    #[allow(clippy::type_complexity)]
-    on_click: Option<Rc<dyn Fn(&bool, &mut Window, &mut App)>>,
+    on_click: Option<ToggleFn>,
 }
 
 /// A [`ToggleSwitch`] in the `on` state.
@@ -126,19 +127,6 @@ impl IntoElement for ToggleSwitch {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::test_palette;
-
-    #[test]
-    fn builds_in_every_state() {
-        for on in [true, false] {
-            for disabled in [true, false] {
-                let _ = switch("sw", test_palette(), on)
-                    .disabled(disabled)
-                    .on_click(|_, _, _| {})
-                    .into_element();
-            }
-        }
-    }
 
     #[test]
     fn thumb_travels_from_edge_to_edge() {

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Snenjih
 
-//! SSH, SFTP and transfers inside the detached session host (ADR 0009).
+//! SSH, SFTP and transfers inside the detached session host (ADR 0006).
 //!
 //! The daemon runs the concrete service stack ([`HostServices`]); the app
 //! talks to it through [`RpcCall`]s (request/response, answered out of order)
@@ -30,7 +30,6 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
-use std::time::Duration;
 
 use labonair_events::{EventBus, RawEvent};
 use labonair_sftp::{SftpBrowserService, SftpSessionHandle, SftpSessionService};
@@ -49,8 +48,7 @@ use serde_json::{json, Value};
 use super::{lock, Attachments, Outbox, Session, Source, SshCmd, SshSource, State, Status};
 use crate::protocol::{
     Message, RpcCall, RpcValue, SshConnectParams, SshHostSnapshot, SshSessionInfo, TransferConfig,
-    WireError, WireTransferSnapshot, FORWARDS_PROTO, FORWARD_CHANGED, FORWARD_REMOVED,
-    FORWARD_RESET,
+    WireError, WireTransferSnapshot, FORWARD_CHANGED, FORWARD_REMOVED, FORWARD_RESET,
 };
 
 /// Keepalive defaults when the connect request leaves them open: on.
@@ -125,8 +123,8 @@ struct Hub {
     /// Ids of transfer jobs that are queued, running, paused or parked on a
     /// decision: they keep the daemon alive.
     live_jobs: HashSet<String>,
-    /// `(connection id, protocol version, outbox)` for event subscribers.
-    subscribers: Vec<(u64, u32, Arc<Outbox>)>,
+    /// `(connection id, outbox)` for event subscribers.
+    subscribers: Vec<(u64, Arc<Outbox>)>,
     /// App connection that initiated each live SSH connect/retry.
     prompt_owners: HashMap<String, u64>,
     /// App connection allowed to answer each live transfer decision.
@@ -144,7 +142,7 @@ struct Hub {
     connections: HashMap<String, ConnState>,
     /// The conflict policy the user configured (before the unattended clamp).
     configured_policy: Option<String>,
-    /// Per-connection forward diff pushers (v3 subscribers).
+    /// Per-connection forward diff pushers.
     forward_pushers: HashMap<u64, tokio::task::JoinHandle<()>>,
 }
 
@@ -166,6 +164,11 @@ impl SshRuntime {
             // A forward that is starting, up, reconnecting or waiting for an
             // answer keeps the daemon alive like a running job.
             || self.services.forwards.list().iter().any(ForwardInfo::is_running)
+    }
+
+    /// SSH connections (terminal or SFTP) are held.
+    pub(super) fn has_connections(&self) -> bool {
+        !lock(&self.hub).connections.is_empty()
     }
 
     pub(super) fn forget_session(&self, ssh_id: &str) {
@@ -356,7 +359,7 @@ impl SshRuntime {
 
     fn broadcast(&self, name: String, payload: Value) {
         let message = Message::BusEvent { name, payload };
-        for (_, _, outbox) in &lock(&self.hub).subscribers {
+        for (_, outbox) in &lock(&self.hub).subscribers {
             outbox.push_control(&message);
         }
     }
@@ -403,22 +406,10 @@ impl SshRuntime {
             };
             hub.subscribers
                 .iter()
-                .map(|(conn, proto_version, outbox)| {
-                    (
-                        *conn,
-                        *proto_version,
-                        Arc::clone(outbox),
-                        name,
-                        payload.clone(),
-                        owner,
-                    )
-                })
+                .map(|(conn, outbox)| (*conn, Arc::clone(outbox), name, payload.clone(), owner))
                 .collect::<Vec<_>>()
         };
-        for (conn, proto_version, outbox, name, mut payload, owner) in deliveries {
-            if proto_version < 2 && owner != Some(conn) {
-                continue;
-            }
+        for (conn, outbox, name, mut payload, owner) in deliveries {
             if let Value::Object(fields) = &mut payload {
                 fields.insert("actionable".into(), Value::Bool(owner == Some(conn)));
                 fields.insert("recoverable".into(), Value::Bool(owner.is_none()));
@@ -466,7 +457,7 @@ impl SshRuntime {
                 // Ownership belongs to a live event subscriber. If its
                 // connection vanished while enqueue was running, leave the
                 // parked decision available for a later explicit takeover.
-                if hub.subscribers.iter().any(|(id, _, _)| *id == conn) {
+                if hub.subscribers.iter().any(|(id, _)| *id == conn) {
                     hub.transfer_owners.insert(job_id.to_string(), conn);
                 }
             }
@@ -524,7 +515,6 @@ impl SshRuntime {
     async fn resolve_transfer(
         &self,
         conn: u64,
-        proto_version: u32,
         job_id: String,
         resolution: labonair_transfers::TransferResolution,
         prompt_request_id: Option<labonair_transfers::TransferPromptId>,
@@ -534,7 +524,7 @@ impl SshRuntime {
             if hub.transfer_owners.get(&job_id) != Some(&conn) {
                 return Err("only the transfer decision owner may resolve this prompt".into());
             }
-            if proto_version >= 2 && prompt_request_id.is_none() {
+            if prompt_request_id.is_none() {
                 return Err("the transfer decision request ID is required".into());
             }
             let prompt = hub
@@ -542,10 +532,7 @@ impl SshRuntime {
                 .get_mut(&job_id)
                 .filter(|prompt| prompt.owner_conn == conn)
                 .ok_or_else(|| "there is no pending transfer decision".to_string())?;
-            if prompt_request_id
-                .as_ref()
-                .is_some_and(|request_id| request_id != &prompt.request_id)
-            {
+            if prompt_request_id.as_ref() != Some(&prompt.request_id) {
                 return Err(
                     "transfer decision request is stale or belongs to another client".into(),
                 );
@@ -592,8 +579,8 @@ impl SshRuntime {
         let outbox = hub
             .subscribers
             .iter()
-            .find(|(subscribed_conn, _, _)| *subscribed_conn == conn)
-            .map(|(_, _, outbox)| Arc::clone(outbox))?;
+            .find(|(subscribed_conn, _)| *subscribed_conn == conn)
+            .map(|(_, outbox)| Arc::clone(outbox))?;
         Some((conn, outbox))
     }
 
@@ -606,8 +593,8 @@ impl SshRuntime {
         let outbox = hub
             .subscribers
             .iter()
-            .find(|(subscribed_conn, _, _)| *subscribed_conn == conn)
-            .map(|(_, _, outbox)| Arc::clone(outbox))?;
+            .find(|(subscribed_conn, _)| *subscribed_conn == conn)
+            .map(|(_, outbox)| Arc::clone(outbox))?;
         let request_id = hub
             .pending_trust
             .entry(ssh_id.to_string())
@@ -658,20 +645,16 @@ impl SshRuntime {
         Ok(())
     }
 
-    /// Reject host-key prompts: `trust_host(.., false)`. Retried briefly
-    /// because the transport registers its wait a moment after emitting the
-    /// event; the call is idempotent.
+    /// Reject host-key prompts: `trust_host(.., false)`.
     fn reject_trust(&self, sessions: Vec<String>) {
         let connection = Arc::clone(&self.services.connection);
         tokio::spawn(async move {
-            for attempt in 0..3 {
-                for sid in &sessions {
-                    let _ = connection
-                        .trust_host(SshSessionId::new(sid.clone()), None, false)
-                        .await;
-                }
-                if attempt < 2 {
-                    tokio::time::sleep(Duration::from_millis(100)).await;
+            for sid in sessions {
+                if let Err(error) = connection
+                    .trust_host(SshSessionId::new(sid), None, false)
+                    .await
+                {
+                    tracing::warn!(%error, "host-key prompt rejection failed");
                 }
             }
         });
@@ -679,7 +662,7 @@ impl SshRuntime {
 
     /// Replay the daemon's current state to one outbox as bus events (see
     /// [`RpcCall::SubscribeEvents`]).
-    fn replay(hub: &Hub, conn: u64, proto_version: u32, outbox: &Outbox, with_steps: bool) {
+    fn replay(hub: &Hub, conn: u64, outbox: &Outbox, with_steps: bool) {
         let push = |name: &str, payload: Value| {
             outbox.push_control(&Message::BusEvent {
                 name: name.to_string(),
@@ -715,9 +698,6 @@ impl SshRuntime {
                 }
             }
             if let Some(conflict) = &snapshot.conflict {
-                if proto_version < 2 && hub.transfer_owners.get(&job_id) != Some(&conn) {
-                    continue;
-                }
                 push(
                     "file_conflict",
                     json!({
@@ -735,9 +715,6 @@ impl SshRuntime {
                 );
             }
             if let Some(error) = &snapshot.file_error {
-                if proto_version < 2 && hub.transfer_owners.get(&job_id) != Some(&conn) {
-                    continue;
-                }
                 push(
                     "file_error",
                     json!({
@@ -759,49 +736,44 @@ impl SshRuntime {
 
     fn replay_to_subscribers(&self) {
         let hub = lock(&self.hub);
-        for (conn, proto_version, outbox) in &hub.subscribers {
-            Self::replay(&hub, *conn, *proto_version, outbox, false);
+        for (conn, outbox) in &hub.subscribers {
+            Self::replay(&hub, *conn, outbox, false);
         }
     }
 
     /// Subscribe `conn`: replay state, then stream live events. Atomic with
     /// respect to [`Self::on_event`] (both hold the hub).
-    fn subscribe(&self, conn: u64, proto_version: u32, outbox: &Arc<Outbox>) {
+    fn subscribe(&self, conn: u64, outbox: &Arc<Outbox>) {
         let mut hub = lock(&self.hub);
-        if let Some((_, version, _)) = hub.subscribers.iter_mut().find(|(id, _, _)| *id == conn) {
-            *version = proto_version;
-        } else {
-            hub.subscribers
-                .push((conn, proto_version, Arc::clone(outbox)));
+        if !hub.subscribers.iter().any(|(id, _)| *id == conn) {
+            hub.subscribers.push((conn, Arc::clone(outbox)));
         }
-        Self::replay(&hub, conn, proto_version, outbox, true);
+        Self::replay(&hub, conn, outbox, true);
         // Finished jobs were handed to the UI; do not replay them forever.
         hub.registry.clear_completed();
         if let Some(old) = hub.forward_pushers.remove(&conn) {
             old.abort();
         }
-        if proto_version >= FORWARDS_PROTO {
-            // Replay and live pushes share one task start so no change is
-            // lost in between (the receiver is marked before the first read).
-            let forwards = Arc::clone(&self.services.forwards);
-            let mut rx = forwards.revision();
-            rx.borrow_and_update();
-            outbox.push_control(&Message::BusEvent {
-                name: FORWARD_RESET.into(),
-                payload: Value::Null,
-            });
-            let mut last = HashMap::new();
-            push_forward_diff(&*forwards, outbox, &mut last);
-            let outbox = Arc::clone(outbox);
-            hub.forward_pushers.insert(
-                conn,
-                tokio::spawn(async move {
-                    while rx.changed().await.is_ok() {
-                        push_forward_diff(&*forwards, &outbox, &mut last);
-                    }
-                }),
-            );
-        }
+        // Replay and live pushes share one task start so no change is
+        // lost in between (the receiver is marked before the first read).
+        let forwards = Arc::clone(&self.services.forwards);
+        let mut rx = forwards.revision();
+        rx.borrow_and_update();
+        outbox.push_control(&Message::BusEvent {
+            name: FORWARD_RESET.into(),
+            payload: Value::Null,
+        });
+        let mut last = HashMap::new();
+        push_forward_diff(&*forwards, outbox, &mut last);
+        let outbox = Arc::clone(outbox);
+        hub.forward_pushers.insert(
+            conn,
+            tokio::spawn(async move {
+                while rx.changed().await.is_ok() {
+                    push_forward_diff(&*forwards, &outbox, &mut last);
+                }
+            }),
+        );
         drop(hub);
         self.apply_policy();
     }
@@ -810,7 +782,7 @@ impl SshRuntime {
     /// leaving rejects every pending host-key prompt.
     pub(super) fn unsubscribe(&self, conn: u64) {
         let mut hub = lock(&self.hub);
-        hub.subscribers.retain(|(id, _, _)| *id != conn);
+        hub.subscribers.retain(|(id, _)| *id != conn);
         if let Some(pusher) = hub.forward_pushers.remove(&conn) {
             pusher.abort();
         }
@@ -1007,6 +979,8 @@ impl State {
                 .persist_key
                 .clone()
                 .unwrap_or_else(super::untagged_persist_key),
+            launch: None,
+            restored: false,
             scrollback_lines,
             source: Source::Ssh(Box::new(SshSource {
                 emulator: Mutex::new(emulator),
@@ -1170,7 +1144,6 @@ fn transfer_snapshots(runtime: &SshRuntime) -> Vec<WireTransferSnapshot> {
 pub(super) fn spawn_rpc(
     state: &Arc<State>,
     conn: u64,
-    proto_version: u32,
     outbox: &Arc<Outbox>,
     req_id: u64,
     call: RpcCall,
@@ -1181,7 +1154,7 @@ pub(super) fn spawn_rpc(
         let work = tokio::spawn({
             let state = Arc::clone(&state);
             let outbox = Arc::clone(&outbox);
-            async move { dispatch(&state, conn, proto_version, &outbox, call).await }
+            async move { dispatch(&state, conn, &outbox, call).await }
         });
         let reply = match work.await {
             Ok(Ok(value)) => Message::RpcOk { req_id, value },
@@ -1198,7 +1171,6 @@ pub(super) fn spawn_rpc(
 async fn dispatch(
     state: &Arc<State>,
     conn: u64,
-    proto_version: u32,
     outbox: &Arc<Outbox>,
     call: RpcCall,
 ) -> Result<RpcValue, WireError> {
@@ -1217,7 +1189,7 @@ async fn dispatch(
 
     match call {
         RpcCall::SubscribeEvents => {
-            runtime.subscribe(conn, proto_version, outbox);
+            runtime.subscribe(conn, outbox);
             Ok(RpcValue::Unit)
         }
         RpcCall::UnsubscribeEvents => {
@@ -1376,14 +1348,20 @@ async fn dispatch(
             session_id,
             remote_path,
             local_temp_path,
+            overwrite_changed,
         } => {
             require_local_path(&local_temp_path)?;
-            unit(
-                services
-                    .remote_file
-                    .save_remote_edit(sid(session_id), remote_path, local_temp_path)
-                    .await,
-            )
+            services
+                .remote_file
+                .save_remote_edit(
+                    sid(session_id),
+                    remote_path,
+                    local_temp_path,
+                    overwrite_changed,
+                )
+                .await
+                .map(RpcValue::RemoteSave)
+                .map_err(WireError::plain)
         }
         RpcCall::SshCleanupRemoteEditTemp { local_temp_path } => {
             require_local_path(&local_temp_path)?;
@@ -1450,6 +1428,7 @@ async fn dispatch(
 
         RpcCall::TransferEnqueue {
             session_id,
+            host_id,
             src_path,
             dest_path,
             direction,
@@ -1467,6 +1446,7 @@ async fn dispatch(
                 .transfers
                 .enqueue(TransferRequest {
                     session_id,
+                    host_id,
                     src_path,
                     dest_path,
                     direction,
@@ -1491,13 +1471,7 @@ async fn dispatch(
             prompt_request_id,
         } => unit(
             runtime
-                .resolve_transfer(
-                    conn,
-                    proto_version,
-                    job_id,
-                    resolution.into(),
-                    prompt_request_id,
-                )
+                .resolve_transfer(conn, job_id, resolution.into(), prompt_request_id)
                 .await,
         ),
         RpcCall::TransferRecoverConflict { job_id } => runtime

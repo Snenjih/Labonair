@@ -18,7 +18,7 @@ impl UiTheme for ThemeStore {
         ThemeStore::theme(self)
     }
 
-    /// The metric-scaled radius (T20-007) — not the theme's own `radius`.
+    /// The metric-scaled radius — not the theme's own `radius`.
     fn radius(&self) -> RadiusScale {
         self.active_theme().radius()
     }

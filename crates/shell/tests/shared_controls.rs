@@ -12,6 +12,11 @@
 //! The allowlist is the set of reviewed, non-button surfaces: list rows,
 //! drag/resize grips and scrollbar thumbs. A new entry means a new surface
 //! that is not a button — if it is one, use the kit instead.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "integration test: a panic is the failure signal"
+)]
 
 use std::fs;
 use std::path::Path;
@@ -21,20 +26,20 @@ use std::path::Path;
 ///   `panel_git_graph.rs` / `panel_scm.rs` / `git_change_row.rs` /
 ///   `project_diff.rs` / `search_overlay.rs` / `spaces_ui.rs` — list rows,
 /// * `pane_view.rs` / `sftp.rs` — resize grips (`sftp.rs` also a file row),
-/// * `editor.rs` — the two scrollbar thumbs.
+/// * `scrollbars.rs` — the two scrollbar thumbs.
 const ALLOWED: &[(&str, usize)] = &[
     ("command-palette/src/palette.rs", 1),
-    ("editor-ui/src/editor.rs", 2),
+    ("editor-ui/src/editor/scrollbars.rs", 2),
     ("hosts-ui/src/hosts/page.rs", 3),
     ("settings-ui/src/panes/generic.rs", 1),
     ("panel-git-graph/src/panel_git_graph.rs", 1),
     ("panel-scm/src/git_change_row.rs", 1),
     ("panel-scm/src/panel_scm.rs", 1),
+    ("panel-scm/src/project_diff.rs", 2),
+    ("sftp-ui/src/view.rs", 2),
     ("workspace/src/pane_view.rs", 1),
     ("workspace/src/search_overlay.rs", 1),
     ("workspace/src/spaces_ui.rs", 1),
-    ("workspace/src/views/project_diff.rs", 2),
-    ("workspace/src/views/sftp.rs", 2),
 ];
 
 #[test]

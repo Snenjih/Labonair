@@ -10,6 +10,8 @@
 
 use std::path::{Path, PathBuf};
 
+use labonair_explorer_host::ExplorerRootTarget;
+
 use serde::{Deserialize, Serialize};
 
 /// Durable identity of a workspace.
@@ -145,8 +147,7 @@ pub fn resolve_filesystem_root(
         .or_else(|| home.map(|path| path.to_string_lossy().into_owned()))
 }
 
-/// `(path, ssh_session_id)` the Explorer browses; `Some` id = remote host.
-pub type ExplorerTarget = (String, Option<String>);
+pub type ExplorerTarget = ExplorerRootTarget;
 
 /// Per-pane override of whether the Explorer follows the pane's cwd.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -171,9 +172,11 @@ pub fn resolve_explorer_root(
 ) -> (Option<ExplorerTarget>, bool) {
     let follows = match mode {
         Some(mode) => *mode == ExplorerMode::Follow,
-        None => project_root.is_none() || live.as_ref().is_some_and(|(_, ssh)| ssh.is_some()),
+        None => {
+            project_root.is_none() || live.as_ref().is_some_and(|target| target.remote.is_some())
+        }
     };
-    let local = |path: PathBuf| (path.to_string_lossy().into_owned(), None);
+    let local = |path: PathBuf| ExplorerRootTarget::local(path.to_string_lossy().into_owned());
     let target = if follows {
         live.or(sticky).or(project_root.map(local))
     } else {
@@ -217,10 +220,11 @@ pub fn resolve_terminal_cwd(
 
 #[cfg(test)]
 mod tests {
+    use labonair_explorer_host::RemoteExplorerTarget;
 
     #[test]
     fn explorer_root_defaults_and_overrides() {
-        let t = |p: &str| (p.to_string(), None);
+        let t = |p: &str| ExplorerRootTarget::local(p);
         let proj = Some(PathBuf::from("/proj"));
         let home = Some(PathBuf::from("/home"));
         // Standalone follows the live cwd; an editor (no cwd) keeps the sticky one.
@@ -247,7 +251,13 @@ mod tests {
             (Some(t("/pin")), false)
         );
         // SSH panes follow even inside a project space.
-        let ssh = ("/remote".to_string(), Some("s1".to_string()));
+        let ssh = ExplorerRootTarget {
+            path: "/remote".to_string(),
+            remote: Some(RemoteExplorerTarget {
+                host_id: "host-1".to_string(),
+                session_id: "s1".to_string(),
+            }),
+        };
         assert_eq!(r(None, proj, Some(ssh.clone()), None), (Some(ssh), true));
     }
     use super::*;

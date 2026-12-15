@@ -106,9 +106,7 @@ fn save_learning_to(path: &Path, profile: &learning::LearningProfile) -> Result<
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
     }
-    let temporary = path.with_extension("json.tmp");
-    std::fs::write(&temporary, json).map_err(|error| error.to_string())?;
-    std::fs::rename(&temporary, path).map_err(|error| error.to_string())
+    labonair_util::fs::atomic_write(path, json.as_bytes(), None).map_err(|error| error.to_string())
 }
 
 fn clear_history_paths(learning_path: &Path, recent_path: &Path) -> Result<(), String> {
@@ -132,7 +130,7 @@ fn remove_if_present(path: &Path) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use labonair_command_palette_core::{CommandContext, CommandId};
+    use labonair_commands_core::{CommandContext, CommandId};
 
     #[test]
     fn fifo_writer_keeps_clear_after_queued_saves() {
@@ -158,7 +156,7 @@ mod tests {
         let recent_path = dir.join("command-palette-recent.json");
         let mut profile = learning::LearningProfile::default();
         profile.record(
-            CommandId::Find,
+            CommandId::new("search::Toggle"),
             "find symbols",
             Some(CommandContext::Editor),
             100,
@@ -170,7 +168,11 @@ mod tests {
             100,
         );
         assert_eq!(loaded, profile);
-        recent::save_names(&recent_path, &[CommandId::Find.action_name()]).unwrap();
+        recent::save_names(
+            &recent_path,
+            &[CommandId::new("search::Toggle").action_name()],
+        )
+        .unwrap();
         clear_history_paths(&learning_path, &recent_path).unwrap();
         assert!(!learning_path.exists());
         assert!(!recent_path.exists());
@@ -183,7 +185,7 @@ mod tests {
         let learning_path = dir.join("command-palette-learning.json");
         let recent_path = dir.join("command-palette-recent.json");
         let mut profile = learning::LearningProfile::default();
-        profile.record(CommandId::Find, "find", None, 100);
+        profile.record(CommandId::new("search::Toggle"), "find", None, 100);
         let queue = PersistenceQueue::default();
         assert!(queue.enqueue(PersistOperation::SaveLearning(profile)));
         assert!(!queue.enqueue(PersistOperation::ClearHistory));

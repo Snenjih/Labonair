@@ -1,0 +1,25 @@
+[package]
+name = "labonair-commands"
+version.workspace = true
+edition = "2021"
+license = "GPL-3.0-or-later"
+
+[lib]
+name = "labonair_commands"
+path = "src/lib.rs"
+
+[dependencies]
+futures = "0.3"
+gpui = { workspace = true }
+labonair-commands-core = { path = "../commands-core" }
+serde_json = { workspace = true }
+tracing = { workspace = true }
+
+[features]
+test-support = []
+
+[dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }
+
+[lints]
+workspace = true

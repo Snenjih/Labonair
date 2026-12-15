@@ -7,6 +7,7 @@
 //! keeps the host contract reusable by host management, SSH, SFTP, snippets,
 //! and command-palette providers without importing application composition.
 
+pub mod command_ids;
 pub mod command_provider;
 pub mod store;
 
@@ -24,7 +25,7 @@ pub struct HostOpenRequest {
     pub host_id: String,
     pub mode: HostOpenMode,
     /// One-off jump route (outermost hop first) replacing the host's stored
-    /// chain for this connection only. Never persisted (ADR 0016).
+    /// chain for this connection only. Never persisted (ADR 0009).
     pub route_override: Option<Vec<String>>,
 }
 

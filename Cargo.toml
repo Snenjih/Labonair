@@ -7,6 +7,7 @@ members = [
     "crates/ui-kit",
     "crates/notifications",
     "crates/notifications-core",
+    "crates/problems",
     "crates/activity",
     "crates/activity-ui",
     "crates/forwards",
@@ -15,11 +16,13 @@ members = [
     "crates/mcp-server",
     "crates/command-palette",
     "crates/command-palette-core",
-    "crates/command-palette-runtime",
+    "crates/commands",
+    "crates/commands-core",
     "crates/panel",
     "crates/explorer-host",
     "crates/background-host",
     "crates/workspace",
+    "crates/layout",
     "crates/workspace-storage",
     "crates/settings-ui",
     "crates/settings",
@@ -60,6 +63,7 @@ members = [
     "crates/ssh-transport",
     "crates/sftp",
     "crates/sftp-ssh",
+    "crates/sftp-ui",
     "crates/transfers",
     "crates/transfers-ssh",
     "crates/transfers-ui",
@@ -75,6 +79,24 @@ members = [
     "crates/onboarding",
     "crates/power",
 ]
+
+# Repo-wide lint policy. Every rule exists because the problem happened once
+# (docs/lint-rules.md). New findings are fixed, not `allow`ed: an `allow` needs a
+# `reason = "..."` (clippy::allow_attributes_without_reason).
+[workspace.lints.rust]
+unused_must_use = "deny"
+unreachable_pub = "warn"
+
+[workspace.lints.clippy]
+dbg_macro = "deny"
+todo = "deny"
+unimplemented = "deny"
+print_stdout = "warn"
+print_stderr = "warn"
+unwrap_used = "warn"
+expect_used = "warn"
+allow_attributes_without_reason = "warn"
+too_many_arguments = "warn"
 
 [workspace.package]
 version = "1.0.0"

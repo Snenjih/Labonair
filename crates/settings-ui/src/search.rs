@@ -1,16 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Snenjih
 
-//! Global settings search (T19-007), replacing the T19-004 in-page substring
-//! filter (`panes/generic.rs`'s old `render_global_search`, which rendered
-//! matched fields inline). This module is pure data: an index built once
-//! (task Warnung: never rebuilt per keystroke) over every generated field's
+//! Global settings search. This module is pure data: an index built once
+//! (never rebuilt per keystroke) over every generated field's
 //! title + description + `json_path`, and a scorer on top of
-//! the shared fuzzy matcher (`labonair_command_palette::fuzzy`, already used
+//! the shared fuzzy matcher (`labonair_util::fuzzy`, already used
 //! by the command palette / `@`-file picker). `crate::view`/`crate::panes`
 //! own the rendering + keyboard navigation on top of this.
 
-use labonair_command_palette::{match_score, SearchMode};
+use labonair_util::fuzzy::{match_score, SearchMode};
 
 use crate::pages::{field_location, surface_location, PageBody, SettingsPage, SettingsPageItem};
 use crate::schema::AnyField;
@@ -46,7 +44,7 @@ pub(crate) struct SearchRow {
 }
 
 /// Build the full search index over every SettingsContent field. Rebuild only
-/// when the settings window opens / its schema changes (task Warnung) — never
+/// when the settings window opens / its schema changes — never
 /// on every keystroke.
 fn build_index(
     all_fields: &[AnyField],
@@ -152,8 +150,7 @@ impl SearchIndex {
 
 /// Score+sort the index against `query` (fuzzy mode, task step 2), grouping
 /// hits by page — pages ordered by their best-scoring hit, fields within a
-/// page ordered by score — and capped at `limit` (task Notizen:
-/// "kein Performance-Thema" — the index is ~200 entries, a full linear scan
+/// page ordered by score — and capped at `limit` (the index is ~200 entries, so a full linear scan
 /// per query is fine).
 pub(crate) fn search(index: &SearchIndex, query: &str, limit: usize) -> Vec<SearchRow> {
     let query = query.trim();
@@ -174,11 +171,13 @@ pub(crate) fn search(index: &SearchIndex, query: &str, limit: usize) -> Vec<Sear
     let mut groups: std::collections::HashMap<usize, Vec<&SearchEntry>> =
         std::collections::HashMap::new();
     for (_, e) in &scored {
-        groups.entry(e.page_index).or_insert_with(|| {
-            order.push(e.page_index);
-            Vec::new()
-        });
-        groups.get_mut(&e.page_index).unwrap().push(e);
+        groups
+            .entry(e.page_index)
+            .or_insert_with(|| {
+                order.push(e.page_index);
+                Vec::new()
+            })
+            .push(e);
     }
 
     let mut rows = Vec::new();

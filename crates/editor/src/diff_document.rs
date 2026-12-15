@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Snenjih
 
 //! Multi-file diff presentation model for the workspace DiffView
-//! (`docs/parity/diff-view-spec.md` §2, §4, §6).
+//!.
 //!
 //! Pure data: `git diff` patches go in, an ordered list of file sections with
 //! typed lines, per-hunk stage state, statistics, split alignment and hunk
@@ -17,7 +17,7 @@ use crate::language::Language;
 use crate::syntax::{HighlightKind, SyntaxHighlighter};
 use crate::unified::{build_hunk_patch, is_whole_file_single_hunk, DiffHunk, FileDiff};
 
-/// Where a hunk sits relative to the index (spec §2 "Hunk stage state").
+/// Where a hunk sits relative to the index.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HunkStage {
     /// Worktree change not yet in the index.
@@ -31,7 +31,7 @@ pub enum HunkStage {
 /// How a file changed, for header coloring and ordering.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FileKind {
-    /// Unmerged paths — listed before everything else (spec §2).
+    /// Unmerged paths — listed before everything else.
     Conflicted,
     Modified,
     Added,
@@ -40,7 +40,7 @@ pub enum FileKind {
 }
 
 impl FileKind {
-    /// Ordering group: tracked changes first, new files last (spec §2).
+    /// Ordering group: tracked changes first, new files last.
     fn sort_group(self) -> u8 {
         match self {
             FileKind::Conflicted => 1,
@@ -133,7 +133,7 @@ pub struct HunkId {
     pub hunk: usize,
 }
 
-/// A staging operation derived from a hunk (spec §8: hunk staging).
+/// A staging operation derived from a hunk.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HunkOperation {
     /// Whole-file add/delete: plain `git add` / `git restore --staged`.
@@ -637,7 +637,7 @@ fn pair_word_diffs(lines: &mut [DiffLine]) {
 }
 
 /// Side-by-side alignment of one hunk: each run of deletions/additions is
-/// zipped, the shorter side padded with `None` filler (spec §6).
+/// zipped, the shorter side padded with `None` filler.
 pub fn split_rows(lines: &[DiffLine]) -> Vec<(Option<usize>, Option<usize>)> {
     let mut rows = Vec::new();
     let mut i = 0;

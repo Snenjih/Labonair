@@ -2,12 +2,11 @@
 // Copyright (C) 2026 Snenjih
 
 //! Client-side mirror of the MCP bridge's per-tab agent-access grants
-//! (T11-006).
+//!.
 //!
-//! Port of the reference `src/modules/tabs/store/agentAccessStore.ts`. The
-//! authoritative grant map lives in the MCP capability; this store mirrors it so the tab
-//! context-menu checkbox and the header badge can read grant state
-//! synchronously without round-tripping through the backend on every render.
+//! The authoritative grant map lives in the MCP capability; this store mirrors
+//! it so the tab context-menu checkbox and the header badge can read grant
+//! state synchronously on every render.
 //!
 //! Grants are keyed by **tab id** (not session id) — an SSH tab can rebind to
 //! a fresh `session_id` across a jump-host reconnect while remaining the same
@@ -22,6 +21,16 @@ use tokio::runtime::Handle as TokioHandle;
 use labonair_mcp_core::{McpSessionAccessService, SessionGrantRequest, SessionKind};
 
 use labonair_notifications::{notification_center, Notification};
+
+/// A grant or revoke of agent access for one tab, applied by
+/// [`AgentAccessStore::set_grant`].
+pub struct GrantChange {
+    pub session_id: String,
+    pub granted: bool,
+    pub label: String,
+    pub kind: SessionKind,
+    pub host_id: Option<String>,
+}
 
 /// One tab the user has granted MCP agent access to.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -79,7 +88,8 @@ impl AgentAccessStore {
 
     /// Reflect a bridge enable/disable that already happened Rust-side.
     /// Disabling drops the whole local mirror (Rust cleared its grants too).
-    pub fn set_bridge_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
+    #[cfg(test)]
+    pub(crate) fn set_bridge_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
         if self.bridge_enabled == enabled {
             return;
         }
@@ -90,7 +100,8 @@ impl AgentAccessStore {
         cx.notify();
     }
 
-    pub fn set_notify_on_activity(&mut self, on: bool, cx: &mut Context<Self>) {
+    #[cfg(test)]
+    pub(crate) fn set_notify_on_activity(&mut self, on: bool, cx: &mut Context<Self>) {
         if self.notify_on_activity != on {
             self.notify_on_activity = on;
             cx.notify();
@@ -116,17 +127,14 @@ impl AgentAccessStore {
     /// notification if
     /// the service rejects the grant (e.g. the host has "Block AI Agent
     /// Access" set).
-    #[allow(clippy::too_many_arguments)]
-    pub fn set_grant(
-        &mut self,
-        tab_id: u64,
-        session_id: String,
-        granted: bool,
-        label: String,
-        kind: SessionKind,
-        host_id: Option<String>,
-        cx: &mut Context<Self>,
-    ) {
+    pub(crate) fn set_grant(&mut self, tab_id: u64, grant: GrantChange, cx: &mut Context<Self>) {
+        let GrantChange {
+            session_id,
+            granted,
+            label,
+            kind,
+            host_id,
+        } = grant;
         let mcp_access = self.mcp_access.clone();
         let session_id_for_service = session_id.clone();
         let label_for_service = label.clone();
@@ -166,7 +174,8 @@ impl AgentAccessStore {
                     }
                     notification_center(cx).update(cx, |c, cx| {
                         c.push(
-                            Notification::error(
+                            Notification::problem_titled(
+                                &crate::problems::OPERATION_FAILED,
                                 if granted {
                                     "Failed to grant AI agent access"
                                 } else {
@@ -188,7 +197,7 @@ impl AgentAccessStore {
     /// Drop the local mirror for one tab without a backend call — used when the
     /// tab is closed, or when Rust reports the grant expired
     /// (`mcp_grant_expired`: auto-revoke sweep or a host's block flag).
-    pub fn clear_local(&mut self, tab_id: u64, cx: &mut Context<Self>) {
+    pub(crate) fn clear_local(&mut self, tab_id: u64, cx: &mut Context<Self>) {
         if self.entries.remove(&tab_id).is_some() {
             cx.notify();
         }

@@ -32,7 +32,7 @@ Labonair is a fast, keyboard-first Dev-Op workspace for local and remote work, c
 
 The permanent chrome has four zones and one overlay layer:
 
-1. **Titlebar** — tabs and one global menu button. Absent with the tabs in the sidebar ([ADR 0050](adr/0050-no-titlebar-with-sidebar-tabs.md)).
+1. **Titlebar** — tabs and one global menu button. Absent with the tabs in the sidebar ([ADR 0002](adr/0002-panes-and-shell-chrome.md)).
 2. **Workspace** — active tab content and split panes.
 3. **Docks** — registered panels on the left, right, or bottom.
 4. **Statusbar** — panel controls on the left; global status and information items on the right.
@@ -42,13 +42,13 @@ No feature adds a new permanent global strip, badge row, or shell toolbar withou
 
 ## Product decisions
 
-- One universal tab bar manages all tab content (Editor, Terminal, Source Control, Git Graph, DiffView, Keymap, Onboarding, feature views).
+- One universal tab bar manages workspace content (Editor, Terminal, Source Control, Git Graph, DiffView, Onboarding, feature views).
 - Themes and icon themes are selected through command-palette submenus with live preview.
 - Hosts are selected through a command-palette submenu; `Enter` opens SSH, `Shift+Enter` opens SFTP.
-- The titlebar global menu exposes Keymap, Themes, Icon Themes, and Hosts. Host management is the Hosts owner's full-page surface on the Settings `Hosts` page (below Keymap, [ADR 0007](adr/0007-hosts-settings-page.md)); host selection stays a palette submenu.
-- Notifications are retained entries in the statusbar dropdown. Producers may opt into a brief toast for selected events; the toast and dropdown share the same entry and actions ([ADR 0011](adr/0011-actionable-notification-presentations.md)).
+- The titlebar global menu opens Keymap in Settings and exposes Themes, Icon Themes, and Hosts. Keymap management is the owner's full-page surface on Settings › Keymap; host management is the Hosts owner's full-page surface on Settings › Hosts (below Keymap, [ADR 0003](adr/0003-settings-owner-surfaces.md)). Host selection stays a palette submenu.
+- Notifications are retained entries in the statusbar dropdown. Producers may opt into a brief toast for selected events; the toast and dropdown share the same entry and actions ([ADR 0004](adr/0004-notifications-and-problems.md)).
 - Transfers are a statusbar item with progress and history.
-- Jump hosts (multi-hop chains, [ADR 0016](adr/0016-multi-hop-jump-routes-and-port-forwards.md)) are part of connection configuration and execution, not a standalone menu or statusbar item; the route is shown on the connection (tab title, hover, loading screen) and reachable from the palette.
+- Jump hosts (multi-hop chains, [ADR 0009](adr/0009-jump-routes-and-port-forwards.md)) are part of connection configuration and execution, not a standalone menu or statusbar item; the route is shown on the connection (tab title, hover, loading screen) and reachable from the palette.
 - Port forwards (local, remote, dynamic) are a first-class capability with a statusbar item that appears only while forwards exist, palette commands, and per-host saved forwards.
 - AI and agent workflows follow the same owner-first design as other capabilities.
-- Local Lua scripting (`init.lua`) and later local extension packages are in scope by owner decision (2026-12-02). The capability owner, service contract, and security and distribution review are still to be written (ADRs C and E in [`SPEC-power-user-platform-2026-12-02.md`](../SPEC-power-user-platform-2026-12-02.md), WP7 and WP11). A marketplace, accounts, a hosted service, or a remote extension index is **not** approved.
+- Local Lua scripting (`init.lua`) and later local extension packages are in scope by owner decision (2026-12-02). Scripting is implemented ([ADR 0012](adr/0012-luau-scripting.md)); extension packages still need an owner, permission model and review. A marketplace, accounts, a hosted service, or a remote extension index is **not** approved.

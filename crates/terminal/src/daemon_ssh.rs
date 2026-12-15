@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Snenjih
 
 //! [`SshHostedHost`]: the [`SessionHost`] of an SSH terminal pane whose
-//! connection lives in the detached session host (ADR 0009).
+//! connection lives in the detached session host (ADR 0006).
 //!
 //! The SSH connect itself goes through the app's `SshConnectionService`
 //! (routed to the daemon, see `labonair_terminal_host::proxy`); this host only
@@ -31,17 +31,18 @@ pub struct HostedSshSession {
 
 #[cfg(unix)]
 mod imp {
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
     use std::sync::{Arc, Mutex};
 
+    use labonair_terminal_host::client::ClientError;
     use labonair_terminal_host::protocol::WireColors;
     use labonair_terminal_host::proxy::DaemonServices;
+    use labonair_terminal_host::spawn::shared_client;
     use labonair_util::sync::lock;
-    use tokio::sync::Notify;
+    use tokio::sync::{oneshot, Notify};
 
-    use crate::host::SessionHost;
-    use crate::hosted_pane::{Pane, PaneTransport};
-    use crate::registry::SessionBackend;
+    use crate::host::{HostedSession, SessionHost};
+    use crate::hosted_pane::{defer, Left, Pane, PaneTransport, Pending};
     use crate::session::RemoteFeed;
     use crate::{SessionOptions, TermDimensions, TerminalColors};
 
@@ -59,29 +60,21 @@ mod imp {
         ssh_id: String,
         pane_tag: String,
         /// Daemon session to show instead of waiting for a new connect.
-        adopt: Option<u64>,
+        adopt: Option<Adopt>,
         feed: Mutex<Option<RemoteFeed>>,
     }
 
-    impl SshHostedHost {
-        /// On the shared daemon connection of `data_dir`. With `start` a
-        /// missing daemon is started (new connection); without it only a
-        /// running one is used (restore).
-        pub fn connect(
-            data_dir: &Path,
-            scrollback_lines: u32,
-            start: bool,
-            ssh_id: impl Into<String>,
-            pane_tag: impl Into<String>,
-        ) -> Result<Self, String> {
-            Ok(Self::with_services(
-                DaemonServices::shared(data_dir, scrollback_lines, start)?,
-                ssh_id,
-                pane_tag,
-            ))
-        }
+    struct Adopt {
+        wire: u64,
+        data_dir: PathBuf,
+        scrollback_lines: u32,
+        outcome: Mutex<Option<oneshot::Sender<Result<(), String>>>>,
+    }
 
-        pub fn with_services(
+    impl SshHostedHost {
+        /// A pane whose connection is opened later by the SSH service, which
+        /// starts the daemon off the caller's thread. Never blocks.
+        pub fn deferred(
             services: DaemonServices,
             ssh_id: impl Into<String>,
             pane_tag: impl Into<String>,
@@ -95,31 +88,31 @@ mod imp {
             }
         }
 
-        /// Attach the live daemon session `wire` (session restore).
-        pub fn adopting(mut self, wire: u64) -> Self {
-            self.adopt = Some(wire);
-            self
+        /// Show the live daemon session `wire` (session restore). Creating the
+        /// pane never blocks: a worker thread reaches the running daemon and
+        /// attaches, and the receiver yields the outcome.
+        pub fn adopting_deferred(
+            services: DaemonServices,
+            data_dir: &Path,
+            scrollback_lines: u32,
+            ssh_id: impl Into<String>,
+            pane_tag: impl Into<String>,
+            wire: u64,
+        ) -> (Self, oneshot::Receiver<Result<(), String>>) {
+            let mut host = Self::deferred(services, ssh_id, pane_tag);
+            let (outcome, receiver) = oneshot::channel();
+            host.adopt = Some(Adopt {
+                wire,
+                data_dir: data_dir.to_path_buf(),
+                scrollback_lines,
+                outcome: Mutex::new(Some(outcome)),
+            });
+            (host, receiver)
         }
 
         /// The feed of the created pane, for the connect flow's retry path.
         pub fn feed(&self) -> Option<RemoteFeed> {
             lock(&self.feed).clone()
-        }
-
-        /// Daemon SSH sessions that carry a pane tag (restore). Blocking.
-        pub fn list_sessions(&self) -> Result<Vec<super::HostedSshSession>, String> {
-            Ok(self
-                .services
-                .list_ssh_sessions_blocking()?
-                .into_iter()
-                .map(|info| super::HostedSshSession {
-                    wire_id: info.session,
-                    ssh_id: info.ssh_session_id,
-                    host_id: info.host_id,
-                    connected: info.connected,
-                    pane_tag: info.pane_tag,
-                })
-                .collect())
         }
     }
 
@@ -130,12 +123,13 @@ mod imp {
             dimensions: TermDimensions,
             options: SessionOptions,
             event_notify: Arc<Notify>,
-        ) -> Result<SessionBackend, String> {
+        ) -> Result<HostedSession, String> {
             let (cols, rows) = grid(dimensions);
             let pane = Pane::new(
                 SshTransport {
                     services: self.services.clone(),
                     ssh_id: self.ssh_id.clone(),
+                    pending: Mutex::new(self.adopt.as_ref().map(|_| Pending::default())),
                 },
                 colors,
                 dimensions,
@@ -145,20 +139,47 @@ mod imp {
             );
             *lock(&self.feed) = Some(pane.shared.feed.clone());
             let sink = pane.sink();
-            match self.adopt {
-                Some(wire) => {
-                    self.services
-                        .adopt(&self.ssh_id, wire, &self.pane_tag, (cols, rows), sink)?
-                }
-                None => self.services.bind_pane(
+            let Some(adopt) = &self.adopt else {
+                self.services.bind_pane(
                     &self.ssh_id,
                     &self.pane_tag,
                     Some(WireColors::from(&colors)),
                     (cols, rows),
                     sink,
-                ),
-            }
-            Ok(SessionBackend::Hosted(pane.session()))
+                );
+                return Ok(pane.session());
+            };
+            let wire = adopt.wire;
+            self.services
+                .adopt(&self.ssh_id, wire, &self.pane_tag, (cols, rows), sink);
+            let worker = Pane {
+                remote: (),
+                shared: Arc::clone(&pane.shared),
+            };
+            let services = self.services.clone();
+            let ssh_id = self.ssh_id.clone();
+            let data_dir = adopt.data_dir.clone();
+            let lines = adopt.scrollback_lines;
+            let outcome = lock(&adopt.outcome).take();
+            std::thread::Builder::new()
+                .name("labonair-host-attach".into())
+                .spawn(move || {
+                    let attached = shared_client(&data_dir, lines, false).and_then(|client| {
+                        client.attach(wire, cols, rows).map_err(|e| e.to_string())
+                    });
+                    match &attached {
+                        Ok(()) => worker.shared.transport.establish(),
+                        Err(_) => {
+                            worker.shared.finish();
+                            services.forget_pane(&ssh_id);
+                        }
+                    }
+                    if let Some(outcome) = outcome {
+                        let _ = outcome.send(attached);
+                    }
+                })
+                .map_err(|e| e.to_string())?;
+            Ok(pane.session())
         }
     }
 
@@ -166,6 +187,29 @@ mod imp {
     struct SshTransport {
         services: DaemonServices,
         ssh_id: String,
+        /// `Some` while an adopted session is not attached yet.
+        pending: Mutex<Option<Pending>>,
+    }
+
+    impl SshTransport {
+        fn establish(&self) {
+            let mut pending = lock(&self.pending);
+            let Some(state) = pending.take() else {
+                return;
+            };
+            match state.left {
+                Some(Left::Detached) => self.services.detach_pane(&self.ssh_id),
+                Some(Left::Killed { .. }) => self.services.close_pane(&self.ssh_id),
+                None => {
+                    if let Some((cols, rows)) = state.size {
+                        self.services.resize(&self.ssh_id, cols, rows);
+                    }
+                    if !state.input.is_empty() {
+                        self.services.input(&self.ssh_id, &state.input);
+                    }
+                }
+            }
+        }
     }
 
     impl PaneTransport for SshTransport {
@@ -174,14 +218,22 @@ mod imp {
         }
 
         fn input(&self, bytes: &[u8]) {
-            self.services.input(&self.ssh_id, bytes);
+            if !defer(&self.pending, |p| p.input.extend_from_slice(bytes)) {
+                self.services.input(&self.ssh_id, bytes);
+            }
         }
 
         fn resize(&self, cols: u16, rows: u16) {
+            if defer(&self.pending, |p| p.size = Some((cols, rows))) {
+                return;
+            }
             self.services.resize(&self.ssh_id, cols, rows);
         }
 
-        fn reattach(&self, _: (u16, u16)) -> Result<(), String> {
+        fn reattach(&self, _: (u16, u16)) -> Result<(), ClientError> {
+            if lock(&self.pending).is_some() {
+                return Ok(());
+            }
             self.services.reattach(&self.ssh_id)
         }
 
@@ -190,14 +242,16 @@ mod imp {
         }
 
         fn detach(&self) {
+            if defer(&self.pending, |p| p.left = Some(Left::Detached)) {
+                return;
+            }
             self.services.detach_pane(&self.ssh_id);
         }
 
-        fn host_forwards_notifications(&self) -> bool {
-            self.services.forwards_notifications()
-        }
-
-        fn kill(&self, _exited: bool) {
+        fn kill(&self, exited: bool) {
+            if defer(&self.pending, |p| p.left = Some(Left::Killed { exited })) {
+                return;
+            }
             // `close_pane` acknowledges a lost connection by itself.
             self.services.close_pane(&self.ssh_id);
         }

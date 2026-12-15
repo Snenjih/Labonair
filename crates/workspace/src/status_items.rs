@@ -19,7 +19,7 @@ use labonair_ui_kit::{
     icon_button_builder, ButtonSize, ButtonVariant, IconName, ListItem, Palette,
 };
 
-use crate::agent_access::{AgentAccessEntry, AgentAccessStore};
+use crate::agent_access::{AgentAccessEntry, AgentAccessStore, GrantChange};
 use crate::Workspace;
 
 /// Statusbar badge exposing the workspace-scoped MCP agent grants.
@@ -181,7 +181,7 @@ impl AgentAccessStatusItem {
                         icon_button_builder(
                             SharedString::from(format!("agent-revoke-{tab_id}")),
                             palette,
-                            IconName::X,
+                            IconName::Close,
                         )
                         .size(ButtonSize::IconXxs)
                         .tooltip("Revoke access")
@@ -193,11 +193,13 @@ impl AgentAccessStatusItem {
                                 this.store.update(cx, |s, cx| {
                                     s.set_grant(
                                         tab_id,
-                                        session_id,
-                                        false,
-                                        String::new(),
-                                        SessionKind::Ssh,
-                                        None,
+                                        GrantChange {
+                                            session_id,
+                                            granted: false,
+                                            label: String::new(),
+                                            kind: SessionKind::Ssh,
+                                            host_id: None,
+                                        },
                                         cx,
                                     );
                                 });
@@ -205,10 +207,9 @@ impl AgentAccessStatusItem {
                             },
                         )),
                     )
-                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
                         this.open = false;
-                        this.workspace
-                            .update(cx, |w, cx| w.reveal_tab(tab_id, window, cx));
+                        dispatch_agent_tab_select(&this.workspace, tab_id, cx);
                         cx.notify();
                     }))
             }))
@@ -324,7 +325,7 @@ impl StatusItem for PreviewUrlStatusItem {
         };
         let palette = Palette::from_theme(self.theme.read(cx));
         let open = url.clone();
-        icon_button_builder("bar-preview-url", palette, IconName::Globe)
+        icon_button_builder("bar-preview-url", palette, IconName::Public)
             .variant(ButtonVariant::Transparent)
             .size(ButtonSize::Xxs)
             .label(url.strip_prefix("http://").unwrap_or(&url).to_string())
@@ -373,5 +374,58 @@ pub fn status_item_registration(
         build: std::sync::Arc::new(move |_window, _cx| {
             std::sync::Arc::new(handle.clone()) as labonair_panel::AnyStatusItemHandle
         }),
+    }
+}
+
+fn dispatch_agent_tab_select(workspace: &Entity<Workspace>, tab_id: u64, cx: &mut App) {
+    let Some(tab) = workspace
+        .read(cx)
+        .tabs
+        .read(cx)
+        .get(tab_id)
+        .map(|tab| crate::command_exec::tab_public(tab.shared_id))
+    else {
+        return;
+    };
+    labonair_commands::dispatch_user(
+        cx,
+        crate::command_ids::TAB_SELECT,
+        serde_json::json!({"id": tab}),
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use gpui::TestAppContext;
+
+    use crate::command_test_support::{install, open_terminal};
+    use crate::test_fixture::Fixture;
+
+    #[gpui::test]
+    fn agent_access_tab_jump_dispatches_tab_select(cx: &mut TestAppContext) {
+        let (fixture, cx) = Fixture::new(cx);
+        install(&fixture, cx, &[], &[]);
+        open_terminal(&fixture, cx);
+        let first = fixture
+            .workspace
+            .read_with(cx, |workspace, cx| workspace.tabs.read(cx).active_id());
+        open_terminal(&fixture, cx);
+        fixture.wait(cx, "the second terminal tab", |workspace, _| {
+            workspace.panes.terminals().count() == 2
+        });
+        assert_ne!(
+            fixture
+                .workspace
+                .read_with(cx, |workspace, cx| workspace.tabs.read(cx).active_id()),
+            first
+        );
+
+        cx.cx
+            .update(|app| dispatch_agent_tab_select(&fixture.workspace, first, app));
+        fixture.wait(cx, "the tab selection command", |workspace, cx| {
+            workspace.tabs.read(cx).active_id() == first
+        });
     }
 }

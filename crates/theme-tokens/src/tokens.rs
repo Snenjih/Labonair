@@ -80,7 +80,7 @@ pub struct SurfaceColors {
     pub status_bar: Hsla,
     /// Hover on an already-hovered fill (e.g. the × in a hovered tab).
     pub hover_strong: Hsla,
-    /// The selected/active fill — the one Ciel active state (§8): rows, tabs,
+    /// The selected/active fill — the one Ciel active state: rows, tabs,
     /// nav items and toggles read as "current" through this fill plus a
     /// semibold label, never an accent tint.
     pub sunken: Hsla,
@@ -92,8 +92,8 @@ pub struct SurfaceColors {
 }
 
 /// The floating layer: a gradient **canvas** behind the window, **cards**
-/// (panes, docks) that float on it, the pill **track** that holds the tabs and
-/// the neutral **state** overlays every control uses for hover and press.
+/// (panes, docks) that float on it, and the neutral **state** overlays every
+/// control uses for hover and press.
 ///
 /// Every value is a plain colour a theme can replace. A theme that wants the
 /// flat look sets the four canvas stops to one colour and the card fills to
@@ -114,13 +114,8 @@ pub struct FloatColors {
     /// The 1 px rim of a card at rest and while focused.
     pub pane_border: Hsla,
     pub pane_border_focused: Hsla,
-    /// The pill that holds the tabs, and its 0.5 px rim.
-    pub track: Hsla,
-    pub track_border: Hsla,
-    /// The selected tab's pill.
+    /// The selected floating tab fill.
     pub tab_active: Hsla,
-    /// The 1 px divider between two inactive tabs.
-    pub tab_separator: Hsla,
     /// Neutral hover / pressed overlays for borderless controls. Alpha black on
     /// light, alpha white on dark, so they work on any surface.
     pub hover: Hsla,
@@ -167,12 +162,6 @@ impl SurfaceMaterial {
     /// Whether a background image is showing through the surfaces.
     pub fn has_image(self) -> bool {
         matches!(self, Self::ImageClassic | Self::ImageGlassy(_))
-    }
-}
-
-impl From<bool> for SurfaceMaterial {
-    fn from(glassy: bool) -> Self {
-        Self::new(glassy, false, GLASS_TRANSPARENCY_DEFAULT)
     }
 }
 
@@ -411,7 +400,7 @@ pub struct TerminalPalette {
     pub selection: Hsla,
 }
 
-/// Corner-radius scale in logical pixels (Ciel §6): `sm` 4 · `md` 8 · `lg` 12 ·
+/// Corner-radius scale in logical pixels (Ciel): `sm` 4 · `md` 8 · `lg` 12 ·
 /// `xl` 14 · `xl2` 20 · `xl3` 22 (message bubble) · `xl4` 30 (modal). Controls
 /// use `md`; panels, popovers and tiles `lg`–`xl`; the fixed window radius is
 /// not part of the scale.
@@ -446,7 +435,7 @@ impl RadiusScale {
         }
     }
 
-    /// Every rounded-corner value multiplied by `factor` (the T20-007
+    /// Every rounded-corner value multiplied by `factor` (the
     /// `corner_radius_scale` theme-setting). `window` is left untouched — it
     /// is the fixed `--window-radius`, not part of the tunable scale.
     pub fn scaled(self, factor: f32) -> Self {
@@ -539,8 +528,7 @@ impl CubicBezier {
     /// CSS `cubic-bezier` curves are parametric (control points `(0,0)`,
     /// `(x1,y1)`, `(x2,y2)`, `(1,1)`); this first solves the Bézier parameter
     /// `s` for which `x(s) == t` (Newton-Raphson, then bisection fallback) and
-    /// returns `y(s)`. Used to drive GPUI [`Animation`](gpui) easing from the
-    /// same tokens the reference CSS uses (`--ease-premium` / `--ease-soft`).
+    /// returns `y(s)`. Used to drive GPUI [`Animation`](gpui) easing.
     pub fn eval(&self, t: f32) -> f32 {
         let t = t.clamp(0.0, 1.0);
         let cx = 3.0 * self.x1;
@@ -585,10 +573,7 @@ impl CubicBezier {
     }
 }
 
-/// The `from` scale of the reference `labonair-tab-in` keyframe
-/// (`transform: scale(0.86) → scale(1)` over `--dur-base` `--ease-premium`,
-/// `reference-src/src/styles/globals.css`). Deferred visual item **D4** from
-/// the T15-001 catalog.
+/// The `from` scale of the tab-in animation (`scale(0.86) → scale(1)`).
 pub const TAB_IN_FROM_SCALE: f32 = 0.86;
 
 /// Animation timing tokens.
@@ -685,6 +670,10 @@ fn shadow_tiers(rgb: [u8; 3], rest: f32, lift: f32) -> Shadows {
 /// Parse a static theme literal (`#rrggbb` / `#rrggbbaa`). The literals below
 /// are compile-time constants covered by `both_variants_build`, so a typo
 /// fails the first test run rather than a user session.
+#[expect(
+    clippy::expect_used,
+    reason = "static theme literals are compile-time constants, all exercised by `both_variants_build`"
+)]
 fn hex(value: &str) -> Hsla {
     parse_color(value).expect("static theme literal is a valid color")
 }
@@ -748,8 +737,7 @@ impl Theme {
                 action_hover: hex("#343436"),
                 action_active: hex("#080809"),
             },
-            // Floating surfaces use a translucent tab track and neutral alpha
-            // hover/pressed overlays.
+            // Floating surfaces use neutral alpha hover/pressed overlays.
             float: FloatColors {
                 canvas_top: hex("#f6e7f6"),
                 canvas_mid: hex("#efe1e6"),
@@ -760,10 +748,7 @@ impl Theme {
                 pane_focused: hex("#ffffff"),
                 pane_border: hex("#ffffffb8"),
                 pane_border_focused: hex("#ffffff"),
-                track: hex("#ffffff57"),
-                track_border: hex("#ffffff73"),
                 tab_active: hex("#fffffff7"),
-                tab_separator: hex("#00000021"),
                 hover: hex("#0000000e"),
                 pressed: hex("#0000001a"),
             },
@@ -897,10 +882,7 @@ impl Theme {
                 pane_focused: hex("#1e1e22"),
                 pane_border: hex("#ffffff0d"),
                 pane_border_focused: hex("#ffffff24"),
-                track: hex("#ffffff0f"),
-                track_border: hex("#ffffff0f"),
                 tab_active: hex("#ffffff24"),
-                tab_separator: hex("#ffffff24"),
                 hover: hex("#ffffff14"),
                 pressed: hex("#ffffff24"),
             },
@@ -996,8 +978,16 @@ mod tests {
         }
         // Opaque stays opaque and returns the colour untouched.
         let c = gpui::hsla(0.5, 0.5, 0.5, 1.0);
-        assert_eq!(VibrancyLayer::Canvas.resolve_stacked(c, false), c);
-        assert!(VibrancyLayer::Canvas.resolve_stacked(c, true).a < 1.0);
+        assert_eq!(
+            VibrancyLayer::Canvas.resolve_stacked(c, SurfaceMaterial::Opaque),
+            c
+        );
+        assert!(
+            VibrancyLayer::Canvas
+                .resolve_stacked(c, SurfaceMaterial::Glassy(GLASS_TRANSPARENCY_DEFAULT))
+                .a
+                < 1.0
+        );
     }
 
     use crate::color::{oklch_a, to_rgb8};
@@ -1016,8 +1006,12 @@ mod tests {
         assert_eq!(VibrancyLayer::Divider.opacity(), 0.56);
 
         let base = oklch_a(55.0, 0.03, 250.0, 0.5);
-        let material = VibrancyLayer::Card.resolve(base, true);
-        assert_eq!(VibrancyLayer::Card.resolve(base, false), base);
+        let material =
+            VibrancyLayer::Card.resolve(base, SurfaceMaterial::Glassy(GLASS_TRANSPARENCY_DEFAULT));
+        assert_eq!(
+            VibrancyLayer::Card.resolve(base, SurfaceMaterial::Opaque),
+            base
+        );
         assert_eq!(
             (material.h, material.s, material.l),
             (base.h, base.s, base.l)
@@ -1059,12 +1053,12 @@ mod tests {
         assert_eq!(VibrancyLayer::Canvas.opacity_in(ImageClassic), 0.78);
         // Floating layers stay readable on any image.
         assert!(VibrancyLayer::Popover.opacity_in(ImageGlassy(GLASS_TRANSPARENCY_DEFAULT)) >= 0.9);
-        // Opaque never changes a color; `bool` keeps the legacy meaning.
         let base = oklch_a(55.0, 0.03, 250.0, 1.0);
         assert_eq!(VibrancyLayer::Canvas.resolve(base, Opaque), base);
-        assert_eq!(VibrancyLayer::Canvas.resolve(base, false), base);
         assert_eq!(
-            VibrancyLayer::Canvas.resolve(base, true).a,
+            VibrancyLayer::Canvas
+                .resolve(base, SurfaceMaterial::Glassy(GLASS_TRANSPARENCY_DEFAULT))
+                .a,
             VibrancyLayer::Canvas.opacity()
         );
         assert!(SurfaceMaterial::new(false, true, 30).has_image());
@@ -1095,11 +1089,11 @@ mod tests {
     }
 
     #[test]
-    fn float_layer_defaults_are_a_gradient_canvas_with_translucent_chrome() {
+    fn float_layer_defaults_are_a_gradient_canvas_with_translucent_state() {
         for theme in [Theme::light(), Theme::dark()] {
             let f = theme.float;
             assert_ne!(f.canvas_top, f.canvas_bottom, "the canvas is a gradient");
-            assert!(f.track.a < 1.0 && f.hover.a < 1.0 && f.pressed.a > f.hover.a);
+            assert!(f.hover.a < 1.0 && f.pressed.a > f.hover.a);
             assert!(f.pane.a == 1.0, "cards are opaque so editor bodies match");
         }
     }

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Snenjih
 
-//! Editor view groups (R10-002, ADR 0005).
+//! Editor view groups (ADR 0002).
 //!
 //! A *group* is one independent view (selection, scroll, folds) onto the
 //! single document an editor owns. The Workspace places each group in its own

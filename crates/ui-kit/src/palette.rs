@@ -13,7 +13,7 @@
 //! [`Palette`] is the shared version of that snapshot: `Copy`, built once per
 //! render via [`Palette::from_theme`], and the single parameter the primitives
 //! with more than ~3 colour needs take. This is what keeps every primitive
-//! token-bound (Critical Rule 3) without forcing the borrow gymnastics — a call
+//! token-bound without forcing the borrow gymnastics — a call
 //! site literally cannot pass a hardcoded colour without writing one itself.
 
 use gpui::{px, BoxShadow, Hsla, Pixels};
@@ -84,7 +84,7 @@ pub struct Palette {
     pub accent_fg: Hsla,
     /// `--surface-hover-strong`: hover on an already-hovered fill.
     pub hover_strong: Hsla,
-    /// `--surface-sunken`: the one selected/active fill (Ciel §8), always paired
+    /// `--surface-sunken`: the one selected/active fill (Ciel), always paired
     /// with a semibold label — never an accent tint.
     pub sunken: Hsla,
     /// `--line-strong`: popover/dialog hairlines, active segment rings.
@@ -136,12 +136,8 @@ pub struct Palette {
     pub dock_card: Hsla,
     pub pane_line: Hsla,
     pub pane_line_focused: Hsla,
-    /// The tab track pill, its rim, the selected tab's pill and the divider
-    /// between inactive tabs (`float.track*`, `float.tab_*`).
-    pub track: Hsla,
-    pub track_line: Hsla,
+    /// The selected floating tab fill (`float.tab_active`).
     pub tab_active: Hsla,
-    pub tab_separator: Hsla,
     /// Neutral hover / pressed overlays for borderless controls
     /// (`float.hover` / `float.pressed`).
     pub hover: Hsla,
@@ -149,10 +145,10 @@ pub struct Palette {
     /// Elevation shadows (`Theme::shadows`); read them through
     /// [`Palette::row_shadow`] and friends.
     shadows: PaletteShadows,
-    /// The active `--radius` family — already scaled by the T20-007
-    /// `corner_radius_scale` metric (via [`UiTheme::radius`]).
+    /// The active `--radius` family, already scaled by the `corner_radius_scale`
+    /// metric (via [`UiTheme::radius`]).
     pub radius: RadiusScale,
-    /// The T20-007 UI-density spacing multiplier (`0.85` / `1.0` / `1.15`).
+    /// The UI-density spacing multiplier (`0.85` / `1.0` / `1.15`).
     /// Feed spacing/size literals through [`Palette::space`] rather than
     /// multiplying by hand.
     pub density: f32,
@@ -203,10 +199,7 @@ impl Palette {
             dock_card: VibrancyLayer::Sidebar.resolve_stacked(t.sidebar.background, translucent),
             pane_line: f.pane_border,
             pane_line_focused: f.pane_border_focused,
-            track: f.track,
-            track_line: f.track_border,
             tab_active: f.tab_active,
-            tab_separator: f.tab_separator,
             hover: f.hover,
             pressed: f.pressed,
             shadows: PaletteShadows {
@@ -301,7 +294,7 @@ impl Palette {
         }
     }
 
-    /// A spacing/size literal (px) scaled by the active UI density (T20-007).
+    /// A spacing/size literal (px) scaled by the active UI density.
     /// Primitives use this for every padding / gap / height / fixed layout
     /// dimension instead of a bare `px(..)`. Hairlines (1px borders/dividers),
     /// and icon glyph sizes are *typographic*, not spacing, and stay as
@@ -310,8 +303,8 @@ impl Palette {
         px(value * self.density)
     }
 
-    /// A text size, written as px at the reference UI size, scaled by the UI
-    /// font size setting (see [`crate::ui_text`]).
+    /// A text size, written as px at the base UI size, scaled by the UI font
+    /// size setting (see [`crate::ui_text`]).
     pub fn text(&self, px_at_reference: f32) -> Pixels {
         px(px_at_reference * self.ui_text_scale)
     }

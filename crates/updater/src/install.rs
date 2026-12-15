@@ -1,22 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Snenjih
 
-//! T15-005 — download, verify and apply an update.
+//! Download, verify and apply an update.
 //!
-//! The reference app delegated this to `tauri-plugin-updater`: it downloaded the
-//! artifact listed in `latest.json`, checked its **minisign** signature against
-//! a compiled-in public key, unpacked the new `.app` over the running one and
-//! relaunched. Tauri is gone, so this module reimplements that flow natively:
+//! Download, verify and install of a release, driven by the `latest.json`
+//! manifest:
 //!
-//! * [`fetch_manifest`] — GET the `latest.json` manifest.
-//! * [`download_update`] — stream the artifact with progress callbacks.
-//! * [`verify_update`] — minisign (Ed25519, pre-hashed) signature check. Same
-//!   format Tauri used, so the release signing key/tooling is unchanged.
-//! * [`apply_macos_update`] — atomically swap the `.app` bundle.
-//! * [`relaunch`] — re-open the freshly installed bundle and exit.
+//! * [`fetch_manifest`]: GET the `latest.json` manifest.
+//! * [`download_update`]: stream the artifact with progress callbacks.
+//! * [`verify_update`]: minisign (Ed25519, pre-hashed) signature check.
+//! * [`apply_macos_update`]: atomically swap the `.app` bundle.
+//! * [`relaunch_after_exit`]: re-open the freshly installed bundle after exit.
 //!
 //! The whole "download → verify → apply" chain refuses to touch anything on a
-//! bad or missing signature (Critical Rule + task warning).
+//! bad or missing signature.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -25,7 +22,7 @@ use base64::Engine as _;
 use labonair_util::time::now_secs;
 use minisign_verify::{PublicKey, Signature};
 
-use super::{AvailableUpdate, UpdateManifest};
+use super::UpdateManifest;
 
 /// Minisign public key the release artifacts are signed with (the single-line
 /// base64 form — the second line of a `minisign.pub` file).
@@ -36,8 +33,7 @@ use super::{AvailableUpdate, UpdateManifest};
 /// *before* signing releases with the new secret — older installs reject them.
 pub const UPDATE_PUBLIC_KEY: &str = "RWRTBqt0AsF0P1AXPF5DbESvUiK9hFOVwQYLmH1LBi6YNVImS0YTrPcu";
 
-/// Auto-check cadence — identical to the reference `CHECK_INTERVAL_MS`
-/// (6 hours).
+/// Auto-check cadence (6 hours).
 pub const CHECK_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 
 /// Progress of an in-flight download.
@@ -115,9 +111,9 @@ pub async fn download_update(
 /// Verify a downloaded artifact against a minisign signature.
 ///
 /// `signature_b64` is the base64 of the whole `.minisig`/`.sig` file content
-/// (the shape stored in `latest.json`, matching Tauri). `public_key_b64`
-/// defaults to [`UPDATE_PUBLIC_KEY`]. An empty key or empty signature is a hard
-/// error — the update is never applied unverified.
+/// (the shape stored in `latest.json`). `public_key_b64` defaults to
+/// [`UPDATE_PUBLIC_KEY`]. An empty key or empty signature is a hard error: the
+/// update is never applied unverified.
 pub fn verify_update(
     artifact: &[u8],
     signature_b64: &str,
@@ -208,17 +204,16 @@ pub fn apply_macos_update(archive: &[u8], current_bundle: &Path) -> Result<(), S
     Ok(())
 }
 
-/// Relaunch `bundle` via `open` and exit the current process. Never returns.
-pub fn relaunch(bundle: &Path) -> ! {
-    let _ = std::process::Command::new("/usr/bin/open")
+/// Open `bundle` once the current process is gone. The caller still has to quit
+/// the app; `open` would only activate an instance that is still running.
+pub fn relaunch_after_exit(bundle: &Path) -> std::io::Result<()> {
+    std::process::Command::new("/bin/sh")
+        .arg("-c")
+        .arg("while kill -0 \"$0\" 2>/dev/null; do sleep 0.2; done; exec /usr/bin/open \"$1\"")
+        .arg(std::process::id().to_string())
         .arg(bundle)
-        .spawn();
-    std::process::exit(0);
-}
-
-/// Convenience: does this manifest advertise an actionable update right now?
-pub fn manifest_update(manifest: &UpdateManifest) -> Option<AvailableUpdate> {
-    manifest.available()
+        .spawn()
+        .map(drop)
 }
 
 fn find_app_bundle(dir: &Path) -> Option<PathBuf> {

@@ -14,8 +14,7 @@ gpui-component = { workspace = true }
 serde_json = { workspace = true }
 labonair-theme = { path = "../theme" }
 labonair-settings = { path = "../settings" }
-labonair-command-palette-core = { path = "../command-palette-core" }
-labonair-command-palette-runtime = { path = "../command-palette-runtime" }
+labonair-commands = { path = "../commands" }
 labonair-ui-kit = { path = "../ui-kit" }
 tracing = { workspace = true }
 
@@ -37,3 +36,6 @@ objc2-foundation = { version = "0.3", default-features = false, features = [
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }
 uuid = { workspace = true }
+
+[lints]
+workspace = true

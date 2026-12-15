@@ -1,17 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Snenjih
 
-//! Native macOS menu bar + Dock context menu (T04-005).
+//! Native macOS menu bar + Dock context menu.
 //!
-//! Ported from `reference-src/src-tauri/src/lib.rs` (`build_menu`),
-//! `reference-src/src-tauri/src/modules/dock_menu.rs` and
-//! `reference-src/src-tauri/src/modules/menu_sync.rs`.
-//!
-//! Every menu entry is a GPUI [`Action`](gpui::Action). The actual behaviour
-//! lives in one place ([`crate::app_shell::AppShell`] for the window/workspace
-//! entries, a few app-global handlers here for App-menu items) so a menu click
-//! and its keyboard shortcut always run the identical code path — the same
-//! "one source of truth" the reference achieved via `nativeMenuSync.ts`.
+//! Every menu entry is a GPUI [`Action`](gpui::Action). Command-backed entries
+//! use the shared registry action; native editing and window actions keep
+//! their GPUI actions.
 //!
 //! Enable/disable follows the app state automatically: macOS calls GPUI's
 //! `validate_menu_item` on every menu open, which resolves to
@@ -30,7 +24,7 @@ use gpui::{
 };
 use std::rc::Rc;
 
-use labonair_command_palette_core::{CommandId, CommandOrigin};
+use labonair_commands_core::{CommandDescriptor, CommandId};
 use labonair_keymap::file::EffectiveBinding;
 use labonair_notifications::{notification_center, Notification};
 use labonair_workspace::views::terminal::{SendKeystroke, SendText};
@@ -40,107 +34,30 @@ use labonair_workspace::views::terminal::{SendKeystroke, SendText};
 /// action boundary; feature behavior remains with the registered owner.
 #[derive(Clone, Debug, PartialEq, gpui::Action)]
 #[action(namespace = labonair, no_json)]
-pub struct RunRegisteredCommand {
+pub struct RunCommand {
     pub command: CommandId,
     /// Arguments of the keymap binding; `null` when it has none.
     pub args: serde_json::Value,
 }
 
-/// Set while the actions of a keystroke are being dispatched.
-#[derive(Default)]
-struct KeystrokeInFlight(bool);
-
-impl gpui::Global for KeystrokeInFlight {}
-
-/// Menu clicks and key bindings dispatch the same GPUI actions; only the
-/// latter happen while a keystroke is in flight.
-pub(crate) fn action_origin(cx: &App) -> CommandOrigin {
-    match cx.try_global::<KeystrokeInFlight>() {
-        Some(KeystrokeInFlight(true)) => CommandOrigin::Key,
-        _ => CommandOrigin::Menu,
-    }
-}
-
-fn track_keystrokes(cx: &mut App) {
-    cx.intercept_keystrokes(|_, _, cx| {
-        cx.set_global(KeystrokeInFlight(true));
-        // Twice deferred: key modes dispatch their action deferred once.
-        cx.defer(|cx| cx.defer(|cx| cx.set_global(KeystrokeInFlight(false))));
-    })
-    .detach();
-}
-
 actions!(
     labonair,
     [
-        // ── File ──────────────────────────────────────────────────────────
-        OpenProject,
-        ReturnToStandalone,
-        NewTerminalTab,
-        NewSshTab,
-        NewSftpTab,
-        NewEditorTab,
-        OpenFile,
-        Save,
-        CloseTab,
         ClosePane,
-        // ── Edit (OS-backed) ──────────────────────────────────────────────
+        SplitPaneLeft,
+        SplitPaneRight,
+        SplitPaneUp,
+        SplitPaneDown,
+        TogglePaneZoom,
         Undo,
         Redo,
         Cut,
         Copy,
         Paste,
         SelectAll,
-        // ── View ──────────────────────────────────────────────────────────
-        ToggleSidebar,
-        ToggleFullScreen,
-        ToggleZenMode,
-        // Temporary T17-002 dock debug shortcuts (no menu entry), debug builds only.
-        #[cfg(debug_assertions)]
-        DebugCyclePanelDock,
-        #[cfg(debug_assertions)]
-        DebugToggleDockZoom,
-        // ── Tab index jumps / pane focus (no menu entry — parity with the
-        //    reference, which only exposes these as shortcuts, T13-005) ──────
-        SelectTab1,
-        SelectTab2,
-        SelectTab3,
-        SelectTab4,
-        SelectTab5,
-        SelectTab6,
-        SelectTab7,
-        SelectTab8,
-        SelectTab9,
-        FocusNextPane,
-        FocusPrevPane,
-        FocusPaneLeft,
-        FocusPaneRight,
-        FocusPaneUp,
-        FocusPaneDown,
-        TogglePaneZoom,
-        MovePaneLeft,
-        MovePaneRight,
-        MovePaneUp,
-        MovePaneDown,
-        // ── Terminal ──────────────────────────────────────────────────────
-        SplitPaneLeft,
-        SplitPaneRight,
-        SplitPaneUp,
-        SplitPaneDown,
-        Find,
-        // ── Connections ───────────────────────────────────────────────────
-        OpenHosts,
-        // ── Window ────────────────────────────────────────────────────────
         Minimize,
         ZoomWindow,
-        OpenKeymapJson,
-        CommandPalette,
-        NextTab,
-        PrevTab,
-        // ── App ───────────────────────────────────────────────────────────
         About,
-        OpenSettings,
-        CheckForUpdates,
         HideApp,
         HideOthers,
         ShowAll,
@@ -151,12 +68,10 @@ actions!(
 /// Register app-global menu handlers, key bindings, the menu bar and the Dock
 /// menu. Call once, after the main window is open.
 pub fn init(cx: &mut App) {
-    track_keystrokes(cx);
-    // Key bindings are applied by `AppShell` via [`apply_keybinds`] so they
-    // reflect the user's persisted shortcut overrides (T13-004). `AppShell`
+    // Key bindings are applied by `AppShell` so they
+    // reflect the user's persisted shortcut overrides. `AppShell`
     // is constructed before this runs, so we must not re-bind defaults here.
 
-    cx.on_action(|_: &Quit, cx: &mut App| cx.quit());
     cx.on_action(|_: &HideApp, cx: &mut App| cx.hide());
     cx.on_action(|_: &HideOthers, cx: &mut App| cx.hide_other_apps());
     cx.on_action(|_: &ShowAll, cx: &mut App| cx.unhide_other_apps());
@@ -172,12 +87,6 @@ pub fn init(cx: &mut App) {
             ),
         )
     });
-    // `OpenSettings` is handled by `AppShell` (opens the dedicated settings OS
-    // window — T16-009).
-    // `CheckForUpdates` is handled by `AppShell` (drives the auto-updater,
-    // T15-005) so the menu item, the command-palette entry and any shortcut
-    // share one code path.
-
     cx.set_menus(app_menus());
 
     #[cfg(target_os = "macos")]
@@ -191,7 +100,7 @@ fn notify(cx: &mut App, title: &'static str, body: &'static str) {
 }
 
 /// Rebind all key bindings from the merged `keymap.json` effective bindings
-/// (T19-008 — replaces the old `KeybindMap`-based `apply_keybinds`). Called by
+/// Called by
 /// `crate::keymap_loader` at startup and on every live-reload, so an edited
 /// `keymap.json` takes effect with no restart. GPUI derives the native
 /// menu-item accelerator hints from the same keymap, so the menu stays in
@@ -199,7 +108,7 @@ fn notify(cx: &mut App, title: &'static str, body: &'static str) {
 pub(crate) fn apply_keymap(
     cx: &mut App,
     effective: &[EffectiveBinding],
-    commands: &crate::commands::CommandDispatcher,
+    descriptors: &[CommandDescriptor],
 ) {
     cx.clear_key_bindings();
     cx.bind_keys(text_input_bindings());
@@ -208,13 +117,13 @@ pub(crate) fn apply_keymap(
         .iter()
         .cloned()
         .partition(|binding| binding.mode.is_some());
-    cx.bind_keys(bindings_from_keymap(&normal, commands));
-    // Key modes and chord hints are the keymap module's (ADR 0033); the shell
+    cx.bind_keys(bindings_from_keymap(&normal, descriptors));
+    // Key modes and chord hints are the keymap module's; the shell
     // only supplies the concrete actions.
     labonair_keymap_ui::modes::install(
         cx,
-        keymap_entries(&normal, commands),
-        keymap_entries(&in_modes, commands),
+        keymap_entries(&normal, descriptors),
+        keymap_entries(&in_modes, descriptors),
     );
 }
 
@@ -222,17 +131,17 @@ pub(crate) fn apply_keymap(
 /// module's mode runtime and chord hints.
 fn keymap_entries(
     effective: &[EffectiveBinding],
-    commands: &crate::commands::CommandDispatcher,
+    descriptors: &[CommandDescriptor],
 ) -> Vec<labonair_keymap_ui::modes::Entry> {
     effective
         .iter()
         .filter_map(|binding| {
-            let key = bindings_from_keymap(std::slice::from_ref(binding), commands).pop()?;
+            let key = bindings_from_keymap(std::slice::from_ref(binding), descriptors).pop()?;
             Some(labonair_keymap_ui::modes::Entry {
                 key,
                 mode: binding.mode.clone(),
                 exclusive: binding.exclusive,
-                label: labonair_keymap::modes::binding_label(binding, commands.iter()),
+                label: labonair_keymap::modes::binding_label(binding, descriptors.iter()),
             })
         })
         .collect()
@@ -295,97 +204,98 @@ fn text_input_bindings() -> Vec<KeyBinding> {
 }
 
 /// Fixed / OS-reserved accelerators — never customizable, so they never go
-/// through `keymap.json` at all (mirrors the pre-T19-008 hardcoded list).
+/// through `keymap.json` at all.
 fn fixed_bindings() -> Vec<KeyBinding> {
     vec![
-        KeyBinding::new("cmd-s", Save, None),
-        KeyBinding::new("cmd-shift-n", NewSshTab, None),
-        KeyBinding::new("ctrl-cmd-f", ToggleFullScreen, None),
-        KeyBinding::new("cmd-,", OpenSettings, None),
+        KeyBinding::new(
+            "cmd-s",
+            command_action(
+                labonair_workspace::command_ids::TAB_SAVE,
+                serde_json::Value::Null,
+            ),
+            None,
+        ),
+        KeyBinding::new(
+            "cmd-shift-n",
+            command_action(
+                labonair_hosts::command_ids::NEW_SSH_TAB,
+                serde_json::Value::Null,
+            ),
+            None,
+        ),
+        KeyBinding::new(
+            "ctrl-cmd-f",
+            command_action(
+                CommandId::new("view::ToggleFullScreen"),
+                serde_json::Value::Null,
+            ),
+            None,
+        ),
+        KeyBinding::new(
+            "cmd-,",
+            command_action(
+                labonair_settings::command_provider::OPEN,
+                serde_json::Value::Null,
+            ),
+            None,
+        ),
         KeyBinding::new("cmd-m", Minimize, None),
         KeyBinding::new("cmd-q", Quit, None),
         KeyBinding::new("cmd-h", HideApp, None),
     ]
 }
 
-/// Resolve a keymap action to a GPUI action. App/window commands keep their
-/// dedicated action types; commands with a registered owner handler use the
-/// generic typed bridge. Commands without executable behavior are skipped.
-fn action_for(
-    name: &str,
-    commands: &crate::commands::CommandDispatcher,
-) -> Option<Box<dyn Action>> {
-    let command = labonair_keymap::runtime::command_for_action(name)
-        .or_else(|| labonair_keymap::runtime::command_among(name, commands.iter()))?;
+fn command_action(command: CommandId, args: serde_json::Value) -> RunCommand {
+    RunCommand { command, args }
+}
+
+fn command_menu_item(name: &'static str, command: CommandId) -> MenuItem {
+    MenuItem::action(name, command_action(command, serde_json::Value::Null))
+}
+
+fn contextual_action_for_command(command: CommandId) -> Option<Box<dyn Action>> {
     Some(match command {
-        CommandId::OpenCommandPalette => Box::new(CommandPalette),
-        CommandId::OpenKeymapJson => Box::new(OpenKeymapJson),
-        CommandId::NewTerminalTab => Box::new(NewTerminalTab),
-        CommandId::NewEditorTab => Box::new(NewEditorTab),
-        CommandId::NewSshTab => Box::new(NewSshTab),
-        CommandId::NewSftpTab => Box::new(NewSftpTab),
-        CommandId::CloseTab => Box::new(CloseTab),
-        CommandId::NextTab => Box::new(NextTab),
-        CommandId::PrevTab => Box::new(PrevTab),
-        CommandId::SelectTab1 => Box::new(SelectTab1),
-        CommandId::SelectTab2 => Box::new(SelectTab2),
-        CommandId::SelectTab3 => Box::new(SelectTab3),
-        CommandId::SelectTab4 => Box::new(SelectTab4),
-        CommandId::SelectTab5 => Box::new(SelectTab5),
-        CommandId::SelectTab6 => Box::new(SelectTab6),
-        CommandId::SelectTab7 => Box::new(SelectTab7),
-        CommandId::SelectTab8 => Box::new(SelectTab8),
-        CommandId::SelectTab9 => Box::new(SelectTab9),
-        CommandId::SplitLeft => Box::new(SplitPaneLeft),
-        CommandId::SplitRight => Box::new(SplitPaneRight),
-        CommandId::SplitUp => Box::new(SplitPaneUp),
-        CommandId::SplitDown => Box::new(SplitPaneDown),
-        CommandId::ClosePane => Box::new(ClosePane),
-        CommandId::FocusNextPane => Box::new(FocusNextPane),
-        CommandId::FocusPrevPane => Box::new(FocusPrevPane),
-        CommandId::FocusPaneLeft => Box::new(FocusPaneLeft),
-        CommandId::FocusPaneRight => Box::new(FocusPaneRight),
-        CommandId::FocusPaneUp => Box::new(FocusPaneUp),
-        CommandId::FocusPaneDown => Box::new(FocusPaneDown),
-        CommandId::TogglePaneZoom => Box::new(TogglePaneZoom),
-        CommandId::MovePaneLeft => Box::new(MovePaneLeft),
-        CommandId::MovePaneRight => Box::new(MovePaneRight),
-        CommandId::MovePaneUp => Box::new(MovePaneUp),
-        CommandId::MovePaneDown => Box::new(MovePaneDown),
-        CommandId::Find => Box::new(Find),
-        CommandId::OpenFile => Box::new(OpenFile),
-        CommandId::ToggleSidebar => Box::new(ToggleSidebar),
-        CommandId::ToggleZenMode => Box::new(ToggleZenMode),
-        CommandId::ToggleFullScreen => Box::new(ToggleFullScreen),
-        CommandId::OpenHosts => Box::new(OpenHosts),
-        CommandId::OpenSettings => Box::new(OpenSettings),
-        CommandId::OpenProject => Box::new(OpenProject),
-        CommandId::ReturnToStandalone => Box::new(ReturnToStandalone),
-        CommandId::CheckForUpdates => Box::new(CheckForUpdates),
-        #[cfg(debug_assertions)]
-        CommandId::DebugCyclePanelDock => Box::new(DebugCyclePanelDock),
-        #[cfg(debug_assertions)]
-        CommandId::DebugToggleDockZoom => Box::new(DebugToggleDockZoom),
-        _ if commands.has_execution_handler(command) => Box::new(RunRegisteredCommand {
-            command,
-            args: serde_json::Value::Null,
-        }),
+        labonair_workspace::command_ids::PANE_SPLIT_LEFT => Box::new(SplitPaneLeft),
+        labonair_workspace::command_ids::PANE_SPLIT_RIGHT => Box::new(SplitPaneRight),
+        labonair_workspace::command_ids::PANE_SPLIT_UP => Box::new(SplitPaneUp),
+        labonair_workspace::command_ids::PANE_SPLIT_DOWN => Box::new(SplitPaneDown),
+        labonair_workspace::command_ids::PANE_CLOSE => Box::new(ClosePane),
+        labonair_workspace::command_ids::PANE_TOGGLE_ZOOM => Box::new(TogglePaneZoom),
         _ => return None,
     })
 }
 
-/// The GPUI action of a `["namespace::Action", {...}]` binding. It always goes
-/// through the registered-command bridge so the arguments travel with it.
-fn action_with_params(
+pub(crate) fn command_id_for_contextual_action(action: &dyn Action) -> Option<CommandId> {
+    let action = action.as_any();
+    if action.is::<SplitPaneLeft>() {
+        Some(labonair_workspace::command_ids::PANE_SPLIT_LEFT)
+    } else if action.is::<SplitPaneRight>() {
+        Some(labonair_workspace::command_ids::PANE_SPLIT_RIGHT)
+    } else if action.is::<SplitPaneUp>() {
+        Some(labonair_workspace::command_ids::PANE_SPLIT_UP)
+    } else if action.is::<SplitPaneDown>() {
+        Some(labonair_workspace::command_ids::PANE_SPLIT_DOWN)
+    } else if action.is::<ClosePane>() {
+        Some(labonair_workspace::command_ids::PANE_CLOSE)
+    } else if action.is::<TogglePaneZoom>() {
+        Some(labonair_workspace::command_ids::PANE_TOGGLE_ZOOM)
+    } else {
+        None
+    }
+}
+
+fn command_action_for_binding(
     binding: &EffectiveBinding,
-    commands: &crate::commands::CommandDispatcher,
+    descriptors: &[CommandDescriptor],
 ) -> Option<Box<dyn Action>> {
-    let args = binding.params.clone()?;
-    let command = labonair_keymap::runtime::command_for_action(&binding.action)
-        .or_else(|| labonair_keymap::runtime::command_among(&binding.action, commands.iter()))?;
-    commands
-        .has_execution_handler(command)
-        .then(|| Box::new(RunRegisteredCommand { command, args }) as Box<dyn Action>)
+    let command = labonair_keymap::runtime::command_among(&binding.action, descriptors.iter())?;
+    let args = binding.params.clone().unwrap_or(serde_json::Value::Null);
+    if args.is_null() {
+        if let Some(action) = contextual_action_for_command(command) {
+            return Some(action);
+        }
+    }
+    Some(Box::new(command_action(command, args)))
 }
 
 /// The GPUI action for an argument-taking keymap action
@@ -423,16 +333,13 @@ fn action_with_arg(binding: &EffectiveBinding) -> Option<Box<dyn Action>> {
 /// action) is skipped with a `tracing::warn!` instead of crashing the app.
 fn bindings_from_keymap(
     effective: &[EffectiveBinding],
-    commands: &crate::commands::CommandDispatcher,
+    descriptors: &[CommandDescriptor],
 ) -> Vec<KeyBinding> {
     let mut out = Vec::with_capacity(effective.len());
     for binding in effective {
         let Some(action) = labonair_keymap_ui::modes::action_for(binding)
             .or_else(|| action_with_arg(binding))
-            .or_else(|| match binding.params {
-                Some(_) => action_with_params(binding, commands),
-                None => action_for(&binding.action, commands),
-            })
+            .or_else(|| command_action_for_binding(binding, descriptors))
         else {
             continue; // no concrete Action for this command — not key-bindable yet.
         };
@@ -476,18 +383,21 @@ fn bindings_from_keymap(
     out
 }
 
-/// The full menu bar, structure/order/labels 1:1 with the reference
-/// `build_menu`.
+/// The full menu bar.
 fn app_menus() -> Vec<Menu> {
     vec![
         Menu {
             name: "Labonair".into(),
             items: vec![
                 MenuItem::action("About Labonair", About),
-                MenuItem::action("Settings\u{2026}", OpenSettings),
-                // Not in the reference menu — a deliberate T15-005 addition
-                // (the app ships its own macOS auto-updater).
-                MenuItem::action("Check for Updates\u{2026}", CheckForUpdates),
+                command_menu_item(
+                    "Settings\u{2026}",
+                    labonair_settings::command_provider::OPEN,
+                ),
+                command_menu_item(
+                    "Check for Updates\u{2026}",
+                    CommandId::new("app::CheckForUpdates"),
+                ),
                 MenuItem::separator(),
                 MenuItem::action("Hide Labonair", HideApp),
                 MenuItem::action("Hide Others", HideOthers),
@@ -499,15 +409,27 @@ fn app_menus() -> Vec<Menu> {
         Menu {
             name: "File".into(),
             items: vec![
-                MenuItem::action("Open Project…", OpenProject),
-                MenuItem::action("Return to Standalone", ReturnToStandalone),
-                MenuItem::action("New Terminal Tab", NewTerminalTab),
-                MenuItem::action("New SSH Tab", NewSshTab),
-                MenuItem::action("New SFTP Tab", NewSftpTab),
-                MenuItem::action("New Editor Tab", NewEditorTab),
-                MenuItem::action("Open File…", OpenFile),
+                command_menu_item(
+                    "Open Project…",
+                    labonair_workspace::command_ids::OPEN_PROJECT,
+                ),
+                command_menu_item(
+                    "Return to Standalone",
+                    labonair_workspace::command_ids::RETURN_TO_STANDALONE,
+                ),
+                command_menu_item(
+                    "New Terminal Tab",
+                    labonair_workspace::command_ids::TAB_NEW_TERMINAL,
+                ),
+                command_menu_item("New SSH Tab", labonair_hosts::command_ids::NEW_SSH_TAB),
+                command_menu_item("New SFTP Tab", labonair_hosts::command_ids::NEW_SFTP_TAB),
+                command_menu_item(
+                    "New Editor Tab",
+                    labonair_workspace::command_ids::TAB_NEW_EDITOR,
+                ),
+                command_menu_item("Open File…", labonair_editor::command_ids::OPEN_FILE),
                 MenuItem::separator(),
-                MenuItem::action("Close Tab", CloseTab),
+                command_menu_item("Close Tab", labonair_workspace::command_ids::TAB_CLOSE),
                 MenuItem::action("Close Pane", ClosePane),
             ],
         },
@@ -526,9 +448,15 @@ fn app_menus() -> Vec<Menu> {
         Menu {
             name: "View".into(),
             items: vec![
-                MenuItem::action("Toggle Sidebar", ToggleSidebar),
+                command_menu_item(
+                    "Toggle Sidebar",
+                    labonair_workspace::command_ids::SIDEBAR_TOGGLE,
+                ),
                 MenuItem::separator(),
-                MenuItem::action("Toggle Full Screen", ToggleFullScreen),
+                command_menu_item(
+                    "Toggle Full Screen",
+                    CommandId::new("view::ToggleFullScreen"),
+                ),
             ],
         },
         Menu {
@@ -541,12 +469,18 @@ fn app_menus() -> Vec<Menu> {
                 MenuItem::action("Close Pane", ClosePane),
                 MenuItem::action("Zoom Pane", TogglePaneZoom),
                 MenuItem::separator(),
-                MenuItem::action("Find\u{2026}", Find),
+                command_menu_item(
+                    "Find\u{2026}",
+                    labonair_workspace::command_ids::SEARCH_TOGGLE,
+                ),
             ],
         },
         Menu {
             name: "Connections".into(),
-            items: vec![MenuItem::action("Open Hosts", OpenHosts)],
+            items: vec![command_menu_item(
+                "Open Hosts",
+                labonair_hosts::command_provider::OPEN,
+            )],
         },
         Menu {
             name: "Window".into(),
@@ -554,11 +488,11 @@ fn app_menus() -> Vec<Menu> {
                 MenuItem::action("Minimize", Minimize),
                 MenuItem::action("Zoom", ZoomWindow),
                 MenuItem::separator(),
-                MenuItem::action("Keymap", OpenKeymapJson),
-                MenuItem::action("Settings", OpenSettings),
+                command_menu_item("Keymap", CommandId::new("keymap::OpenKeymap")),
+                command_menu_item("Settings", labonair_settings::command_provider::OPEN),
                 MenuItem::separator(),
-                MenuItem::action("Next Tab", NextTab),
-                MenuItem::action("Previous Tab", PrevTab),
+                command_menu_item("Next Tab", labonair_workspace::command_ids::TAB_NEXT),
+                command_menu_item("Previous Tab", labonair_workspace::command_ids::TAB_PREV),
             ],
         },
     ]
@@ -568,17 +502,27 @@ fn app_menus() -> Vec<Menu> {
 #[cfg(target_os = "macos")]
 fn dock_menu() -> Vec<MenuItem> {
     vec![
-        MenuItem::action("New Terminal Tab", NewTerminalTab),
-        MenuItem::action("New SSH Tab", NewSshTab),
+        command_menu_item(
+            "New Terminal Tab",
+            labonair_workspace::command_ids::TAB_NEW_TERMINAL,
+        ),
+        command_menu_item("New SSH Tab", labonair_hosts::command_ids::NEW_SSH_TAB),
         MenuItem::separator(),
-        MenuItem::action("Open Hosts", OpenHosts),
+        command_menu_item("Open Hosts", labonair_hosts::command_provider::OPEN),
     ]
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use labonair_command_palette_core::CommandProvider as _;
+    use gpui::TestAppContext;
+    use labonair_commands::{CommandServices, Commands};
+    use labonair_commands_core::{
+        Access, Actor, ArgKind, ArgSpec, CommandDescriptor, CommandErrorCode, CommandId,
+        CommandTarget, Scope,
+    };
+    use serde_json::json;
+    use std::{cell::RefCell, rc::Rc};
 
     /// Every default-keymap binding either resolves to a concrete `Action`
     /// and loads, or is a deliberate no-op (no menu action yet) — either way
@@ -592,22 +536,13 @@ mod tests {
             labonair_keymap::file::KeybindSource::Default,
             &default,
         )]);
-        let mut commands = crate::commands::register_builtin_commands();
-        // The terminal handlers need a live Workspace entity (registered at
-        // startup); stand in for them so the bindings resolve as they do there.
-        for descriptor in labonair_terminal::command_provider::TerminalCommandProvider.commands() {
-            commands.register(descriptor, |_shell, _window, _cx| {});
-        }
-        let loaded = bindings_from_keymap(&effective, &commands);
-        // Every action referenced in the shipped default asset has a concrete
-        // `menu::` Action in `action_for` (this test would fail loudly via
-        // count mismatch if a new default binding's action were forgotten
-        // there).
+        let descriptors = crate::commands::test_command_descriptors();
+        let loaded = bindings_from_keymap(&effective, &descriptors);
         let unbound: Vec<_> = effective
             .iter()
             .filter(|binding| {
                 action_with_arg(binding)
-                    .or_else(|| action_for(&binding.action, &commands))
+                    .or_else(|| command_action_for_binding(binding, &descriptors))
                     .is_none()
             })
             .map(|binding| format!("{} -> {}", binding.keystrokes, binding.action))
@@ -633,8 +568,8 @@ mod tests {
             labonair_keymap::file::KeybindSource::User,
             &file,
         )]);
-        let commands = crate::commands::register_builtin_commands();
-        let loaded = bindings_from_keymap(&effective, &commands);
+        let descriptors = crate::commands::test_command_descriptors();
+        let loaded = bindings_from_keymap(&effective, &descriptors);
         // The invalid keystroke payload is skipped, the other two load.
         assert_eq!(loaded.len(), 2);
         assert_eq!(
@@ -647,22 +582,64 @@ mod tests {
         );
     }
 
-    #[test]
-    fn argument_bindings_of_commands_carry_their_arguments() {
+    #[gpui::test]
+    fn a_binding_with_arguments_dispatches_the_command_with_them(cx: &mut TestAppContext) {
         let file = labonair_keymap::file::parse_keymap_jsonc(
-            r#"[{ "bindings": { "cmd-j": ["keymap::OpenKeymap", { "a": 1 }] } }]"#,
+            r#"[{ "bindings": { "cmd-j": ["test::AcceptArgs", { "count": 7 }] } }]"#,
         )
         .unwrap();
         let effective = labonair_keymap::file::merge_keymaps(&[(
             labonair_keymap::file::KeybindSource::User,
             &file,
         )]);
-        let mut commands = crate::commands::register_builtin_commands();
-        for descriptor in labonair_keymap::command_provider::KeymapCommandProvider.commands() {
-            commands.register(descriptor, |_shell, _window, _cx| {});
-        }
-        let action = action_with_params(&effective[0], &commands).expect("bridged action");
-        assert_eq!(action.name(), RunRegisteredCommand::name_for_type());
+        let id = CommandId::new("test::AcceptArgs");
+        let descriptor = CommandDescriptor::new(id, "Accept Args", "Test")
+            .with_access(Access::Change)
+            .with_scope(Scope::App)
+            .with_arg(ArgSpec::required("count", ArgKind::Integer, "Count"));
+        let received_args = Rc::new(RefCell::new(None));
+        let handler_args = received_args.clone();
+        let mut commands = Commands::default();
+        commands
+            .register(
+                descriptor.clone(),
+                Rc::new(move |call, _| {
+                    *handler_args.borrow_mut() = Some(call.args);
+                    gpui::Task::ready(Ok(serde_json::Value::Null))
+                }),
+            )
+            .expect("command registers");
+        let action = command_action_for_binding(&effective[0], &[descriptor])
+            .expect("registered command binding");
+        let run = action
+            .as_any()
+            .downcast_ref::<RunCommand>()
+            .expect("generic command action");
+        assert_eq!(run.args, json!({"count": 7}));
+        let command = run.command;
+        let args = run.args.clone();
+        let (sender, receiver) = std::sync::mpsc::channel();
+        cx.update(|cx| {
+            cx.set_global(commands);
+            cx.set_global(CommandServices::default());
+            let task = labonair_commands::dispatch(
+                cx,
+                command,
+                args,
+                Actor::User,
+                CommandTarget::default(),
+            );
+            cx.spawn(async move |_| {
+                let _ = sender.send(task.await);
+            })
+            .detach();
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            receiver.try_recv().expect("command completed").unwrap(),
+            serde_json::Value::Null
+        );
+        assert_eq!(*received_args.borrow(), Some(json!({"count": 7})));
     }
 
     #[test]
@@ -675,33 +652,14 @@ mod tests {
             labonair_keymap::file::KeybindSource::User,
             &file,
         )]);
-        let commands = crate::commands::register_builtin_commands();
-        assert!(bindings_from_keymap(&effective, &commands).is_empty());
-    }
-
-    #[test]
-    fn legacy_shortcuts_action_resolves_to_keymap_surface() {
-        let commands = crate::commands::register_builtin_commands();
-        assert!(action_for("settings::OpenShortcuts", &commands).is_some());
-        assert!(action_for("zed::OpenKeymap", &commands).is_some());
-        assert!(action_for(CommandId::OpenFile.action_name(), &commands).is_some());
+        let descriptors = crate::commands::test_command_descriptors();
+        assert!(bindings_from_keymap(&effective, &descriptors).is_empty());
     }
 
     #[test]
     fn owner_registered_editor_commands_load_through_the_generic_action() {
-        let provider = labonair_editor::command_provider::EditorCommandProvider;
-        let descriptors = provider.commands();
-        let mut commands = crate::commands::CommandDispatcher::default();
-        commands.register_provider(&provider);
-        for id in labonair_editor::command_provider::EXECUTABLE_EDITOR_COMMAND_IDS {
-            let descriptor = descriptors
-                .iter()
-                .find(|descriptor| descriptor.id == *id)
-                .expect("executable Editor command has owner metadata")
-                .clone();
-            commands.register(descriptor, |_shell, _window, _cx| {});
-        }
-        let effective = labonair_keymap::runtime::defaults_from_descriptors(commands.iter())
+        let descriptors = labonair_editor::command_provider::EditorCommandProvider.commands();
+        let effective = labonair_keymap::runtime::defaults_from_descriptors(descriptors.iter())
             .into_iter()
             .map(|binding| EffectiveBinding {
                 params: None,
@@ -718,32 +676,28 @@ mod tests {
                 exclusive: false,
             })
             .collect::<Vec<_>>();
-        let loaded = bindings_from_keymap(&effective, &commands);
+        let loaded = bindings_from_keymap(&effective, &descriptors);
         assert_eq!(loaded.len(), effective.len());
 
-        let action = action_for(
-            labonair_editor::command_ids::SELECT_LINE.action_name(),
-            &commands,
-        )
-        .expect("registered command action");
-        assert_eq!(action.name(), RunRegisteredCommand::name_for_type());
-        assert!(action_for(
-            labonair_editor::command_ids::SELECT_LINE.action_name(),
-            &crate::commands::CommandDispatcher::default()
-        )
-        .is_none());
+        let select_line = effective
+            .iter()
+            .find(|binding| {
+                binding.action == labonair_editor::command_ids::SELECT_LINE.action_name()
+            })
+            .expect("Select Line binding");
+        let action = command_action_for_binding(select_line, &descriptors)
+            .expect("registered command action");
+        assert_eq!(action.name(), RunCommand::name_for_type());
+        assert!(command_action_for_binding(select_line, &[]).is_none());
     }
 
     #[test]
-    fn legacy_and_current_editor_names_bind_through_the_registry() {
-        let commands = crate::commands::register_builtin_commands();
-        for name in ["editor::SelectLine", "editor.select-line"] {
-            assert_eq!(
-                labonair_keymap::runtime::command_among(name, commands.iter()),
-                Some(labonair_editor::command_ids::SELECT_LINE),
-                "{name} unresolved"
-            );
-        }
+    fn editor_names_bind_through_the_registry() {
+        let descriptors = labonair_editor::command_provider::EditorCommandProvider.commands();
+        assert_eq!(
+            labonair_keymap::runtime::command_among("editor::SelectLine", descriptors.iter()),
+            Some(labonair_editor::command_ids::SELECT_LINE)
+        );
     }
 
     #[test]
@@ -764,6 +718,130 @@ mod tests {
         );
         // GPUI wires the live window list into a submenu named exactly "Window".
         assert!(menus.iter().any(|m| m.name.as_ref() == "Window"));
+    }
+
+    #[gpui::test]
+    fn a_binding_for_a_window_command_without_a_window_reports_unavailable(
+        cx: &mut TestAppContext,
+    ) {
+        let id = CommandId::new("test::WindowCommand");
+        let descriptor = CommandDescriptor::new(id, "Window Command", "Test")
+            .with_access(Access::Change)
+            .with_scope(Scope::Window);
+        let file = labonair_keymap::file::parse_keymap_jsonc(
+            r#"[{ "bindings": { "cmd-j": "test::WindowCommand" } }]"#,
+        )
+        .unwrap();
+        let effective = labonair_keymap::file::merge_keymaps(&[(
+            labonair_keymap::file::KeybindSource::User,
+            &file,
+        )]);
+        let action = command_action_for_binding(&effective[0], std::slice::from_ref(&descriptor))
+            .expect("registered window command binding");
+        let run = action
+            .as_any()
+            .downcast_ref::<RunCommand>()
+            .expect("generic command action");
+        let command = run.command;
+        let args = run.args.clone();
+        let mut commands = Commands::default();
+        commands
+            .register(
+                descriptor,
+                Rc::new(|_, _| gpui::Task::ready(Ok(serde_json::Value::Null))),
+            )
+            .expect("command registers");
+        let (sender, receiver) = std::sync::mpsc::channel();
+        cx.update(|cx| {
+            cx.set_global(commands);
+            cx.set_global(CommandServices::default());
+            let task = labonair_commands::dispatch(
+                cx,
+                command,
+                args,
+                Actor::User,
+                CommandTarget::default(),
+            );
+            cx.spawn(async move |_| {
+                let _ = sender.send(task.await);
+            })
+            .detach();
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            receiver
+                .try_recv()
+                .expect("dispatch completed")
+                .expect_err("window scope needs a window")
+                .code,
+            CommandErrorCode::Unavailable
+        );
+    }
+
+    #[test]
+    fn every_menu_item_points_to_a_registered_command() {
+        let mut descriptors = crate::commands::test_command_descriptors();
+        descriptors.extend([
+            labonair_keymap::command_provider::open_descriptor(),
+            labonair_updater_ui::command_provider::command_descriptor(),
+            crate::shell_commands::full_screen_descriptor(),
+        ]);
+        let ids = descriptors
+            .iter()
+            .map(|descriptor| descriptor.id)
+            .collect::<std::collections::HashSet<_>>();
+        for menu in app_menus() {
+            assert_menu_items_registered(&menu.items, &ids);
+        }
+        #[cfg(target_os = "macos")]
+        assert_menu_items_registered(&dock_menu(), &ids);
+    }
+
+    fn assert_menu_items_registered(
+        items: &[MenuItem],
+        ids: &std::collections::HashSet<CommandId>,
+    ) {
+        for item in items {
+            match item {
+                MenuItem::Action { name, action, .. } => {
+                    let action = action.as_ref();
+                    let command = action
+                        .as_any()
+                        .downcast_ref::<RunCommand>()
+                        .map(|run| run.command)
+                        .or_else(|| command_id_for_contextual_action(action));
+                    if let Some(command) = command {
+                        assert!(
+                            ids.contains(&command),
+                            "menu item {name} has no descriptor for {command}"
+                        );
+                    } else {
+                        assert!(
+                            is_native_menu_action(action),
+                            "menu item {name} has an unregistered action"
+                        );
+                    }
+                }
+                MenuItem::Submenu(menu) => assert_menu_items_registered(&menu.items, ids),
+                MenuItem::Separator | MenuItem::SystemMenu(_) => {}
+            }
+        }
+    }
+
+    fn is_native_menu_action(action: &dyn Action) -> bool {
+        action.as_any().is::<About>()
+            || action.as_any().is::<HideApp>()
+            || action.as_any().is::<HideOthers>()
+            || action.as_any().is::<ShowAll>()
+            || action.as_any().is::<Quit>()
+            || action.as_any().is::<Minimize>()
+            || action.as_any().is::<ZoomWindow>()
+            || action.as_any().is::<Undo>()
+            || action.as_any().is::<Redo>()
+            || action.as_any().is::<Cut>()
+            || action.as_any().is::<Copy>()
+            || action.as_any().is::<Paste>()
+            || action.as_any().is::<SelectAll>()
     }
 
     #[cfg(target_os = "macos")]

@@ -8,8 +8,10 @@
 //! in the foundation-level [`labonair_theme_tokens`] crate and are re-exported
 //! here for compatibility. This crate owns the *runtime*: the `ThemeStore`
 //! entity, the built-in colour/icon registries, preview/activation, fonts, and
-//! user import/export.
+//! user theme files.
 
+mod bundled;
+pub mod command_ids;
 pub mod command_provider;
 pub mod fonts;
 pub mod icon_theme;
@@ -45,7 +47,7 @@ pub use fonts::{
 pub use icon_theme::{
     IconThemeMeta, IconThemeNotFoundError, IconThemeRegistry, MATERIAL_ICON_THEME_ID,
 };
-pub use import::{ThemeFile, ThemeFileConversion, ThemeFileVariant, COLOR_TOKENS};
+pub use import::{ThemeFile, ThemeFileVariant, COLOR_TOKENS};
 pub use prefs::{EditorThemeId, ThemePreference};
 pub use registry::{
     Appearance, ShadowSpec, ThemeFamilyContent, ThemeMeta, ThemeNotFoundError, ThemeRegistry,

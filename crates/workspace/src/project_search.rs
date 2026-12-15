@@ -1,19 +1,176 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Snenjih
 
-//! Workspace's narrow adapter for the Editor-owned project-search contract.
-//!
-//! This module owns neither query state nor result state. It translates one
-//! typed Editor request to the existing `labonair-filesystem::grep` provider
-//! and maps the response back once, on a blocking background task.
+//! [`ProjectSearch`]: the workspace's controller for the Editor-owned
+//! project-search contract. It owns which editor the session belongs to and
+//! the running operation; query and result state stay in that editor. Disk
+//! work runs on blocking background tasks.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
+use gpui::{App, Entity, Task};
 use labonair_editor::{
-    ProjectSearchHit, ProjectSearchQuery, ProjectSearchRequest, ProjectSearchResult,
+    MultiBuffer, MultiBufferSaveOutcome, MultiBufferSaveRequest, ProjectSearchHit,
+    ProjectSearchQuery, ProjectSearchRequest, ProjectSearchResult, ProjectSearchSnapshot,
 };
+use labonair_editor_ui::EditorView;
 use labonair_filesystem::grep::{fs_grep_with_options, GrepOptions, GrepResponse};
+use tokio::runtime::Handle as TokioHandle;
+
+const NO_ROOT: &str = "No filesystem root is available for this workspace.";
+
+pub(crate) struct ProjectSearch {
+    tokio: TokioHandle,
+    /// Document slot and editor of the session. It stays pinned while opening
+    /// results changes the active tab.
+    owner: Option<(u64, Entity<EditorView>)>,
+    /// Dropping it cancels the delivery of the running search.
+    task: Option<Task<()>>,
+}
+
+impl ProjectSearch {
+    pub(crate) fn new(tokio: TokioHandle) -> Self {
+        Self {
+            tokio,
+            owner: None,
+            task: None,
+        }
+    }
+
+    pub(crate) fn start(
+        &mut self,
+        slot: u64,
+        editor: Entity<EditorView>,
+        query: ProjectSearchQuery,
+        root: Option<PathBuf>,
+        open_files: Vec<PathBuf>,
+        cx: &mut App,
+    ) {
+        self.task = None;
+        self.owner = Some((slot, editor.clone()));
+        let request = editor.update(cx, |editor, cx| editor.begin_project_search(query, cx));
+        if request.query.text.is_empty() {
+            return;
+        }
+        let generation = request.generation;
+        let Some(root) = root else {
+            let _ = editor.update(cx, |editor, cx| {
+                editor.fail_project_search(generation, NO_ROOT, cx)
+            });
+            return;
+        };
+        let open_paths = relative_open_paths(&root, open_files);
+        let job = self
+            .tokio
+            .spawn_blocking(move || search_blocking(root, request, open_paths));
+        self.task = Some(cx.spawn(async move |cx| {
+            let result = job.await.map_err(|error| error.to_string()).and_then(|r| r);
+            let _ = cx.update(|cx| match result {
+                Ok(result) => {
+                    let _ =
+                        editor.update(cx, |editor, cx| editor.accept_project_search(result, cx));
+                }
+                Err(error) => {
+                    let _ = editor.update(cx, |editor, cx| {
+                        editor.fail_project_search(generation, error.clone(), cx)
+                    });
+                    labonair_notifications::notification_center(cx).update(cx, |center, cx| {
+                        center.push(
+                            labonair_notifications::Notification::problem(
+                                &crate::problems::PROJECT_SEARCH_FAILED,
+                                "The project search could not be completed.",
+                            )
+                            .source("editor")
+                            .details(error.clone())
+                            .dedupe_key(format!("editor:project-search:{error}")),
+                            cx,
+                        );
+                    });
+                }
+            });
+        }));
+    }
+
+    /// Stop waiting for the running search; the session stays.
+    pub(crate) fn cancel(&mut self) {
+        self.task = None;
+    }
+
+    /// End the session and hand back its editor.
+    pub(crate) fn end(&mut self) -> Option<Entity<EditorView>> {
+        self.task = None;
+        self.owner.take().map(|(_, editor)| editor)
+    }
+
+    /// The document of `slot` is gone.
+    pub(crate) fn release(&mut self, slot: u64) {
+        if self.owner.as_ref().is_some_and(|(owner, _)| *owner == slot) {
+            self.end();
+        }
+    }
+
+    pub(crate) fn snapshot(&self, cx: &App) -> Option<ProjectSearchSnapshot> {
+        let (_, editor) = self.owner.as_ref()?;
+        Some(editor.read(cx).project_search_snapshot())
+    }
+
+    pub(crate) fn move_selection(&self, delta: isize, cx: &mut App) -> Option<ProjectSearchHit> {
+        let (_, editor) = self.owner.as_ref()?;
+        editor.update(cx, |editor, _| editor.move_project_search_selection(delta))
+    }
+
+    /// Load the source files of search hits into the Editor-owned Multi-Buffer
+    /// model.
+    pub(crate) fn load_multibuffer(
+        &self,
+        root: Option<PathBuf>,
+        hits: Vec<ProjectSearchHit>,
+        callback: impl FnOnce(Result<MultiBuffer, String>, &mut App) + 'static,
+        cx: &mut App,
+    ) {
+        let Some(root) = root else {
+            callback(Err(NO_ROOT.to_string()), cx);
+            return;
+        };
+        let job = self
+            .tokio
+            .spawn_blocking(move || crate::project_multibuffer::load(&root, &hits, 3));
+        cx.spawn(async move |cx| {
+            let result = job.await.map_err(|error| error.to_string()).and_then(|r| r);
+            let _ = cx.update(|cx| callback(result, cx));
+        })
+        .detach();
+    }
+
+    /// Save dirty Multi-Buffer files. All disk identities are checked before
+    /// the first write; a later I/O failure returns already saved files so
+    /// Editor can accept those revisions.
+    pub(crate) fn save_multibuffer(
+        &self,
+        root: Option<PathBuf>,
+        requests: Vec<MultiBufferSaveRequest>,
+        callback: impl FnOnce(Result<MultiBufferSaveOutcome, String>, &mut App) + 'static,
+        cx: &mut App,
+    ) {
+        if requests.is_empty() {
+            callback(Ok(MultiBufferSaveOutcome::default()), cx);
+            return;
+        }
+        let Some(root) = root else {
+            callback(Err(NO_ROOT.to_string()), cx);
+            return;
+        };
+        let job = self
+            .tokio
+            .spawn_blocking(move || crate::project_multibuffer::save(&root, requests));
+        cx.spawn(async move |cx| {
+            let result = job.await.map_err(|error| error.to_string()).and_then(|r| r);
+            let _ = cx.update(|cx| callback(result, cx));
+        })
+        .detach();
+    }
+}
 
 pub(crate) fn search_blocking(
     root: PathBuf,

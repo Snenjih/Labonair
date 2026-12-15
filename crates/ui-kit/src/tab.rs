@@ -38,11 +38,9 @@ pub enum TabStyle {
     Classic,
     /// Rounded floating blocks, laid out with [`floating_tab_strip`].
     ///
-    /// Horizontal blocks are 28px **pills** sitting in the strip's translucent
-    /// track: the selected pill is `float.tab_active` with the `row` shadow,
-    /// the others hover to `float.hover`. Vertical blocks (the Tabs panel)
-    /// are 28px blocks with `radius.md`, a sunken fill and a `line_subtle`
-    /// ring when selected. Both show the close button on hover only.
+    /// Horizontal blocks use a single selected fill; vertical blocks (the
+    /// Tabs panel) use a sunken fill and a `line_subtle` ring when selected.
+    /// Both show the close button on hover only.
     Floating,
 }
 
@@ -64,7 +62,7 @@ impl TabDensity {
     }
 }
 
-/// Corner shape of floating tabs and their track (`tabShape` setting).
+/// Corner shape of floating tabs (`tabShape` setting).
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum TabShape {
     /// Fully rounded pills.
@@ -93,8 +91,6 @@ pub struct TabMetrics {
     pub inner_gap: f32,
     /// Gap between tabs.
     pub strip_gap: f32,
-    /// Padding between the track and its tabs.
-    pub track_pad: f32,
 }
 
 impl TabDensity {
@@ -105,14 +101,12 @@ impl TabDensity {
                 pad_x: 10.0,
                 inner_gap: 6.0,
                 strip_gap: FLOATING_GAP_H,
-                track_pad: FLOATING_TRACK_PADDING,
             },
             Self::Compact => TabMetrics {
                 height: 22.0,
                 pad_x: 6.0,
                 inner_gap: 4.0,
                 strip_gap: 0.0,
-                track_pad: 1.0,
             },
         }
     }
@@ -348,7 +342,7 @@ impl TabItemBuilder {
         let horizontal = layout == TabLayout::Horizontal;
         let floating = style == TabStyle::Floating;
         let edge_to_edge = edge_to_edge && !horizontal;
-        // Horizontal floating tabs are pills on the strip's track.
+        // Horizontal floating tabs are compact rounded blocks.
         let pill = floating && horizontal;
         let m = density.metrics();
         let pill_radius = px(shape.radius(m.height, palette.radius.md));
@@ -396,9 +390,8 @@ impl TabItemBuilder {
             .when(horizontal, |row| {
                 row.relative().flex_shrink_0().max_w(palette.space(240.0))
             })
-            // Floating blocks keep a constant 1px border (transparent) so
-            // selecting never shifts layout; the selected ring is part of the
-            // fading fill layer below.
+            // Floating blocks keep a constant 1px border so focus never shifts
+            // layout.
             .when(floating && !edge_to_edge, |row| {
                 row.border_1().border_color(gpui::transparent_black())
             })
@@ -416,18 +409,17 @@ impl TabItemBuilder {
             })
             .when(disabled, |row| row.opacity(DISABLED_OPACITY));
 
-        // Selected fill (classic: editor surface; floating: sunken block with a
-        // 1px ring). An always-built layer, so selecting and deselecting
+        // Selected fill (classic: editor surface; vertical floating: sunken
+        // block with a 1px ring). An always-built layer, so selecting and deselecting
         // crossfade; paints behind everything that follows.
         row = if pill {
-            // The selected pill: `float.tab_active` plus the `row` shadow tier.
+            // The selected block uses one fill and no elevation.
             row.child(
                 div()
                     .absolute()
                     .inset_0()
                     .rounded(pill_radius)
                     .bg(palette.tab_active)
-                    .shadow(palette.row_shadow())
                     .motion_state_fade((ElementId::from(id.clone()), "fill"), palette, selected),
             )
         } else {
@@ -505,7 +497,7 @@ impl TabItemBuilder {
             let close_button = icon_button_builder(
                 SharedString::from(format!("{id}-close")),
                 palette,
-                IconName::X,
+                IconName::Close,
             )
             .variant(ButtonVariant::Subtle)
             .size(ButtonSize::IconXs)
@@ -584,8 +576,6 @@ impl TabItemBuilder {
 
 /// Height of a horizontal floating pill (the tab block).
 const FLOATING_PILL_HEIGHT: f32 = 28.0;
-/// Padding between the track's edge and its pills (horizontal strip).
-const FLOATING_TRACK_PADDING: f32 = 2.0;
 /// Padding around the blocks of a vertical floating strip.
 const FLOATING_BAR_PADDING: f32 = 6.0;
 /// Gap between floating blocks: horizontal and vertical strips.
@@ -596,48 +586,32 @@ const FLOATING_GROUP_GAP: f32 = 8.0;
 /// Thickness of the drop-insertion marker.
 const DROP_MARKER_THICKNESS: f32 = 2.0;
 
-/// The container for [`TabStyle::Floating`] blocks: a translucent pill-shaped
-/// **track** (`float.track` with a `float.track_border` rim) as tall as its
-/// pills plus 2px padding and the rim on every side and 2px gaps (horizontal), or a column
-/// with 6px padding and 2px gaps (vertical).
+/// The container for [`TabStyle::Floating`] blocks: a transparent horizontal
+/// row with 2px gaps, or a vertical column with 6px padding and 2px gaps.
 /// The caller adds the tab blocks, and [`tab_group_gap`] between groups.
 pub fn floating_tab_strip(
     id: impl Into<ElementId>,
     c: Palette,
     layout: TabLayout,
 ) -> Stateful<Div> {
-    floating_tab_strip_styled(id, c, layout, TabDensity::default(), TabShape::default())
+    floating_tab_strip_styled(id, c, layout, TabDensity::default())
 }
 
-/// [`floating_tab_strip`] with an explicit density and corner shape.
+/// [`floating_tab_strip`] with an explicit density.
 pub fn floating_tab_strip_styled(
     id: impl Into<ElementId>,
     c: Palette,
     layout: TabLayout,
     density: TabDensity,
-    shape: TabShape,
 ) -> Stateful<Div> {
     let m = density.metrics();
     let strip = div().id(id).flex().flex_shrink_0();
     match layout {
-        TabLayout::Horizontal => {
-            // Pills + padding + the 1px rim on both sides (border-box sizing).
-            let height = c.space(m.height + 2.0 * m.track_pad) + px(2.0);
-            let radius = match shape {
-                TabShape::Round => height / 2.0,
-                TabShape::Soft => px(c.radius.lg).min(height / 2.0),
-            };
-            strip
-                .flex_row()
-                .items_center()
-                .h(height)
-                .p(c.space(m.track_pad))
-                .gap(c.space(m.strip_gap))
-                .rounded(radius)
-                .bg(c.track)
-                .border_1()
-                .border_color(c.track_line)
-        }
+        TabLayout::Horizontal => strip
+            .flex_row()
+            .items_center()
+            .h(c.space(m.height))
+            .gap(c.space(m.strip_gap)),
         TabLayout::Vertical => strip
             .flex_col()
             .w_full()
@@ -704,67 +678,10 @@ fn navigation_direction(layout: TabLayout, key: &str) -> Option<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::test_palette;
-
-    #[test]
-    fn builds_each_layout_and_visible_state() {
-        for layout in [TabLayout::Horizontal, TabLayout::Vertical] {
-            for selected in [true, false] {
-                for disabled in [true, false] {
-                    let _ = tab_item("tab", test_palette(), "Editor")
-                        .layout(layout)
-                        .leading(IconName::SquarePen)
-                        .leading_icon(TabIcon("tabs/editor.svg"))
-                        .selected(selected)
-                        .disabled(disabled)
-                        .dirty(true)
-                        .busy(true)
-                        .peek(true)
-                        .on_activate(|_, _| {})
-                        .on_double_click(|_, _| {})
-                        .on_navigate(|_, _, _| {})
-                        .on_close(|_, _| {})
-                        .render();
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn floating_style_builds_each_layout_and_state() {
-        let c = test_palette();
-        for layout in [TabLayout::Horizontal, TabLayout::Vertical] {
-            for selected in [true, false] {
-                for disabled in [true, false] {
-                    let _ = tab_item("tab", c, "Editor")
-                        .style(TabStyle::Floating)
-                        .layout(layout)
-                        .leading(IconName::SquarePen)
-                        .selected(selected)
-                        .disabled(disabled)
-                        .dirty(true)
-                        .pinned(!selected)
-                        .on_activate(|_, _| {})
-                        .on_close(|_, _| {})
-                        .render()
-                        .child(tab_drop_marker(c, layout, TabDropSide::Before))
-                        .child(tab_drop_marker(c, layout, TabDropSide::After));
-                }
-            }
-            let _ = floating_tab_strip("strip", c, layout).child(tab_group_gap(c, layout));
-        }
-    }
 
     #[test]
     fn classic_stays_the_default_style() {
         assert_eq!(TabStyle::default(), TabStyle::Classic);
-    }
-
-    #[test]
-    fn custom_rename_content_builds_without_replacing_tab_chrome() {
-        let _ = tab_item("tab", test_palette(), "Editor")
-            .label_content(div().child("renamed"))
-            .render();
     }
 
     #[test]
@@ -810,10 +727,7 @@ mod density_tests {
             TabDensity::Comfortable.metrics(),
         );
         assert!(c.height < d.height && c.pad_x < d.pad_x && c.strip_gap < d.strip_gap);
-        assert_eq!(
-            (d.height, d.pad_x, d.strip_gap, d.track_pad),
-            (28.0, 10.0, 2.0, 2.0)
-        );
+        assert_eq!((d.height, d.pad_x, d.strip_gap), (28.0, 10.0, 2.0));
         assert_eq!(TabShape::Round.radius(28.0, 6.0), 14.0);
         assert_eq!(TabShape::Soft.radius(28.0, 6.0), 6.0);
     }

@@ -8,13 +8,11 @@
 
 use labonair_persistence::Database;
 use labonair_secrets::{get_password, SecretsState};
+use labonair_secrets::{CREDENTIAL_SERVICE, HOST_SERVICE};
 use labonair_ssh_transport::client::{override_route_ids, route_ids, JumpRouteError};
 use rusqlite::{params, Connection, OptionalExtension};
 
 use crate::protocol::{CredentialRecord, HostRecord, SecretEntry, SshHostSnapshot};
-
-const HOST_SECRET: &str = "labonair-app";
-const CREDENTIAL_SECRET: &str = "labonair-cred";
 
 fn host_row(conn: &Connection, id: &str) -> Result<Option<HostRecord>, String> {
     conn.query_row(
@@ -133,11 +131,11 @@ pub fn build(
     let (hosts, credentials) = (snapshot.hosts.clone(), snapshot.credentials.clone());
     for host in &hosts {
         if host.auth_method == "password" {
-            add_secret(HOST_SECRET, &host.id);
+            add_secret(HOST_SERVICE, &host.id);
         }
     }
     for credential in credentials.iter().filter(|c| c.has_secret) {
-        add_secret(CREDENTIAL_SECRET, &credential.id);
+        add_secret(CREDENTIAL_SERVICE, &credential.id);
     }
     Ok(snapshot)
 }
@@ -214,10 +212,10 @@ mod tests {
             .unwrap();
         insert_host(&db, "jump", "password", None, None);
         insert_host(&db, "target", "key", Some("c1"), Some("jump"));
-        labonair_secrets::store_password(&secrets, HOST_SECRET, "jump", "jump-pw").unwrap();
-        labonair_secrets::store_password(&secrets, CREDENTIAL_SECRET, "c1", "passphrase").unwrap();
+        labonair_secrets::store_password(&secrets, HOST_SERVICE, "jump", "jump-pw").unwrap();
+        labonair_secrets::store_password(&secrets, CREDENTIAL_SERVICE, "c1", "passphrase").unwrap();
         // Not read by a key-auth connect: must not travel.
-        labonair_secrets::store_password(&secrets, HOST_SECRET, "target", "unused").unwrap();
+        labonair_secrets::store_password(&secrets, HOST_SERVICE, "target", "unused").unwrap();
 
         let snapshot = build(&db, &secrets, "target", None).unwrap();
         let ids: Vec<_> = snapshot.hosts.iter().map(|h| h.id.as_str()).collect();
@@ -247,7 +245,7 @@ mod tests {
             ("mid", "pw-mid"),
             ("inner", "unused"),
         ] {
-            labonair_secrets::store_password(&secrets, HOST_SECRET, id, v).unwrap();
+            labonair_secrets::store_password(&secrets, HOST_SERVICE, id, v).unwrap();
         }
         let snapshot = build(&db, &secrets, "target", None).unwrap();
         let ids: Vec<_> = snapshot.hosts.iter().map(|h| h.id.as_str()).collect();

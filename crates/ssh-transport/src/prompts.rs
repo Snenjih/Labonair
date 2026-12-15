@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Snenjih
 
 //! Prompt broker for sessions that have no tab-owned prompt UI (jump hops,
-//! later forward sessions). ADR 0016 §2. The main-hop `TrustState` retry flow
+//! later forward sessions). ADR 0009 §3. The main-hop `TrustState` retry flow
 //! is separate and unchanged.
 
 use labonair_ssh::{HopInfo, PendingPrompt, PromptAnswer, PromptKind, PromptRequestId};

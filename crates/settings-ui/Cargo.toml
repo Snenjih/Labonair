@@ -9,9 +9,10 @@ name = "labonair_settings_ui"
 path = "src/settings_ui.rs"
 
 [dependencies]
+labonair-util = { path = "../util" }
+labonair-problems = { path = "../problems" }
 gpui = { workspace = true }
 gpui-component = { workspace = true }
-serde = { workspace = true }
 serde_json = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
@@ -19,17 +20,19 @@ uuid = { workspace = true }
 labonair-theme = { path = "../theme" }
 labonair-theme-ui = { path = "../theme-ui" }
 labonair-ui-kit = { path = "../ui-kit" }
-labonair-gpui-ext = { path = "../gpui-ext" }
 labonair-notifications = { path = "../notifications" }
-labonair-command-palette = { path = "../command-palette" }
-labonair-command-palette-core = { path = "../command-palette-core" }
-labonair-command-palette-runtime = { path = "../command-palette-runtime" }
-labonair-filesystem = { path = "../filesystem" }
-# T19-004: the UI is generated from the typed `SettingsContent` tree via the
-# layered `SettingsStore` global (T19-002/003) instead of the old
+labonair-commands = { path = "../commands" }
+labonair-commands-core = { path = "../commands-core" }
+# Settings host controls dispatch Terminal-owned command ids through the shared registry.
+labonair-terminal = { path = "../terminal" }
+# The UI is generated from the typed `SettingsContent` tree via the
+# layered `SettingsStore` global
 # hand-maintained `FIELDS` table.
 labonair-settings = { path = "../settings" }
 labonair-settings-content = { path = "../settings-content" }
 
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }
+
+[lints]
+workspace = true

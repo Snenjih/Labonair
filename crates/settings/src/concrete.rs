@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Snenjih
 
-//! Concrete `Settings` structs for the app's main feature areas (T19-002
-//! Anweisung #5). Each wraps its `SettingsContent` area, resolved against
+//! Concrete `Settings` structs for the app's main feature areas. Each wraps its
+//! `SettingsContent` area, resolved against
 //! that area's own `defaults()` so every field is guaranteed `Some` (as long
 //! as the area's `defaults()` populates every leaf, which
 //! `labonair-settings-content`'s own tests enforce).
 //!
-//! These slices are the *single* settings surface every feature reads from —
-//! the legacy `Preferences` / `PreferencesStore` / `GlobalPreferences` bridge
-//! was retired once every call site moved onto `XSettings::get(cx)`.
+//! These slices are the *single* settings surface every feature reads from.
 
 use labonair_settings_content::{
     appearance::{Animations, AppearanceContent, PaneLayout},
@@ -20,12 +18,9 @@ use labonair_settings_content::{
         EditorMinimapThumbBorder, EditorMinimapVisibility, EditorModalMode,
         EditorScrollbarVisibility, MultiCursorModifier, SearchSeedBehavior, VimCursorShape,
     },
-    file_manager::{default_sftp_columns, FileManagerContent, SftpColumn},
-    general::{ControlSocketSetting, GeneralContent, StartupTab, ThemePref},
-    terminal::{
-        CursorStyle, FastScrollModifier, OrphanSessions, ResumeOnRestore, SessionHostMode,
-        TerminalContent, DEFAULT_WORD_SEPARATOR,
-    },
+    file_manager::{FileManagerContent, SftpColumn},
+    general::{ControlSocketSetting, GeneralContent, ServerLifetime, StartupTab, ThemePref},
+    terminal::{AgentStatusAlertsContent, CursorStyle, FastScrollModifier, TerminalContent},
     typography::FontConfig,
     workspace::{PaletteSearchMode, WorkspaceContent},
     MergeFrom, SettingsContent,
@@ -34,10 +29,11 @@ use labonair_settings_content::{
 use crate::settings_trait::Settings;
 use crate::RegisterSetting;
 
-fn bounded_finite_float(value: Option<f32>, default: f32, min: f32, max: f32) -> f32 {
+fn bounded_finite_float(value: Option<f32>, default: Option<f32>, min: f32, max: f32) -> f32 {
     value
         .filter(|value| value.is_finite())
-        .unwrap_or(default)
+        .or(default)
+        .unwrap_or_default()
         .clamp(min, max)
 }
 
@@ -63,19 +59,24 @@ impl GeneralSettings {
         self.0.control_socket.unwrap_or_default()
     }
 
+    /// Whether the session server stops with the app (ADR 0007).
+    pub fn server_lifetime(&self) -> ServerLifetime {
+        self.0.server_lifetime.unwrap_or_default()
+    }
+
     /// App color-mode preference (`System` follows the OS appearance).
     pub fn theme_pref(&self) -> ThemePref {
-        self.0.theme.unwrap_or(ThemePref::System)
+        self.0.theme.unwrap_or_default()
     }
 
     /// Check for new versions automatically on launch.
     pub fn check_for_updates(&self) -> bool {
-        self.0.check_for_updates.unwrap_or(true)
+        self.0.check_for_updates.unwrap_or_default()
     }
 
     /// Reopen the previous tabs / split layout on the next launch.
     pub fn session_restore(&self) -> bool {
-        self.0.session_restore.unwrap_or(true)
+        self.0.session_restore.unwrap_or_default()
     }
 
     /// What opens on launch when there is no session snapshot to restore.
@@ -96,10 +97,6 @@ impl Settings for ThemeSettings {
     fn from_settings(content: &SettingsContent) -> Self {
         let mut merged = AppearanceContent::defaults();
         merged.merge_from(&content.appearance);
-        // Legacy `reduceMotion: true` without an explicit level means "off".
-        if content.appearance.animations.is_none() && merged.reduce_motion == Some(true) {
-            merged.animations = Some(Animations::Off);
-        }
         Self(merged)
     }
 }
@@ -109,12 +106,8 @@ impl ThemeSettings {
         &self.0
     }
 
-    pub fn app_theme(&self) -> &str {
-        self.0.app_theme.as_deref().unwrap_or("default")
-    }
-
     pub fn icon_theme(&self) -> &str {
-        self.0.icon_theme.as_deref().unwrap_or("default")
+        self.0.icon_theme.as_deref().unwrap_or_default()
     }
 
     /// The configured motion level (`system` is resolved by the theme bridge).
@@ -129,17 +122,17 @@ impl ThemeSettings {
 
     /// Whether the active pane is outlined.
     pub fn pane_highlight(&self) -> bool {
-        self.0.pane_highlight.unwrap_or(false)
+        self.0.pane_highlight.unwrap_or_default()
     }
 
     /// Active-pane outline colour (hex).
     pub fn pane_highlight_color(&self) -> &str {
-        self.0.pane_highlight_color.as_deref().unwrap_or("")
+        self.0.pane_highlight_color.as_deref().unwrap_or_default()
     }
 
     /// Active-pane outline opacity, percent (0–100).
     pub fn pane_highlight_opacity(&self) -> u32 {
-        self.0.pane_highlight_opacity.unwrap_or(100).min(100)
+        self.0.pane_highlight_opacity.unwrap_or_default().min(100)
     }
 
     /// Per-theme light/dark variant selection (`themeVariantOverrides`).
@@ -149,77 +142,69 @@ impl ThemeSettings {
 
     /// Where the tab strip is drawn (`"titlebar"` | `"sidebar"` | …).
     pub fn tabs_location(&self) -> &str {
-        self.0.tabs_location.as_deref().unwrap_or("titlebar")
+        self.0.tabs_location.as_deref().unwrap_or_default()
     }
 
     /// Tabs split the whole strip equally.
     pub fn tab_fill_space(&self) -> bool {
-        self.0.tab_fill_space.unwrap_or(false)
-    }
-
-    /// Whether the backdrop strip behind the tabs is drawn.
-    pub fn tab_bar_background(&self) -> bool {
-        self.0.tab_bar_background.unwrap_or(true)
+        self.0.tab_fill_space.unwrap_or_default()
     }
 
     /// `"round"` | `"soft"`.
     pub fn tab_shape(&self) -> &str {
-        self.0.tab_shape.as_deref().unwrap_or("round")
+        self.0.tab_shape.as_deref().unwrap_or_default()
     }
 
     /// Inactive panes are darkened.
     pub fn dim_inactive_panes(&self) -> bool {
-        self.0.dim_inactive_panes.unwrap_or(false)
+        self.0.dim_inactive_panes.unwrap_or_default()
     }
 
     /// Zen mode keeps the status bar visible.
     pub fn zen_mode_show_statusbar(&self) -> bool {
-        self.0.zen_mode_show_statusbar.unwrap_or(true)
+        self.0.zen_mode_show_statusbar.unwrap_or_default()
     }
 
-    /// UI-chrome typography (ADR 0017).
+    /// UI-chrome typography (ADR 0010).
     pub fn font(&self) -> FontConfig {
         FontConfig {
             family: self.0.app_font_family.clone().unwrap_or_default(),
-            size: self.0.app_font_size.unwrap_or(13),
+            size: self.0.app_font_size.unwrap_or_default(),
             weight: self.0.app_font_weight.unwrap_or_default().0,
-            line_height: self.0.app_line_height.unwrap_or(1.6),
-            ligatures: self.0.app_font_ligatures.unwrap_or(true),
+            line_height: self.0.app_line_height.unwrap_or_default(),
+            ligatures: self.0.app_font_ligatures.unwrap_or_default(),
         }
     }
 
-    // ── T20-007 `theme_settings` layer ───────────────────────────────────
-
     /// Font smoothing token (`"system"` | `"none"` | `"light"` | `"medium"` | `"strong"`).
     pub fn font_smoothing(&self) -> &str {
-        self.0.font_smoothing.as_deref().unwrap_or("system")
+        self.0.font_smoothing.as_deref().unwrap_or_default()
     }
 
     /// UI density token (`"compact"` | `"default"` | `"comfortable"`).
     pub fn ui_density(&self) -> &str {
-        self.0.ui_density.as_deref().unwrap_or("default")
+        self.0.ui_density.as_deref().unwrap_or_default()
     }
 
-    /// Corner-radius multiplier (`1.0` = unchanged). Legacy pixel values are
-    /// converted during the versioned settings migration.
+    /// Corner-radius multiplier (`1.0` = unchanged).
     pub fn corner_radius_scale(&self) -> f32 {
-        self.0.corner_radius_scale.unwrap_or(1.0)
+        self.0.corner_radius_scale.unwrap_or_default()
     }
 
     /// Whether window chrome and surfaces are translucent over the native
     /// window blur (default `false`: opaque fill-contrast surfaces).
     pub fn translucent_surfaces(&self) -> bool {
-        self.0.translucent_surfaces.unwrap_or(false)
+        self.0.translucent_surfaces.unwrap_or_default()
     }
 
     /// Glass transparency 0–100 (default 30).
     pub fn glass_transparency(&self) -> u8 {
-        self.0.glass_transparency.unwrap_or(30).min(100) as u8
+        self.0.glass_transparency.unwrap_or_default().min(100) as u8
     }
 
     /// Glass blur strength 0–100 (default 40).
     pub fn glass_blur(&self) -> u8 {
-        self.0.glass_blur.unwrap_or(40).min(100) as u8
+        self.0.glass_blur.unwrap_or_default().min(100) as u8
     }
 }
 
@@ -257,53 +242,53 @@ impl TerminalSettings {
     }
 
     pub fn terminal_opacity(&self) -> u32 {
-        self.0.terminal_opacity.unwrap_or(100)
+        self.0.terminal_opacity.unwrap_or_default()
     }
 
     pub fn copy_on_select(&self) -> bool {
-        self.0.terminal_copy_on_select.unwrap_or(false)
+        self.0.terminal_copy_on_select.unwrap_or_default()
     }
 
     pub fn right_click_pastes(&self) -> bool {
-        self.0.terminal_right_click_pastes.unwrap_or(false)
+        self.0.terminal_right_click_pastes.unwrap_or_default()
     }
 
     pub fn option_as_meta(&self) -> bool {
-        self.0.terminal_option_as_meta.unwrap_or(false)
+        self.0.terminal_option_as_meta.unwrap_or_default()
     }
 
-    /// Terminal typography (ADR 0017).
+    /// Terminal typography (ADR 0010).
     pub fn font(&self) -> FontConfig {
         FontConfig {
             family: self.0.terminal_font_family.clone().unwrap_or_default(),
-            size: self.0.terminal_font_size.unwrap_or(14),
+            size: self.0.terminal_font_size.unwrap_or_default(),
             weight: self.0.terminal_font_weight.unwrap_or_default().0,
-            line_height: self.0.terminal_line_height.unwrap_or(1.05),
-            ligatures: self.0.terminal_font_ligatures.unwrap_or(true),
+            line_height: self.0.terminal_line_height.unwrap_or_default(),
+            ligatures: self.0.terminal_font_ligatures.unwrap_or_default(),
         }
     }
 
     /// Total scrollback the emulator keeps in memory, in rows.
     pub fn scrollback(&self) -> u32 {
-        self.0.terminal_scrollback.unwrap_or(5_000)
+        self.0.terminal_scrollback.unwrap_or_default()
     }
 
     /// Login shell override (empty = the OS default shell).
     pub fn shell(&self) -> &str {
-        self.0.terminal_shell.as_deref().unwrap_or("")
+        self.0.terminal_shell.as_deref().unwrap_or_default()
     }
 
     /// Cursor shape.
     pub fn cursor_style(&self) -> CursorStyle {
-        self.0.terminal_cursor_style.unwrap_or(CursorStyle::Bar)
+        self.0.terminal_cursor_style.unwrap_or_default()
     }
 
     /// Whether programs' cursor-shape requests (DECSCUSR) are ignored.
     pub fn notifications(&self) -> bool {
-        self.0.terminal_notifications.unwrap_or(true)
+        self.0.terminal_notifications.unwrap_or_default()
     }
     pub fn cursor_force_style(&self) -> bool {
-        self.0.terminal_cursor_force_style.unwrap_or(false)
+        self.0.terminal_cursor_force_style.unwrap_or_default()
     }
 
     /// User fallback families for terminal glyphs, normalized (trimmed, no
@@ -317,34 +302,25 @@ impl TerminalSettings {
         )
     }
 
-    /// Horizontal terminal padding in pixels before density scaling, within
-    /// -1..=64; `-1` = automatic.
-    pub fn padding_x(&self) -> i32 {
-        self.0.terminal_padding_x.unwrap_or(-1).clamp(-1, 64)
-    }
-
-    /// Vertical terminal padding; like [`Self::padding_x`].
-    pub fn padding_y(&self) -> i32 {
-        self.0.terminal_padding_y.unwrap_or(-1).clamp(-1, 64)
-    }
-
     /// Minimum text contrast ratio, within 1.0..=21.0; `1.0` = off.
     pub fn minimum_contrast(&self) -> f32 {
-        self.0
-            .terminal_minimum_contrast
-            .filter(|ratio| ratio.is_finite())
-            .map_or(1.0, |ratio| ratio.clamp(1.0, 21.0))
+        bounded_finite_float(
+            self.0.terminal_minimum_contrast,
+            TerminalContent::defaults().terminal_minimum_contrast,
+            1.0,
+            21.0,
+        )
     }
 
     pub fn cursor_blink(&self) -> bool {
-        self.0.terminal_cursor_blink.unwrap_or(true)
+        self.0.terminal_cursor_blink.unwrap_or_default()
     }
 
     /// Cursor blink half-period, in milliseconds (clamped to a sane range).
     pub fn cursor_blink_interval_ms(&self) -> u64 {
         self.0
             .terminal_cursor_blink_interval
-            .unwrap_or(1_000)
+            .unwrap_or_default()
             .clamp(100, 5_000) as u64
     }
 
@@ -353,45 +329,40 @@ impl TerminalSettings {
         self.0
             .terminal_word_separator
             .as_deref()
-            .unwrap_or(DEFAULT_WORD_SEPARATOR)
+            .unwrap_or_default()
     }
 
     /// Multiplier applied to every mouse-wheel scroll step (>= 1).
     pub fn scroll_sensitivity(&self) -> u32 {
-        self.0.terminal_scroll_sensitivity.unwrap_or(1).max(1)
+        self.0
+            .terminal_scroll_sensitivity
+            .unwrap_or_default()
+            .max(1)
     }
 
     /// Modifier that multiplies the scroll step while held.
     pub fn fast_scroll_modifier(&self) -> FastScrollModifier {
-        self.0
-            .terminal_fast_scroll_modifier
-            .unwrap_or(FastScrollModifier::Alt)
+        self.0.terminal_fast_scroll_modifier.unwrap_or_default()
     }
 
     /// Confirm before closing a terminal tab whose shell is still running.
     pub fn confirm_close_terminal_tab(&self) -> bool {
-        self.0.confirm_close_terminal_tab.unwrap_or(false)
+        self.0.confirm_close_terminal_tab.unwrap_or_default()
     }
 
     /// Ring the terminal bell on the BEL control character.
     pub fn bell(&self) -> bool {
-        self.0.terminal_bell.unwrap_or(false)
-    }
-
-    /// Rows of scrollback persisted per pane on quit (`None` = persist everything).
-    pub fn session_scrollback_lines(&self) -> Option<usize> {
-        let n = self.0.session_scrollback_lines.unwrap_or(1_000);
-        (n > 0).then_some(n as usize)
+        self.0.terminal_bell.unwrap_or_default()
     }
 
     /// Per-file ceiling for a persisted scrollback, in bytes.
     pub fn scrollback_max_bytes(&self) -> usize {
-        (self.0.scrollback_max_size_mb.unwrap_or(10).max(1) as usize) * 1024 * 1024
+        (self.0.scrollback_max_size_mb.unwrap_or_default().max(1) as usize) * 1024 * 1024
     }
 
     /// Seconds a persisted scrollback file is kept before cleanup (`None` = forever).
     pub fn scrollback_retention_secs(&self) -> Option<u64> {
-        let d = self.0.scrollback_retention_days.unwrap_or(0);
+        let d = self.0.scrollback_retention_days.unwrap_or_default();
         (d > 0).then(|| d as u64 * 86_400)
     }
 
@@ -413,21 +384,6 @@ impl TerminalSettings {
             .unwrap_or_default()
     }
 
-    /// Where new sessions live (`app` by default).
-    pub fn session_host(&self) -> SessionHostMode {
-        self.0.session_host.unwrap_or_default()
-    }
-
-    /// Whether a restored terminal re-runs its former foreground command.
-    pub fn resume_on_restore(&self) -> ResumeOnRestore {
-        self.0.resume_on_restore.unwrap_or_default()
-    }
-
-    /// What to do with background sessions no pane holds at startup.
-    pub fn orphan_sessions(&self) -> OrphanSessions {
-        self.0.orphan_sessions.unwrap_or_default()
-    }
-
     /// User overrides of the foreground-process -> resume-command table.
     pub fn resume_commands(&self) -> std::collections::BTreeMap<String, String> {
         self.0.resume_commands.clone().unwrap_or_default()
@@ -440,7 +396,7 @@ impl TerminalSettings {
 
     /// Whether agent integrations (tab logo/status/notification) are on.
     pub fn agent_integrations(&self) -> bool {
-        self.0.agent_integrations.unwrap_or(true)
+        self.0.agent_integrations.unwrap_or_default()
     }
 
     /// Whether `agent` (`claude`, `codex`, `pi`, `opencode`) is enabled
@@ -452,66 +408,71 @@ impl TerminalSettings {
                 "codex" => self.0.agent_integration_codex,
                 "pi" => self.0.agent_integration_pi,
                 "opencode" => self.0.agent_integration_open_code,
-                _ => None,
+                _ => Some(true),
             }
-            .unwrap_or(true)
+            .unwrap_or_default()
     }
 
     /// Alert channels for an agent that entered `status`.
     pub fn agent_alerts(&self, status: AgentAlertStatus) -> AgentAlertChannels {
-        let alerts = self.0.agent_status_alerts.as_ref();
-        let (content, notification) = match status {
-            AgentAlertStatus::NeedsInput => (alerts.and_then(|a| a.needs_input.as_ref()), false),
-            AgentAlertStatus::Done => (
-                alerts.and_then(|a| a.done.as_ref()),
-                // Migration input, see `agent_integration_notify`.
-                self.0.agent_integration_notify.unwrap_or(true),
-            ),
+        let pick = |alerts: Option<AgentStatusAlertsContent>| {
+            alerts.and_then(|alerts| match status {
+                AgentAlertStatus::NeedsInput => alerts.needs_input,
+                AgentAlertStatus::Done => alerts.done,
+            })
         };
+        let user = pick(self.0.agent_status_alerts.clone()).unwrap_or_default();
+        let declared = pick(TerminalContent::defaults().agent_status_alerts).unwrap_or_default();
+        let on = |user: Option<bool>, declared: Option<bool>| user.or(declared).unwrap_or_default();
         AgentAlertChannels {
-            tab_badge: content.and_then(|c| c.tab_badge).unwrap_or(true),
-            notification: content.and_then(|c| c.notification).unwrap_or(notification),
-            dock_badge: content.and_then(|c| c.dock_badge).unwrap_or(false),
-            sound: content.and_then(|c| c.sound).unwrap_or(false),
+            tab_badge: on(user.tab_badge, declared.tab_badge),
+            notification: on(user.notification, declared.notification),
+            dock_badge: on(user.dock_badge, declared.dock_badge),
+            sound: on(user.sound, declared.sound),
         }
     }
 
     /// Loudness of agent alert sounds, within 0.0..=1.0.
     pub fn agent_alert_volume(&self) -> f32 {
-        self.0
-            .agent_alert_volume
-            .filter(|volume| volume.is_finite())
-            .map_or(0.5, |volume| volume.clamp(0.0, 1.0))
+        bounded_finite_float(
+            self.0.agent_alert_volume,
+            TerminalContent::defaults().agent_alert_volume,
+            0.0,
+            1.0,
+        )
     }
 
     /// Whether unfinished detected agents prevent idle system sleep.
     pub fn agent_integration_keep_awake(&self) -> bool {
-        self.agent_integrations() && self.0.agent_integration_keep_awake.unwrap_or(false)
+        self.agent_integrations() && self.0.agent_integration_keep_awake.unwrap_or_default()
     }
 
     /// Minutes to keep the system awake after the last agent finishes.
     pub fn agent_integration_keep_awake_cooldown_minutes(&self) -> u32 {
         self.0
             .agent_integration_keep_awake_cooldown_minutes
-            .unwrap_or(10)
+            .unwrap_or_default()
             .min(120)
     }
 
     /// Scrollback rows the detached session host keeps per session.
     pub fn detached_scrollback_lines(&self) -> u32 {
-        self.0.detached_scrollback_lines.unwrap_or(5_000)
+        self.0.detached_scrollback_lines.unwrap_or_default()
     }
 }
 
-fn single_character_setting(value: Option<&str>, fallback: char) -> char {
-    let Some(value) = value else {
-        return fallback;
+fn single_character_setting(value: Option<&str>, default: Option<String>) -> char {
+    let single = |value: &str| {
+        let mut characters = value.chars();
+        match (characters.next(), characters.next()) {
+            (Some(character), None) => Some(character),
+            _ => None,
+        }
     };
-    let mut characters = value.chars();
-    match (characters.next(), characters.next()) {
-        (Some(character), None) => character,
-        _ => fallback,
-    }
+    value
+        .and_then(single)
+        .or_else(|| default.as_deref().and_then(single))
+        .unwrap_or_default()
 }
 
 /// `editor` area.
@@ -520,13 +481,8 @@ pub struct EditorSettings(EditorContent);
 
 impl Settings for EditorSettings {
     fn from_settings(content: &SettingsContent) -> Self {
-        let legacy_vim_mode = content.editor.editor_modal_mode.is_none()
-            && content.editor.editor_vim_mode.unwrap_or(false);
         let mut merged = EditorContent::defaults();
         merged.merge_from(&content.editor);
-        if legacy_vim_mode {
-            merged.editor_modal_mode = Some(EditorModalMode::Vim);
-        }
         Self(merged)
     }
 }
@@ -537,49 +493,60 @@ impl EditorSettings {
     }
 
     pub fn word_wrap(&self) -> bool {
-        self.0.editor_word_wrap.unwrap_or(false)
+        self.0.editor_word_wrap.unwrap_or_default()
     }
 
     pub fn line_numbers(&self) -> bool {
-        self.0.editor_line_numbers.unwrap_or(true)
+        self.0.editor_line_numbers.unwrap_or_default()
     }
 
     pub fn relative_line_numbers(&self) -> bool {
-        self.0.editor_relative_line_numbers.unwrap_or(false)
+        self.0.editor_relative_line_numbers.unwrap_or_default()
     }
 
     pub fn indent_with_tabs(&self) -> bool {
-        self.0.editor_indent_with_tabs.unwrap_or(false)
+        self.0.editor_indent_with_tabs.unwrap_or_default()
     }
 
     pub fn drag_and_drop_selection(&self) -> bool {
-        self.0.editor_drag_and_drop_selection.unwrap_or(true)
+        self.0.editor_drag_and_drop_selection.unwrap_or_default()
     }
 
     pub fn multi_cursor_modifier(&self) -> MultiCursorModifier {
-        self.0
-            .editor_multi_cursor_modifier
-            .unwrap_or(MultiCursorModifier::Alt)
+        self.0.editor_multi_cursor_modifier.unwrap_or_default()
     }
 
     pub fn mouse_wheel_zoom(&self) -> bool {
-        self.0.editor_mouse_wheel_zoom.unwrap_or(false)
+        self.0.editor_mouse_wheel_zoom.unwrap_or_default()
     }
 
     pub fn scroll_sensitivity(&self) -> f32 {
-        bounded_finite_float(self.0.editor_scroll_sensitivity, 1.0, 0.25, 5.0)
+        bounded_finite_float(
+            self.0.editor_scroll_sensitivity,
+            EditorContent::defaults().editor_scroll_sensitivity,
+            0.25,
+            5.0,
+        )
     }
 
     pub fn fast_scroll_sensitivity(&self) -> f32 {
-        bounded_finite_float(self.0.editor_fast_scroll_sensitivity, 4.0, 1.0, 20.0)
+        bounded_finite_float(
+            self.0.editor_fast_scroll_sensitivity,
+            EditorContent::defaults().editor_fast_scroll_sensitivity,
+            1.0,
+            20.0,
+        )
     }
 
     pub fn vertical_scroll_margin(&self) -> usize {
-        self.0.editor_vertical_scroll_margin.unwrap_or(3).min(20) as usize
+        self.0
+            .editor_vertical_scroll_margin
+            .unwrap_or_default()
+            .min(20) as usize
     }
 
     pub fn tab_size(&self) -> u32 {
-        self.0.editor_tab_size.unwrap_or(2)
+        self.0.editor_tab_size.unwrap_or_default()
     }
 
     pub fn vim_mode(&self) -> bool {
@@ -591,47 +558,47 @@ impl EditorSettings {
     }
 
     pub fn vim_hlsearch(&self) -> bool {
-        self.0.vim_hlsearch.unwrap_or(true)
+        self.0.vim_hlsearch.unwrap_or_default()
     }
 
     pub fn vim_incsearch(&self) -> bool {
-        self.0.vim_incsearch.unwrap_or(true)
+        self.0.vim_incsearch.unwrap_or_default()
     }
 
     pub fn vim_smartcase(&self) -> bool {
-        self.0.vim_smartcase.unwrap_or(true)
+        self.0.vim_smartcase.unwrap_or_default()
     }
 
     pub fn search_case_sensitive(&self) -> bool {
-        self.0.search_case_sensitive.unwrap_or(false)
+        self.0.search_case_sensitive.unwrap_or_default()
     }
 
     pub fn search_smart_case(&self) -> bool {
-        self.0.search_smart_case.unwrap_or(false)
+        self.0.search_smart_case.unwrap_or_default()
     }
 
     pub fn search_whole_word(&self) -> bool {
-        self.0.search_whole_word.unwrap_or(false)
+        self.0.search_whole_word.unwrap_or_default()
     }
 
     pub fn search_regex(&self) -> bool {
-        self.0.search_regex.unwrap_or(false)
+        self.0.search_regex.unwrap_or_default()
     }
 
     pub fn search_wrap(&self) -> bool {
-        self.0.search_wrap.unwrap_or(true)
+        self.0.search_wrap.unwrap_or_default()
     }
 
     pub fn search_center_on_match(&self) -> bool {
-        self.0.search_center_on_match.unwrap_or(false)
+        self.0.search_center_on_match.unwrap_or_default()
     }
 
     pub fn search_include_ignored(&self) -> bool {
-        self.0.search_include_ignored.unwrap_or(false)
+        self.0.search_include_ignored.unwrap_or_default()
     }
 
     pub fn search_on_type(&self) -> bool {
-        self.0.search_on_type.unwrap_or(true)
+        self.0.search_on_type.unwrap_or_default()
     }
 
     pub fn search_seed_from_cursor(&self) -> SearchSeedBehavior {
@@ -640,49 +607,55 @@ impl EditorSettings {
 
     /// Syntax colour-scheme slug.
     pub fn editor_theme(&self) -> &str {
-        self.0.editor_theme.as_deref().unwrap_or("atomone")
+        self.0.editor_theme.as_deref().unwrap_or_default()
     }
 
-    /// Editor typography (ADR 0017).
+    /// Editor typography (ADR 0010).
     pub fn font(&self) -> FontConfig {
         FontConfig {
             family: self.0.editor_font_family.clone().unwrap_or_default(),
-            size: self.0.editor_font_size.unwrap_or(13),
+            size: self.0.editor_font_size.unwrap_or_default(),
             weight: self.0.editor_font_weight.unwrap_or_default().0,
-            line_height: self.0.editor_line_height.unwrap_or(1.55),
-            ligatures: self.0.editor_font_ligatures.unwrap_or(true),
+            line_height: self.0.editor_line_height.unwrap_or_default(),
+            ligatures: self.0.editor_font_ligatures.unwrap_or_default(),
         }
     }
 
     /// Tint the line the caret is on.
     pub fn highlight_current_line(&self) -> bool {
-        self.0.editor_highlight_current_line.unwrap_or(true)
+        self.0.editor_highlight_current_line.unwrap_or_default()
     }
 
     pub fn selection_highlight(&self) -> bool {
-        self.0.editor_selection_highlight.unwrap_or(true)
+        self.0.editor_selection_highlight.unwrap_or_default()
     }
 
     pub fn rounded_selection(&self) -> bool {
-        self.0.editor_rounded_selection.unwrap_or(true)
+        self.0.editor_rounded_selection.unwrap_or_default()
     }
 
     pub fn indentation_guides(&self) -> bool {
-        self.0.editor_indentation_guides.unwrap_or(true)
+        self.0.editor_indentation_guides.unwrap_or_default()
     }
 
     pub fn whitespace(&self) -> &str {
-        self.0.editor_whitespace.as_deref().unwrap_or("none")
+        self.0.editor_whitespace.as_deref().unwrap_or_default()
     }
 
     /// Marker used when rendering a space in the editor whitespace map.
     pub fn whitespace_space_marker(&self) -> char {
-        single_character_setting(self.0.editor_whitespace_space.as_deref(), '•')
+        single_character_setting(
+            self.0.editor_whitespace_space.as_deref(),
+            EditorContent::defaults().editor_whitespace_space,
+        )
     }
 
     /// Marker used when rendering a tab in the editor whitespace map.
     pub fn whitespace_tab_marker(&self) -> char {
-        single_character_setting(self.0.editor_whitespace_tab.as_deref(), '→')
+        single_character_setting(
+            self.0.editor_whitespace_tab.as_deref(),
+            EditorContent::defaults().editor_whitespace_tab,
+        )
     }
 
     pub fn minimap(&self) -> bool {
@@ -690,213 +663,196 @@ impl EditorSettings {
     }
 
     pub fn minimap_visibility(&self) -> EditorMinimapVisibility {
-        self.0.editor_minimap.unwrap_or_default().visibility()
+        self.0.editor_minimap.unwrap_or_default()
     }
 
     pub fn minimap_display_in(&self) -> EditorMinimapDisplayIn {
-        self.0
-            .editor_minimap_display_in
-            .unwrap_or(EditorMinimapDisplayIn::ActiveEditor)
+        self.0.editor_minimap_display_in.unwrap_or_default()
     }
 
     pub fn minimap_thumb(&self) -> EditorMinimapThumb {
-        self.0
-            .editor_minimap_thumb
-            .unwrap_or(EditorMinimapThumb::Always)
+        self.0.editor_minimap_thumb.unwrap_or_default()
     }
 
     pub fn minimap_thumb_border(&self) -> EditorMinimapThumbBorder {
-        self.0
-            .editor_minimap_thumb_border
-            .unwrap_or(EditorMinimapThumbBorder::LeftOpen)
+        self.0.editor_minimap_thumb_border.unwrap_or_default()
     }
 
     pub fn minimap_current_line_highlight(&self) -> EditorMinimapCurrentLineHighlight {
         self.0
             .editor_minimap_current_line_highlight
-            .unwrap_or(EditorMinimapCurrentLineHighlight::Inherit)
+            .unwrap_or_default()
     }
 
     pub fn minimap_max_width_columns(&self) -> u32 {
         self.0
             .editor_minimap_max_width_columns
-            .unwrap_or(80)
+            .unwrap_or_default()
             .clamp(20, 160)
     }
 
     pub fn scrollbar_visibility(&self) -> EditorScrollbarVisibility {
-        self.0
-            .editor_scrollbar_show
-            .unwrap_or(EditorScrollbarVisibility::Auto)
+        self.0.editor_scrollbar_show.unwrap_or_default()
     }
 
     pub fn scrollbar_cursors(&self) -> bool {
-        self.0.editor_scrollbar_cursors.unwrap_or(true)
+        self.0.editor_scrollbar_cursors.unwrap_or_default()
     }
 
     pub fn scrollbar_git_diff(&self) -> bool {
-        self.0.editor_scrollbar_git_diff.unwrap_or(true)
+        self.0.editor_scrollbar_git_diff.unwrap_or_default()
     }
 
     pub fn scrollbar_search_results(&self) -> bool {
-        self.0.editor_scrollbar_search_results.unwrap_or(true)
+        self.0.editor_scrollbar_search_results.unwrap_or_default()
     }
 
     pub fn scrollbar_selected_text(&self) -> bool {
-        self.0.editor_scrollbar_selected_text.unwrap_or(true)
+        self.0.editor_scrollbar_selected_text.unwrap_or_default()
     }
 
     pub fn scrollbar_selected_symbol(&self) -> bool {
-        self.0.editor_scrollbar_selected_symbol.unwrap_or(true)
+        self.0.editor_scrollbar_selected_symbol.unwrap_or_default()
     }
 
     pub fn scrollbar_diagnostics(&self) -> EditorDiagnosticMaxSeverity {
-        self.0
-            .editor_scrollbar_diagnostics
-            .unwrap_or(EditorDiagnosticMaxSeverity::All)
+        self.0.editor_scrollbar_diagnostics.unwrap_or_default()
     }
 
     pub fn horizontal_scrollbar(&self) -> bool {
-        self.0.editor_scrollbar_horizontal.unwrap_or(true)
+        self.0.editor_scrollbar_horizontal.unwrap_or_default()
     }
 
     pub fn vertical_scrollbar(&self) -> bool {
-        self.0.editor_scrollbar_vertical.unwrap_or(true)
+        self.0.editor_scrollbar_vertical.unwrap_or_default()
     }
 
     pub fn bracket_matching(&self) -> bool {
-        self.0.editor_bracket_matching.unwrap_or(true)
+        self.0.editor_bracket_matching.unwrap_or_default()
     }
 
     pub fn auto_close_brackets(&self) -> bool {
-        self.0.editor_auto_close_brackets.unwrap_or(true)
+        self.0.editor_auto_close_brackets.unwrap_or_default()
     }
 
     pub fn auto_surround(&self) -> bool {
-        self.0.editor_auto_surround.unwrap_or(true)
+        self.0.editor_auto_surround.unwrap_or_default()
     }
 
     pub fn cursor_blink(&self) -> bool {
-        self.0.editor_cursor_blink.unwrap_or(true)
+        self.0.editor_cursor_blink.unwrap_or_default()
     }
 
     /// Caret blink half-period, in milliseconds (clamped to a sane range).
     pub fn cursor_blink_interval_ms(&self) -> u64 {
         self.0
             .editor_cursor_blink_interval_ms
-            .unwrap_or(530)
+            .unwrap_or_default()
             .clamp(100, 5_000) as u64
     }
 
     /// Caret shape.
     pub fn cursor_style(&self) -> EditorCursorStyle {
-        self.0.editor_cursor_style.unwrap_or(EditorCursorStyle::Bar)
+        self.0.editor_cursor_style.unwrap_or_default()
     }
 
     pub fn vim_cursor_shape_normal(&self) -> VimCursorShape {
-        self.0
-            .vim_cursor_shape_normal
-            .unwrap_or(VimCursorShape::Block)
+        self.0.vim_cursor_shape_normal.unwrap_or_default()
     }
 
     pub fn vim_cursor_shape_insert(&self) -> VimCursorShape {
-        self.0
-            .vim_cursor_shape_insert
-            .unwrap_or(VimCursorShape::Inherit)
+        self.0.vim_cursor_shape_insert.unwrap_or_default()
     }
 
     pub fn vim_cursor_shape_replace(&self) -> VimCursorShape {
-        self.0
-            .vim_cursor_shape_replace
-            .unwrap_or(VimCursorShape::Underline)
+        self.0.vim_cursor_shape_replace.unwrap_or_default()
     }
 
     pub fn vim_cursor_shape_visual(&self) -> VimCursorShape {
-        self.0
-            .vim_cursor_shape_visual
-            .unwrap_or(VimCursorShape::Block)
+        self.0.vim_cursor_shape_visual.unwrap_or_default()
     }
 
     pub fn rulers(&self) -> &str {
-        self.0.editor_rulers.as_deref().unwrap_or("")
+        self.0.editor_rulers.as_deref().unwrap_or_default()
     }
 
     pub fn scroll_beyond_last_line(&self) -> bool {
-        self.0.editor_scroll_beyond_last_line.unwrap_or(true)
+        self.0.editor_scroll_beyond_last_line.unwrap_or_default()
     }
 
     pub fn sticky_context(&self) -> bool {
-        self.0.editor_sticky_context.unwrap_or(false)
+        self.0.editor_sticky_context.unwrap_or_default()
     }
 
     pub fn diagnostics(&self) -> bool {
-        self.0.editor_diagnostics.unwrap_or(true)
+        self.0.editor_diagnostics.unwrap_or_default()
     }
 
     pub fn diagnostics_max_severity(&self) -> EditorDiagnosticMaxSeverity {
-        self.0
-            .editor_diagnostics_max_severity
-            .unwrap_or(EditorDiagnosticMaxSeverity::All)
+        self.0.editor_diagnostics_max_severity.unwrap_or_default()
     }
 
     pub fn lsp_document_colors(&self) -> EditorDocumentColorMode {
-        self.0
-            .editor_lsp_document_colors
-            .unwrap_or(EditorDocumentColorMode::Inlay)
+        self.0.editor_lsp_document_colors.unwrap_or_default()
     }
 
     pub fn error_lens(&self) -> bool {
-        self.0.editor_error_lens.unwrap_or(false)
+        self.0.editor_error_lens.unwrap_or_default()
     }
 
     pub fn error_lens_delay_ms(&self) -> u64 {
-        u64::from(self.0.editor_error_lens_delay_ms.unwrap_or(150).min(5_000))
+        u64::from(
+            self.0
+                .editor_error_lens_delay_ms
+                .unwrap_or_default()
+                .min(5_000),
+        )
     }
 
     pub fn error_lens_spacing(&self) -> u32 {
-        self.0.editor_error_lens_spacing.unwrap_or(4).min(32)
+        self.0.editor_error_lens_spacing.unwrap_or_default().min(32)
     }
 
     pub fn error_lens_minimum_column(&self) -> u32 {
         self.0
             .editor_error_lens_minimum_column
-            .unwrap_or(0)
+            .unwrap_or_default()
             .min(2_000)
     }
 
     pub fn semantic_tokens(&self) -> bool {
-        self.0.editor_semantic_tokens.unwrap_or(true)
+        self.0.editor_semantic_tokens.unwrap_or_default()
     }
 
     pub fn code_lens(&self) -> bool {
-        self.0.editor_code_lens.unwrap_or(false)
+        self.0.editor_code_lens.unwrap_or_default()
     }
 
     pub fn inlay_hints(&self) -> bool {
-        self.0.editor_inlay_hints.unwrap_or(false)
+        self.0.editor_inlay_hints.unwrap_or_default()
     }
 
     pub fn inlay_type_hints(&self) -> bool {
-        self.0.editor_inlay_type_hints.unwrap_or(true)
+        self.0.editor_inlay_type_hints.unwrap_or_default()
     }
 
     pub fn inlay_parameter_hints(&self) -> bool {
-        self.0.editor_inlay_parameter_hints.unwrap_or(true)
+        self.0.editor_inlay_parameter_hints.unwrap_or_default()
     }
 
     pub fn inlay_other_hints(&self) -> bool {
-        self.0.editor_inlay_other_hints.unwrap_or(true)
+        self.0.editor_inlay_other_hints.unwrap_or_default()
     }
 
     pub fn inlay_show_background(&self) -> bool {
-        self.0.editor_inlay_show_background.unwrap_or(false)
+        self.0.editor_inlay_show_background.unwrap_or_default()
     }
 
     pub fn inlay_edit_debounce_ms(&self) -> u64 {
         u64::from(
             self.0
                 .editor_inlay_edit_debounce_ms
-                .unwrap_or(700)
+                .unwrap_or_default()
                 .min(10_000),
         )
     }
@@ -905,20 +861,20 @@ impl EditorSettings {
         u64::from(
             self.0
                 .editor_inlay_scroll_debounce_ms
-                .unwrap_or(50)
+                .unwrap_or_default()
                 .min(2_000),
         )
     }
 
     pub fn git_gutter(&self) -> bool {
-        self.0.editor_git_gutter.unwrap_or(true)
+        self.0.editor_git_gutter.unwrap_or_default()
     }
 
     /// Show conservative intra-line decorations for Git changes. Line-level
     /// gutter markers and hunk actions are controlled independently by
     /// [`Self::git_gutter`].
     pub fn git_word_diff(&self) -> bool {
-        self.0.editor_git_word_diff.unwrap_or(true)
+        self.0.editor_git_word_diff.unwrap_or_default()
     }
 
     /// `true` when DiffViews should lay out side by side (default), `false`
@@ -930,7 +886,7 @@ impl EditorSettings {
     /// Editor columns under which a split DiffView falls back to unified
     /// (default 100, 0 disables the fallback).
     pub fn minimum_split_diff_width(&self) -> u32 {
-        self.0.editor_minimum_split_diff_width.unwrap_or(100)
+        self.0.editor_minimum_split_diff_width.unwrap_or_default()
     }
 
     /// `true` when staged hunks render hollow and unstaged ones filled
@@ -943,7 +899,7 @@ impl EditorSettings {
     pub fn diff_show_stage_restore_buttons(&self) -> bool {
         self.0
             .editor_diff_show_stage_restore_buttons
-            .unwrap_or(true)
+            .unwrap_or_default()
     }
 
     /// `true` when `git: Diff` compares with the default branch instead of HEAD.
@@ -953,98 +909,101 @@ impl EditorSettings {
 
     /// Whether a DiffView folds untracked files when first listing them.
     pub fn diff_collapse_untracked(&self) -> bool {
-        self.0.editor_diff_collapse_untracked.unwrap_or(false)
+        self.0.editor_diff_collapse_untracked.unwrap_or_default()
     }
 
     /// Whether a single-file DiffView starts with the whole file (default).
     pub fn diff_solo_show_full_file(&self) -> bool {
-        self.0.editor_diff_solo_show_full_file.unwrap_or(true)
+        self.0.editor_diff_solo_show_full_file.unwrap_or_default()
     }
 
     /// Unchanged lines a DiffView shows around each change (default 2).
     pub fn diff_excerpt_context_lines(&self) -> u32 {
-        self.0.editor_diff_excerpt_context_lines.unwrap_or(2)
+        self.0.editor_diff_excerpt_context_lines.unwrap_or_default()
     }
 
     /// Lines one DiffView expand click reveals (default 5).
     pub fn diff_expand_excerpt_lines(&self) -> u32 {
-        self.0.editor_diff_expand_excerpt_lines.unwrap_or(5).max(1)
+        self.0
+            .editor_diff_expand_excerpt_lines
+            .unwrap_or_default()
+            .max(1)
     }
 
     pub fn git_blame_status(&self) -> bool {
-        self.0.editor_git_blame_status.unwrap_or(false)
+        self.0.editor_git_blame_status.unwrap_or_default()
     }
 
     pub fn completion(&self) -> bool {
-        self.0.editor_completion.unwrap_or(true)
+        self.0.editor_completion.unwrap_or_default()
     }
 
     pub fn hover(&self) -> bool {
-        self.0.editor_hover.unwrap_or(true)
+        self.0.editor_hover.unwrap_or_default()
     }
 
     pub fn format_on_save(&self) -> bool {
-        self.0.editor_format_on_save.unwrap_or(false)
+        self.0.editor_format_on_save.unwrap_or_default()
     }
 
     pub fn auto_save(&self) -> bool {
-        self.0.editor_auto_save.unwrap_or(false)
+        self.0.editor_auto_save.unwrap_or_default()
     }
 
     pub fn auto_save_delay_ms(&self) -> u64 {
         u64::from(
             self.0
                 .editor_auto_save_delay
-                .unwrap_or(1_000)
+                .unwrap_or_default()
                 .clamp(250, 60_000),
         )
     }
 
     pub fn trim_trailing_whitespace(&self) -> bool {
-        self.0.editor_trim_trailing_whitespace.unwrap_or(false)
+        self.0.editor_trim_trailing_whitespace.unwrap_or_default()
     }
 
     pub fn insert_final_newline(&self) -> bool {
-        self.0.editor_insert_final_newline.unwrap_or(false)
+        self.0.editor_insert_final_newline.unwrap_or_default()
     }
 
     pub fn show_cursor_position(&self) -> bool {
-        self.0.editor_show_cursor_position.unwrap_or(true)
+        self.0.editor_show_cursor_position.unwrap_or_default()
     }
 
     pub fn show_selection_stats(&self) -> bool {
-        self.0.editor_show_selection_stats.unwrap_or(false)
+        self.0.editor_show_selection_stats.unwrap_or_default()
     }
 
     pub fn show_outline(&self) -> bool {
-        self.0.editor_show_outline.unwrap_or(false)
+        self.0.editor_show_outline.unwrap_or_default()
     }
 
     pub fn selections_menu(&self) -> bool {
-        self.0.editor_selections_menu.unwrap_or(true)
+        self.0.editor_selections_menu.unwrap_or_default()
     }
 
     pub fn toolbar_breadcrumbs(&self) -> bool {
-        self.0.editor_toolbar_breadcrumbs.unwrap_or(true)
+        self.0.editor_toolbar_breadcrumbs.unwrap_or_default()
     }
 
     pub fn toolbar_quick_actions(&self) -> bool {
-        self.0.editor_toolbar_quick_actions.unwrap_or(true)
+        self.0.editor_toolbar_quick_actions.unwrap_or_default()
     }
 
     pub fn toolbar_code_actions(&self) -> bool {
-        self.0.editor_toolbar_code_actions.unwrap_or(false)
+        self.0.editor_toolbar_code_actions.unwrap_or_default()
     }
 
     pub fn autocomplete_debounce_ms(&self) -> u32 {
         self.0
             .editor_autocomplete_debounce_ms
-            .unwrap_or(350)
+            .unwrap_or_default()
             .clamp(50, 2_000)
     }
 
     pub fn max_file_size_mb(&self) -> u32 {
-        self.0.editor_max_file_size_mb.unwrap_or(10).max(1)
+        self.0.editor_max_file_size_mb.unwrap_or_default().max(1)
     }
 }
 
@@ -1067,84 +1026,87 @@ impl WorkspaceSettings {
 
     // ── Command palette ─────────────────────────────────────────────────
     pub fn command_palette_search_mode(&self) -> PaletteSearchMode {
-        self.0
-            .command_palette_search_mode
-            .unwrap_or(PaletteSearchMode::Smart)
+        self.0.command_palette_search_mode.unwrap_or_default()
     }
 
     pub fn command_palette_personalize_search(&self) -> bool {
-        self.0.command_palette_personalize_search.unwrap_or(true)
+        self.0
+            .command_palette_personalize_search
+            .unwrap_or_default()
     }
 
     pub fn command_palette_history_size(&self) -> u32 {
-        self.0.command_palette_history_size.unwrap_or(5)
+        self.0.command_palette_history_size.unwrap_or_default()
     }
 
     pub fn command_palette_opacity(&self) -> u32 {
-        self.0.command_palette_opacity.unwrap_or(95)
+        self.0.command_palette_opacity.unwrap_or_default()
     }
 
     /// Palette size modifier in percent (50..=200).
     pub fn command_palette_size(&self) -> u32 {
-        self.0.command_palette_size.unwrap_or(100)
+        self.0.command_palette_size.unwrap_or_default()
     }
 
     pub fn command_palette_position(&self) -> &str {
-        self.0.command_palette_position.as_deref().unwrap_or("top")
+        self.0
+            .command_palette_position
+            .as_deref()
+            .unwrap_or_default()
     }
 
     pub fn command_palette_show_recent(&self) -> bool {
-        self.0.command_palette_show_recent.unwrap_or(true)
+        self.0.command_palette_show_recent.unwrap_or_default()
     }
 
     pub fn command_palette_close_on_overlay_click(&self) -> bool {
         self.0
             .command_palette_close_on_overlay_click
-            .unwrap_or(true)
+            .unwrap_or_default()
     }
 
     pub fn command_palette_wrap_around(&self) -> bool {
-        self.0.command_palette_wrap_around.unwrap_or(true)
+        self.0.command_palette_wrap_around.unwrap_or_default()
     }
 
     pub fn command_palette_group_sections(&self) -> bool {
-        self.0.command_palette_group_sections.unwrap_or(false)
+        self.0.command_palette_group_sections.unwrap_or_default()
     }
 
     pub fn show_nav_history_buttons(&self) -> bool {
-        self.0.show_nav_history_buttons.unwrap_or(false)
+        self.0.show_nav_history_buttons.unwrap_or_default()
     }
 
     pub fn show_tab_bar_buttons(&self) -> bool {
-        self.0.show_tab_bar_buttons.unwrap_or(true)
+        self.0.show_tab_bar_buttons.unwrap_or_default()
     }
 
     pub fn show_editor_tab_git_status(&self) -> bool {
-        self.0.show_editor_tab_git_status.unwrap_or(true)
+        self.0.show_editor_tab_git_status.unwrap_or_default()
     }
 
     pub fn show_editor_tab_diagnostics(&self) -> bool {
-        self.0.show_editor_tab_diagnostics.unwrap_or(false)
+        self.0.show_editor_tab_diagnostics.unwrap_or_default()
     }
 
     /// Pointing at a pane focuses it.
     pub fn focus_follows_mouse(&self) -> bool {
-        self.0.focus_follows_mouse.unwrap_or(false)
+        self.0.focus_follows_mouse.unwrap_or_default()
     }
 
     /// List the continuations of a pending key chord.
     pub fn show_key_sequence_hints(&self) -> bool {
-        self.0.show_key_sequence_hints.unwrap_or(true)
+        self.0.show_key_sequence_hints.unwrap_or_default()
     }
 
     /// Equalise pane sizes when a pane opens or closes.
     pub fn autobalance_splits(&self) -> bool {
-        self.0.autobalance_splits.unwrap_or(false)
+        self.0.autobalance_splits.unwrap_or_default()
     }
 
     /// Block the first quit attempt while a terminal/SSH shell is running.
     pub fn confirm_quit_with_active_sessions(&self) -> bool {
-        self.0.confirm_quit_with_active_sessions.unwrap_or(true)
+        self.0.confirm_quit_with_active_sessions.unwrap_or_default()
     }
 }
 
@@ -1167,33 +1129,33 @@ impl ConnectionsSettings {
 
     /// Seconds to wait for the initial TCP+SSH handshake before giving up.
     pub fn connect_timeout_secs(&self) -> u64 {
-        self.0.ssh_connect_timeout_secs.unwrap_or(20)
+        self.0.ssh_connect_timeout_secs.unwrap_or_default()
     }
 
     /// Fallback keep-alive ping interval, in seconds, for hosts that don't
     /// set their own.
     pub fn keepalive_interval_secs(&self) -> u64 {
-        self.0.ssh_keepalive_interval_secs.unwrap_or(25)
+        self.0.ssh_keepalive_interval_secs.unwrap_or_default()
     }
 
     /// Fallback missed-ping tolerance for hosts that don't set their own.
     pub fn keepalive_max_failures(&self) -> u32 {
-        self.0.ssh_keepalive_max_failures.unwrap_or(3)
+        self.0.ssh_keepalive_max_failures.unwrap_or_default()
     }
 
     pub fn forwards_default_listen_host(&self) -> String {
         self.0
             .forwards_default_listen_host
             .clone()
-            .unwrap_or_else(|| "127.0.0.1".into())
+            .unwrap_or_default()
     }
 
     pub fn forwards_auto_reconnect(&self) -> bool {
-        self.0.forwards_auto_reconnect.unwrap_or(true)
+        self.0.forwards_auto_reconnect.unwrap_or_default()
     }
 
     pub fn forwards_confirm_public_bind(&self) -> bool {
-        self.0.forwards_confirm_public_bind.unwrap_or(true)
+        self.0.forwards_confirm_public_bind.unwrap_or_default()
     }
 }
 
@@ -1227,7 +1189,7 @@ impl Settings for ScmSettings {
 impl ScmSettings {
     /// `true` → directory tree presentation; `false` → flat status buckets.
     pub fn file_tree(&self) -> bool {
-        self.0.scm_file_tree.unwrap_or(false)
+        self.0.scm_file_tree.unwrap_or_default()
     }
 }
 
@@ -1237,27 +1199,27 @@ impl ExplorerSettings {
     }
 
     pub fn show_hidden_by_default(&self) -> bool {
-        self.0.explorer_show_hidden_by_default.unwrap_or(false)
+        self.0.explorer_show_hidden_by_default.unwrap_or_default()
     }
 
     pub fn indent_guides(&self) -> bool {
-        self.0.explorer_indent_guides.unwrap_or(true)
+        self.0.explorer_indent_guides.unwrap_or_default()
     }
 
     pub fn sticky_ancestors(&self) -> bool {
-        self.0.explorer_sticky_ancestors.unwrap_or(true)
+        self.0.explorer_sticky_ancestors.unwrap_or_default()
     }
 
     pub fn auto_reveal_active_file(&self) -> bool {
-        self.0.explorer_auto_reveal_active_file.unwrap_or(false)
+        self.0.explorer_auto_reveal_active_file.unwrap_or_default()
     }
 
     pub fn fold_single_child_dirs(&self) -> bool {
-        self.0.explorer_fold_single_child_dirs.unwrap_or(false)
+        self.0.explorer_fold_single_child_dirs.unwrap_or_default()
     }
 
     pub fn git_decorations(&self) -> bool {
-        self.0.explorer_git_decorations.unwrap_or(true)
+        self.0.explorer_git_decorations.unwrap_or_default()
     }
 }
 
@@ -1277,29 +1239,25 @@ impl Settings for SftpBrowserSettings {
 
 impl SftpBrowserSettings {
     pub fn show_hidden_files(&self) -> bool {
-        self.0.sftp_show_hidden_files.unwrap_or(false)
+        self.0.sftp_show_hidden_files.unwrap_or_default()
     }
 
     pub fn show_up_folder(&self) -> bool {
-        self.0.sftp_show_up_folder.unwrap_or(true)
+        self.0.sftp_show_up_folder.unwrap_or_default()
     }
 
     pub fn zebra_striping(&self) -> bool {
-        self.0.sftp_zebra_striping.unwrap_or(true)
+        self.0.sftp_zebra_striping.unwrap_or_default()
     }
 
     pub fn relative_times(&self) -> bool {
-        self.0.sftp_relative_times.unwrap_or(true)
+        self.0.sftp_relative_times.unwrap_or_default()
     }
 
     /// Visible metadata columns, in display order. De-duplicated; falls back
     /// to the canonical default when the setting is absent.
     pub fn columns(&self) -> Vec<SftpColumn> {
-        let raw = self
-            .0
-            .sftp_columns
-            .clone()
-            .unwrap_or_else(default_sftp_columns);
+        let raw = self.0.sftp_columns.clone().unwrap_or_default();
         let mut seen = Vec::with_capacity(raw.len());
         for col in raw {
             if !seen.contains(&col) {
@@ -1312,7 +1270,7 @@ impl SftpBrowserSettings {
     /// Local-pane fraction of the draggable split between the local and
     /// remote SFTP panes. `0.5` (50/50) when never dragged.
     pub fn split_ratio(&self) -> f32 {
-        self.0.sftp_split_ratio.unwrap_or(0.5).clamp(0.2, 0.8)
+        self.0.sftp_split_ratio.unwrap_or_default().clamp(0.2, 0.8)
     }
 
     /// Persisted pixel width for `col`, if the user has resized it.
@@ -1331,31 +1289,13 @@ mod tests {
     #[test]
     fn theme_settings_reads_appearance_area_with_defaults_fallback() {
         let mut content = SettingsContent::default();
-        content.appearance.app_theme = Some("custom".to_string());
+        content.appearance.light_theme = Some("custom".to_string());
         let settings = ThemeSettings::from_settings(&content);
-        assert_eq!(settings.app_theme(), "custom");
+        assert_eq!(settings.light_theme(), "custom");
+        assert_eq!(settings.dark_theme(), "default");
         // Untouched leaves resolve to their documented defaults.
         assert_eq!(settings.animations(), Animations::System);
         assert_eq!(settings.pane_layout(), PaneLayout::Comfortable);
-    }
-
-    #[test]
-    fn legacy_reduce_motion_true_resolves_to_animations_off() {
-        let mut content = SettingsContent::default();
-        content.appearance.reduce_motion = Some(true);
-        let settings = ThemeSettings::from_settings(&content);
-        assert_eq!(settings.animations(), Animations::Off);
-
-        // An explicit level wins over the legacy boolean.
-        content.appearance.animations = Some(Animations::Reduced);
-        let settings = ThemeSettings::from_settings(&content);
-        assert_eq!(settings.animations(), Animations::Reduced);
-
-        // `false` never forces a level.
-        let mut content = SettingsContent::default();
-        content.appearance.reduce_motion = Some(false);
-        let settings = ThemeSettings::from_settings(&content);
-        assert_eq!(settings.animations(), Animations::System);
     }
 
     #[test]
@@ -1434,11 +1374,7 @@ mod tests {
         );
         assert_eq!(defaults.agent_alert_volume(), 0.5);
 
-        let legacy = read(r#"{"agentIntegrationNotify":false}"#);
-        assert!(!legacy.agent_alerts(Done).notification);
-        let explicit = read(
-            r#"{"agentIntegrationNotify":false,"agentStatusAlerts":{"done":{"notification":true,"sound":true}}}"#,
-        );
+        let explicit = read(r#"{"agentStatusAlerts":{"done":{"notification":true,"sound":true}}}"#);
         assert_eq!(
             explicit.agent_alerts(Done),
             channels(true, true, false, true)
@@ -1459,18 +1395,25 @@ mod tests {
     }
 
     #[test]
-    fn terminal_padding_and_minimum_contrast_are_defaulted_and_bounded() {
-        let defaults = TerminalSettings::from_settings(&SettingsContent::default());
-        assert_eq!((defaults.padding_x(), defaults.padding_y()), (-1, -1));
-        assert_eq!(defaults.minimum_contrast(), 1.0);
+    fn pane_padding_and_terminal_minimum_contrast_are_defaulted_and_bounded() {
+        let defaults = ThemeSettings::from_settings(&SettingsContent::default());
+        assert_eq!(
+            (defaults.pane_padding_x(), defaults.pane_padding_y()),
+            (-1, -1)
+        );
+        assert_eq!(
+            TerminalSettings::from_settings(&SettingsContent::default()).minimum_contrast(),
+            1.0
+        );
 
         let read = |padding: i32, contrast: f32| {
             let mut content = SettingsContent::default();
-            content.terminal.terminal_padding_x = Some(padding);
-            content.terminal.terminal_padding_y = Some(padding);
+            content.appearance.pane_padding_x = Some(padding);
+            content.appearance.pane_padding_y = Some(padding);
             content.terminal.terminal_minimum_contrast = Some(contrast);
+            let t = ThemeSettings::from_settings(&content);
             let s = TerminalSettings::from_settings(&content);
-            (s.padding_x(), s.padding_y(), s.minimum_contrast())
+            (t.pane_padding_x(), t.pane_padding_y(), s.minimum_contrast())
         };
         assert_eq!(read(12, 4.5), (12, 12, 4.5));
         assert_eq!(read(-40, 0.2), (-1, -1, 1.0));
@@ -1538,7 +1481,10 @@ mod tests {
         assert_eq!(base.font().line_height, 1.05);
         assert_eq!(base.font().weight, 400);
         assert_eq!(base.cursor_blink_interval_ms(), 1_000);
-        assert_eq!(base.word_separator(), DEFAULT_WORD_SEPARATOR);
+        assert_eq!(
+            base.word_separator(),
+            labonair_settings_content::terminal::DEFAULT_WORD_SEPARATOR
+        );
         assert_eq!(base.scroll_sensitivity(), 1);
         assert_eq!(base.fast_scroll_modifier(), FastScrollModifier::Alt);
         assert!(!base.confirm_close_terminal_tab());
@@ -1552,19 +1498,26 @@ mod tests {
     }
 
     #[test]
-    fn terminal_session_host_accessors_default_and_override() {
+    fn terminal_session_accessors_default_and_override() {
         let base = TerminalSettings::from_settings(&SettingsContent::default());
-        assert_eq!(base.session_host(), SessionHostMode::App);
-        assert_eq!(base.resume_on_restore(), ResumeOnRestore::Ask);
-        assert_eq!(base.orphan_sessions(), OrphanSessions::Ask);
+        assert_eq!(
+            GeneralSettings::from_settings(&SettingsContent::default()).server_lifetime(),
+            ServerLifetime::Detached
+        );
+        assert_eq!(
+            GeneralSettings::from_settings(&SettingsContent::default()).server_lifetime(),
+            ServerLifetime::Detached
+        );
+        assert_eq!(
+            GeneralSettings::from_settings(&SettingsContent::default()).server_lifetime(),
+            ServerLifetime::Detached
+        );
         assert!(base.resume_commands().is_empty());
         assert_eq!(base.detached_scrollback_lines(), 5_000);
 
         let mut content = SettingsContent::default();
-        content.terminal.session_host = Some(SessionHostMode::Detached);
         content.terminal.resume_commands = Some([("claude".into(), "claude -c".into())].into());
         let s = TerminalSettings::from_settings(&content);
-        assert_eq!(s.session_host(), SessionHostMode::Detached);
         assert_eq!(s.resume_commands()["claude"], "claude -c");
     }
 
@@ -1876,7 +1829,7 @@ mod tests {
     }
 
     #[test]
-    fn editor_minimap_settings_default_and_legacy_boolean_mapping() {
+    fn editor_minimap_settings_default_and_visibility_mapping() {
         let defaults = EditorSettings::from_settings(&SettingsContent::default());
         assert_eq!(
             defaults.minimap_visibility(),
@@ -1899,11 +1852,10 @@ mod tests {
         assert_eq!(defaults.minimap_max_width_columns(), 80);
 
         let mut content = SettingsContent::default();
-        content.editor.editor_minimap =
-            Some(labonair_settings_content::editor::EditorMinimapSetting::Legacy(true));
-        let legacy = EditorSettings::from_settings(&content);
-        assert_eq!(legacy.minimap_visibility(), EditorMinimapVisibility::Always);
-        assert!(legacy.minimap());
+        content.editor.editor_minimap = Some(EditorMinimapVisibility::Always);
+        let shown = EditorSettings::from_settings(&content);
+        assert_eq!(shown.minimap_visibility(), EditorMinimapVisibility::Always);
+        assert!(shown.minimap());
     }
 
     #[test]
@@ -1997,5 +1949,35 @@ mod tests {
             None,
             "unset columns still fall back"
         );
+    }
+
+    #[test]
+    fn every_setting_has_a_declared_default() {
+        use labonair_settings_content::file_manager::FileManagerContent;
+        macro_rules! check {
+            ($content:ty) => {{
+                let schema = serde_json::to_value(schemars::schema_for!($content)).unwrap();
+                let defaults = serde_json::to_value(<$content>::defaults()).unwrap();
+                let missing: Vec<String> = schema["properties"]
+                    .as_object()
+                    .unwrap()
+                    .keys()
+                    .filter(|key| defaults[key.as_str()].is_null())
+                    .map(|key| format!("{}.{key}", stringify!($content)))
+                    .collect();
+                missing
+            }};
+        }
+        let missing: Vec<String> = [
+            check!(GeneralContent),
+            check!(AppearanceContent),
+            check!(TerminalContent),
+            check!(EditorContent),
+            check!(WorkspaceContent),
+            check!(ConnectionsContent),
+            check!(FileManagerContent),
+        ]
+        .concat();
+        assert_eq!(missing, Vec::<String>::new());
     }
 }

@@ -48,13 +48,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn builds_every_size() {
-        for s in [IndicatorSize::Xs, IndicatorSize::Sm, IndicatorSize::Md] {
-            let _ = indicator(s, gpui::black());
-        }
-    }
-
-    #[test]
     fn sizes_are_ordered() {
         assert!(IndicatorSize::Xs.diameter() < IndicatorSize::Sm.diameter());
         assert!(IndicatorSize::Sm.diameter() < IndicatorSize::Md.diameter());

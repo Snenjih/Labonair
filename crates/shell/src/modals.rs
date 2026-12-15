@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Snenjih
 
-//! Shell-local [`ModalView`] wrapper newtypes (T17-005, relocated in T17-006).
+//! Shell-local [`ModalView`] wrapper newtypes.
 //!
-//! The command palette and updater dialog predate the
+//! The command palette and updater dialog are not built on the
 //! [`ModalLayer`](labonair_workspace::modal_layer::ModalLayer) and still paint
 //! their own scrim + centered card, so each sets `ModalView::render_bare`.
 //! These thin wrappers only give the layer the `ModalView` identity it needs —

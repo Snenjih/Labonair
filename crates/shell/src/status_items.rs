@@ -1,17 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Snenjih
 
-//! Statusbar composition hook (T17-003).
+//! Statusbar composition hook.
 //!
 //! Feature modules own their status-bar contributions and expose typed
 //! registration functions. This module only composes those contributions into
 //! the shared workspace registry; it does not own a feature status item.
 //!
-//! The transitional `bar_items` placement blob (`BarLoc`, the
-//! `barItemPlacements` → `statusBarItemPlacements` migrator, the right-click
-//! "move to titlebar / hide" affordances) is deliberately *not* ported here —
-//! that is T18-005 / T18-006. Items expose `default_side` + `order`; the
-//! `StatusItemRegistry` resolves the rest.
+//! Items expose `default_side` + `order`; the `StatusItemRegistry` resolves the rest.
 
 use gpui::{App, Entity};
 use labonair_forwards_ui::ForwardsView;
@@ -26,22 +22,33 @@ use crate::workspace::Workspace;
 // Registration — the composition boundary for status-item contributions.
 // ─────────────────────────────────────────────────────────────────────────────
 
+/// The feature entities the built-in status items read from.
+pub struct StatusItemViews {
+    pub notifications: Entity<labonair_notifications::NotificationCenter>,
+    pub updater: Entity<UpdaterView>,
+    pub agent_access: Entity<AgentAccessStore>,
+    pub transfers_view: Entity<TransfersView>,
+    pub forwards_view: Entity<ForwardsView>,
+}
+
 /// Register the built-in status-bar items on the workspace's
 /// [`StatusItemRegistry`](labonair_panel::StatusItemRegistry).
 ///
 /// Feature modules build their own contributions; the shell only composes the
 /// resulting registrations and preserves the application-level ordering.
-#[allow(clippy::too_many_arguments)]
 pub fn register_builtin_status_items(
     workspace: &Entity<Workspace>,
     theme: &Entity<ThemeStore>,
-    notifications: &Entity<labonair_notifications::NotificationCenter>,
-    updater: &Entity<UpdaterView>,
-    agent_access: &Entity<AgentAccessStore>,
-    transfers_view: &Entity<TransfersView>,
-    forwards_view: &Entity<ForwardsView>,
+    views: &StatusItemViews,
     cx: &mut App,
 ) {
+    let StatusItemViews {
+        notifications,
+        updater,
+        agent_access,
+        transfers_view,
+        forwards_view,
+    } = views;
     let dock_btn_left = labonair_workspace::dock_status_item::registration(
         workspace,
         theme,
@@ -63,6 +70,7 @@ pub fn register_builtin_status_items(
         std::rc::Rc::new(move |cx| editor_workspace.read(cx).active_editor_view(cx)),
         cx,
     );
+    let host_status = labonair_workspace::host_status_item::registration(workspace, theme, cx);
     let preview = labonair_workspace::status_items::preview_url_registration(workspace, theme, cx);
     let updater_item = labonair_updater_ui::status_item::registration(updater, theme, cx);
     let key_mode = labonair_keymap_ui::status_item::registration(theme, cx);
@@ -74,11 +82,11 @@ pub fn register_builtin_status_items(
         theme,
         cx,
     );
-    // Default right-cluster order (T18-004 point 1), each item's `order()`:
+    // Default right-cluster order, each item's `order()`:
     //   cwd(10)/editor(11)/preview(12)  — group 0, active-tab-derived text,
     //     widest first so it can collapse before anything else has to move.
-    //   transfers(20)/agent(30)/updater(40) —
-    //     group 1, the "action" items in the order the task file lists them.
+    //   transfers(20)/agent(30)/host-status(35)/updater(40) —
+    //     group 1, the "action" items.
     //   notifications(100) — group 2, always visible, pinned rightmost.
     // `StatusBar::cluster` draws a divider between groups, never within one.
     // Activity sits on the left, right after the dock buttons (group 3).
@@ -96,6 +104,7 @@ pub fn register_builtin_status_items(
         transfers,
         forwards,
         agent,
+        host_status,
     ]
     .into_iter()
     .chain(activity);
@@ -104,7 +113,7 @@ pub fn register_builtin_status_items(
         for registration in registrations {
             registry.register(registration);
         }
-        // T18-005: apply any persisted per-item side/hidden overrides now
+        // apply any persisted per-item side/hidden overrides now
         // that every id is registered.
         w.reload_status_bar_placements();
     });

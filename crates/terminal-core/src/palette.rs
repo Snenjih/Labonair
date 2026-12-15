@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Snenjih
 
-//! The color model the terminal engine consumes (T02-004).
+//! The color model the terminal engine consumes.
 //!
 //! `alacritty_terminal` works with 8-bit-per-channel RGB and an indexed color
 //! list (`alacritty_terminal::term::color::Colors`, 269 slots). This module is
@@ -155,8 +155,8 @@ impl TerminalColors {
     }
 }
 
-/// An ANSI escape-sequence dump that exercises the whole palette — write it to a
-/// PTY (or `print!` it) to eyeball the colors against the reference app.
+/// An ANSI escape-sequence dump that exercises the whole palette; write it to a
+/// PTY (or `print!` it) to eyeball the colors.
 pub fn ansi_self_test() -> String {
     let mut s = String::from("Labonair terminal palette self-test\n\nSystem colors (0-15):\n");
     for i in 0..16 {

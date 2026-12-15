@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Snenjih
 
-//! T20-007: the runtime **metric** layer that scales the active [`Theme`].
+//! the runtime **metric** layer that scales the active [`Theme`].
 //!
 //! Colour comes from the [`ThemeRegistry`](crate::ThemeRegistry) via
 //! [`ThemeStore`](crate::ThemeStore); *metric* (font scales, UI density, corner
@@ -111,7 +111,7 @@ pub const PANE_GAP_COMFORTABLE: f32 = 8.0;
 /// reference typography metrics.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ThemeMetrics {
-    /// Resolved typography of the UI, editor and terminal roles (ADR 0017) —
+    /// Resolved typography of the UI, editor and terminal roles (ADR 0010) —
     /// the single copy every consumer reads.
     pub typography: std::sync::Arc<Typography>,
     /// Spacing/size density.
@@ -186,8 +186,7 @@ impl ThemeMetrics {
 ///
 /// Cheap to `clone` (`colors` is a plain `Theme`, ~a few hundred bytes; kept
 /// by value rather than `Arc` so `ActiveTheme` stays `Send + 'static` with no
-/// atomic traffic). Rebuilt only on a real colour or metric change — never per
-/// frame (see the T20-007 `## Warnungen`).
+/// Rebuilt only on a real colour or metric change, never per frame.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ActiveTheme {
     colors: Theme,

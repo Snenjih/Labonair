@@ -118,7 +118,7 @@ fn push_status_entry(
 ///   - Unmerged:        `u <XY> <sub> <m1> <m2> <m3> <mW> <h1> <h2> <h3> <path>`
 ///   - Untracked:       `? <path>` (single `?`, unlike v1's doubled `??`)
 ///   - Ignored:         `! <path>` (not requested — our invocation omits
-///     `--ignored`, matching the pre-migration v1 behavior — but tolerated
+///     `--ignored` — but tolerated
 ///     here rather than mis-parsed if it ever shows up).
 ///
 /// Unlike v1, conflicts are never folded into an ordinary entry's XY code
@@ -570,6 +570,19 @@ pub async fn git_get_branches(
     Ok(parse_branches(&output))
 }
 
+/// Which file diff to produce; `context` is only read by
+/// [`git_get_diff_with_context`].
+#[derive(Debug, Clone)]
+pub struct DiffRequest {
+    pub path: String,
+    pub file: String,
+    pub staged: bool,
+    pub ignore_whitespace: Option<bool>,
+    pub is_untracked: Option<bool>,
+    pub context: Option<u32>,
+    pub session_id: Option<String>,
+}
+
 /// Returns the diff for a specific file, either staged or unstaged.
 ///
 /// `is_untracked` files have nothing in the index to diff against, so a
@@ -577,25 +590,16 @@ pub async fn git_get_branches(
 /// `/dev/null` with `--no-index` so the whole file shows up as additions.
 /// `--no-index` exits 1 when the two sides differ (not just on error), so
 /// that exit code is tolerated here rather than treated as a failure.
-#[allow(clippy::too_many_arguments)]
 pub async fn git_get_diff(
-    path: String,
-    file: String,
-    staged: bool,
-    ignore_whitespace: Option<bool>,
-    is_untracked: Option<bool>,
-    session_id: Option<String>,
+    request: DiffRequest,
     sftp_state: &SshState,
     events: EventBus,
 ) -> Result<String, String> {
     git_get_diff_with_context(
-        path,
-        file,
-        staged,
-        ignore_whitespace,
-        is_untracked,
-        None,
-        session_id,
+        DiffRequest {
+            context: None,
+            ..request
+        },
         sftp_state,
         events,
     )
@@ -605,18 +609,20 @@ pub async fn git_get_diff(
 /// [`git_get_diff`] with an explicit context size. `Some(n)` asks Git for `n`
 /// lines of context around every change (a huge `n` yields the whole file as
 /// one hunk) and raises the output cap accordingly.
-#[allow(clippy::too_many_arguments)]
 pub async fn git_get_diff_with_context(
-    path: String,
-    file: String,
-    staged: bool,
-    ignore_whitespace: Option<bool>,
-    is_untracked: Option<bool>,
-    context: Option<u32>,
-    session_id: Option<String>,
+    request: DiffRequest,
     sftp_state: &SshState,
     events: EventBus,
 ) -> Result<String, String> {
+    let DiffRequest {
+        path,
+        file,
+        staged,
+        ignore_whitespace,
+        is_untracked,
+        context,
+        session_id,
+    } = request;
     const MAX_DIFF_BYTES: usize = 200 * 1024;
     const MAX_FULL_DIFF_BYTES: usize = 2 * 1024 * 1024;
     let max_bytes = if context.is_some() {
@@ -779,10 +785,9 @@ pub async fn git_unstage_all(
     }
 }
 
-/// Stages a single hunk by applying `hunk_patch_text` — a standalone
-/// one-hunk unified-diff patch built by the frontend's `parseDiffHunks`
-/// (`src/modules/source-control/lib/diffHunks.ts`) — directly to the index
-/// via `git apply --cached`. Never touches the worktree.
+/// Stages a single hunk by applying `hunk_patch_text`, a standalone one-hunk
+/// unified-diff patch, directly to the index via `git apply --cached`. Never
+/// touches the worktree.
 pub async fn git_stage_hunk(
     path: String,
     file: String,
@@ -926,8 +931,7 @@ pub async fn git_discard_all(
 }
 
 /// Deletes all untracked files and directories (`git clean -fd`). Respects
-/// `.gitignore` — ignored files are left alone, same as the untracked list
-/// the frontend shows.
+/// `.gitignore`: ignored files are left alone.
 pub async fn git_clean_untracked(
     path: String,
     session_id: Option<String>,
@@ -970,13 +974,18 @@ pub async fn git_push(
     path: String,
     remote: Option<String>,
     branch: Option<String>,
+    force: bool,
     session_id: Option<String>,
     sftp_state: &SshState,
     events: EventBus,
 ) -> Result<String, String> {
     let executor = resolve_executor(path, session_id, sftp_state.clone(), events.clone());
     let remote_str = remote.unwrap_or_else(|| "origin".to_string());
-    let mut args: Vec<&str> = vec!["push", &remote_str];
+    let mut args: Vec<&str> = vec!["push"];
+    if force {
+        args.push("--force-with-lease");
+    }
+    args.push(&remote_str);
     if let Some(ref b) = branch {
         args.push(b);
     }
@@ -986,23 +995,31 @@ pub async fn git_push(
 /// Pulls from the configured upstream.
 pub async fn git_pull(
     path: String,
+    remote: Option<String>,
     session_id: Option<String>,
     sftp_state: &SshState,
     events: EventBus,
 ) -> Result<String, String> {
     let executor = resolve_executor(path, session_id, sftp_state.clone(), events.clone());
-    executor.run_merged(&["pull"]).await
+    match remote {
+        Some(remote) => executor.run_merged(&["pull", &remote]).await,
+        None => executor.run_merged(&["pull"]).await,
+    }
 }
 
 /// Fetches from all remotes.
 pub async fn git_fetch(
     path: String,
+    remote: Option<String>,
     session_id: Option<String>,
     sftp_state: &SshState,
     events: EventBus,
 ) -> Result<String, String> {
     let executor = resolve_executor(path, session_id, sftp_state.clone(), events.clone());
-    executor.run_merged(&["fetch", "--all"]).await
+    match remote {
+        Some(remote) => executor.run_merged(&["fetch", &remote]).await,
+        None => executor.run_merged(&["fetch", "--all"]).await,
+    }
 }
 
 /// Aborts an in-progress merge, rebase, or cherry-pick.
@@ -1182,20 +1199,6 @@ fn git_log_arguments<'a>(
         args.extend(["--follow", "--", file]);
     }
     args
-}
-
-/// Returns the full detail (message + stat) of a single commit.
-pub async fn git_get_commit_detail(
-    path: String,
-    hash: String,
-    session_id: Option<String>,
-    sftp_state: &SshState,
-    events: EventBus,
-) -> Result<String, String> {
-    let executor = resolve_executor(path, session_id, sftp_state.clone(), events.clone());
-    executor
-        .run(&["show", "--stat", "--format=%B", &hash])
-        .await
 }
 
 /// Returns numstat output for a single commit: `additions\tdeletions\tpath` per line.
@@ -1502,37 +1505,6 @@ pub async fn git_get_branch_diff(
     Ok(truncate_diff(&stdout, MAX_DIFF_BYTES))
 }
 
-pub async fn git_push_force_with_lease(
-    path: String,
-    remote: Option<String>,
-    branch: Option<String>,
-    session_id: Option<String>,
-    sftp_state: &SshState,
-    events: EventBus,
-) -> Result<String, String> {
-    let executor = resolve_executor(path, session_id, sftp_state.clone(), events.clone());
-    let remote_str = remote.unwrap_or_else(|| "origin".to_string());
-    let mut args: Vec<&str> = vec!["push", "--force-with-lease", &remote_str];
-    if let Some(ref b) = branch {
-        args.push(b);
-    }
-    executor.run_merged(&args).await
-}
-
-pub async fn git_push_set_upstream(
-    path: String,
-    remote: String,
-    branch: String,
-    session_id: Option<String>,
-    sftp_state: &SshState,
-    events: EventBus,
-) -> Result<String, String> {
-    let executor = resolve_executor(path, session_id, sftp_state.clone(), events.clone());
-    executor
-        .run_merged(&["push", "--set-upstream", &remote, &branch])
-        .await
-}
-
 // ─── Cherry-pick ──────────────────────────────────────────────────────────────
 
 pub async fn git_cherry_pick(
@@ -1612,26 +1584,6 @@ pub async fn git_push_tag(
 }
 
 // ─── Diff Stats ───────────────────────────────────────────────────────────────
-
-pub async fn git_get_diff_stats(
-    path: String,
-    session_id: Option<String>,
-    sftp_state: &SshState,
-    events: EventBus,
-) -> Result<Vec<FileDiffStat>, String> {
-    let executor = resolve_executor(path, session_id, sftp_state.clone(), events.clone());
-    let staged_out = executor
-        .run(&["diff", "--cached", "--numstat"])
-        .await
-        .unwrap_or_default();
-    let unstaged_out = executor
-        .run(&["diff", "--numstat"])
-        .await
-        .unwrap_or_default();
-    let mut stats = parse_numstat(&staged_out, true);
-    stats.extend(parse_numstat(&unstaged_out, false));
-    Ok(stats)
-}
 
 /// Bundles status + branches + stash + tags + diffstats into a single
 /// invocation — see `WorkspaceGitState` for why this exists.
@@ -1892,19 +1844,6 @@ pub async fn git_add_to_exclude(
     Ok(())
 }
 
-/// Initializes a new repository at `path` (local or remote). Replaces the
-/// old direct command-runner `git init` bypass in
-/// `NoRepoState.tsx`, which only ever ran locally regardless of target.
-pub async fn git_init(
-    path: String,
-    session_id: Option<String>,
-    sftp_state: &SshState,
-    events: EventBus,
-) -> Result<(), String> {
-    let executor = resolve_executor(path, session_id, sftp_state.clone(), events.clone());
-    executor.run(&["init"]).await.map(|_| ())
-}
-
 #[cfg(test)]
 mod tests {
     #[test]
@@ -1920,6 +1859,8 @@ mod tests {
     }
 
     use super::*;
+
+    mod push;
 
     #[test]
     fn blame_porcelain_extracts_commit_author_summary_and_timestamp() {
@@ -2053,10 +1994,8 @@ rename_src.txt\0\
 
     #[test]
     fn porcelain_status_v2_uses_dot_not_space_for_unchanged_side() {
-        // The v1-vs-v2 gotcha this migration exists to get right: v1 used a
-        // space to mean "unchanged on this side"; v2 uses '.'. A regression
-        // here (checking `!= ' '` against v2 output) would duplicate every
-        // single-sided change into both buckets.
+        // In porcelain v2, `.` denotes an unchanged side; treating it as changed
+        // duplicates each single-sided change into both buckets.
         let raw = b"1 .M N... 100644 100644 100644 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa only_unstaged.txt\0";
         let (staged, unstaged, _, _) = parse_porcelain_status(raw);
         assert_eq!(
@@ -2109,9 +2048,6 @@ rename_src.txt\0\
 
     #[test]
     fn porcelain_status_v2_ignores_bang_lines_when_present() {
-        // Our invocation never passes --ignored (matches pre-migration v1
-        // behavior), but tolerate a '!' line rather than mis-parse it if it
-        // ever shows up.
         let raw = b"? untracked.txt\0! ignored.txt\0";
         let (_, _, untracked, _) = parse_porcelain_status(raw);
         assert_eq!(untracked.len(), 1);
@@ -2255,12 +2191,6 @@ rename_src.txt\0\
     // ─── Hunk staging: live end-to-end smoke test against a real, throwaway
     // git repo (not this project's own repo) ───────────────────────────────
     //
-    // Exercises the exact async path a real `git_stage_hunk`/`git_unstage_hunk`
-    // IPC call takes — `GitExecutor::Local::run_with_stdin` →
-    // `run_local_with_stdin` (tokio::process::Command, Stdio::piped stdin,
-    // explicit close-before-wait) — end to end, rather than only unit-testing
-    // the pure helpers around it. Mirrors the manual smoke test performed
-    // outside the repo during development (see PR description).
 
     /// Creates an isolated temp git repo, unique per test invocation and per
     /// process, so parallel `cargo test` runs never collide.
@@ -2308,11 +2238,9 @@ rename_src.txt\0\
         String::from_utf8_lossy(&out.stdout).into_owned()
     }
 
-    /// Splits a raw `git diff` for a single file into (header lines up to
-    /// but excluding the first `@@`, first hunk's full text including its
-    /// `@@` line) — a minimal Rust-side mirror of what the frontend's
-    /// `parseDiffHunks` does, just enough to build a standalone one-hunk
-    /// patch for this test.
+    /// Splits a raw `git diff` for a single file into (header lines up to but
+    /// excluding the first `@@`, first hunk's full text including its `@@`
+    /// line), enough to build a standalone one-hunk patch.
     fn split_first_hunk(raw_diff: &str) -> (String, String) {
         let lines: Vec<&str> = raw_diff.lines().collect();
         let first_hunk_idx = lines
@@ -2490,11 +2418,6 @@ rename_src.txt\0\
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    // ─── Branch / tag / stash: live end-to-end against a throwaway repo ────
-    //
-    // Drives the real public `git_*` async commands (local `GitExecutor`
-    // path) that the T09-002 Source-Control branch/stash UI wires up.
-
     struct TestCapabilities {
         ssh: labonair_ssh_transport::SshState,
         events: EventBus,
@@ -2556,180 +2479,7 @@ rename_src.txt\0\
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    #[tokio::test]
-    async fn branch_tag_stash_lifecycle() {
-        let dir = make_temp_repo("branch_stash");
-        let path = dir.to_string_lossy().into_owned();
-        write_file(&dir, "a.txt", "one\n");
-        std::process::Command::new("git")
-            .args(["add", "."])
-            .current_dir(&dir)
-            .output()
-            .unwrap();
-        std::process::Command::new("git")
-            .args(["commit", "-q", "-m", "init"])
-            .current_dir(&dir)
-            .output()
-            .unwrap();
-
-        let app = test_capabilities();
-        let ssh = &app.ssh;
-        let p = || path.clone();
-
-        // ── branches: create (no checkout), list, checkout, rename, delete ──
-        git_create_branch(
-            p(),
-            "feature".into(),
-            None,
-            false,
-            None,
-            ssh,
-            app.events.clone(),
-        )
-        .await
-        .expect("create branch");
-        let branches = git_get_branches(p(), None, ssh, app.events.clone())
-            .await
-            .expect("list branches");
-        let local: Vec<&Branch> = branches.iter().filter(|b| !b.is_remote).collect();
-        assert!(local.iter().any(|b| b.name == "feature"));
-        assert!(local.iter().any(|b| b.is_current && b.name != "feature"));
-
-        git_checkout_branch(p(), "feature".into(), None, ssh, app.events.clone())
-            .await
-            .expect("checkout");
-        assert_eq!(
-            git_get_current_branch(p(), None, ssh, app.events.clone())
-                .await
-                .unwrap(),
-            "feature"
-        );
-
-        git_rename_branch(
-            p(),
-            "feature".into(),
-            "feat2".into(),
-            None,
-            ssh,
-            app.events.clone(),
-        )
-        .await
-        .expect("rename");
-        assert_eq!(
-            git_get_current_branch(p(), None, ssh, app.events.clone())
-                .await
-                .unwrap(),
-            "feat2"
-        );
-
-        // Can't delete the current branch.
-        assert!(
-            git_delete_branch(p(), "feat2".into(), false, None, ssh, app.events.clone())
-                .await
-                .is_err()
-        );
-        let default_branch = branches
-            .iter()
-            .find(|b| b.is_current && !b.is_remote)
-            .map(|b| b.name.clone())
-            .unwrap();
-        git_checkout_branch(p(), default_branch.clone(), None, ssh, app.events.clone())
-            .await
-            .unwrap();
-        git_delete_branch(p(), "feat2".into(), false, None, ssh, app.events.clone())
-            .await
-            .expect("delete merged branch");
-
-        // ── tags: create, list, delete ──
-        git_create_tag(
-            p(),
-            "v1.0.0".into(),
-            Some("release".into()),
-            None,
-            None,
-            ssh,
-            app.events.clone(),
-        )
-        .await
-        .expect("create tag");
-        let tags = git_get_tags(p(), None, ssh, app.events.clone())
-            .await
-            .unwrap();
-        assert_eq!(tags, vec!["v1.0.0".to_string()]);
-        git_delete_tag(p(), "v1.0.0".into(), None, ssh, app.events.clone())
-            .await
-            .expect("delete tag");
-        assert!(git_get_tags(p(), None, ssh, app.events.clone())
-            .await
-            .unwrap()
-            .is_empty());
-
-        // ── stash: push, list, apply (kept), pop (removed), then drop ──
-        write_file(&dir, "a.txt", "changed\n");
-        git_stash_push(
-            p(),
-            Some("wip".into()),
-            Some(false),
-            None,
-            ssh,
-            app.events.clone(),
-        )
-        .await
-        .expect("stash push");
-        assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "one\n");
-        let stashes = git_stash_list(p(), None, ssh, app.events.clone())
-            .await
-            .unwrap();
-        assert_eq!(stashes.len(), 1);
-        assert_eq!(stashes[0].message, "wip");
-        let hash = stashes[0].hash.clone();
-
-        git_stash_apply(p(), hash.clone(), None, ssh, app.events.clone())
-            .await
-            .expect("stash apply");
-        assert_eq!(
-            std::fs::read_to_string(dir.join("a.txt")).unwrap(),
-            "changed\n"
-        );
-        assert_eq!(
-            git_stash_list(p(), None, ssh, app.events.clone())
-                .await
-                .unwrap()
-                .len(),
-            1,
-            "apply keeps the stash"
-        );
-
-        // Reset the worktree so pop applies cleanly, then pop removes it.
-        std::fs::write(dir.join("a.txt"), "one\n").unwrap();
-        git_stash_pop(p(), hash.clone(), None, ssh, app.events.clone())
-            .await
-            .expect("stash pop");
-        assert!(git_stash_list(p(), None, ssh, app.events.clone())
-            .await
-            .unwrap()
-            .is_empty());
-
-        // A second stash we drop directly.
-        write_file(&dir, "a.txt", "again\n");
-        git_stash_push(p(), None, Some(false), None, ssh, app.events.clone())
-            .await
-            .unwrap();
-        let h2 = git_stash_list(p(), None, ssh, app.events.clone())
-            .await
-            .unwrap()[0]
-            .hash
-            .clone();
-        git_stash_drop(p(), h2, None, ssh, app.events.clone())
-            .await
-            .expect("stash drop");
-        assert!(git_stash_list(p(), None, ssh, app.events.clone())
-            .await
-            .unwrap()
-            .is_empty());
-
-        let _ = std::fs::remove_dir_all(&dir);
-    }
+    mod branch_tag_stash;
 
     #[tokio::test]
     async fn checkout_with_conflicting_local_changes_is_rejected() {
@@ -2789,6 +2539,23 @@ rename_src.txt\0\
             "unexpected error: {err}"
         );
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn status_reports_non_ascii_names_unquoted() {
+        let dir = make_temp_repo("non_ascii");
+        write_file(&dir, "Übersicht ü.md", "x\n");
+        let status = git_get_status(
+            dir.to_string_lossy().into_owned(),
+            None,
+            &SshState::default(),
+            EventBus::default(),
+        )
+        .await
+        .expect("status");
+        let paths: Vec<_> = status.untracked.iter().map(|f| f.path.as_str()).collect();
+        assert_eq!(paths, ["Übersicht ü.md"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

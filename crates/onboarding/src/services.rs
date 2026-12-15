@@ -12,7 +12,7 @@ use labonair_ssh::SshConfigService;
 use labonair_theme::store::ThemeStore;
 
 /// Names of the hosts already in the app.
-pub type ExistingHostNames = Rc<dyn Fn(&App) -> Vec<String>>;
+pub(crate) type ExistingHostNames = Rc<dyn Fn(&App) -> Vec<String>>;
 
 pub struct OnboardingServices {
     pub theme: Entity<ThemeStore>,

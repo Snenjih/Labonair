@@ -3,7 +3,7 @@
 
 //! Shared button primitive.
 //!
-//! Buttons follow Ciel's control scale (`DESIGN.md` §7, §10): 24/28/32/36px
+//! Buttons follow Ciel's control scale : 24/28/32/36px
 //! heights, the `md` control radius, and explicit surface treatments. Feature
 //! crates choose an appearance and size; the shared primitive supplies hover,
 //! pressed, focused, and disabled states.
@@ -58,7 +58,7 @@ pub enum ButtonSize {
     Sm,
     /// 36 logical pixels (`--control-h-md`, the standard button).
     Lg,
-    /// 16 logical pixels at the reference UI font size.
+    /// 16 logical pixels at the base UI font size.
     None,
     /// 20 logical pixels, for the dense status bar (28px bar, 4px padding).
     Xxs,
@@ -318,42 +318,6 @@ fn active_style(style: StyleRefinement, variant: ButtonVariant, c: Palette) -> S
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::test_palette;
-
-    #[test]
-    fn every_appearance_builds_at_every_shared_size() {
-        let c = test_palette();
-        for variant in [
-            ButtonVariant::Subtle,
-            ButtonVariant::Filled,
-            ButtonVariant::Outlined,
-            ButtonVariant::OutlinedGhost,
-            ButtonVariant::TintedError,
-            ButtonVariant::Action,
-            ButtonVariant::Link,
-            ButtonVariant::Transparent,
-            ButtonVariant::Info,
-        ] {
-            for size in [
-                ButtonSize::Default,
-                ButtonSize::Xs,
-                ButtonSize::Sm,
-                ButtonSize::Lg,
-                ButtonSize::None,
-                ButtonSize::Xxs,
-                ButtonSize::Icon,
-                ButtonSize::IconXs,
-                ButtonSize::IconSm,
-                ButtonSize::IconLg,
-                ButtonSize::IconNone,
-                ButtonSize::IconXxs,
-            ] {
-                let _ = button("enabled", c, variant, size);
-                let _ = button_no_hover("no-hover", c, variant, size);
-                let _ = button_disabled("disabled", c, variant, size);
-            }
-        }
-    }
 
     #[test]
     fn shared_sizes_match_the_ciel_control_scale() {

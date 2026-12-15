@@ -9,6 +9,9 @@ name = "labonair_panel_scm"
 path = "src/panel_scm.rs"
 
 [dependencies]
+labonair-util = { path = "../util" }
+labonair-problems = { path = "../problems" }
+chrono = { workspace = true }
 gpui = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
@@ -16,12 +19,17 @@ labonair-theme = { path = "../theme" }
 labonair-ui-kit = { path = "../ui-kit" }
 labonair-panel = { path = "../panel" }
 labonair-editor = { path = "../editor" }
+labonair-editor-ui = { path = "../editor-ui" }
 labonair-settings = { path = "../settings" }
 labonair-activity-ui = { path = "../activity-ui" }
 labonair-notifications = { path = "../notifications" }
 labonair-git = { path = "../git" }
-labonair-command-palette-core = { path = "../command-palette-core" }
-labonair-command-palette-runtime = { path = "../command-palette-runtime" }
+labonair-commands = { path = "../commands" }
+serde_json = { workspace = true }
 
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }
+labonair-commands = { path = "../commands", features = ["test-support"] }
+
+[lints]
+workspace = true

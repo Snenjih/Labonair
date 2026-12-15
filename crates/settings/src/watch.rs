@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Snenjih
 
-//! Live fs-watch on the `User` settings layer (T19-002 Anweisung #6).
+//! Live fs-watch on the `User` settings layer.
 //!
 //! Same crates + debounce pattern as `labonair-filesystem`: the debouncer runs its
 //! callback on its own background thread — it must never touch GPUI directly
-//! (Warnung: "niemals den Store vom Tokio-Thread mutieren"). The callback
+//! (the store is never mutated from that thread). The callback
 //! only flips an `AtomicBool`; a `cx.spawn`ed task polls that flag on a short
 //! timer, parses the changed file on the background executor, and brings only
 //! the parsed result back onto the main thread via `cx.update`.
@@ -21,15 +21,14 @@ use notify_debouncer_mini::{new_debouncer, DebouncedEvent, Debouncer};
 
 use crate::store::{load_project_layer, load_user_layer, SettingsStore};
 
-/// How often the foreground poll checks the dirty flag. Matches the task's
-/// "~150 ms" debounce note; the debouncer itself also debounces at 150 ms, so
+/// How often the foreground poll checks the dirty flag. The debouncer itself also debounces at 150 ms, so
 /// a burst of writes (e.g. an editor's atomic-rename save) collapses to one
 /// reload either way.
 const POLL_INTERVAL: Duration = Duration::from_millis(150);
 
 /// Start watching `user_path`'s parent directory (not the file itself — a
 /// `rename`-based atomic save, which is exactly how this store's own
-/// `persist_user_layer` writes, replaces the inode, and a handle on the old
+/// `persist_settings_surgical_to_path` writes, replaces the inode, and a handle on the old
 /// inode would silently go stale) and reload the `User` layer whenever it
 /// changes. Best-effort: if the watcher can't start (e.g. sandboxed
 /// environment with no inotify/FSEvents), settings simply stay
@@ -109,7 +108,7 @@ fn keep_alive_and_poll(cx: &App, debouncer: Debouncer<RecommendedWatcher>, dirty
 /// Start watching `dir` (a project root's `.labonair` directory — must
 /// already exist, see `set_active_project_root`'s doc) for changes to
 /// `settings.json` and reload the project layer whenever it changes
-/// (T19-003 Anweisung #3). `generation` is the [`SettingsStore::
+/// `generation` is the [`SettingsStore::
 /// project_watch_generation`] value captured when this watch was started;
 /// the poll loop stops itself the moment the store's live generation no
 /// longer matches — this is how a root switch "unregisters" the old watch
@@ -188,7 +187,7 @@ fn keep_alive_and_poll_project(
 /// Generic debounced file watch: same `notify_debouncer_mini` + dirty-flag +
 /// `cx.spawn` poll pattern as [`spawn`]/[`spawn_project`] above, but calling
 /// an arbitrary `on_change` callback instead of hardcoding a `SettingsStore`
-/// reload. Used by `labonair-shell`'s `keymap.json` live-reload (T19-008) so
+/// reload. Used by `labonair-shell`'s `keymap.json` live-reload so
 /// it doesn't have to re-implement the debounce plumbing.
 pub fn watch_file(cx: &App, path: PathBuf, on_change: impl Fn(&mut App) + 'static) {
     let Some(dir) = path.parent().map(|p| p.to_path_buf()) else {
@@ -238,7 +237,7 @@ pub fn watch_file(cx: &App, path: PathBuf, on_change: impl Fn(&mut App) + 'stati
 
 /// As [`watch_file`], but watches a whole directory: `on_change` fires whenever
 /// any `*.json` file in `dir` is created / modified / removed. Used by
-/// `labonair-shell`'s theme registry live-reload (T20-005 — the user themes
+/// `labonair-shell`'s theme registry live-reload (the user themes
 /// folder is a directory of theme files, not a single file). Creates `dir` if
 /// it doesn't exist so a first drop of a theme file is still caught.
 pub fn watch_dir(cx: &App, dir: PathBuf, on_change: impl Fn(&mut App) + 'static) {
@@ -350,7 +349,7 @@ mod tests {
         let dir =
             std::env::temp_dir().join(format!("labonair-settings-watch-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("config.json");
+        let path = dir.join(labonair_settings_json::config_file::CONFIG_FILE);
         std::fs::write(&path, "{}").unwrap();
 
         let dirty = Arc::new(AtomicBool::new(false));
@@ -375,8 +374,7 @@ mod tests {
             .watch(&dir, RecursiveMode::NonRecursive)
             .unwrap();
 
-        // Atomic rename — matches how `persist_user_layer` writes.
-        let tmp = path.with_extension("json.tmp");
+        let tmp = path.with_extension("swap");
         std::fs::write(&tmp, r#"{"terminal":{"terminalFontSize":30}}"#).unwrap();
         std::fs::rename(&tmp, &path).unwrap();
 

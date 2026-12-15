@@ -45,47 +45,6 @@ impl MergeFrom for FastScrollModifier {
     }
 }
 
-/// Where new terminal/SSH/SFTP sessions live. Fixed per session at creation;
-/// changing the setting only affects sessions opened afterwards.
-#[derive(
-    Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema,
-)]
-#[serde(rename_all = "lowercase")]
-pub enum SessionHostMode {
-    /// Sessions end with the app (in-process).
-    #[default]
-    App,
-    /// Sessions run in the background `labonair-host` daemon and survive quit.
-    Detached,
-}
-
-impl MergeFrom for SessionHostMode {
-    fn merge_from(&mut self, other: &Self) {
-        *self = *other;
-    }
-}
-
-/// Whether a restored terminal re-runs the command that was in the foreground
-/// when the session was saved (e.g. `claude --continue`).
-#[derive(
-    Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema,
-)]
-#[serde(rename_all = "lowercase")]
-pub enum ResumeOnRestore {
-    Off,
-    /// Offer a one-click banner in the pane.
-    #[default]
-    Ask,
-    /// Re-run the command without asking.
-    Auto,
-}
-
-impl MergeFrom for ResumeOnRestore {
-    fn merge_from(&mut self, other: &Self) {
-        *self = *other;
-    }
-}
-
 #[derive(
     Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema,
 )]
@@ -142,28 +101,6 @@ pub struct ResumeTrustRuleContent {
     pub allow_privilege_bypass: bool,
 }
 
-/// What to do with background sessions no open pane holds at startup
-/// (ADR 0026). Exited ones are always acknowledged.
-#[derive(
-    Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema,
-)]
-#[serde(rename_all = "lowercase")]
-pub enum OrphanSessions {
-    /// One notification offers to open or manage them.
-    #[default]
-    Ask,
-    /// Open every one as a tab.
-    Open,
-    /// Leave them in the background without a prompt.
-    Ignore,
-}
-
-impl MergeFrom for OrphanSessions {
-    fn merge_from(&mut self, other: &Self) {
-        *self = *other;
-    }
-}
-
 /// Alert channels of one agent status (`terminal.agentStatusAlerts.*`).
 #[derive(
     Clone, Debug, Default, PartialEq, Serialize, Deserialize, schemars::JsonSchema, MergeFrom,
@@ -205,7 +142,7 @@ pub struct TerminalContent {
     /// Terminal typeface: a family name or CSS-style stack.
     pub terminal_font_family: Option<String>,
     pub terminal_font_size: Option<u32>,
-    /// CSS weight, 100–900 (legacy `normal | medium | bold` still read).
+    /// CSS weight, 100–900.
     pub terminal_font_weight: Option<FontWeight>,
     /// Vertical line spacing as a multiple of the font size.
     pub terminal_line_height: Option<f32>,
@@ -215,19 +152,10 @@ pub struct TerminalContent {
     /// built-in fallbacks. Names that are not installed are skipped and marked
     /// in Settings. Normalized by [`normalize_font_fallbacks`].
     pub terminal_font_fallbacks: Option<Vec<String>>,
-    /// Space left and right of the terminal text in pixels, density-scaled.
-    /// `-1` = automatic (the pane layout decides). Range -1..=64.
-    pub terminal_padding_x: Option<i32>,
-    /// Space above and below the terminal text; like
-    /// [`Self::terminal_padding_x`].
-    pub terminal_padding_y: Option<i32>,
     /// Minimum contrast ratio of terminal text against its cell background,
     /// 1.0..=21.0. `1.0` = off.
     pub terminal_minimum_contrast: Option<f32>,
     pub terminal_scrollback: Option<u32>,
-    /// Rows of scrollback persisted per pane on quit and replayed on the next
-    /// launch. `0` = persist everything the buffer holds.
-    pub session_scrollback_lines: Option<u32>,
     /// Per-file ceiling for a persisted scrollback, in MB.
     pub scrollback_max_size_mb: Option<u32>,
     /// Days a persisted scrollback file is kept before cleanup deletes it.
@@ -265,15 +193,6 @@ pub struct TerminalContent {
     /// (e.g. `"-l --foo"`). No quoting support — use a wrapper script for
     /// arguments that contain spaces.
     pub terminal_shell_args: Option<String>,
-    /// Where new sessions live: `app` (end with the app) or `detached`
-    /// (background host that survives quit). Unix only.
-    pub session_host: Option<SessionHostMode>,
-    /// Re-run the foreground command of a restored terminal: `off`, `ask`
-    /// (banner) or `auto`.
-    pub resume_on_restore: Option<ResumeOnRestore>,
-    /// Background sessions no pane holds at startup: `ask` (notification),
-    /// `open` (as tabs) or `ignore`.
-    pub orphan_sessions: Option<OrphanSessions>,
     /// User overrides for the resume table: foreground process name -> command
     /// to re-run (e.g. `"claude": "claude --continue"`). Built-in defaults live
     /// in code; an entry here replaces the default for that process.
@@ -290,11 +209,6 @@ pub struct TerminalContent {
     pub agent_integration_codex: Option<bool>,
     pub agent_integration_pi: Option<bool>,
     pub agent_integration_open_code: Option<bool>,
-    /// Legacy "notify when finished" switch. Migration input only: it supplies
-    /// `agentStatusAlerts.done.notification` while that is unset. Remove it,
-    /// with that fallback, in the first minor release after the first public
-    /// release that ships `agentStatusAlerts`.
-    pub agent_integration_notify: Option<bool>,
     /// Alert channels per agent status.
     pub agent_status_alerts: Option<AgentStatusAlertsContent>,
     /// Loudness of agent alert sounds, 0.0..=1.0.
@@ -343,8 +257,7 @@ pub fn normalize_font_fallbacks(raw: &[String]) -> Vec<String> {
     out
 }
 
-/// The default word-separator set for double-click selection (mirrors the
-/// reference client's `terminalWordSeparator` default).
+/// The default word-separator set for double-click selection.
 pub const DEFAULT_WORD_SEPARATOR: &str = " ()[]{}',\"`";
 
 impl TerminalContent {
@@ -357,11 +270,8 @@ impl TerminalContent {
             terminal_line_height: Some(1.05),
             terminal_font_ligatures: Some(true),
             terminal_font_fallbacks: Some(Vec::new()),
-            terminal_padding_x: Some(-1),
-            terminal_padding_y: Some(-1),
             terminal_minimum_contrast: Some(1.0),
             terminal_scrollback: Some(5_000),
-            session_scrollback_lines: Some(1_000),
             scrollback_max_size_mb: Some(10),
             scrollback_retention_days: Some(0),
             terminal_cursor_style: Some(CursorStyle::Bar),
@@ -380,9 +290,6 @@ impl TerminalContent {
             terminal_opacity: Some(100),
             terminal_environment_variables: Some(String::new()),
             terminal_shell_args: Some(String::new()),
-            session_host: Some(SessionHostMode::App),
-            resume_on_restore: Some(ResumeOnRestore::Ask),
-            orphan_sessions: Some(OrphanSessions::Ask),
             resume_commands: Some(BTreeMap::new()),
             resume_rules: Some(Vec::new()),
             detached_scrollback_lines: Some(5_000),
@@ -391,7 +298,6 @@ impl TerminalContent {
             agent_integration_codex: Some(true),
             agent_integration_pi: Some(true),
             agent_integration_open_code: Some(true),
-            agent_integration_notify: Some(true),
             agent_status_alerts: Some(AgentStatusAlertsContent {
                 needs_input: Some(AgentStatusAlertContent {
                     tab_badge: Some(true),
@@ -401,8 +307,7 @@ impl TerminalContent {
                 }),
                 done: Some(AgentStatusAlertContent {
                     tab_badge: Some(true),
-                    // Unset: inherits `agentIntegrationNotify`.
-                    notification: None,
+                    notification: Some(true),
                     dock_badge: Some(false),
                     sound: Some(false),
                 }),
@@ -419,22 +324,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn padding_and_minimum_contrast_default_and_parse() {
+    fn minimum_contrast_defaults_and_parses() {
         let d = TerminalContent::defaults();
-        assert_eq!(d.terminal_padding_x, Some(-1));
-        assert_eq!(d.terminal_padding_y, Some(-1));
         assert_eq!(d.terminal_minimum_contrast, Some(1.0));
 
-        let parsed: TerminalContent = serde_json::from_str(
-            r#"{"terminalPaddingX":0,"terminalPaddingY":24,"terminalMinimumContrast":4.5}"#,
-        )
-        .unwrap();
-        assert_eq!(parsed.terminal_padding_x, Some(0));
-        assert_eq!(parsed.terminal_padding_y, Some(24));
+        let parsed: TerminalContent =
+            serde_json::from_str(r#"{"terminalMinimumContrast":4.5}"#).unwrap();
         assert_eq!(parsed.terminal_minimum_contrast, Some(4.5));
-
-        // Padding is a whole number of pixels.
-        assert!(serde_json::from_str::<TerminalContent>(r#"{"terminalPaddingX":2.5}"#).is_err());
     }
 
     #[test]
@@ -482,29 +378,14 @@ mod tests {
     }
 
     #[test]
-    fn session_host_settings_default_and_parse() {
+    fn session_settings_default_and_parse() {
         let d = TerminalContent::defaults();
-        assert_eq!(d.session_host, Some(SessionHostMode::App));
-        assert_eq!(d.resume_on_restore, Some(ResumeOnRestore::Ask));
         assert_eq!(d.detached_scrollback_lines, Some(5_000));
-        assert_eq!(d.orphan_sessions, Some(OrphanSessions::Ask));
-        for (text, mode) in [
-            ("ask", OrphanSessions::Ask),
-            ("open", OrphanSessions::Open),
-            ("ignore", OrphanSessions::Ignore),
-        ] {
-            let parsed: TerminalContent =
-                serde_json::from_str(&format!(r#"{{"orphanSessions":"{text}"}}"#)).unwrap();
-            assert_eq!(parsed.orphan_sessions, Some(mode));
-        }
 
         let parsed: TerminalContent = serde_json::from_str(
-            r#"{"sessionHost":"detached","resumeOnRestore":"auto",
-                "resumeCommands":{"claude":"claude -c"},"detachedScrollbackLines":100}"#,
+            r#"{"resumeCommands":{"claude":"claude -c"},"detachedScrollbackLines":100}"#,
         )
         .unwrap();
-        assert_eq!(parsed.session_host, Some(SessionHostMode::Detached));
-        assert_eq!(parsed.resume_on_restore, Some(ResumeOnRestore::Auto));
         assert_eq!(parsed.resume_commands.unwrap()["claude"], "claude -c");
         assert_eq!(parsed.detached_scrollback_lines, Some(100));
     }

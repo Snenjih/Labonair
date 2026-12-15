@@ -4,6 +4,11 @@
 //! In-process tests of the SSH / SFTP / transfer side of the detached session
 //! host: the real server on a temp socket with fake services injected through
 //! the `HostServices` seam (plus one run against the concrete stack).
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "integration test: a panic is the failure signal"
+)]
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -37,6 +42,9 @@ use tokio::sync::{oneshot, Notify};
 use tokio::task::JoinHandle;
 use tokio::time::{sleep, timeout};
 
+#[path = "ssh/app_side.rs"]
+mod app_side;
+
 static COUNTER: AtomicUsize = AtomicUsize::new(0);
 const WAIT: Duration = Duration::from_secs(20);
 
@@ -63,6 +71,7 @@ struct Fake {
     fwd_rev: Rev,
     fwd_calls: Mutex<Vec<String>>,
     policies: Mutex<Vec<bool>>,
+    sftp_calls: Mutex<Vec<String>>,
 }
 
 struct Rev(tokio::sync::watch::Sender<u64>);
@@ -74,6 +83,10 @@ impl Default for Rev {
 }
 
 impl Fake {
+    fn sftp_log(&self, call: String) {
+        self.sftp_calls.lock().unwrap().push(call);
+    }
+
     fn new() -> Arc<Self> {
         Arc::new(Self::default())
     }
@@ -128,6 +141,7 @@ impl Fake {
         TransferJob {
             id: id.into(),
             session_id: "tab-1".into(),
+            host_id: "host-1".into(),
             src_path: "/tmp/src".into(),
             dest_path: "/remote/dest".into(),
             direction: TransferDirection::Upload,
@@ -314,8 +328,15 @@ impl SshRemoteFileService for Fake {
         _: SshSessionId,
         _: String,
         _: String,
-    ) -> BoxFuture<'a, Result<(), String>> {
-        Box::pin(async { Ok(()) })
+        overwrite_changed: bool,
+    ) -> BoxFuture<'a, Result<labonair_ssh::SshRemoteSave, String>> {
+        Box::pin(async move {
+            Ok(if overwrite_changed {
+                labonair_ssh::SshRemoteSave::Saved
+            } else {
+                labonair_ssh::SshRemoteSave::ChangedOnServer
+            })
+        })
     }
 
     fn cleanup_remote_edit_temp<'a>(&'a self, _: String) -> BoxFuture<'a, Result<(), String>> {
@@ -455,10 +476,14 @@ impl SftpSessionService for Fake {
         &'a self,
         ssh_session: SshSessionId,
     ) -> BoxFuture<'a, Result<SftpSessionHandle, LabonairError>> {
-        Box::pin(async move { Ok(SftpSessionHandle::from_ssh_session(ssh_session)) })
+        Box::pin(async move {
+            self.sftp_log(format!("open:{}", ssh_session.as_str()));
+            Ok(SftpSessionHandle::from_ssh_session(ssh_session))
+        })
     }
 
-    fn close<'a>(&'a self, _: SftpSessionHandle) -> BoxFuture<'a, Result<(), String>> {
+    fn close<'a>(&'a self, s: SftpSessionHandle) -> BoxFuture<'a, Result<(), String>> {
+        self.sftp_log(format!("close:{}", s.as_str()));
         Box::pin(async { Ok(()) })
     }
 }
@@ -488,44 +513,49 @@ impl SftpBrowserService for Fake {
 
     fn rename<'a>(
         &'a self,
-        _: SftpSessionHandle,
-        _: String,
-        _: String,
+        s: SftpSessionHandle,
+        a: String,
+        b: String,
     ) -> BoxFuture<'a, Result<(), LabonairError>> {
+        self.sftp_log(format!("rename:{}:{a}:{b}", s.as_str()));
         Box::pin(async { Ok(()) })
     }
 
     fn delete<'a>(
         &'a self,
-        _: SftpSessionHandle,
-        _: Vec<String>,
+        s: SftpSessionHandle,
+        a: Vec<String>,
     ) -> BoxFuture<'a, Result<(), LabonairError>> {
+        self.sftp_log(format!("delete:{}:{a:?}", s.as_str()));
         Box::pin(async { Ok(()) })
     }
 
     fn mkdir<'a>(
         &'a self,
-        _: SftpSessionHandle,
-        _: String,
-        _: bool,
+        s: SftpSessionHandle,
+        a: String,
+        b: bool,
     ) -> BoxFuture<'a, Result<(), LabonairError>> {
+        self.sftp_log(format!("mkdir:{}:{a}:{b}", s.as_str()));
         Box::pin(async { Ok(()) })
     }
 
     fn create_file<'a>(
         &'a self,
-        _: SftpSessionHandle,
-        _: String,
+        s: SftpSessionHandle,
+        a: String,
     ) -> BoxFuture<'a, Result<(), LabonairError>> {
+        self.sftp_log(format!("create_file:{}:{a}", s.as_str()));
         Box::pin(async { Ok(()) })
     }
 
     fn chmod<'a>(
         &'a self,
-        _: SftpSessionHandle,
-        _: String,
-        _: u32,
+        s: SftpSessionHandle,
+        a: String,
+        b: u32,
     ) -> BoxFuture<'a, Result<(), LabonairError>> {
+        self.sftp_log(format!("chmod:{}:{a}:{b}", s.as_str()));
         Box::pin(async { Ok(()) })
     }
 }
@@ -638,10 +668,6 @@ impl Harness {
     }
 
     async fn client(&self) -> Client {
-        self.client_with_protocol(PROTO_VERSION).await
-    }
-
-    async fn client_with_protocol(&self, proto_version: u32) -> Client {
         let stream = UnixStream::connect(&self.socket).await.expect("connect");
         let (read, write) = stream.into_split();
         let mut client = Client {
@@ -651,11 +677,12 @@ impl Harness {
             msgs: Vec::new(),
             events: Vec::new(),
             next_req: 1,
+            attachment: TerminalAttachmentId::new(),
+            sequence: 0,
         };
-        let mut hello = Hello::current("test", None);
-        hello.proto_version = proto_version;
-        hello.min_compat = proto_version;
-        client.send(Message::Hello(hello)).await;
+        client
+            .send(Message::Hello(Hello::current("test", None)))
+            .await;
         client.wait_msg(|m| matches!(m, Message::HelloAck(_))).await;
         client
     }
@@ -708,6 +735,8 @@ struct Client {
     /// Service events (`BusEvent`s) in arrival order: `(name, payload)`.
     events: Vec<(String, serde_json::Value)>,
     next_req: u64,
+    attachment: TerminalAttachmentId,
+    sequence: u64,
 }
 
 impl Client {
@@ -717,7 +746,8 @@ impl Client {
     }
 
     async fn input(&mut self, session: SessionId, text: &str) {
-        let bytes = data_frame(DataKind::Input, session, text.as_bytes());
+        self.sequence += 1;
+        let bytes = sequenced_input_frame(session, self.attachment, self.sequence, text.as_bytes());
         self.write.write_all(&bytes).await.unwrap();
     }
 
@@ -855,7 +885,7 @@ fn connect_call(tab: &str, host: &str) -> RpcCall {
                 ..Default::default()
             }],
             secrets: vec![SecretEntry {
-                service: "labonair-app".into(),
+                service: labonair_secrets::HOST_SERVICE.into(),
                 account: host.into(),
                 value: "hunter2-secret".into(),
             }],
@@ -898,7 +928,7 @@ async fn ssh_shell_uses_the_attach_snapshot_and_live_machinery() {
         session,
         cols: 100,
         rows: 30,
-        attachment_id: None,
+        attachment_id: ui.attachment,
     })
     .await;
     ui.wait_msg(|m| matches!(m, Message::Attached { .. })).await;
@@ -921,7 +951,7 @@ async fn ssh_shell_uses_the_attach_snapshot_and_live_machinery() {
         session,
         cols: 100,
         rows: 30,
-        attachment_id: None,
+        attachment_id: ui.attachment,
     })
     .await;
     ui.wait_msg(|m| matches!(m, Message::Attached { .. })).await;
@@ -960,7 +990,7 @@ async fn connection_loss_is_reported_and_the_session_waits_for_ack() {
         session,
         cols: 80,
         rows: 24,
-        attachment_id: None,
+        attachment_id: ui.attachment,
     })
     .await;
     ui.wait_msg(|m| matches!(m, Message::Attached { .. })).await;
@@ -999,7 +1029,7 @@ async fn connection_loss_is_reported_and_the_session_waits_for_ack() {
             session,
             cols: 80,
             rows: 24,
-            attachment_id: None,
+            attachment_id: ui.attachment,
         })
         .await;
     later
@@ -1119,6 +1149,7 @@ async fn transfers_run_unattended_park_on_conflicts_and_hold_the_daemon_open() {
         let err = ui
             .rpc(RpcCall::TransferEnqueue {
                 session_id: "tab-1".into(),
+                host_id: "host-1".into(),
                 src_path: src.into(),
                 dest_path: dest.into(),
                 direction: TransferDirection::Upload,
@@ -1130,6 +1161,7 @@ async fn transfers_run_unattended_park_on_conflicts_and_hold_the_daemon_open() {
     let Ok(RpcValue::JobId(job)) = ui
         .rpc(RpcCall::TransferEnqueue {
             session_id: "tab-1".into(),
+            host_id: "host-1".into(),
             src_path: "/tmp/conflict-file".into(),
             dest_path: "/remote/x".into(),
             direction: TransferDirection::Upload,
@@ -1220,6 +1252,7 @@ async fn only_the_transfer_owner_can_resolve_until_disconnect_and_takeover() {
     let Ok(RpcValue::JobId(job)) = owner
         .rpc(RpcCall::TransferEnqueue {
             session_id: "tab-1".into(),
+            host_id: "host-1".into(),
             src_path: "/tmp/conflict-file".into(),
             dest_path: "/remote/x".into(),
             direction: TransferDirection::Upload,
@@ -1280,58 +1313,6 @@ async fn only_the_transfer_owner_can_resolve_until_disconnect_and_takeover() {
 }
 
 #[tokio::test]
-async fn v1_transfer_clients_only_receive_their_own_conflict_prompt() {
-    let fake = Fake::new();
-    let host = Harness::start(Some(fake.services())).await;
-    let mut owner = host.client_with_protocol(1).await;
-    let mut observer = host.client_with_protocol(1).await;
-    owner.rpc(RpcCall::SubscribeEvents).await.unwrap();
-    observer.rpc(RpcCall::SubscribeEvents).await.unwrap();
-
-    let Ok(RpcValue::JobId(job)) = owner
-        .rpc(RpcCall::TransferEnqueue {
-            session_id: "tab-1".into(),
-            src_path: "/tmp/conflict-file".into(),
-            dest_path: "/remote/x".into(),
-            direction: TransferDirection::Upload,
-        })
-        .await
-    else {
-        panic!("job id")
-    };
-    let prompt = owner.wait_event("file_conflict").await;
-    assert_eq!(prompt["job_id"], job);
-    assert!(prompt["prompt_request_id"].is_string());
-    assert!(timeout(
-        Duration::from_millis(100),
-        observer.wait_event("file_conflict")
-    )
-    .await
-    .is_err());
-
-    // A v1 response may omit the new token, but is still fenced to the
-    // originating connection and consumed once by the host.
-    owner
-        .rpc(RpcCall::TransferResolve {
-            job_id: job.clone(),
-            resolution: WireResolution::Skip,
-            prompt_request_id: None,
-        })
-        .await
-        .unwrap();
-    assert!(owner
-        .rpc(RpcCall::TransferResolve {
-            job_id: job,
-            resolution: WireResolution::Skip,
-            prompt_request_id: None,
-        })
-        .await
-        .is_err());
-    fake.finish.notify_waiters();
-    host.shutdown().await;
-}
-
-#[tokio::test]
 async fn a_download_to_a_relative_local_path_is_refused() {
     let fake = Fake::new();
     let host = Harness::start(Some(fake.services())).await;
@@ -1339,6 +1320,7 @@ async fn a_download_to_a_relative_local_path_is_refused() {
     let err = ui
         .rpc(RpcCall::TransferEnqueue {
             session_id: "tab-1".into(),
+            host_id: "host-1".into(),
             src_path: "/remote/x".into(),
             dest_path: "downloads/x".into(),
             direction: TransferDirection::Download,
@@ -1449,855 +1431,5 @@ async fn concrete_stack_keeps_credentials_in_ram_only() {
             path.display()
         );
     }
-    host.shutdown().await;
-}
-
-// ── App-side proxies over a real client ──────────────────────────────────────
-
-use labonair_ssh::SshHostedAccess;
-use labonair_terminal_host::client::HostClient;
-use labonair_terminal_host::proxy::router::{DaemonAccess, LocalServices, RoutedServices};
-use labonair_terminal_host::proxy::{DaemonServices, ProxyContext};
-
-/// Collects what a connect call's output sink receives.
-#[derive(Default)]
-struct Collect(Mutex<String>);
-
-impl labonair_ssh::SshEventSink for Collect {
-    fn send(&self, event: SshSessionEvent) -> Result<(), String> {
-        let SshSessionEvent::Output { data } = event;
-        self.0.lock().unwrap().push_str(&data);
-        Ok(())
-    }
-}
-
-fn snapshot_for(host: &str) -> SshHostSnapshot {
-    SshHostSnapshot {
-        hosts: vec![HostRecord {
-            id: host.into(),
-            host_address: "127.0.0.1".into(),
-            port: 1,
-            username: "me".into(),
-            auth_method: "password".into(),
-            ..Default::default()
-        }],
-        secrets: vec![SecretEntry {
-            service: "labonair-app".into(),
-            account: host.into(),
-            value: "hunter2-secret".into(),
-        }],
-        ..Default::default()
-    }
-}
-
-/// A proxy on its own client connection to `host`, with a fresh app bus.
-async fn proxy(host: &Harness) -> (DaemonServices, EventBus) {
-    let client = HostClient::new(host.dir.clone(), Hello::current("proxy-test", None));
-    let c = client.clone();
-    tokio::task::spawn_blocking(move || c.reconnect())
-        .await
-        .unwrap()
-        .expect("client connects");
-    let bus = EventBus::new();
-    let ctx = ProxyContext {
-        bus: bus.clone(),
-        hosts: Arc::new(|id, _route| Ok(snapshot_for(id))),
-        transfer_config: Arc::new(|| TransferConfig {
-            max_concurrent: 3,
-            chunk_size: 4096,
-            default_conflict_resolution: "ask".into(),
-            on_folder_file_error: "ask".into(),
-        }),
-        connected: Arc::new(|_| {}),
-    };
-    (DaemonServices::new(client, ctx), bus)
-}
-
-fn request(tab: &str, host: &str) -> SshConnectRequest {
-    SshConnectRequest {
-        session_id: SshSessionId::new(tab),
-        host_id: host.into(),
-        passphrase: None,
-        password: None,
-        initial_cols: Some(80),
-        initial_rows: Some(24),
-        blocks: false,
-        connect_timeout_secs: None,
-        keepalive_interval_secs: None,
-        keepalive_max_failures: None,
-        route_override: None,
-        auth_sock: None,
-    }
-}
-
-async fn bus_event(
-    rx: &mut tokio::sync::broadcast::Receiver<labonair_events::RawEvent>,
-    name: &str,
-) -> serde_json::Value {
-    timeout(WAIT, async {
-        loop {
-            let event = rx.recv().await.expect("bus open");
-            if event.name == name {
-                return event.payload;
-            }
-        }
-    })
-    .await
-    .unwrap_or_else(|_| panic!("no {name} event"))
-}
-
-async fn bus_actionable_decision(
-    rx: &mut tokio::sync::broadcast::Receiver<labonair_events::RawEvent>,
-    name: &str,
-) -> serde_json::Value {
-    timeout(WAIT, async {
-        loop {
-            let event = rx.recv().await.expect("bus open");
-            if event.name == name && event.payload["actionable"] == true {
-                return event.payload;
-            }
-        }
-    })
-    .await
-    .unwrap_or_else(|_| panic!("no actionable {name} event"))
-}
-
-async fn eventually_text(sink: &Collect, needle: &str) {
-    let result = timeout(WAIT, async {
-        while !sink.0.lock().unwrap().contains(needle) {
-            sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await;
-    assert!(result.is_ok(), "{needle:?} never arrived");
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn proxy_connects_through_the_trust_prompt_streams_output_and_disconnects() {
-    let fake = Fake::new();
-    let host = Harness::start(Some(fake.services())).await;
-    let (daemon, bus) = proxy(&host).await;
-    let mut events = bus.subscribe();
-    let sink = Arc::new(Collect::default());
-
-    // The connect waits for the host-key decision while other calls go on.
-    let connect = {
-        let (daemon, sink) = (daemon.clone(), sink.clone());
-        tokio::spawn(async move { daemon.connect(request("tab-1", "prompt-host"), sink).await })
-    };
-    let warning = bus_event(&mut events, "known_hosts_warning").await;
-    assert_eq!(warning["session_id"], "tab-1");
-    assert_eq!(
-        daemon
-            .calculate_size(SshSessionId::new("tab-1"), "/x".into())
-            .await
-            .unwrap(),
-        "size of /x"
-    );
-    daemon
-        .trust_host(SshSessionId::new("tab-1"), None, true)
-        .await
-        .unwrap();
-    connect.await.unwrap().expect("connect");
-
-    // Credentials came from the app's snapshot; transfers were configured.
-    assert_eq!(
-        fake.installed.lock().unwrap()[0].secrets[0].value,
-        "hunter2-secret"
-    );
-    assert_eq!(
-        fake.settings
-            .max_concurrent
-            .load(std::sync::atomic::Ordering::SeqCst),
-        3
-    );
-    assert_eq!(
-        bus_event(&mut events, "session_established").await["session_id"],
-        "tab-1"
-    );
-    assert!(daemon.owns("tab-1"));
-
-    // Output (incl. what arrived before the attach) and the input echo.
-    eventually_text(&sink, "ready").await;
-    daemon
-        .write(SshSessionId::new("tab-1"), "abc".into())
-        .await
-        .unwrap();
-    eventually_text(&sink, "abc").await;
-    let tap_session = daemon.agent_tap("tab-1");
-    assert!(tap_session.is_some());
-
-    // Disconnect ends the transport and forgets the session.
-    daemon.disconnect(SshSessionId::new("tab-1")).await.unwrap();
-    assert!(fake
-        .disconnects
-        .lock()
-        .unwrap()
-        .contains(&"tab-1".to_string()));
-    assert!(!daemon.owns("tab-1"));
-    host.shutdown().await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_rejected_host_key_fails_the_connect_with_a_typed_error() {
-    let fake = Fake::new();
-    let host = Harness::start(Some(fake.services())).await;
-    let (daemon, bus) = proxy(&host).await;
-    let mut events = bus.subscribe();
-    let connect = {
-        let daemon = daemon.clone();
-        tokio::spawn(async move {
-            daemon
-                .connect(
-                    request("tab-1", "prompt-host"),
-                    Arc::new(Collect::default()),
-                )
-                .await
-        })
-    };
-    bus_event(&mut events, "known_hosts_warning").await;
-    daemon
-        .trust_host(SshSessionId::new("tab-1"), None, false)
-        .await
-        .unwrap();
-    let err = connect.await.unwrap().unwrap_err();
-    assert_eq!(
-        err,
-        LabonairError::HostKeyMismatch("User rejected host".into())
-    );
-    assert!(!daemon.owns("tab-1"));
-    host.shutdown().await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn exec_rpc_carries_binary_stdin_and_output() {
-    let fake = Fake::new();
-    let host = Harness::start(Some(fake.services())).await;
-    let (daemon, _bus) = proxy(&host).await;
-    let out = SshHostedAccess::exec(
-        &daemon,
-        SshSessionId::new("tab-1"),
-        "git status".into(),
-        Some(vec![0, 159, 146, 150]),
-    )
-    .await
-    .unwrap();
-    assert_eq!(
-        out.stdout,
-        [b"git status|".as_slice(), &[0, 159, 146, 150]].concat()
-    );
-    assert_eq!(out.stderr, vec![0xff, b'e']);
-    assert_eq!(out.exit_code, 3);
-    let err = SshHostedAccess::exec(&daemon, SshSessionId::new("gone"), "x".into(), None)
-        .await
-        .unwrap_err();
-    assert!(err.contains("no SSH session"));
-    host.shutdown().await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_transfer_keeps_running_while_the_app_is_away_and_its_conflict_is_replayed() {
-    let fake = Fake::new();
-    let host = Harness::start(Some(fake.services())).await;
-    let (daemon, bus) = proxy(&host).await;
-    let mut events = bus.subscribe();
-    let job = TransferService::enqueue(
-        &daemon,
-        TransferRequest {
-            session_id: "tab-1".into(),
-            src_path: "/tmp/conflict-file".into(),
-            dest_path: "/remote/x".into(),
-            direction: TransferDirection::Upload,
-        },
-    )
-    .await
-    .unwrap();
-    assert_eq!(
-        bus_event(&mut events, "file_conflict").await["job_id"],
-        job.as_str()
-    );
-
-    // The app goes away: the job stays parked in the daemon.
-    daemon.client().disconnect();
-    sleep(Duration::from_millis(200)).await;
-    assert!(fake.resolutions.lock().unwrap().is_empty());
-
-    // A restarted app subscribes and sees the live job and its conflict.
-    let (again, bus2) = proxy(&host).await;
-    let mut events2 = bus2.subscribe();
-    // Subscribed after construction: the replay may already be on the bus,
-    // so ask the daemon's registry as well.
-    let listed = again.client().rpc(RpcCall::ListTransfers).await.unwrap();
-    let RpcValue::Transfers(jobs) = listed else {
-        panic!("jobs")
-    };
-    assert_eq!(jobs[0].job.id, job);
-    assert!(jobs[0].conflict.is_some());
-    TransferService::recover_conflict(&again, job.clone())
-        .await
-        .unwrap();
-    let prompt = bus_actionable_decision(&mut events2, "file_conflict").await;
-    TransferService::resolve_prompt(
-        &again,
-        job.clone(),
-        TransferResolution::Skip,
-        prompt
-            .get("prompt_request_id")
-            .and_then(serde_json::Value::as_str)
-            .map(|id| TransferPromptId::new(id.to_string())),
-    )
-    .await
-    .unwrap();
-    assert_eq!(
-        fake.resolutions.lock().unwrap().as_slice(),
-        &[(job, TransferResolution::Skip)]
-    );
-    fake.finish.notify_waiters();
-    host.shutdown().await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn routed_services_keep_app_and_daemon_sessions_apart_and_fall_back_on_failure() {
-    let remote = Fake::new();
-    let local = Fake::new();
-    local.jobs.store(10, Ordering::SeqCst);
-    let host = Harness::start(Some(remote.services())).await;
-    let (daemon, bus) = proxy(&host).await;
-    let mut transfer_events = bus.subscribe();
-
-    let detached = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let daemon_ok = Arc::new(std::sync::atomic::AtomicBool::new(true));
-    let fallbacks = Arc::new(Mutex::new(Vec::<String>::new()));
-    let access = {
-        let (d1, d2, ok) = (daemon.clone(), daemon.clone(), daemon_ok.clone());
-        DaemonAccess {
-            peek: Arc::new(move || Some(d1.clone())),
-            connect: Arc::new(move |_| {
-                if ok.load(Ordering::SeqCst) {
-                    Ok(d2.clone())
-                } else {
-                    Err("helper missing".to_string())
-                }
-            }),
-        }
-    };
-    let routed = RoutedServices::new(
-        LocalServices {
-            connection: local.clone(),
-            pty: local.clone(),
-            remote_command: local.clone(),
-            remote_file: local.clone(),
-            forwards: local.clone(),
-            sftp_session: local.clone(),
-            sftp_browser: local.clone(),
-            transfers: local.clone(),
-        },
-        access,
-        {
-            let detached = detached.clone();
-            Arc::new(move || detached.load(Ordering::SeqCst))
-        },
-        {
-            let fallbacks = fallbacks.clone();
-            Arc::new(move |why| fallbacks.lock().unwrap().push(why))
-        },
-    );
-
-    // App mode: the daemon is never asked.
-    let sink = Arc::new(Collect::default());
-    routed
-        .connect(request("tab-app", "host-1"), sink.clone())
-        .await
-        .unwrap();
-    assert!(local.sinks.lock().unwrap().contains_key("tab-app"));
-    assert!(remote.sinks.lock().unwrap().is_empty());
-
-    // Detached mode: the next connection lives in the daemon; the first
-    // stays where it was created.
-    detached.store(true, Ordering::SeqCst);
-    let sink2 = Arc::new(Collect::default());
-    routed
-        .connect(request("tab-det", "host-2"), sink2.clone())
-        .await
-        .unwrap();
-    assert!(remote.sinks.lock().unwrap().contains_key("tab-det"));
-    assert!(!local.sinks.lock().unwrap().contains_key("tab-det"));
-    eventually_text(&sink2, "ready").await;
-
-    routed
-        .write(SshSessionId::new("tab-app"), "L".into())
-        .await
-        .unwrap();
-    routed
-        .write(SshSessionId::new("tab-det"), "D".into())
-        .await
-        .unwrap();
-    assert_eq!(local.writes.lock().unwrap().concat(), "L");
-    eventually("daemon write", || {
-        remote.writes.lock().unwrap().concat() == "D"
-    })
-    .await;
-    assert!(routed.is_hosted("tab-det") && !routed.is_hosted("tab-app"));
-
-    // Transfer jobs follow the host of their ssh session.
-    let request_for = |tab: &str| TransferRequest {
-        session_id: tab.into(),
-        src_path: "/tmp/a".into(),
-        dest_path: "/remote/a".into(),
-        direction: TransferDirection::Upload,
-    };
-    let app_job = routed.enqueue(request_for("tab-app")).await.unwrap();
-    let mut detached_request = request_for("tab-det");
-    detached_request.src_path = "/tmp/conflict-a".into();
-    let det_job = routed.enqueue(detached_request).await.unwrap();
-    assert_eq!((app_job.as_str(), det_job.as_str()), ("job-11", "job-1"));
-    let conflict = bus_actionable_decision(&mut transfer_events, "file_conflict").await;
-    let prompt_request_id = conflict
-        .get("prompt_request_id")
-        .and_then(serde_json::Value::as_str)
-        .map(|id| TransferPromptId::new(id.to_string()));
-    assert!(prompt_request_id.is_some());
-    routed
-        .resolve_prompt(det_job.clone(), TransferResolution::Skip, prompt_request_id)
-        .await
-        .unwrap();
-    routed
-        .resolve(app_job.clone(), TransferResolution::Overwrite)
-        .await
-        .unwrap();
-    assert_eq!(
-        remote.resolutions.lock().unwrap().as_slice(),
-        &[(det_job, TransferResolution::Skip)]
-    );
-    assert_eq!(
-        local.resolutions.lock().unwrap().as_slice(),
-        &[(app_job, TransferResolution::Overwrite)]
-    );
-
-    // An unusable daemon: reported once, the connection is app-bound.
-    daemon_ok.store(false, Ordering::SeqCst);
-    // `peek` still sees the daemon, but a new session id is not owned by it.
-    routed
-        .connect(request("tab-fb", "host-3"), Arc::new(Collect::default()))
-        .await
-        .unwrap();
-    assert!(local.sinks.lock().unwrap().contains_key("tab-fb"));
-    assert_eq!(fallbacks.lock().unwrap().as_slice(), ["helper missing"]);
-    host.shutdown().await;
-}
-
-#[tokio::test]
-async fn hop_prompt_reaches_the_client_and_answer_reaches_the_service() {
-    let fake = Fake::new();
-    let host = Harness::start(Some(fake.services())).await;
-    let mut ui = host.ui_client().await;
-    let req = ui.send_rpc(connect_call("tab-h", "hop-host")).await;
-    let prompt = ui.wait_event("hop_prompt").await;
-    assert_eq!(prompt["session_id"], "tab-h");
-
-    let answer = labonair_ssh::PromptAnswer::Secret(Some("hunter2".into()));
-    let call = RpcCall::SshAnswerPrompt {
-        session_id: "tab-h".into(),
-        prompt_request_id: labonair_ssh::PromptRequestId::new("req-1"),
-        answer: answer.clone(),
-    };
-    assert!(!format!("{call:?}").contains("hunter2"));
-    assert!(!format!(
-        "{:?}",
-        Message::Rpc {
-            req_id: 1,
-            call: call.clone()
-        }
-    )
-    .contains("hunter2"));
-
-    // Only the connection owner may answer.
-    let mut intruder = host.client().await;
-    assert!(intruder.rpc(call.clone()).await.is_err());
-    ui.rpc(call).await.unwrap();
-    assert!(matches!(
-        ui.reply(req).await,
-        Ok(RpcValue::SshConnected { .. })
-    ));
-    {
-        let answers = fake.answers.lock().unwrap();
-        assert_eq!(answers.len(), 1);
-        assert_eq!(answers[0].0, "tab-h");
-        assert_eq!(answers[0].1, "req-1");
-        assert_eq!(answers[0].2, answer);
-    }
-    host.shutdown().await;
-}
-
-// ── Port forwards (R12 F6) ───────────────────────────────────────────────────
-
-/// Wait for the next `forward_changed` of `id` and return it.
-async fn changed_forward(client: &mut Client, id: &str) -> ForwardInfo {
-    loop {
-        let payload = client.wait_event("forward_changed").await;
-        let info: ForwardInfo = serde_json::from_value(payload).unwrap();
-        if info.spec.id.0 == id {
-            return info;
-        }
-    }
-}
-
-fn forward_events(client: &Client, name: &str) -> usize {
-    client.events.iter().filter(|(n, _)| n == name).count()
-}
-
-#[tokio::test]
-async fn forwards_are_replayed_then_only_changes_are_pushed_with_daemon_origin() {
-    let fake = Fake::new();
-    fake.set_forward(forward("f1", "h", ForwardState::Active));
-    fake.set_forward(forward("f2", "h", ForwardState::Starting));
-    let host = Harness::start(Some(fake.services())).await;
-
-    // Replay on subscribe: reset, then every forward once, origin Daemon.
-    let mut ui = host.ui_client().await;
-    assert_eq!(forward_events(&ui, FORWARD_RESET), 1);
-    assert_eq!(forward_events(&ui, FORWARD_CHANGED), 2);
-    for (name, payload) in &ui.events {
-        if name == FORWARD_CHANGED {
-            assert_eq!(payload["origin"], "Daemon");
-        }
-    }
-    ui.events.clear();
-
-    // A second client gets the same replay.
-    let late = host.ui_client().await;
-    assert_eq!(forward_events(&late, FORWARD_CHANGED), 2);
-
-    // Diff: change f1 only, then remove f2. f2 is never re-sent.
-    let mut busy = forward("f1", "h", ForwardState::Active);
-    busy.connections = 3;
-    fake.set_forward(busy);
-    let info = changed_forward(&mut ui, "f1").await;
-    assert_eq!(info.connections, 3);
-    assert_eq!(info.origin, labonair_ssh::ForwardOrigin::Daemon);
-    fake.remove_forward("f2");
-    let removed = ui.wait_event(FORWARD_REMOVED).await;
-    assert_eq!(removed["id"], "f2");
-    assert_eq!(
-        forward_events(&ui, FORWARD_CHANGED),
-        0,
-        "only changes are pushed"
-    );
-
-    // RPCs dispatch to the service with the host snapshot installed.
-    let host_snapshot = snapshot_for("h");
-    let request = labonair_ssh::ForwardOpenRequest {
-        spec: forward("f3", "h", ForwardState::Active).spec,
-        lifetime: labonair_ssh::ForwardLifetime::Pinned,
-    };
-    let Ok(RpcValue::Text(id)) = ui
-        .rpc(RpcCall::SshForwardOpen {
-            request,
-            host: host_snapshot.clone(),
-        })
-        .await
-    else {
-        panic!("open");
-    };
-    assert_eq!(id, "f3");
-    assert_eq!(fake.installed.lock().unwrap().last(), Some(&host_snapshot));
-    let Ok(RpcValue::Forwards(all)) = ui.rpc(RpcCall::SshForwardList).await else {
-        panic!("list");
-    };
-    assert_eq!(all.len(), 2);
-    assert!(all
-        .iter()
-        .all(|f| f.origin == labonair_ssh::ForwardOrigin::Daemon));
-    ui.rpc(RpcCall::SshForwardClose {
-        id: ForwardId("f3".into()),
-    })
-    .await
-    .unwrap();
-    assert_eq!(ui.wait_event(FORWARD_REMOVED).await["id"], "f3");
-    ui.rpc(RpcCall::SshForwardAttachHost {
-        host_id: "h".into(),
-        host: host_snapshot,
-    })
-    .await
-    .unwrap();
-    ui.rpc(RpcCall::SshForwardDetachHost {
-        host_id: "h".into(),
-    })
-    .await
-    .unwrap();
-    assert!(fake
-        .fwd_calls
-        .lock()
-        .unwrap()
-        .ends_with(&["attach:h".to_string(), "detach:h".to_string()]));
-
-    // A v2 subscriber is left alone.
-    let mut old = host.client_with_protocol(2).await;
-    old.rpc(RpcCall::SubscribeEvents).await.unwrap();
-    assert_eq!(
-        forward_events(&old, FORWARD_RESET) + forward_events(&old, FORWARD_CHANGED),
-        0
-    );
-    host.shutdown().await;
-}
-
-#[tokio::test]
-async fn a_running_forward_keeps_the_daemon_alive_until_it_stops() {
-    let fake = Fake::new();
-    fake.set_forward(forward(
-        "f1",
-        "h",
-        ForwardState::Reconnecting { attempt: 1 },
-    ));
-    let mut host = Harness::start_with(Some(fake.services()), |cfg| {
-        cfg.idle_timeout = Duration::from_millis(200);
-    })
-    .await;
-    sleep(Duration::from_millis(900)).await;
-    assert!(!host.task.is_finished(), "a live forward is busy");
-
-    // Failed / Stopped forwards do not count.
-    fake.set_forward(forward("f1", "h", ForwardState::Stopped));
-    let reason = timeout(WAIT, &mut host.task)
-        .await
-        .expect("idle exit")
-        .unwrap();
-    assert_eq!(reason, ExitReason::Idle);
-}
-
-fn routed_over(
-    local: &Arc<Fake>,
-    daemon: &DaemonServices,
-    detached: &Arc<std::sync::atomic::AtomicBool>,
-) -> RoutedServices {
-    let (d1, d2) = (daemon.clone(), daemon.clone());
-    RoutedServices::new(
-        LocalServices {
-            connection: local.clone(),
-            pty: local.clone(),
-            remote_command: local.clone(),
-            remote_file: local.clone(),
-            forwards: local.clone(),
-            sftp_session: local.clone(),
-            sftp_browser: local.clone(),
-            transfers: local.clone(),
-        },
-        DaemonAccess {
-            peek: Arc::new(move || Some(d1.clone())),
-            connect: Arc::new(move |_| Ok(d2.clone())),
-        },
-        {
-            let detached = detached.clone();
-            Arc::new(move || detached.load(Ordering::SeqCst))
-        },
-        Arc::new(|_| {}),
-    )
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn routed_forwards_follow_origin_and_the_session_host_policy() {
-    let remote = Fake::new();
-    remote.set_forward(forward("f-daemon", "h", ForwardState::Active));
-    let host = Harness::start(Some(remote.services())).await;
-    let (daemon, _bus) = proxy(&host).await;
-    // The replay fills the proxy cache.
-    eventually("replayed forward", || daemon.list().len() == 1).await;
-    assert_eq!(daemon.list()[0].origin, labonair_ssh::ForwardOrigin::Daemon);
-
-    // A brand-new router (app restart) never saw the id but finds it by origin.
-    let local = Fake::new();
-    local.set_forward(forward("f-local", "h", ForwardState::Active));
-    let detached = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let routed = routed_over(&local, &daemon, &detached);
-    let mut revision = routed.revision();
-    let listed = routed.list();
-    assert_eq!(listed.len(), 2);
-    let origin = |id: &str| {
-        listed
-            .iter()
-            .find(|f| f.spec.id.0 == id)
-            .map(|f| f.origin)
-            .unwrap()
-    };
-    assert_eq!(origin("f-local"), labonair_ssh::ForwardOrigin::App);
-    assert_eq!(origin("f-daemon"), labonair_ssh::ForwardOrigin::Daemon);
-
-    SshForwardService::close(&routed, ForwardId("f-daemon".into()))
-        .await
-        .unwrap();
-    assert_eq!(
-        remote.fwd_calls.lock().unwrap().as_slice(),
-        ["close:f-daemon"]
-    );
-    assert!(local.fwd_calls.lock().unwrap().is_empty());
-    // The merged revision wakes up on the daemon's change, and the row is gone.
-    timeout(WAIT, revision.changed()).await.unwrap().unwrap();
-    eventually("daemon forward removed", || routed.list().len() == 1).await;
-    routed.restart(ForwardId("f-local".into())).await.unwrap();
-    assert_eq!(
-        local.fwd_calls.lock().unwrap().as_slice(),
-        ["restart:f-local"]
-    );
-    // The local engine's changes reach the same receiver.
-    revision.borrow_and_update();
-    local.set_forward(forward("f-local", "h", ForwardState::Stopped));
-    timeout(WAIT, revision.changed()).await.unwrap().unwrap();
-
-    // Policy: app mode opens locally; detached mode opens in the daemon and
-    // detach follows the attach.
-    let open = |id: &str| labonair_ssh::ForwardOpenRequest {
-        spec: forward(id, "h", ForwardState::Active).spec,
-        lifetime: labonair_ssh::ForwardLifetime::Pinned,
-    };
-    routed.attach_host("h".into()).await.unwrap();
-    SshForwardService::open(&routed, open("n-local"))
-        .await
-        .unwrap();
-    detached.store(true, Ordering::SeqCst);
-    routed.attach_host("h".into()).await.unwrap();
-    SshForwardService::open(&routed, open("n-daemon"))
-        .await
-        .unwrap();
-    detached.store(false, Ordering::SeqCst); // detach must not follow the policy
-    routed.detach_host("h".into()).await.unwrap();
-    routed.detach_host("h".into()).await.unwrap();
-    let local_calls = local.fwd_calls.lock().unwrap().clone();
-    let remote_calls = remote.fwd_calls.lock().unwrap().clone();
-    assert!(local_calls.contains(&"open:n-local".to_string()));
-    assert!(remote_calls.contains(&"open:n-daemon".to_string()));
-    assert_eq!(
-        local_calls
-            .iter()
-            .filter(|c| c.starts_with("attach:") || c.starts_with("detach:"))
-            .count(),
-        2
-    );
-    assert_eq!(
-        remote_calls
-            .iter()
-            .filter(|c| c.starts_with("attach:") || c.starts_with("detach:"))
-            .count(),
-        2
-    );
-    assert_eq!(remote_calls.last().map(String::as_str), Some("detach:h"));
-    host.shutdown().await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn forward_calls_against_a_v2_daemon_ask_for_a_restart() {
-    // A minimal daemon that only answers the handshake, as a v2 host would.
-    let dir = PathBuf::from(format!(
-        "/tmp/lhs-v2-{}-{}",
-        std::process::id(),
-        COUNTER.fetch_add(1, Ordering::SeqCst)
-    ));
-    let _cleanup = DirGuard(dir.clone());
-    let paths = HostPaths::new(&dir);
-    std::fs::create_dir_all(&paths.dir).unwrap();
-    let listener = std::os::unix::net::UnixListener::bind(&paths.socket).unwrap();
-    std::thread::spawn(move || {
-        use std::io::Write;
-        let Ok((mut stream, _)) = listener.accept() else {
-            return;
-        };
-        let _ = read_frame_blocking(&mut stream);
-        let ack = HelloAck {
-            proto_version: 2,
-            min_compat: 1,
-            build_id: "old".into(),
-            pid: 1,
-            compatible: true,
-            session_count: 0,
-            terminal_notifications: false,
-        };
-        let _ = stream.write_all(&control_frame(&Message::HelloAck(ack)).unwrap());
-        while matches!(read_frame_blocking(&mut stream), Ok(Some(_))) {}
-    });
-
-    let client = HostClient::new(dir.clone(), Hello::current("proxy-test", None));
-    let c = client.clone();
-    tokio::task::spawn_blocking(move || c.reconnect())
-        .await
-        .unwrap()
-        .expect("client connects");
-    let ctx = ProxyContext {
-        bus: EventBus::new(),
-        hosts: Arc::new(|id, _route| Ok(snapshot_for(id))),
-        transfer_config: Arc::new(|| unreachable!()),
-        connected: Arc::new(|_| {}),
-    };
-    let daemon = DaemonServices::new(client, ctx);
-    let message = "Restart the background host to use port forwards";
-    let request = labonair_ssh::ForwardOpenRequest {
-        spec: forward("f", "h", ForwardState::Active).spec,
-        lifetime: labonair_ssh::ForwardLifetime::Pinned,
-    };
-    assert_eq!(
-        SshForwardService::open(&daemon, request).await.unwrap_err(),
-        message
-    );
-    assert_eq!(
-        SshForwardService::close(&daemon, ForwardId("f".into()))
-            .await
-            .unwrap_err(),
-        message
-    );
-    assert_eq!(daemon.attach_host("h".into()).await.unwrap_err(), message);
-    assert!(daemon.list().is_empty());
-    // The policy push is skipped for a pre-v3 daemon, without error.
-    SshForwardService::set_reconnect_policy(&daemon, false);
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn reconnect_policy_reaches_local_and_daemon_and_is_resent_on_link() {
-    let remote = Fake::new();
-    let host = Harness::start(Some(remote.services())).await;
-    let (daemon, _bus) = proxy(&host).await;
-    let local = Fake::new();
-
-    // No daemon known yet: only local gets it, and nothing is started.
-    let known = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let (d1, d2, k) = (daemon.clone(), daemon.clone(), known.clone());
-    let routed = RoutedServices::new(
-        LocalServices {
-            connection: local.clone(),
-            pty: local.clone(),
-            remote_command: local.clone(),
-            remote_file: local.clone(),
-            forwards: local.clone(),
-            sftp_session: local.clone(),
-            sftp_browser: local.clone(),
-            transfers: local.clone(),
-        },
-        DaemonAccess {
-            peek: Arc::new(move || k.load(Ordering::SeqCst).then(|| d1.clone())),
-            connect: Arc::new(move |_| Ok(d2.clone())),
-        },
-        Arc::new(|| false),
-        Arc::new(|_| {}),
-    );
-    SshForwardService::set_reconnect_policy(&routed, false);
-    assert_eq!(local.policies.lock().unwrap().as_slice(), [false]);
-    sleep(Duration::from_millis(200)).await;
-    assert!(remote.policies.lock().unwrap().is_empty());
-
-    // The daemon is joined later (app restart): it receives the stored value.
-    known.store(true, Ordering::SeqCst);
-    let r = routed.clone();
-    tokio::task::spawn_blocking(move || r.attach_running_daemon())
-        .await
-        .unwrap();
-    eventually("policy on link", || {
-        remote.policies.lock().unwrap().as_slice() == [false]
-    })
-    .await;
-
-    // A later change reaches both.
-    SshForwardService::set_reconnect_policy(&routed, true);
-    assert_eq!(local.policies.lock().unwrap().as_slice(), [false, true]);
-    eventually("policy on change", || {
-        remote.policies.lock().unwrap().as_slice() == [false, true]
-    })
-    .await;
     host.shutdown().await;
 }

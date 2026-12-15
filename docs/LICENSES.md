@@ -1,7 +1,7 @@
 # License Audit
 
 Audit of Labonair-rust's own license and its full dependency tree, run for the
-T15-004 release. Re-run when `Cargo.lock` changes materially.
+1.0.0 release. Re-run when `Cargo.lock` changes materially.
 
 ## This project
 

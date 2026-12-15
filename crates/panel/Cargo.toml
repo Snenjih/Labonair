@@ -14,3 +14,6 @@ labonair-gpui-ext = { path = "../gpui-ext" }
 
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }
+
+[lints]
+workspace = true

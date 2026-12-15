@@ -14,7 +14,7 @@ use crate::config::{find_model, ProviderFamily, ProviderId};
 use crate::error::AiError;
 use crate::instances::{parse_model_ref, resolve_instance, InstanceStore};
 use crate::message::{ChatConfig, ChatMessage, StreamEvent, ToolDef};
-use crate::secret_store::{get_instance_key, get_provider_key, SecretStore};
+use crate::secret_store::{get_instance_key, SecretStore};
 use crate::sse::SseDecoder;
 
 /// Everything needed to talk to one provider for one request.
@@ -30,8 +30,8 @@ pub struct ResolvedTarget {
 
 /// Resolve a model ref (`"<model>"` or `"<model>@<instanceId>"`) into a target.
 ///
-/// * Cloud providers require a key (from the instance, else the legacy
-///   per-provider key). `openai-compatible` and keyless local providers don't.
+/// * Cloud providers require a key from the instance. `openai-compatible` and
+///   keyless local providers don't.
 /// * Local providers use the instance `local_model_id` (falling back to the
 ///   catalog placeholder) and the instance / default base URL.
 pub fn resolve_target(
@@ -80,10 +80,9 @@ pub fn resolve_target(
 
     // API key.
     let api_key = if provider.needs_key() {
-        let from_instance = instance
+        let key = instance
             .as_ref()
             .and_then(|i| get_instance_key(secrets, &i.id));
-        let key = from_instance.or_else(|| get_provider_key(secrets, provider));
         if key.is_none() && provider != ProviderId::OpenaiCompatible {
             return Err(AiError::MissingKey(provider.label().to_string()));
         }

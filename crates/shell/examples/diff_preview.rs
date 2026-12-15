@@ -2,11 +2,15 @@
 // Copyright (C) 2026 Snenjih
 
 //! Developer preview: opens the workspace DiffView in its own window against a
-//! real repository, for visual checks (`docs/parity/diff-view-spec.md` §12).
+//! real repository, for visual checks.
 //!
 //! ```text
 //! cargo run -p labonair-shell --example diff_preview -- <repo> [staged|unstaged|file:<path>|since:<ref>|commit:<hash>|text] [light] [narrow]
 //! ```
+#![allow(
+    clippy::expect_used,
+    reason = "developer preview example: a panic is the failure signal"
+)]
 
 use std::sync::Arc;
 
@@ -16,8 +20,8 @@ use labonair_events::EventBus;
 use labonair_git::GitService;
 use labonair_git_transport::GitTransportService;
 use labonair_panel::{DiffSource, ProjectDiffFile, ProjectDiffMode, ProjectDiffRequest};
+use labonair_panel_scm::project_diff::ProjectDiffView;
 use labonair_ssh_transport::SshState;
-use labonair_workspace::views::project_diff::ProjectDiffView;
 
 fn main() {
     let mut args = std::env::args().skip(1);

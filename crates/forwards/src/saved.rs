@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Snenjih
 
-//! `hosts.tunnels` JSON column codec. Legacy keys are read via aliases.
+//! `hosts.tunnels` JSON column codec.
 
 use labonair_ssh::{ForwardId, ForwardKind, ForwardSpec};
 use serde::{Deserialize, Serialize};
@@ -23,11 +23,10 @@ pub struct SavedForward {
     pub name: Option<String>,
     #[serde(default = "default_listen_host")]
     pub listen_host: String,
-    #[serde(alias = "local_port")]
     pub listen_port: u16,
-    #[serde(alias = "remote_host", default)]
+    #[serde(default)]
     pub target_host: String,
-    #[serde(alias = "remote_port", default)]
+    #[serde(default)]
     pub target_port: u16,
     #[serde(default = "default_true")]
     pub auto_start: bool,
@@ -64,9 +63,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn legacy_json_round_trips_with_new_keys() {
+    fn saved_json_round_trips_with_defaults() {
         let raw = Some(
-            r#"[{"id":"a","type":"local","local_port":8080,"remote_host":"db","remote_port":5432}]"#
+            r#"[{"id":"a","type":"local","listen_port":8080,"target_host":"db","target_port":5432}]"#
                 .to_string(),
         );
         let v = parse_saved(&raw);
@@ -79,7 +78,6 @@ mod tests {
         assert!(v[0].auto_start);
         let out = serialize_saved(&v);
         assert!(out.contains("listen_port") && out.contains("target_host"));
-        assert!(!out.contains("local_port") && !out.contains("remote_host"));
         assert_eq!(parse_saved(&Some(out)), v);
     }
 

@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Snenjih
 
-//! Session v3 capture and restore on `Workspace` (R10-002, ADR 0005).
+//! Session v3 capture and restore on `Workspace` (ADR 0002).
 //!
 //! A tab is captured as its pane tree: every leaf is `{kind, state}`
 //! ([`crate::session_v3::PaneState`]). Terminals keep their scrollback ids;
 //! editors carry their editor-owned session payload (including unsaved-buffer
 //! recovery, for every pane, whichever tab is active); previews and SFTP
-//! browsers carry their location. Transient kinds (git graph, diffs, keymap,
+//! browsers carry their location. Transient kinds (git graph and diffs,
 //! hosts) are not persisted and the tree collapses around them.
 //!
 //! Restore is defensive: `restore_tree` drops unknown or invalid leaves and
@@ -19,28 +19,73 @@
 //! each behind its own loading screen (no lazy placeholder state exists in
 //! the pane model); hosts that need a typed password prompt again.
 
-use std::cell::RefCell;
-
 use gpui::{Context, Window};
-use labonair_settings::content::terminal::SessionHostMode;
-use labonair_terminal::SshHostedHost;
+use labonair_terminal::{HostedSshSession, SshHostedHost};
 
 use crate::pane::{PaneId, WorkspaceLayout};
 use crate::pane_kind::PaneKind;
 use crate::resume::{self, Resume};
-use crate::session::{HostKind, PaneSessionKind, PaneSessionSnapshot, RestoreResult};
 use crate::session_lifecycle::{decide as decide_restore, HostRestore};
 use crate::session_v3::{
-    restore_tree, EditorPaneState, PaneGroupSnapshot, PaneState, SerializedTree, SessionSnapshotV3,
-    SftpPaneState, SpaceEntryV3, SpacesSnapshotV3,
+    capture_tree, restore_tree, restore_tree_with, EditorPaneState, HostKind, PaneGroupSnapshot,
+    PaneSessionKind, PaneSessionSnapshot, PaneState, RestoreResult, SessionSnapshotV3,
+    SftpPaneState,
 };
-use crate::tabs::{Tab, TabData, TabKind};
-use crate::{terminal_settings, PaneEntry, ScrollbackCapture, Workspace};
+use crate::tabs::{Tab, TabData};
+use crate::{terminal_settings, PaneEntry, Workspace};
 use labonair_workspace_storage::StoredTab;
 
+pub(crate) struct AppliedPaneTree {
+    pub(crate) lost_local: bool,
+    pub(crate) added: Vec<(u64, Option<PaneId>)>,
+}
+
+/// Whether a stored leaf can be opened here: its file exists, its host is
+/// configured.
+fn restorable(state: &PaneState, known_hosts: &std::collections::HashSet<String>) -> bool {
+    state.is_valid()
+        && match state {
+            PaneState::Terminal(t) => {
+                t.kind == PaneSessionKind::Local
+                    || t.host_id
+                        .as_deref()
+                        .is_some_and(|host| known_hosts.contains(host))
+            }
+            PaneState::Editor(editor) => std::path::Path::new(&editor.path).is_file(),
+            PaneState::Sftp(sftp) => known_hosts.contains(&sftp.host_id),
+        }
+}
+
+/// The prefetched SSH session of a stored pane; every identity must match.
+fn live_ssh_session(
+    alive: &[HostedSshSession],
+    wire_id: u64,
+    tag: &str,
+    host_id: &str,
+) -> Option<HostedSshSession> {
+    alive
+        .iter()
+        .find(|s| {
+            s.wire_id == wire_id
+                && s.pane_tag.as_deref() == Some(tag)
+                && s.ssh_id == tag
+                && s.host_id == host_id
+        })
+        .cloned()
+}
+
+/// One restored pane tree, ready to open as a tab.
+struct RestoredTab<'a> {
+    group: &'a PaneGroupSnapshot,
+    layout: WorkspaceLayout,
+    panes: Vec<(PaneId, PaneState)>,
+    shared_id: Option<labonair_workspace_storage::TabId>,
+}
+
 impl Workspace {
-    /// Restore one row from the shared Workspace database and retain its
-    /// stable tab and pane identities beside the process-local GPUI handles.
+    /// Restore one row from the shared Workspace database. The ids in the
+    /// stored tree stay the tab's pane identity: the restore's map between
+    /// them and this window's pane ids is kept with the open tab.
     pub(crate) fn restore_shared_tab(
         &mut self,
         stored: &StoredTab,
@@ -48,150 +93,310 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<u64> {
-        let payload =
-            crate::shared_session::SharedTabPayload::from_value(stored.payload.clone()).ok()?;
-        let (group, temporary_to_stable) = payload.to_runtime_group()?;
+        let group = crate::shared_session::tab_group(stored)?;
         let known_hosts: std::collections::HashSet<String> =
             self.host_view.host_ids(cx).into_iter().collect();
         let restored = restore_tree(&group.tree, &mut crate::pane::next_id, &|state| {
-            state.is_valid()
-                && match state {
-                    PaneState::Terminal(t) => {
-                        t.kind == PaneSessionKind::Local
-                            || t.host_id
-                                .as_deref()
-                                .is_some_and(|host| known_hosts.contains(host))
-                    }
-                    PaneState::Editor(editor) => std::path::Path::new(&editor.path).is_file(),
-                    PaneState::Sftp(sftp) => known_hosts.contains(&sftp.host_id),
-                }
+            restorable(state, &known_hosts)
         });
         if restored.is_empty() {
             return None;
         }
-        let remap = restored.remap.clone();
-        self.pane_labels.extend(restored.labels);
+        self.set_pane_labels(restored.labels);
         let tab_id = self.restore_tab(
-            &group,
-            restored.layout,
-            restored.panes,
+            RestoredTab {
+                group: &group,
+                layout: restored.layout,
+                panes: restored.panes,
+                shared_id: Some(stored.id),
+            },
             resume_gate,
             window,
             cx,
         )?;
-        self.tabs
-            .update(cx, |tabs, _| tabs.set_shared_id(tab_id, stored.id));
-        for (temporary, local) in remap {
-            if let Some(stable) = temporary_to_stable.get(&temporary).copied() {
-                self.shared_pane_ids.insert(local, stable);
-            }
+        if group.pinned {
+            self.tabs
+                .update(cx, |tabs, cx| tabs.set_pinned(tab_id, true, cx));
         }
+        let mut map = restored.map;
+        self.forget_panes_outside_layout(tab_id, &mut map);
+        self.pane_sync.insert(
+            tab_id,
+            crate::shared_workspace::TabPanes {
+                map,
+                tree: group.tree,
+                observed: Default::default(),
+            },
+        );
         Some(tab_id)
     }
 
-    pub(crate) fn session_snapshot_collect(
+    /// Drop the map entries of panes that are not in `tab_id`'s layout (a pane
+    /// whose resources could not be created leaves the tree).
+    fn forget_panes_outside_layout(
         &self,
-        cx: &gpui::App,
-        scrollbacks: &mut Vec<ScrollbackCapture>,
-    ) -> SpacesSnapshotV3 {
-        let store = self.tabs.read(cx);
-        let space_store = self.spaces.read(cx);
-        let active_id = store.active_id();
-        let active_space_id = space_store.active_id();
-        let captured = RefCell::new(std::mem::take(scrollbacks));
-        let mut entries = Vec::with_capacity(space_store.len());
-        let mut active_space_index = 0;
-        for (index, space) in space_store.spaces().iter().enumerate() {
-            if space.id == active_space_id {
-                active_space_index = index;
-            }
-            let mut tabs = Vec::new();
-            let mut active_index = 0;
-            for tab in store.tabs_in_space(space.id) {
-                if let Some(group) = self.snapshot_tab(tab, cx, &captured, true) {
-                    if tab.id == active_id {
-                        active_index = tabs.len();
-                    }
-                    tabs.push(group);
-                }
-            }
-            entries.push(SpaceEntryV3 {
-                name: space.name.clone(),
-                session: SessionSnapshotV3::new(space.identity.clone(), tabs, active_index),
-            });
-        }
-        *scrollbacks = captured.into_inner();
-        SpacesSnapshotV3::new(entries, active_space_index)
+        tab_id: u64,
+        map: &mut labonair_layout::tree_sync::PaneIdMap,
+    ) {
+        let live: std::collections::HashSet<PaneId> = self
+            .layouts
+            .get(&tab_id)
+            .map(|layout| layout.group.all_ids().into_iter().collect())
+            .unwrap_or_default();
+        map.retain_locals(|local| live.contains(&local));
     }
 
-    pub(crate) fn snapshot_tab(
-        &self,
-        tab: &Tab,
-        cx: &gpui::App,
-        scrollbacks: &RefCell<Vec<ScrollbackCapture>>,
-        capture_scrollback: bool,
-    ) -> Option<PaneGroupSnapshot> {
+    /// Apply a tree the server pushed for the open tab `tab_id` in place
+    /// (ADR 0007): the tree is compared with the one this tab last followed
+    /// by payload id. Panes of unchanged leaves keep their views (editor
+    /// buffers, terminal emulators, scroll, selection); only new leaves get
+    /// views, only removed leaves lose them, and sizes, axes, order and labels
+    /// are taken from the tree. A pane that exists only here (not stored yet)
+    /// is dropped: the server's tree wins (`Some(true)`: one was). `None` when
+    /// the tab cannot be followed this way (the caller then replaces it).
+    pub(crate) fn apply_remote_tab(
+        &mut self,
+        tab_id: u64,
+        stored: &StoredTab,
+        resume_gate: &mut resume::AutoRunGate,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AppliedPaneTree> {
+        use labonair_layout::tree_sync::{diff_trees, followable_map, same_identity, stored_id};
+        let (Some(group), Some(old_layout), Some(sync), Some(tab)) = (
+            crate::shared_session::tab_group(stored),
+            self.layouts.get(&tab_id).cloned(),
+            self.pane_sync.get(&tab_id),
+            self.tabs.read(cx).get(tab_id).cloned(),
+        ) else {
+            return None;
+        };
+        // What this tab shows of the tree it follows, minus the leaves whose
+        // view no longer fits the pushed state (a file or session swapped).
+        let old_ids: std::collections::HashSet<PaneId> =
+            old_layout.group.all_ids().into_iter().collect();
+        let known = followable_map(
+            &sync.map,
+            &sync.tree,
+            &group.tree,
+            |local| old_ids.contains(&local),
+            |local, pushed| {
+                self.pane_state_for_session(&tab, local, cx)
+                    .and_then(|state| state.to_wire())
+                    .is_some_and(|live| !same_identity(&live, pushed))
+            },
+        );
+        let known_hosts: std::collections::HashSet<String> =
+            self.host_view.host_ids(cx).into_iter().collect();
+        let mut restored =
+            restore_tree_with(&group.tree, &known, &mut crate::pane::next_id, &|state| {
+                restorable(state, &known_hosts)
+            });
+        if restored.is_empty() {
+            return None;
+        }
+
+        // Views of leaves the tree no longer has (or whose content changed).
+        let new_ids: std::collections::HashSet<PaneId> =
+            restored.layout.group.all_ids().into_iter().collect();
+        let closing = self.closing_ref(&tab, cx);
+        let gone: Vec<PaneId> = old_layout
+            .leaves()
+            .into_iter()
+            .filter(|pane| !new_ids.contains(pane))
+            .collect();
+        // A pane the server never stored is lost with this push.
+        let lost_local = gone
+            .iter()
+            .any(|pane| stored_id(&sync.map, &sync.tree, *pane).is_none());
+        // Nothing opened, closed or rearranged (a volatile leaf state, a
+        // title, sizes this window already shows): the layout stays as it is.
+        let diff = diff_trees(&sync.tree, &group.tree);
+        let shape_same = gone.is_empty()
+            && restored.panes.is_empty()
+            && (!diff.structure_changed || restored.layout.group.same_shape(&old_layout.group));
+        let added: Vec<_> = diff
+            .added
+            .iter()
+            .map(|payload| (*payload, restored.map.local(*payload)))
+            .collect();
+        let added_pane = added.first().and_then(|(_, pane)| *pane);
+        for pane in gone {
+            self.retire_any_pane(pane, closing, cx);
+        }
+        let kept: Vec<PaneId> = restored
+            .layout
+            .leaves()
+            .into_iter()
+            .filter(|pane| old_ids.contains(pane))
+            .collect();
+        for pane in restored.layout.leaves() {
+            if let Some(record) = self.panes.existing_mut(pane) {
+                record.label = None;
+            }
+        }
+        self.set_pane_labels(std::mem::take(&mut restored.labels));
+        restored.layout.active = old_layout
+            .active
+            .filter(|active| new_ids.contains(active))
+            .or(restored.layout.active);
+        if !shape_same {
+            self.layouts.insert(tab_id, restored.layout);
+        }
+
+        // Views for the new leaves; a file already open here is shared.
+        let mut documents: Vec<(String, PaneId)> = Vec::new();
+        for pane in kept {
+            let (Some(slot), Some((editor, _))) = (
+                self.editor_slot_of_pane(pane),
+                self.editor_binding(pane, cx),
+            ) else {
+                continue;
+            };
+            if let Some(path) = editor.read(cx).path() {
+                documents.push((path.to_string_lossy().into_owned(), slot));
+            }
+        }
+        for (pane, state) in restored.panes {
+            self.restore_pane(
+                tab_id,
+                (pane, state),
+                &mut documents,
+                resume_gate,
+                window,
+                cx,
+            );
+        }
+        self.drop_panes_without_resources(tab_id);
+
+        // This window's own split, close or move: focus goes where it asked.
+        let focus = self
+            .pane_focus_after_push
+            .remove(&tab_id)
+            .and_then(|focus| match focus {
+                crate::pane_intents::PushFocus::Pane(pane) => Some(pane),
+                crate::pane_intents::PushFocus::NewLeaf => added_pane,
+            })
+            .filter(|pane| {
+                self.layouts
+                    .get_mut(&tab_id)
+                    .is_some_and(|layout| layout.set_active(*pane))
+            });
+        if let Some(pane) = focus {
+            self.zoom.clear(tab_id);
+            if Some(pane) == added_pane {
+                self.fresh_pane = Some(pane);
+            }
+            if self.tabs.read(cx).active_id() == tab_id {
+                self.focus_pane(pane, window, cx);
+            }
+        }
+
+        if tab.kind == PaneKind::Terminal || group.title.is_some() {
+            self.tabs.update(cx, |tabs, cx| {
+                tabs.set_custom_title(tab_id, group.title.clone(), cx)
+            });
+        }
+        self.tabs
+            .update(cx, |tabs, cx| tabs.set_pinned(tab_id, group.pinned, cx));
+        self.ensure_layout(tab_id, cx);
+        self.sync_pane_meta(cx);
+        self.sync_tab_kind(tab_id, cx);
+        self.sync_tab_dirty(tab_id, cx);
+
+        let mut map = restored.map;
+        self.forget_panes_outside_layout(tab_id, &mut map);
+        let observed = self
+            .pane_sync
+            .remove(&tab_id)
+            .map(|sync| sync.observed)
+            .unwrap_or_default();
+        self.pane_sync.insert(
+            tab_id,
+            crate::shared_workspace::TabPanes {
+                map,
+                tree: group.tree,
+                observed,
+            },
+        );
+        cx.notify();
+        let added = added
+            .into_iter()
+            .map(|(stored, pane)| {
+                (
+                    stored,
+                    pane.filter(|pane| {
+                        self.layouts
+                            .get(&tab_id)
+                            .is_some_and(|layout| layout.group.find_pane(*pane))
+                    }),
+                )
+            })
+            .collect();
+        Some(AppliedPaneTree { lost_local, added })
+    }
+
+    /// Panes whose resources could not be created (a shell that would not
+    /// start) leave the tree: the tab keeps whatever did come back.
+    fn set_pane_labels(&mut self, labels: impl IntoIterator<Item = (PaneId, String)>) {
+        for (pane, label) in labels {
+            self.panes.record_mut(pane).label = Some(label);
+        }
+    }
+
+    fn drop_panes_without_resources(&mut self, tab_id: u64) {
+        let missing: Vec<PaneId> = self
+            .tab_pane_ids(tab_id)
+            .into_iter()
+            .filter(|p| !self.pane_has_resources(*p))
+            .collect();
+        for pane in missing {
+            if let Some(layout) = self.layouts.get_mut(&tab_id) {
+                let before = layout.group.clone();
+                layout.close_pane(pane);
+                layout.group.settle(&before, None, false);
+            }
+        }
+    }
+
+    pub(crate) fn snapshot_tab(&self, tab: &Tab, cx: &gpui::App) -> Option<PaneGroupSnapshot> {
         let layout = match self.layouts.get(&tab.id) {
             Some(layout) => layout.clone(),
             // A tab that was never rendered has no tree yet: it is its one pane.
-            None if tab.kind != TabKind::Workspace => WorkspaceLayout::new(tab.id),
+            None if tab.kind != PaneKind::Terminal => WorkspaceLayout::new(tab.id),
             None => return None,
         };
-        let mut tree = SerializedTree::capture(&layout, |pane| {
-            self.pane_state_for_session(tab, pane, cx, scrollbacks, capture_scrollback)
-        });
-        tree.set_labels(|pane| self.pane_labels.get(&pane).cloned());
+        let mut tree = capture_tree(&layout, |pane| self.pane_state_for_session(tab, pane, cx));
+        tree.set_labels(|pane| self.panes.record(pane).and_then(|r| r.label.clone()));
         tree.root.as_ref()?;
         Some(PaneGroupSnapshot {
             // Only terminal groups keep a user-visible title; file / host
             // titles are derived again on restore.
-            title: (tab.kind == TabKind::Workspace)
+            title: (tab.kind == PaneKind::Terminal)
                 .then(|| tab.custom_title.clone())
                 .flatten(),
+            pinned: tab.pinned,
             tree,
         })
     }
 
-    fn pane_state_for_session(
+    pub(crate) fn pane_state_for_session(
         &self,
         tab: &Tab,
         pane: PaneId,
         cx: &gpui::App,
-        scrollbacks: &RefCell<Vec<ScrollbackCapture>>,
-        capture_scrollback: bool,
     ) -> Option<PaneState> {
         match self.pane_kind(pane, cx) {
             PaneKind::Terminal => {
-                let entry = self.panes.get(&pane)?;
+                let entry = self.panes.terminal(pane)?;
                 let ts = terminal_settings(cx);
-                let ssh = self.ssh_tabs.get(&entry.session_id);
-                let scrollback_id = match ssh {
-                    None => {
-                        if capture_scrollback && !entry.view.read(cx).handle().is_hosted() {
-                            if let Some(ansi) = entry
-                                .view
-                                .read(cx)
-                                .handle()
-                                .serialize_scrollback(ts.session_scrollback_lines())
-                            {
-                                scrollbacks.borrow_mut().push(ScrollbackCapture {
-                                    session_id: entry.scrollback_id.clone(),
-                                    ansi,
-                                    max_bytes: Some(ts.scrollback_max_bytes()),
-                                });
-                            }
-                        }
-                        Some(entry.scrollback_id.clone())
-                    }
-                    // A hosted SSH pane is found again by its tag: the SSH
-                    // session id. App-bound SSH panes persist nothing.
-                    Some(ssh) => entry
-                        .view
-                        .read(cx)
-                        .handle()
-                        .is_hosted()
-                        .then(|| ssh.ssh_id.clone()),
-                };
+                let ssh = self.panes.ssh(pane);
+                // The host persists the scrollback of a terminal under its pane
+                // tag; an SSH pane is found again by its tag: the SSH session id.
+                let scrollback_id = Some(match ssh {
+                    None => entry.scrollback_id.clone(),
+                    Some(ssh) => ssh.ssh_id.clone(),
+                });
                 let view = entry.view.read(cx);
                 let cwd = view.cwd();
                 // An offer the user has not answered yet is kept, so a second
@@ -206,7 +411,6 @@ impl Workspace {
                         &ts.resume_commands(),
                     )
                 });
-                let host_session_id = view.handle().host_session_id();
                 Some(PaneState::Terminal(PaneSessionSnapshot {
                     kind: if ssh.is_none() {
                         PaneSessionKind::Local
@@ -217,17 +421,13 @@ impl Workspace {
                     host_id: ssh.map(|s| s.host_id.clone()),
                     scrollback_id,
                     resume_command,
-                    host_session_id,
-                    host_kind: if host_session_id.is_some() {
-                        HostKind::Detached
-                    } else {
-                        HostKind::App
-                    },
+                    host_session_id: Some(view.handle().host_session_id()),
+                    host_kind: HostKind::Detached,
                 }))
             }
             PaneKind::Editor => {
                 let slot = self.editor_slot_of_pane(pane)?;
-                if self.remote_edits.contains_key(&slot) {
+                if self.remote_edits.read(cx).contains(slot) {
                     return None;
                 }
                 let (editor, _) = self.editor_binding(pane, cx)?;
@@ -235,13 +435,13 @@ impl Workspace {
                 let path = editor.path()?.to_string_lossy().into_owned();
                 Some(PaneState::Editor(EditorPaneState {
                     path,
-                    cwd: self.pane_anchors.get(&pane).cloned(),
+                    cwd: self.panes.record(pane).and_then(|r| r.anchor.clone()),
                     state: Some(editor.session_snapshot()),
                     preview: editor.view_mode() == labonair_editor_ui::ViewMode::Preview,
                 }))
             }
             PaneKind::Sftp => {
-                let view = self.sftp_views.get(&pane)?.read(cx);
+                let view = self.panes.sftp(pane).map(|s| &s.view)?.read(cx);
                 let _ = tab;
                 Some(PaneState::Sftp(SftpPaneState {
                     host_id: view.host_id().to_string(),
@@ -254,7 +454,7 @@ impl Workspace {
     }
 
     /// Replay one space's tabs, recreating pane groups and the active tab.
-    pub fn restore_session(
+    pub(crate) fn restore_session(
         &mut self,
         snapshot: &SessionSnapshotV3,
         window: &mut Window,
@@ -267,17 +467,7 @@ impl Workspace {
         let mut created: Vec<Option<u64>> = Vec::with_capacity(snapshot.tabs.len());
         for (index, group) in snapshot.tabs.iter().enumerate() {
             let restored = restore_tree(&group.tree, &mut crate::pane::next_id, &|state| {
-                state.is_valid()
-                    && match state {
-                        PaneState::Terminal(t) => {
-                            t.kind == PaneSessionKind::Local
-                                || t.host_id
-                                    .as_deref()
-                                    .is_some_and(|h| known_hosts.contains(h))
-                        }
-                        PaneState::Editor(e) => std::path::Path::new(&e.path).is_file(),
-                        PaneState::Sftp(s) => known_hosts.contains(&s.host_id),
-                    }
+                restorable(state, &known_hosts)
             });
             if restored.is_empty() {
                 result.failed.push((
@@ -287,11 +477,14 @@ impl Workspace {
                 created.push(None);
                 continue;
             }
-            self.pane_labels.extend(restored.labels);
+            self.set_pane_labels(restored.labels);
             let tab_id = self.restore_tab(
-                group,
-                restored.layout,
-                restored.panes,
+                RestoredTab {
+                    group,
+                    layout: restored.layout,
+                    panes: restored.panes,
+                    shared_id: None,
+                },
                 &mut resume_gate,
                 window,
                 cx,
@@ -315,17 +508,21 @@ impl Workspace {
     /// Open the tab for one restored pane tree and create each pane's view.
     fn restore_tab(
         &mut self,
-        group: &PaneGroupSnapshot,
-        layout: WorkspaceLayout,
-        panes: Vec<(PaneId, PaneState)>,
+        tab: RestoredTab<'_>,
         resume_gate: &mut resume::AutoRunGate,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<u64> {
+        let RestoredTab {
+            group,
+            layout,
+            panes,
+            shared_id,
+        } = tab;
         let (_, first_state) = panes.first()?;
         let (kind, data) = match first_state {
             PaneState::Terminal(t) => (
-                TabKind::Workspace,
+                PaneKind::Terminal,
                 TabData {
                     cwd: t.cwd.clone(),
                     host_id: t.host_id.clone(),
@@ -333,40 +530,40 @@ impl Workspace {
                 },
             ),
             PaneState::Editor(e) => (
-                TabKind::Editor,
+                PaneKind::Editor,
                 TabData {
                     path: Some(e.path.clone()),
                     ..TabData::default()
                 },
             ),
             PaneState::Sftp(s) => (
-                TabKind::Sftp,
+                PaneKind::Sftp,
                 TabData {
                     host_id: Some(s.host_id.clone()),
                     ..TabData::default()
                 },
             ),
         };
-        let tab_id = self.tabs.update(cx, |s, cx| s.open(kind, data, cx));
+        let tab_id = self.tabs.update(cx, |s, cx| {
+            let id = s.open(kind, data, cx);
+            if let Some(shared_id) = shared_id {
+                s.set_shared_id(id, shared_id);
+            }
+            id
+        });
         self.layouts.insert(tab_id, layout);
         let mut documents: Vec<(String, PaneId)> = Vec::new();
         for (pane, state) in panes {
-            self.restore_pane(tab_id, pane, state, &mut documents, resume_gate, window, cx);
+            self.restore_pane(
+                tab_id,
+                (pane, state),
+                &mut documents,
+                resume_gate,
+                window,
+                cx,
+            );
         }
-        // Panes whose resources could not be created (a shell that would not
-        // start) leave the tree: the tab keeps whatever did come back.
-        let missing: Vec<PaneId> = self
-            .tab_pane_ids(tab_id)
-            .into_iter()
-            .filter(|p| !self.pane_has_resources(*p))
-            .collect();
-        for pane in missing {
-            if let Some(layout) = self.layouts.get_mut(&tab_id) {
-                let before = layout.group.clone();
-                layout.close_pane(pane);
-                layout.group.settle(&before, None, false);
-            }
-        }
+        self.drop_panes_without_resources(tab_id);
         if let Some(title) = &group.title {
             self.tabs.update(cx, |s, cx| {
                 s.set_custom_title(tab_id, Some(title.clone()), cx)
@@ -382,35 +579,68 @@ impl Workspace {
 
     /// Restore a terminal pane by attaching its still-living detached-host
     /// session. `false` = not applicable or not alive: replay instead.
-    fn restore_hosted_pane(
+    pub(crate) fn restore_hosted_pane(
         &mut self,
         tab_id: u64,
         pane: PaneId,
         t: &PaneSessionSnapshot,
+        resume_gate: &mut resume::AutoRunGate,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let ts = terminal_settings(cx);
-        // A snapshot the app saved before it created the session knows nothing
-        // of the host: the setting decides then, the pane tag finds the session.
-        if t.host_kind != HostKind::Detached && ts.session_host() != SessionHostMode::Detached {
-            return false;
-        }
-        let HostRestore::Attach(host_session_id) = decide_restore(
-            t.host_session_id,
-            t.scrollback_id.as_deref(),
-            self.restore_alive.as_deref().unwrap_or_default(),
-        ) else {
-            return false;
-        };
-        let scrollback_id = t.scrollback_id.clone().unwrap_or_default();
-        let Ok((session_id, handle, scrollback_id)) =
-            self.adopt_hosted_session(host_session_id, scrollback_id, cx)
-        else {
-            return false;
+        // This window created the session for this very tab: use it.
+        let created = t
+            .scrollback_id
+            .as_deref()
+            .and_then(|key| self.shared_sync.new_sessions.remove(key))
+            .map(|(session_id, handle)| {
+                (
+                    session_id,
+                    handle,
+                    t.scrollback_id.clone().unwrap_or_default(),
+                )
+            });
+        let mut recreated = false;
+        let mut attaching = None;
+        let (session_id, handle, scrollback_id) = match created {
+            Some(created) => created,
+            None => {
+                let alive = self.restore_alive.as_deref().unwrap_or_default();
+                let HostRestore::Attach(host_session_id) =
+                    decide_restore(t.host_session_id, t.scrollback_id.as_deref(), alive)
+                else {
+                    return false;
+                };
+                // Wire ids are new for every server lifetime: a recreated
+                // session carries an id the pane never saw.
+                recreated = alive.iter().any(|s| {
+                    s.id == host_session_id && s.restored && t.host_session_id != Some(s.id)
+                });
+                let scrollback_id = t.scrollback_id.clone().unwrap_or_default();
+                let Ok(adopted) = self.adopt_hosted_session(host_session_id, scrollback_id, cx)
+                else {
+                    return false;
+                };
+                attaching = Some(adopted.attached);
+                (adopted.session_id, adopted.handle, adopted.scrollback_id)
+            }
         };
         let view = self.new_terminal_view(handle, tab_id, pane, window, cx);
-        self.panes.insert(
+        let mut resumed = None;
+        if recreated {
+            let resume = self.pane_resume(t, resume_gate);
+            resumed = Some(resume.clone());
+            match resume {
+                Resume::Run(command) => {
+                    view.update(cx, |v, cx| v.send_text(&format!("{command}\r"), cx));
+                }
+                Resume::Offer { command, note } => {
+                    view.update(cx, |v, cx| v.offer_resume(command, note, cx));
+                }
+                Resume::None => {}
+            }
+        }
+        self.panes.set_terminal(
             pane,
             PaneEntry {
                 session_id,
@@ -423,19 +653,114 @@ impl Workspace {
                 .tabs
                 .read(cx)
                 .get(tab_id)
-                .is_some_and(|tab| tab.data.session_id.is_none() && tab.kind == TabKind::Workspace)
+                .is_some_and(|tab| tab.data.session_id.is_none() && tab.kind == PaneKind::Terminal)
         {
             let cwd = t.cwd.clone();
             self.tabs
                 .update(cx, |s, cx| s.set_session(tab_id, session_id, cwd, cx));
         }
+        if let Some(attached) = attaching {
+            let t = t.clone();
+            let mut gate = resume_gate.clone();
+            cx.spawn_in(window, async move |this, cx| {
+                let Ok(Err(error)) = attached.await else {
+                    return;
+                };
+                this.update_in(cx, |this, window, cx| {
+                    let current = this
+                        .panes
+                        .terminal(pane)
+                        .is_some_and(|e| e.session_id == session_id);
+                    if !current {
+                        return;
+                    }
+                    tracing::warn!(%error, "could not attach the hosted terminal");
+                    this.registry.close(session_id);
+                    let resume = resumed.unwrap_or_else(|| this.pane_resume(&t, &mut gate));
+                    this.replay_terminal_pane(
+                        tab_id,
+                        pane,
+                        &t,
+                        resume,
+                        Some(session_id),
+                        window,
+                        cx,
+                    );
+                    this.focus_active(window, cx);
+                    this.save_session_soon(cx);
+                    cx.notify();
+                })
+                .ok();
+            })
+            .detach();
+        }
         true
+    }
+
+    /// A new shell in `pane` carrying over the stored one's cwd and
+    /// scrollback. `replaced` is the session the tab pointed at before.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "one call per restore outcome, all values of the pane being restored"
+    )]
+    fn replay_terminal_pane(
+        &mut self,
+        tab_id: u64,
+        pane: PaneId,
+        t: &PaneSessionSnapshot,
+        resume: Resume,
+        replaced: Option<labonair_terminal::SessionId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let startup = match &resume {
+            Resume::Run(command) => Some(command.clone()),
+            _ => None,
+        };
+        let Some((session_id, handle, scrollback_id)) =
+            self.spawn_session_with(t.cwd.clone(), t.scrollback_id.as_deref(), startup, None, cx)
+        else {
+            return;
+        };
+        let view = self.new_terminal_view(handle, tab_id, pane, window, cx);
+        if let Resume::Offer { command, note } = resume {
+            view.update(cx, |v, cx| v.offer_resume(command, note, cx));
+        }
+        self.panes.set_terminal(
+            pane,
+            PaneEntry {
+                session_id,
+                view,
+                scrollback_id,
+            },
+        );
+        if tab_id != 0
+            && self.tabs.read(cx).get(tab_id).is_some_and(|tab| {
+                tab.data.session_id == replaced && tab.kind == PaneKind::Terminal
+            })
+        {
+            let cwd = t.cwd.clone();
+            self.tabs
+                .update(cx, |s, cx| s.set_session(tab_id, session_id, cwd, cx));
+        }
+    }
+
+    /// What a restored local pane with a cwd does with its stored agent
+    /// command; one continue-latest auto-run per program and directory.
+    fn pane_resume(&self, t: &PaneSessionSnapshot, gate: &mut resume::AutoRunGate) -> Resume {
+        if t.kind != PaneSessionKind::Local || t.cwd.is_none() {
+            return Resume::None;
+        }
+        gate.admit(
+            resume::decide(t.resume_command.as_deref()),
+            t.cwd.as_deref(),
+        )
     }
 
     /// Restore an SSH pane by attaching its still-living background-host
     /// session (found by the pane tag, which is the SSH session id). `false` =
     /// not applicable or not alive: the normal reconnect flow applies.
-    fn restore_hosted_ssh_pane(
+    pub(crate) fn restore_hosted_ssh_pane(
         &mut self,
         tab_id: u64,
         pane: PaneId,
@@ -449,29 +774,20 @@ impl Workspace {
         else {
             return false;
         };
+        let Some(alive) = live_ssh_session(&self.restore_alive_ssh, wire_id, &tag, host_id) else {
+            return false;
+        };
         let ts = terminal_settings(cx);
-        // Never starts a daemon: a session can only be alive in a running one.
-        let Ok(host) = SshHostedHost::connect(
-            &labonair_filesystem::paths::data_dir(),
+        let (host, attached) = SshHostedHost::adopting_deferred(
+            self.daemon_services.clone(),
+            &crate::WorkspaceDirs::data(cx),
             ts.detached_scrollback_lines(),
-            false,
             tag.clone(),
             tag.clone(),
-        ) else {
-            return false;
-        };
-        let Some(alive) = host.list_sessions().ok().and_then(|sessions| {
-            sessions.into_iter().find(|s| {
-                s.wire_id == wire_id
-                    && s.pane_tag.as_deref() == Some(tag.as_str())
-                    && s.ssh_id == tag
-                    && s.host_id == host_id
-            })
-        }) else {
-            return false;
-        };
+            wire_id,
+        );
         let Ok((session_id, feed, handle)) = self.registry_hosted_ssh(
-            &host.adopting(wire_id),
+            &host,
             self.theme_colors(cx),
             crate::adopted_session_options(
                 crate::terminal_emulator_config(cx),
@@ -481,14 +797,16 @@ impl Workspace {
             return false;
         };
         self.attach_ssh_terminal_with(
-            host_id.to_string(),
-            alive.ssh_id,
-            session_id,
-            feed,
-            handle,
+            crate::SshPaneSession {
+                host_id: host_id.to_string(),
+                ssh_id: alive.ssh_id,
+                session_id,
+                feed,
+                handle,
+            },
             pane,
             tab_id,
-            Some(alive.connected),
+            Some((alive.connected, attached)),
             window,
             cx,
         );
@@ -496,23 +814,22 @@ impl Workspace {
     }
 
     fn pane_has_resources(&self, pane: PaneId) -> bool {
-        self.panes.contains_key(&pane)
+        self.panes.terminal(pane).is_some()
             || self.editors.contains_key(&pane)
-            || self.editor_aliases.contains_key(&pane)
-            || self.sftp_views.contains_key(&pane)
+            || self.panes.record(pane).is_some_and(|r| r.alias.is_some())
+            || self.panes.sftp(pane).is_some()
     }
 
-    #[allow(clippy::too_many_arguments)] // Tab-scoped accumulators are passed through, not bundled.
     fn restore_pane(
         &mut self,
         tab_id: u64,
-        pane: PaneId,
-        state: PaneState,
+        restored: (PaneId, PaneState),
         documents: &mut Vec<(String, PaneId)>,
         resume_gate: &mut resume::AutoRunGate,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let (pane, state) = restored;
         match state {
             PaneState::Terminal(t) => match (t.kind, t.host_id.clone()) {
                 (PaneSessionKind::Ssh, Some(host_id)) => {
@@ -524,60 +841,29 @@ impl Workspace {
                         self.new_ssh_session(&host_id, cx)
                     {
                         self.attach_ssh_terminal(
-                            host_id, ssh_id, session_id, feed, handle, pane, tab_id, window, cx,
+                            crate::SshPaneSession {
+                                host_id,
+                                ssh_id,
+                                session_id,
+                                feed,
+                                handle,
+                            },
+                            pane,
+                            tab_id,
+                            window,
+                            cx,
                         );
                     }
                 }
                 _ => {
-                    // The session may still be running in the detached host:
-                    // attach it, no resume banner (the process never stopped).
-                    if self.restore_hosted_pane(tab_id, pane, &t, window, cx) {
+                    // The session may still be running in the server (attach,
+                    // its process never stopped) or the server recreated it
+                    // after a restart (attach and resume the agent, ADR 0008).
+                    if self.restore_hosted_pane(tab_id, pane, &t, resume_gate, window, cx) {
                         return;
                     }
-                    // Evaluated now, not at save time: the setting may have
-                    // changed since. A pane without cwd never resumes.
-                    let resume = if t.kind == PaneSessionKind::Local && t.cwd.is_some() {
-                        resume::decide(
-                            terminal_settings(cx).resume_on_restore(),
-                            t.resume_command.as_deref(),
-                        )
-                    } else {
-                        Resume::None
-                    };
-                    let resume = resume_gate.admit(resume, t.cwd.as_deref());
-                    let startup = match &resume {
-                        Resume::Run(command) => Some(command.clone()),
-                        _ => None,
-                    };
-                    if let Some((session_id, handle, scrollback_id)) = self.spawn_session_with(
-                        t.cwd.clone(),
-                        t.scrollback_id.as_deref(),
-                        startup,
-                        None,
-                        cx,
-                    ) {
-                        let view = self.new_terminal_view(handle, tab_id, pane, window, cx);
-                        if let Resume::Offer { command, note } = resume {
-                            view.update(cx, |v, cx| v.offer_resume(command, note, cx));
-                        }
-                        self.panes.insert(
-                            pane,
-                            PaneEntry {
-                                session_id,
-                                view,
-                                scrollback_id,
-                            },
-                        );
-                        if tab_id != 0
-                            && self.tabs.read(cx).get(tab_id).is_some_and(|tab| {
-                                tab.data.session_id.is_none() && tab.kind == TabKind::Workspace
-                            })
-                        {
-                            let cwd = t.cwd;
-                            self.tabs
-                                .update(cx, |s, cx| s.set_session(tab_id, session_id, cwd, cx));
-                        }
-                    }
+                    let resume = self.pane_resume(&t, resume_gate);
+                    self.replay_terminal_pane(tab_id, pane, &t, resume, None, window, cx);
                 }
             },
             PaneState::Editor(e) => {
@@ -630,7 +916,7 @@ impl Workspace {
                     .host_name(&s.host_id, cx)
                     .unwrap_or_else(|| s.host_id.clone());
                 let session_id = uuid::Uuid::new_v4().to_string();
-                self.ssh_connection.update(cx, |store, cx| {
+                self.ssh_store(cx).update(cx, |store, cx| {
                     store.begin(
                         session_id.clone(),
                         s.host_id.clone(),
@@ -640,9 +926,10 @@ impl Workspace {
                         cx,
                     );
                 });
-                let view = self.new_sftp_view(session_id.clone(), s.host_id, label.clone(), cx);
-                self.sftp_views.insert(pane, view);
-                self.sftp_sessions.insert(pane, session_id);
+                let view =
+                    self.new_sftp_view(pane, session_id.clone(), s.host_id, label.clone(), cx);
+                self.panes.record_mut(pane).sftp =
+                    Some(crate::pane_record::SftpPane { view, session_id });
                 self.register_pane(pane, PaneKind::Sftp);
                 if self.tab_pane_ids(tab_id).first() == Some(&pane) {
                     let title = label.to_string();
@@ -657,57 +944,33 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::session_v3::{parse_any, restore_tree};
-
-    /// A real v2 file: one split terminal tab (local + SSH to a host that no
-    /// longer exists) and one editor tab on a missing file.
-    const V2_FIXTURE: &str = r#"{
-      "version": 2, "activeSpaceIndex": 0,
-      "spaces": [{"name": "Default",
-        "session": {"version": 2, "savedAt": 0, "activeTabIndex": 0, "tabs": [
-          {"kind": "workspace", "title": "dev",
-           "layout": {"root": {"type": "axis", "id": 9, "axis": "horizontal",
-              "members": [{"type": "pane", "id": 1}, {"type": "pane", "id": 2}],
-              "flexes": [0.5, 0.5]}, "active": 1},
-           "sessions": [{"kind": "local", "cwd": "/tmp", "hostId": null},
-                        {"kind": "ssh", "cwd": null, "hostId": "gone"}]},
-          {"kind": "editor", "path": "/definitely/not/here.rs"}]}}]}"#;
 
     #[test]
-    fn v2_fixture_restores_into_collapsed_v3_trees() {
-        let snap = parse_any(V2_FIXTURE).expect("v2 migrates");
-        let session = &snap.spaces[0].session;
-        assert_eq!(session.tabs.len(), 2);
-        let keep = |state: &PaneState| match state {
-            PaneState::Terminal(t) => t.kind == PaneSessionKind::Local,
-            PaneState::Editor(e) => std::path::Path::new(&e.path).is_file(),
-            _ => true,
-        };
-        let mut next = 1000;
-        let mut alloc = || {
-            next += 1;
-            next
-        };
-        let terminals = restore_tree(&session.tabs[0].tree, &mut alloc, &keep);
-        // The SSH leaf is dropped; the axis collapses to the one local pane.
-        assert_eq!(terminals.panes.len(), 1);
-        assert_eq!(terminals.dropped, 1);
-        assert_eq!(terminals.layout.len(), 1);
-        // An editor on a missing file restores nothing.
-        let editor = restore_tree(&session.tabs[1].tree, &mut alloc, &keep);
-        assert!(editor.is_empty());
+    fn an_ssh_pane_attaches_only_to_its_own_live_session() {
+        let alive = vec![HostedSshSession {
+            wire_id: 7,
+            ssh_id: "tag".into(),
+            host_id: "host".into(),
+            connected: true,
+            pane_tag: Some("tag".into()),
+        }];
+        assert!(live_ssh_session(&alive, 7, "tag", "host").is_some());
+        assert!(live_ssh_session(&alive, 8, "tag", "host").is_none());
+        assert!(live_ssh_session(&alive, 7, "other", "host").is_none());
+        assert!(live_ssh_session(&alive, 7, "tag", "other").is_none());
+        assert!(live_ssh_session(&[], 7, "tag", "host").is_none());
     }
 
     #[test]
-    fn corrupt_files_never_panic() {
-        for raw in [
-            "",
-            "{",
-            "[]",
-            r#"{"version":3}"#,
-            r#"{"version":3,"spaces":[{}]}"#,
-        ] {
-            let _ = parse_any(raw);
-        }
+    fn restore_drops_missing_files_and_unknown_hosts() {
+        let hosts = std::collections::HashSet::from(["known".to_string()]);
+        let sftp = |host: &str| {
+            PaneState::Sftp(SftpPaneState {
+                host_id: host.into(),
+                title: None,
+            })
+        };
+        assert!(restorable(&sftp("known"), &hosts));
+        assert!(!restorable(&sftp("gone"), &hosts));
     }
 }

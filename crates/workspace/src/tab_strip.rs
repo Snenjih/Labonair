@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Snenjih
 
 //! Tab strip rendering: the titlebar strip, the vertical sidebar list and the
-//! per-tab block (R10-002).
+//! per-tab block.
 //!
 //! Tabs render as `TabStyle::Floating` blocks. Everything a block shows (label,
 //! icon, status markers) comes from [`tab_display`], the one seam tab rendering
@@ -16,14 +16,16 @@ use gpui::{
     InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement, ScrollHandle,
     SharedString, StatefulInteractiveElement, Styled, Window,
 };
+use labonair_commands_core::{CommandId, CommandTarget};
 use labonair_settings::{Settings as _, WorkspaceSettings};
 use labonair_ui_kit::{
-    caret, context_menu_with_exit, divider, floating_tab_strip_styled, icon_button_builder,
+    context_menu_with_exit, divider, floating_tab_strip_styled, icon_button_builder,
     tab_drop_marker, tab_group_gap, tab_item, Axis, ButtonSize, Density, IconButtonShape, IconName,
     MenuItem, MotionExt, Palette, PaneLayoutStyle, SubmenuHoverSource, TabDensity, TabDropSide,
     TabIcon, TabLayout, TabShape, TabStyle, Tooltip,
 };
 
+use crate::agent_access::GrantChange;
 use crate::pane::PaneId;
 use crate::pane_dnd::Payload;
 use crate::pane_drop::tab_join_highlight;
@@ -31,8 +33,41 @@ use crate::pane_group_naming::group_label;
 use crate::pane_kind::PaneKind;
 use crate::pane_view::PaneDragChip;
 use crate::tab_icons::{SshLink, TabIconQuery, TabIconRegistry};
-use crate::tabs::{Tab, TabDiagnosticStatus, TabGitStatus, TabKind};
+use crate::tabs::{Tab, TabDiagnosticStatus, TabGitStatus};
 use crate::{relative_path_under_root, DraggedPane, DraggedTab, NewTabSubmenu, Workspace};
+use serde_json::{json, Value};
+
+pub(crate) fn dispatch_tab_action(
+    workspace: &Workspace,
+    tab_id: u64,
+    command: CommandId,
+    args: Value,
+    cx: &mut App,
+) {
+    let Some(tab) = workspace.tabs.read(cx).get(tab_id).map(|tab| tab.shared_id) else {
+        return;
+    };
+    labonair_commands::dispatch_user_to(
+        cx,
+        command,
+        args,
+        CommandTarget {
+            tab: Some(crate::command_exec::tab_public(tab)),
+            ..CommandTarget::default()
+        },
+    );
+}
+
+pub(crate) fn dispatch_tab_select(workspace: &Workspace, tab_id: u64, cx: &mut App) {
+    let Some(tab) = workspace.tabs.read(cx).get(tab_id).map(|tab| tab.shared_id) else {
+        return;
+    };
+    labonair_commands::dispatch_user(
+        cx,
+        crate::command_ids::TAB_SELECT,
+        json!({"id": crate::command_exec::tab_public(tab)}),
+    );
+}
 
 /// Everything one tab block shows. The seam for tab rendering: both the
 /// horizontal strip and the sidebar list read a tab only through this.
@@ -61,14 +96,14 @@ pub(crate) struct TabDisplay {
 /// Resolve how `tab` is displayed. Reads settings and the theme, never mutates.
 pub(crate) fn tab_display(tab: &Tab, workspace: &Workspace, cx: &App) -> TabDisplay {
     let c = Palette::from_theme(workspace.theme.read(cx));
-    // A pane group names itself after its panes (R10-002 "Tab-Name/Icon einer
-    // Gruppe"); a single pane keeps the tab's own label and kind icon.
+    // A pane group names itself after its panes; a single pane keeps the tab's own label
+    // and kind icon.
     let panes = workspace.tab_pane_ids(tab.id);
     let group = (panes.len() > 1).then(|| {
         let active = workspace.layouts.get(&tab.id).and_then(|l| l.active);
         group_label(
             &panes,
-            &workspace.pane_meta,
+            &workspace.panes,
             active,
             tab.custom_title.as_deref(),
         )
@@ -78,7 +113,7 @@ pub(crate) fn tab_display(tab: &Tab, workspace: &Workspace, cx: &App) -> TabDisp
         Some(g) => g.title.clone(),
         None => tab.label(),
     });
-    let editor = tab.kind == TabKind::Editor && group.is_none();
+    let editor = tab.kind == PaneKind::Editor && group.is_none();
     let status_color = (editor
         && WorkspaceSettings::try_get(cx)
             .is_some_and(|settings| settings.show_editor_tab_git_status()))
@@ -106,7 +141,7 @@ pub(crate) fn tab_display(tab: &Tab, workspace: &Workspace, cx: &App) -> TabDisp
         status_color,
         diagnostic_color,
         pane_count,
-        dirty: tab.dirty && (tab.kind == TabKind::Editor || pane_count > 1),
+        dirty: tab.dirty && (tab.kind == PaneKind::Editor || pane_count > 1),
     }
 }
 
@@ -138,13 +173,21 @@ impl Workspace {
     pub(crate) fn pane_icon(&self, pane: PaneId, cx: &App) -> TabIcon {
         let mut query = TabIconQuery::new(self.pane_kind(pane, cx));
         if query.kind == PaneKind::Terminal {
-            query.agent = self.agents.get(&pane).map(|a| a.agent);
-            if let Some(Some(process)) = self.foreground_names.get(&pane) {
+            query.agent = self
+                .panes
+                .record(pane)
+                .and_then(|r| r.agent.as_ref())
+                .map(|a| a.agent);
+            if let Some(process) = self
+                .panes
+                .record(pane)
+                .and_then(|r| r.foreground_name.as_ref())
+            {
                 query = query.with_process(process);
             }
             let exit =
                 self.panes
-                    .get(&pane)
+                    .terminal(pane)
                     .and_then(|p| match p.view.read(cx).handle().status() {
                         labonair_terminal::SessionStatus::Exited(code) => Some(code),
                         _ => None,
@@ -168,8 +211,7 @@ impl Workspace {
 
     /// Host id of the SSH session shown by terminal pane `pane`.
     pub(crate) fn pane_ssh_host(&self, pane: PaneId) -> Option<String> {
-        let session = &self.panes.get(&pane)?.session_id;
-        self.ssh_tabs.get(session).map(|t| t.host_id.clone())
+        self.panes.ssh(pane).map(|t| t.host_id.clone())
     }
 
     /// Icons of a tab: the focused pane in front, the rest behind in visual
@@ -194,9 +236,9 @@ impl Workspace {
 
 /// Icon of a tab without live panes (a parked tab): its kind, and for a remote
 /// terminal the SSH icon.
-pub(crate) fn unloaded_tab_icon(kind: TabKind, ssh: bool, cx: &App) -> TabIcon {
-    let mut query = TabIconQuery::new(PaneKind::from(kind));
-    query.ssh = (ssh && kind == TabKind::Workspace).then(SshLink::default);
+pub(crate) fn unloaded_tab_icon(kind: PaneKind, ssh: bool, cx: &App) -> TabIcon {
+    let mut query = TabIconQuery::new(kind);
+    query.ssh = (ssh && kind == PaneKind::Terminal).then(SshLink::default);
     TabIconRegistry::read(cx).resolve(&query)
 }
 
@@ -237,6 +279,17 @@ pub(crate) fn drop_side(
     })
 }
 
+fn tab_drop_command_args(
+    tabs: &[(u64, u64, bool)],
+    dragged: u64,
+    target: u64,
+    public_tab: &str,
+    index: usize,
+) -> Option<Value> {
+    drop_side(tabs, dragged, target)?;
+    Some(json!({"tab": public_tab, "index": index}))
+}
+
 impl Workspace {
     /// Height of `AppShell`'s titlebar (density scaled). The tab strip lives
     /// inside it, so strip-opened menus drop from the bar's bottom edge.
@@ -254,7 +307,6 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let theme = self.theme.read(cx);
-        let fg = theme.foreground();
         let c = Palette::from_theme(theme);
         let titlebar_offset = Self::titlebar_offset(&c);
         let id = tab.id;
@@ -273,30 +325,22 @@ impl Workspace {
             && labonair_settings::ThemeSettings::try_get(cx)
                 .is_some_and(|settings| settings.tab_fill_space());
 
-        let label_content = match self.rename_tab.as_ref().filter(|(rid, _)| *rid == id) {
-            Some((_, buf)) => div()
-                .track_focus(&self.rename_focus)
-                .key_context("TabRename")
+        let label_content = match self.rename_tab.filter(|rid| *rid == id) {
+            Some(_) => div()
                 .on_key_down(cx.listener(Self::on_rename_key))
                 .on_mouse_down(
                     MouseButton::Left,
-                    cx.listener(|this, _: &MouseDownEvent, window, cx| {
-                        window.focus(&this.rename_focus);
-                        cx.stop_propagation();
-                    }),
+                    cx.listener(|_, _: &MouseDownEvent, _, cx| cx.stop_propagation()),
                 )
-                .min_w(px(80.0))
-                .max_w(px(180.0))
+                .w(px(180.0))
+                .h(px(20.0))
                 .px_1()
                 .rounded_sm()
                 .border_1()
                 .border_color(c.primary)
                 .flex()
                 .items_center()
-                .child(SharedString::from(buf.clone()))
-                .when(self.rename_blink.read(cx).visible(), |d| {
-                    d.child(caret(fg, 12.0))
-                })
+                .child(labonair_ui_kit::text_input(&self.rename_input, c))
                 .into_any_element(),
             // Fill mode: the title takes the slack so the close button sits flush right.
             // Never wraps: one line, clipped with an ellipsis.
@@ -313,7 +357,9 @@ impl Workspace {
 
         let view = cx.entity();
         let mut tab_item = tab_item(format!("workspace-tab-{id}"), c, label.clone());
-        tab_item = tab_item.leading_icons(display.icons.clone());
+        let icon_count =
+            labonair_settings::ThemeSettings::try_get(cx).map_or(3, |s| s.tab_icon_count());
+        tab_item = tab_item.leading_icons(display.icons.iter().take(icon_count).copied().collect());
         if let Some(status) = display.agent_status {
             tab_item = tab_item.badge(crate::agent_integration::badge(status, &c));
         }
@@ -325,52 +371,57 @@ impl Workspace {
             .edge_to_edge(compact_sidebar)
             .selected(active)
             .dirty(display.dirty)
-            .peek(tab.kind == TabKind::Editor && tab.peek)
+            .peek(tab.kind == PaneKind::Editor && tab.peek)
             .pinned(tab.pinned)
             .status_color(display.status_color)
             .status_marker(display.diagnostic_color)
             .label_content(label_content)
             .on_activate({
                 let view = view.clone();
-                move |window, app| {
+                move |_window, app| {
                     view.update(app, |this, cx| {
-                        if sidebar {
-                            if let Some(space_id) =
-                                this.tabs.read(cx).get(id).map(|tab| tab.space_id)
-                            {
-                                this.switch_space(space_id, cx);
-                            }
-                        }
-                        this.select_tab(id, window, cx);
+                        dispatch_tab_select(this, id, cx);
                     });
                 }
             })
             .on_navigate({
                 let view = view.clone();
-                move |forward, window, app| {
-                    view.update(app, |this, cx| this.cycle_from_tab(id, forward, window, cx));
+                move |forward, _window, app| {
+                    view.update(app, |this, cx| {
+                        if let Some(target) = this.tabs.read(cx).adjacent_in_space(id, forward) {
+                            dispatch_tab_select(this, target, cx);
+                        }
+                    });
                 }
             })
             .on_double_click({
                 let view = view.clone();
-                move |window, app| {
+                move |_window, app| {
                     view.update(app, |this, cx| {
                         if this.tabs.read(cx).get(id).is_some_and(|tab| tab.peek) {
                             this.tabs
                                 .update(cx, |store, cx| store.set_peek(id, false, cx));
                         } else {
-                            this.begin_tab_rename(id, window, cx);
+                            dispatch_tab_action(
+                                this,
+                                id,
+                                crate::command_ids::TAB_RENAME,
+                                json!({}),
+                                cx,
+                            );
                         }
                     });
                 }
             });
         if !tab.pinned {
-            tab_item = tab_item.on_close(move |window, app| {
-                view.update(app, |this, cx| this.request_close(id, window, cx));
+            tab_item = tab_item.on_close(move |_window, app| {
+                view.update(app, |this, cx| {
+                    dispatch_tab_action(this, id, crate::command_ids::TAB_CLOSE, json!({}), cx);
+                });
             });
         }
         let icon = display.icons[0];
-        let renaming = self.rename_tab.as_ref().is_some_and(|(rid, _)| *rid == id);
+        let renaming = self.rename_tab == Some(id);
         let (join, strip_end) = self.tab_drop_hints(id, cx);
         let marker = self
             .tab_strip
@@ -420,9 +471,9 @@ impl Workspace {
             )
             .on_mouse_down(
                 MouseButton::Middle,
-                cx.listener(move |this, _: &MouseDownEvent, window, cx| {
+                cx.listener(move |this, _: &MouseDownEvent, _window, cx| {
                     if !this.tabs.read(cx).get(id).is_some_and(|tab| tab.pinned) {
-                        this.request_close(id, window, cx);
+                        dispatch_tab_action(this, id, crate::command_ids::TAB_CLOSE, json!({}), cx);
                     }
                 }),
             )
@@ -485,7 +536,36 @@ impl Workspace {
             )
             .on_drop(cx.listener(move |this, dragged: &DraggedTab, _window, cx| {
                 this.clear_pane_dnd(cx);
-                this.tabs.update(cx, |s, cx| s.reorder(dragged.id, id, cx));
+                let (tabs, public_tab, index) = {
+                    let store = this.tabs.read(cx);
+                    let Some(target) = store.get(id) else {
+                        return;
+                    };
+                    let Some(dragged_tab) = store.get(dragged.id) else {
+                        return;
+                    };
+                    let Some(index) = store
+                        .tabs_in_space(target.space_id)
+                        .iter()
+                        .position(|tab| tab.id == id)
+                    else {
+                        return;
+                    };
+                    (
+                        store
+                            .tabs()
+                            .iter()
+                            .map(|tab| (tab.id, tab.space_id, tab.pinned))
+                            .collect::<Vec<_>>(),
+                        crate::command_exec::tab_public(dragged_tab.shared_id),
+                        index,
+                    )
+                };
+                let Some(args) = tab_drop_command_args(&tabs, dragged.id, id, &public_tab, index)
+                else {
+                    return;
+                };
+                labonair_commands::dispatch_user(cx, crate::command_ids::TAB_MOVE, args);
             }))
             .motion_fade_in(("tab-in", id), c)
     }
@@ -516,8 +596,29 @@ impl Workspace {
             .when(can_go_back, |button| {
                 button.on_click({
                     let workspace = workspace.clone();
-                    move |_, window, app| {
-                        workspace.update(app, |this, cx| this.navigate_tab_bar(false, window, cx));
+                    move |_, _window, app| {
+                        workspace.update(app, |this, cx| {
+                            if history_buttons_active {
+                                if let Some((_, pane)) = this.active_pane(cx) {
+                                    let pane = this.public_pane_id(pane);
+                                    labonair_commands::dispatch_user_to(
+                                        cx,
+                                        labonair_editor::command_ids::GO_BACK,
+                                        json!({}),
+                                        CommandTarget {
+                                            pane: Some(pane),
+                                            ..CommandTarget::default()
+                                        },
+                                    );
+                                }
+                            } else {
+                                labonair_commands::dispatch_user(
+                                    cx,
+                                    crate::command_ids::TAB_PREV,
+                                    json!({}),
+                                );
+                            }
+                        });
                     }
                 })
             });
@@ -534,8 +635,29 @@ impl Workspace {
             .when(can_go_forward, |button| {
                 button.on_click({
                     let workspace = workspace.clone();
-                    move |_, window, app| {
-                        workspace.update(app, |this, cx| this.navigate_tab_bar(true, window, cx));
+                    move |_, _window, app| {
+                        workspace.update(app, |this, cx| {
+                            if history_buttons_active {
+                                if let Some((_, pane)) = this.active_pane(cx) {
+                                    let pane = this.public_pane_id(pane);
+                                    labonair_commands::dispatch_user_to(
+                                        cx,
+                                        labonair_editor::command_ids::GO_FORWARD,
+                                        json!({}),
+                                        CommandTarget {
+                                            pane: Some(pane),
+                                            ..CommandTarget::default()
+                                        },
+                                    );
+                                }
+                            } else {
+                                labonair_commands::dispatch_user(
+                                    cx,
+                                    crate::command_ids::TAB_NEXT,
+                                    json!({}),
+                                );
+                            }
+                        });
                     }
                 })
             });
@@ -547,16 +669,15 @@ impl Workspace {
             .child(next)
     }
 
-    /// The tab strip. Rendered inside `AppShell`'s single overlay titlebar
-    /// (the header) between the left/right bar-item buckets — mirrors the
-    /// reference `Header.tsx` where the `TabBar` lives in the titlebar.
+    /// The tab strip, rendered inside `AppShell`'s single overlay titlebar
+    /// between the left/right bar-item buckets.
     pub fn render_tab_bar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme.read(cx);
         let c = Palette::from_theme(theme);
         let titlebar_offset = Self::titlebar_offset(&c);
         let active_space_id = self.spaces.read(cx).active_id();
         // Only the active Space's tabs show in the titlebar strip — every
-        // other Space's tabs stay alive (T20-008) but out of sight until
+        // other Space's tabs stay alive but out of sight until
         // switched to. The sidebar's `render_tab_list_vertical` intentionally
         // shows every Space's tabs at once, grouped into sections instead.
         let tabs: Vec<Tab> = self
@@ -624,9 +745,7 @@ impl Workspace {
 
         let fill_tabs = labonair_settings::ThemeSettings::try_get(cx)
             .is_some_and(|settings| settings.tab_fill_space());
-        let bar_background = labonair_settings::ThemeSettings::try_get(cx)
-            .is_none_or(|settings| settings.tab_bar_background());
-        let (density, shape) = tab_look(cx);
+        let (density, _) = tab_look(cx);
         div()
             .flex()
             .items_center()
@@ -647,18 +766,11 @@ impl Workspace {
             .when(show_nav_history_buttons, |bar| bar.child(history.h_full()))
             .when(show_tab_bar_buttons, |bar| bar.child(spaces_trigger))
             .child(
-                floating_tab_strip_styled("tab-strip", c, TabLayout::Horizontal, density, shape)
+                floating_tab_strip_styled("tab-strip", c, TabLayout::Horizontal, density)
                     // Shrinkable and scrollable, unlike the kit default.
                     .flex_shrink()
                     .min_w_0()
                     .when(fill_tabs, |strip| strip.flex_1())
-                    // No tabs: keep the (empty) strip for layout so "+" stays
-                    // right-aligned, but drop the track fill and rim.
-                    .when(tabs.is_empty() || !bar_background, |strip| {
-                        strip
-                            .bg(gpui::transparent_black())
-                            .border_color(gpui::transparent_black())
-                    })
                     .overflow_x_scroll()
                     .track_scroll(&self.tab_strip.scroll_h)
                     .on_drag_move(cx.listener(
@@ -721,7 +833,7 @@ impl Workspace {
     /// (select / close / reorder / rename / context menu), stacked in a column
     /// with a "New Space" footer. The new-tab / context menus themselves are
     /// rendered by [`Workspace::render`], anchored at the click position.
-    pub fn render_tab_list_vertical(&mut self, cx: &mut Context<Self>) -> gpui::AnyElement {
+    pub(crate) fn render_tab_list_vertical(&mut self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let c = Palette::from_theme(self.theme.read(cx));
         let border = c.line_subtle;
         let spaces = self.spaces.read(cx).spaces().to_vec();
@@ -729,7 +841,7 @@ impl Workspace {
         let active_id = self.tabs.read(cx).active_id();
         let compact_layout = self.pane_style(cx).0 == PaneLayoutStyle::Compact;
 
-        // Grouped into a collapsible section per Space (T20-008) — the same
+        // Grouped into a collapsible section per Space — the same
         // data and row component the Spaces popover uses, just expanded
         // inline instead of in a floating card. `scroll_ix` counts the direct
         // children of the scroll container so the active tab can be revealed.
@@ -794,7 +906,6 @@ impl Workspace {
                     c,
                     TabLayout::Vertical,
                     TabDensity::default(),
-                    TabShape::default(),
                 )
                 .when(compact_layout, |strip| strip.p(px(0.0)).gap(px(0.0)))
                 .flex_1()
@@ -819,7 +930,7 @@ impl Workspace {
     }
 
     /// The sidebar's bottom row. With the tabs in the sidebar there is no
-    /// titlebar, so its controls and the global menu live here (ADR 0050).
+    /// titlebar, so its controls and the global menu live here (ADR 0002).
     fn render_sidebar_footer(&mut self, cx: &mut Context<Self>) -> gpui::Div {
         let c = Palette::from_theme(self.theme.read(cx));
         let (show_nav_history_buttons, show_tab_bar_buttons) = tab_bar_button_settings(cx);
@@ -866,8 +977,10 @@ impl Workspace {
                         MouseButton::Left,
                         cx.listener(|this, ev: &MouseDownEvent, window, cx| {
                             this.new_space_menu.open(ev.position);
-                            this.new_space_search.clear();
-                            window.focus(&this.new_space_search_focus);
+                            this.new_space_search.update(cx, |input, cx| {
+                                input.set_value("", window, cx);
+                                input.focus(window, cx);
+                            });
                             cx.notify();
                         }),
                     ),
@@ -875,9 +988,9 @@ impl Workspace {
             .children(menu)
     }
 
-    /// The "+" new-tab dropdown (port of `NewTabDropdownItems`): Terminal /
-    /// Editor / Preview / Git Graph, then `SSH ▸` / `SFTP ▸` submenus listing
-    /// the recent hosts (name + address) with an "All hosts…" entry each.
+    /// The "+" new-tab dropdown: Terminal / Editor / Preview / Git Graph, then
+    /// `SSH ▸` / `SFTP ▸` submenus listing the recent hosts (name + address)
+    /// with an "All hosts…" entry each.
     pub(crate) fn render_new_tab_menu(
         &mut self,
         pos: gpui::Point<gpui::Pixels>,
@@ -937,15 +1050,19 @@ impl Workspace {
                             .detail(subtitle)
                             .on_click({
                                 let v = view.clone();
-                                move |_, w, cx| {
+                                move |_, _w, cx| {
                                     let id = id.clone();
                                     v.update(cx, |this, cx| {
                                         this.close_new_tab_menu(cx);
-                                        if ssh {
-                                            this.open_ssh_tab(id, w, cx)
-                                        } else {
-                                            this.open_sftp_tab(id, w, cx)
-                                        }
+                                        labonair_commands::dispatch_user(
+                                            cx,
+                                            if ssh {
+                                                labonair_hosts::command_ids::NEW_SSH_TAB
+                                            } else {
+                                                labonair_hosts::command_ids::NEW_SFTP_TAB
+                                            },
+                                            json!({"host": id}),
+                                        );
                                     })
                                 }
                             }),
@@ -961,7 +1078,11 @@ impl Workspace {
                         move |_, _w, cx| {
                             v.update(cx, |this, cx| {
                                 this.close_new_tab_menu(cx);
-                                this.open_hosts_settings(cx)
+                                labonair_commands::dispatch_user(
+                                    cx,
+                                    labonair_hosts::command_provider::OPEN,
+                                    json!({}),
+                                );
                             })
                         }
                     }),
@@ -975,10 +1096,14 @@ impl Workspace {
                 .keybind(["\u{2318}", "T"])
                 .on_click({
                     let v = view.clone();
-                    move |_, w, cx| {
+                    move |_, _w, cx| {
                         v.update(cx, |this, cx| {
                             this.close_new_tab_menu(cx);
-                            this.new_terminal_tab(w, cx)
+                            labonair_commands::dispatch_user(
+                                cx,
+                                crate::command_ids::TAB_NEW_TERMINAL,
+                                json!({}),
+                            );
                         })
                     }
                 }),
@@ -987,10 +1112,14 @@ impl Workspace {
                 .keybind(["\u{2318}", "E"])
                 .on_click({
                     let v = view.clone();
-                    move |_, w, cx| {
+                    move |_, _w, cx| {
                         v.update(cx, |this, cx| {
                             this.close_new_tab_menu(cx);
-                            this.new_editor_tab(w, cx)
+                            labonair_commands::dispatch_user(
+                                cx,
+                                crate::command_ids::TAB_NEW_EDITOR,
+                                json!({}),
+                            );
                         })
                     }
                 }),
@@ -1001,7 +1130,11 @@ impl Workspace {
                     move |_, _w, cx| {
                         v.update(cx, |this, cx| {
                             this.close_new_tab_menu(cx);
-                            this.open_git_graph_tab(cx)
+                            labonair_commands::dispatch_user(
+                                cx,
+                                labonair_git::command_provider::open_graph_descriptor().id,
+                                json!({}),
+                            );
                         })
                     }
                 }),
@@ -1058,7 +1191,7 @@ impl Workspace {
             .unwrap_or_else(|| self.spaces.read(cx).active_id());
         let file_path = tab
             .as_ref()
-            .filter(|tab| tab.kind == TabKind::Editor && tab.data.host_id.is_none())
+            .filter(|tab| tab.kind == PaneKind::Editor && tab.data.host_id.is_none())
             .and_then(|tab| tab.data.path.as_deref())
             .filter(|path| Path::new(path).is_absolute())
             .map(str::to_string);
@@ -1090,7 +1223,7 @@ impl Workspace {
         let view = cx.entity();
 
         let mut items: Vec<MenuItem> = Vec::new();
-        if let (Some(TabKind::Editor), Some(editability)) = (kind, editor_editability) {
+        if let (Some(PaneKind::Editor), Some(editability)) = (kind, editor_editability) {
             let (label, checked, disabled) = match editability {
                 labonair_editor::EditorEditability::Editable => {
                     ("Make Tab Read-Only", false, false)
@@ -1110,16 +1243,13 @@ impl Workspace {
                         move |_, _, cx| {
                             view.update(cx, |this, cx| {
                                 this.close_tab_menu(cx);
-                                if let Some(editor) =
-                                    this.editors.get(&this.editor_slot_for_tab(id)).cloned()
-                                {
-                                    editor.update(cx, |editor, cx| {
-                                        let _ = editor.dispatch_registered_command(
-                                            labonair_editor::command_ids::TOGGLE_READ_ONLY,
-                                            cx,
-                                        );
-                                    });
-                                }
+                                dispatch_tab_action(
+                                    this,
+                                    id,
+                                    labonair_editor::command_ids::TOGGLE_READ_ONLY,
+                                    json!({}),
+                                    cx,
+                                );
                                 cx.notify();
                             });
                         }
@@ -1178,10 +1308,14 @@ impl Workspace {
                         .on_click({
                             let view = view.clone();
                             let directory = directory.to_string_lossy().into_owned();
-                            move |_, window, cx| {
+                            move |_, _window, cx| {
                                 view.update(cx, |this, cx| {
                                     this.close_tab_menu(cx);
-                                    this.new_terminal_tab_in(Some(directory.clone()), window, cx);
+                                    labonair_commands::dispatch_user(
+                                        cx,
+                                        crate::command_ids::TAB_NEW_TERMINAL,
+                                        json!({"cwd": directory}),
+                                    );
                                 });
                             }
                         }),
@@ -1189,7 +1323,7 @@ impl Workspace {
             }
             items.push(
                 MenuItem::new("open-file-history", "File History")
-                    .icon(IconName::GitCompare)
+                    .icon(IconName::Diff)
                     .on_click({
                         let view = view.clone();
                         let path = path.to_string();
@@ -1204,7 +1338,7 @@ impl Workspace {
             );
             items.push(MenuItem::separator());
         }
-        if kind == Some(TabKind::Editor) && is_peek {
+        if kind == Some(PaneKind::Editor) && is_peek {
             items.push(
                 MenuItem::new("keep", "Keep Tab Open")
                     .icon(IconName::Eye)
@@ -1230,8 +1364,17 @@ impl Workspace {
                 move |_, _, cx| {
                     view.update(cx, |this, cx| {
                         this.close_tab_menu(cx);
-                        this.tabs
-                            .update(cx, |store, cx| store.set_pinned(id, !is_pinned, cx));
+                        dispatch_tab_action(
+                            this,
+                            id,
+                            if is_pinned {
+                                crate::command_ids::TAB_UNPIN
+                            } else {
+                                crate::command_ids::TAB_PIN
+                            },
+                            json!({}),
+                            cx,
+                        );
                     });
                 }
             }),
@@ -1241,7 +1384,18 @@ impl Workspace {
                 .icon(IconName::Pencil)
                 .on_click({
                     let v = view.clone();
-                    move |_, w, cx| v.update(cx, |this, cx| this.begin_tab_rename(id, w, cx))
+                    move |_, _w, cx| {
+                        v.update(cx, |this, cx| {
+                            this.close_tab_menu(cx);
+                            dispatch_tab_action(
+                                this,
+                                id,
+                                crate::command_ids::TAB_RENAME,
+                                json!({}),
+                                cx,
+                            );
+                        })
+                    }
                 }),
         );
         items.push(
@@ -1249,11 +1403,16 @@ impl Workspace {
                 .icon(IconName::Copy)
                 .on_click({
                     let v = view.clone();
-                    move |_, w, cx| {
+                    move |_, _w, cx| {
                         v.update(cx, |this, cx| {
                             this.close_tab_menu(cx);
-                            this.tabs.update(cx, |s, cx| s.set_active(id, cx));
-                            this.duplicate_active_tab(w, cx);
+                            dispatch_tab_action(
+                                this,
+                                id,
+                                crate::command_ids::TAB_DUPLICATE,
+                                json!({}),
+                                cx,
+                            );
                         })
                     }
                 }),
@@ -1262,11 +1421,11 @@ impl Workspace {
         items.extend(self.pane_menu_items(id, &view, cx));
         items.push(MenuItem::separator());
         let focused = self.focused_pane(id);
-        let hosted = self
-            .panes
-            .get(&focused)
-            .is_some_and(|e| e.view.read(cx).handle().is_hosted());
-        let hosted_items = crate::host_sessions::hosted_menu_specs(hosted);
+        let hosted_items = if self.panes.terminal(focused).is_some() {
+            crate::host_sessions::hosted_menu_specs()
+        } else {
+            Vec::new()
+        };
         if !hosted_items.is_empty() {
             for (item_id, label, action) in hosted_items {
                 items.push(MenuItem::new(item_id, label).on_click({
@@ -1281,21 +1440,27 @@ impl Workspace {
             }
             items.push(MenuItem::separator());
         }
-        // T20-001: `MenuItem::keybind` renders the item's live binding as
+        // `MenuItem::keybind` renders the item's live binding as
         // `Kbd` chips, resolved through the user's `keymap.json` overrides.
         let close_keys = cx
-            .try_global::<labonair_command_palette::KeybindDisplay>()
-            .map(|g| g.keys_for(labonair_command_palette::CommandId::CloseTab, Some("cmd-w")))
+            .try_global::<labonair_command_palette_core::KeybindDisplay>()
+            .map(|g| g.keys_for(crate::command_ids::TAB_CLOSE, Some("cmd-w")))
             .unwrap_or_default();
         items.push(
             MenuItem::new("close", "Close")
                 .keybind(close_keys)
                 .on_click({
                     let v = view.clone();
-                    move |_, w, cx| {
+                    move |_, _w, cx| {
                         v.update(cx, |this, cx| {
                             this.close_tab_menu(cx);
-                            this.request_close(id, w, cx)
+                            dispatch_tab_action(
+                                this,
+                                id,
+                                crate::command_ids::TAB_CLOSE,
+                                json!({}),
+                                cx,
+                            );
                         })
                     }
                 }),
@@ -1305,10 +1470,16 @@ impl Workspace {
                 .disabled(!multi)
                 .on_click({
                     let v = view.clone();
-                    move |_, w, cx| {
+                    move |_, _w, cx| {
                         v.update(cx, |this, cx| {
                             this.close_tab_menu(cx);
-                            this.close_others(id, w, cx)
+                            dispatch_tab_action(
+                                this,
+                                id,
+                                crate::command_ids::TAB_CLOSE_OTHERS,
+                                json!({}),
+                                cx,
+                            );
                         })
                     }
                 }),
@@ -1318,10 +1489,16 @@ impl Workspace {
                 .disabled(!can_close_left)
                 .on_click({
                     let v = view.clone();
-                    move |_, w, cx| {
+                    move |_, _w, cx| {
                         v.update(cx, |this, cx| {
                             this.close_tab_menu(cx);
-                            this.close_tabs_to_side(id, false, w, cx)
+                            dispatch_tab_action(
+                                this,
+                                id,
+                                crate::command_ids::TAB_CLOSE_LEFT,
+                                json!({}),
+                                cx,
+                            );
                         })
                     }
                 }),
@@ -1331,10 +1508,16 @@ impl Workspace {
                 .disabled(!can_close_right)
                 .on_click({
                     let v = view.clone();
-                    move |_, w, cx| {
+                    move |_, _w, cx| {
                         v.update(cx, |this, cx| {
                             this.close_tab_menu(cx);
-                            this.close_tabs_to_side(id, true, w, cx)
+                            dispatch_tab_action(
+                                this,
+                                id,
+                                crate::command_ids::TAB_CLOSE_RIGHT,
+                                json!({}),
+                                cx,
+                            );
                         })
                     }
                 }),
@@ -1344,31 +1527,43 @@ impl Workspace {
                 .disabled(!has_clean_tabs)
                 .on_click({
                     let v = view.clone();
-                    move |_, w, cx| {
+                    move |_, _w, cx| {
                         v.update(cx, |this, cx| {
                             this.close_tab_menu(cx);
-                            this.close_clean_tabs(space_id, w, cx)
+                            dispatch_tab_action(
+                                this,
+                                id,
+                                crate::command_ids::TAB_CLOSE_CLEAN,
+                                json!({}),
+                                cx,
+                            );
                         })
                     }
                 }),
         );
         items.push(MenuItem::new("all", "Close All").on_click({
             let v = view.clone();
-            move |_, w, cx| {
+            move |_, _w, cx| {
                 v.update(cx, |this, cx| {
                     this.close_tab_menu(cx);
-                    this.close_all_tabs(space_id, w, cx)
+                    dispatch_tab_action(this, id, crate::command_ids::TAB_CLOSE_ALL, json!({}), cx);
                 })
             }
         }));
         if multi {
-            if let (Some(k), Some(pl)) = (kind, plural) {
+            if let (Some(_kind), Some(pl)) = (kind, plural) {
                 items.push(MenuItem::new("kind", format!("Close All {pl}")).on_click({
                     let v = view.clone();
-                    move |_, w, cx| {
+                    move |_, _w, cx| {
                         v.update(cx, |this, cx| {
                             this.close_tab_menu(cx);
-                            this.close_by_kind(space_id, k, w, cx)
+                            dispatch_tab_action(
+                                this,
+                                id,
+                                crate::command_ids::TAB_CLOSE_KIND,
+                                json!({}),
+                                cx,
+                            );
                         })
                     }
                 }));
@@ -1390,11 +1585,13 @@ impl Workspace {
                                 this.agent_access.update(cx, |s, cx| {
                                     s.set_grant(
                                         id,
-                                        session_id,
-                                        !is_granted,
-                                        label,
-                                        gkind,
-                                        host_id,
+                                        GrantChange {
+                                            session_id,
+                                            granted: !is_granted,
+                                            label,
+                                            kind: gkind,
+                                            host_id,
+                                        },
                                         cx,
                                     );
                                 });
@@ -1427,6 +1624,9 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::command_test_support::{active_tab, install, open_terminal};
+    use crate::test_fixture::Fixture;
+    use gpui::TestAppContext;
 
     // (id, space id, pinned) in store order.
     const TABS: [(u64, u64, bool); 5] = [
@@ -1456,5 +1656,45 @@ mod tests {
         // Unknown ids.
         assert_eq!(drop_side(&TABS, 9, 3), None);
         assert_eq!(drop_side(&TABS, 3, 9), None);
+    }
+
+    #[test]
+    fn tab_drop_command_rejects_cross_space_targets() {
+        assert_eq!(tab_drop_command_args(&TABS, 4, 5, "tab:4", 0), None);
+        assert_eq!(
+            tab_drop_command_args(&TABS, 3, 4, "tab:3", 1),
+            Some(json!({"tab": "tab:3", "index": 1}))
+        );
+    }
+
+    #[gpui::test]
+    fn tab_strip_close_click_dispatches_tab_close(cx: &mut TestAppContext) {
+        let (fixture, cx) = Fixture::new(cx);
+        install(&fixture, cx, &[], &[]);
+        open_terminal(&fixture, cx);
+        let tab = active_tab(&fixture, cx);
+        fixture.workspace.update(cx, |workspace, cx| {
+            dispatch_tab_action(workspace, tab, crate::command_ids::TAB_CLOSE, json!({}), cx);
+        });
+        fixture.wait(cx, "the tab close command", |workspace, cx| {
+            workspace.tabs.read(cx).get(tab).is_none()
+        });
+    }
+
+    #[gpui::test]
+    fn tab_strip_select_click_dispatches_tab_select(cx: &mut TestAppContext) {
+        let (fixture, cx) = Fixture::new(cx);
+        install(&fixture, cx, &[], &[]);
+        open_terminal(&fixture, cx);
+        let terminal = active_tab(&fixture, cx);
+        fixture.workspace.update_in(cx, |workspace, window, cx| {
+            workspace.new_editor_tab(window, cx)
+        });
+        fixture.workspace.update(cx, |workspace, cx| {
+            dispatch_tab_select(workspace, terminal, cx);
+        });
+        fixture.wait(cx, "the tab select command", |workspace, cx| {
+            workspace.tabs.read(cx).active_id() == terminal
+        });
     }
 }

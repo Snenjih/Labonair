@@ -7,7 +7,7 @@
 //! [`SessionSink`] and the registry -> daemon [`HostedControl`]. Only the
 //! way requests reach the daemon differs; that is [`PaneTransport`].
 //!
-//! Resize lease (ADR 0010): a view that does not hold the lease scales locally
+//! Resize lease (ADR 0006): a view that does not hold the lease scales locally
 //! and does not send resizes; when it gains the lease it pushes its current
 //! size once.
 
@@ -17,7 +17,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use labonair_terminal_core::TerminalNotification;
+use labonair_terminal_host::client::ClientError;
 use labonair_terminal_host::client::SessionSink;
+use labonair_terminal_host::link::Link;
 use labonair_terminal_host::protocol::{DetachReason, ErrorKind, ProgramResumeResult};
 use labonair_util::sync::lock;
 use tokio::sync::Notify;
@@ -63,18 +65,14 @@ pub(crate) trait PaneTransport: Send + Sync + 'static {
     fn wire_id(&self) -> u64;
     fn input(&self, bytes: &[u8]);
     fn resize(&self, cols: u16, rows: u16);
-    /// Reconnect to the daemon if needed and attach at `dims`.
-    fn reattach(&self, dims: (u16, u16)) -> Result<(), String>;
+    /// Connect to a running daemon if needed (never starting one) and attach at
+    /// `dims`. Blocks.
+    fn reattach(&self, dims: (u16, u16)) -> Result<(), ClientError>;
     fn request_resize_control(&self) -> Result<(), String>;
     /// Stop routing to this pane and leave the session running.
     fn detach(&self);
     /// End the session (`exited`: it already ended, only acknowledge it).
     fn kill(&self, exited: bool);
-    /// Whether the daemon forwards program notifications itself (ADR 0031);
-    /// otherwise the pane takes them from the byte stream.
-    fn host_forwards_notifications(&self) -> bool {
-        false
-    }
     /// Whether [`Self::foreground_name`] is meaningful.
     fn tracks_foreground(&self) -> bool {
         false
@@ -83,6 +81,32 @@ pub(crate) trait PaneTransport: Send + Sync + 'static {
     fn foreground_name(&self) -> Option<String> {
         None
     }
+    /// The key a restarted host's recreated session carries (ADR 0008).
+    fn restore_key(&self) -> Option<String> {
+        None
+    }
+    /// The host recreated the session under a new id.
+    fn rebind(&self, _wire_id: u64) {}
+}
+
+/// What a pane did before its daemon session was ready for it.
+#[derive(Default)]
+pub(crate) struct Pending {
+    pub(crate) input: Vec<u8>,
+    pub(crate) size: Option<(u16, u16)>,
+    /// The view left meanwhile.
+    pub(crate) left: Option<Left>,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum Left {
+    Detached,
+    Killed { exited: bool },
+}
+
+/// Record on a not yet ready session; `false` once it is ready.
+pub(crate) fn defer(pending: &Mutex<Option<Pending>>, record: impl FnOnce(&mut Pending)) -> bool {
+    lock(pending).as_mut().map(record).is_some()
 }
 
 /// State shared between the pane (registry slot) and the daemon reader.
@@ -101,7 +125,7 @@ pub(crate) struct Shared<T: PaneTransport> {
     /// the resize controller (the attach itself carried its size).
     state_known: AtomicBool,
     exited: AtomicBool,
-    /// Killed or detached: nothing more to tell the daemon.
+    /// Killed, detached or gone: nothing more to tell the daemon.
     finished: AtomicBool,
     notices: Mutex<Notices>,
 }
@@ -118,15 +142,89 @@ impl<T: PaneTransport> Shared<T> {
         self.feed.notify_changed();
     }
 
+    fn link(&self) -> HostedLink {
+        lock(&self.link).clone()
+    }
+
+    /// Set `link` only while still reconnecting: the daemon's own answer
+    /// (attached, gone) wins over the link owner's.
+    fn advance(&self, link: HostedLink) -> bool {
+        {
+            let mut current = lock(&self.link);
+            if *current != HostedLink::Reconnecting {
+                return false;
+            }
+            *current = link;
+        }
+        self.feed.notify_changed();
+        true
+    }
+
+    /// Ask the link owner to connect to a running host again and attach this
+    /// pane; what it finds becomes the link state. Never starts a host.
+    fn reattach_now(self: &Arc<Self>) {
+        if self.finished.load(Ordering::SeqCst) {
+            return;
+        }
+        self.set_link(HostedLink::Reconnecting);
+        let shared = Arc::clone(self);
+        let spawned = std::thread::Builder::new()
+            .name("labonair-host-reattach".into())
+            .spawn(move || {
+                let dims = *lock(&shared.dims);
+                match shared.transport.reattach(dims) {
+                    Ok(()) => {}
+                    Err(ClientError::SessionGone) => {
+                        shared.advance(HostedLink::SessionLost);
+                    }
+                    Err(ClientError::Incompatible {
+                        sessions,
+                        build_id,
+                        direction,
+                    }) => {
+                        shared.advance(HostedLink::Incompatible {
+                            host_build: build_id,
+                            sessions,
+                            direction,
+                        });
+                    }
+                    Err(ClientError::NotConnected | ClientError::Io(_)) => {
+                        shared.advance(HostedLink::HostStopped);
+                    }
+                    Err(error) => {
+                        tracing::debug!(%error, "reattach failed");
+                        shared.advance(HostedLink::Detached);
+                    }
+                }
+            });
+        if spawned.is_err() {
+            self.set_link(HostedLink::Detached);
+        }
+    }
+
     /// Mark the pane as finished without telling the daemon (failed attach).
     pub(crate) fn finish(&self) {
         self.finished.store(true, Ordering::SeqCst);
+    }
+
+    /// The session could not be created: say why and show the pane as ended.
+    pub(crate) fn fail(&self, error: &str) {
+        self.finish();
+        self.exited.store(true, Ordering::SeqCst);
+        self.feed.feed_hosted(
+            format!("\r\n\x1b[31mThe terminal could not be started: {error}\x1b[0m\r\n").as_bytes(),
+            false,
+        );
+        self.feed.mark_exited(-1);
     }
 
     /// The pane resized: always remember the size; only the lease holder
     /// tells the host.
     fn resize(&self, cols: u16, rows: u16) {
         *lock(&self.dims) = (cols, rows);
+        if self.finished.load(Ordering::SeqCst) {
+            return;
+        }
         if !self.state_known.load(Ordering::SeqCst) || self.controls_resize.load(Ordering::SeqCst) {
             self.transport.resize(cols, rows);
         }
@@ -147,8 +245,8 @@ impl<T: PaneTransport> Shared<T> {
 
 /// A freshly built pane: the render session, and the shared state to hand to
 /// the daemon connection ([`Self::sink`]) and the registry ([`Self::session`]).
-pub(crate) struct Pane<T: PaneTransport> {
-    pub(crate) remote: RemoteSession,
+pub(crate) struct Pane<T: PaneTransport, R = RemoteSession> {
+    pub(crate) remote: R,
     pub(crate) shared: Arc<Shared<T>>,
 }
 
@@ -168,7 +266,10 @@ impl<T: PaneTransport> Pane<T> {
         let writer = {
             let late = Arc::clone(&late);
             Arc::new(move |bytes: Vec<u8>| {
-                if let Some(shared) = lock(&late).as_ref() {
+                if let Some(shared) = lock(&late)
+                    .as_ref()
+                    .filter(|shared| !shared.finished.load(Ordering::SeqCst))
+                {
                     shared.transport.input(&bytes);
                 }
             })
@@ -207,14 +308,16 @@ impl<T: PaneTransport> Pane<T> {
         Self { remote, shared }
     }
 
-    /// Daemon -> pane.
-    pub(crate) fn sink(&self) -> Arc<dyn SessionSink> {
-        Arc::new(Sink(Arc::clone(&self.shared)))
-    }
-
     /// Registry -> daemon.
     pub(crate) fn session(self) -> HostedSession {
         HostedSession::new(self.remote, Arc::new(Control(self.shared)))
+    }
+}
+
+impl<T: PaneTransport, R> Pane<T, R> {
+    /// Daemon -> pane.
+    pub(crate) fn sink(&self) -> Arc<dyn SessionSink> {
+        Arc::new(Sink(Arc::clone(&self.shared)))
     }
 }
 
@@ -262,12 +365,7 @@ impl<T: PaneTransport> SessionSink for Sink<T> {
     }
 
     fn output(&self, data: &[u8]) {
-        let shared = &self.0;
-        // Without daemon forwarding only the lease holder notifies (ADR 0031).
-        let notify = !shared.transport.host_forwards_notifications()
-            && (!shared.state_known.load(Ordering::SeqCst)
-                || shared.controls_resize.load(Ordering::SeqCst));
-        shared.feed.feed_hosted_live(data, notify);
+        self.0.feed.feed_hosted(data, false);
     }
 
     fn notification(&self, title: Option<String>, body: String) {
@@ -294,16 +392,20 @@ impl<T: PaneTransport> SessionSink for Sink<T> {
     }
 
     fn detached(&self, reason: DetachReason) {
-        if matches!(reason, DetachReason::Stolen | DetachReason::Shutdown) {
-            self.0.set_link(HostedLink::HostLost);
+        if reason == DetachReason::Shutdown {
+            self.0.set_link(HostedLink::HostStopped);
         }
     }
 
     fn error(&self, kind: ErrorKind, message: &str) {
         if kind == ErrorKind::Gone {
             // The daemon no longer knows the session (e.g. it was restarted).
-            self.0.exited.store(true, Ordering::SeqCst);
-            self.0.feed.mark_disconnected();
+            // Its id must not be used again: a new daemon reuses ids.
+            self.0.finished.store(true, Ordering::SeqCst);
+            if !self.0.exited.swap(true, Ordering::SeqCst) {
+                self.0.set_link(HostedLink::SessionLost);
+                self.0.feed.mark_disconnected();
+            }
         } else {
             // Refused request, the session is alive: tell the user, once.
             tracing::warn!(?kind, %message, "terminal host rejected a request");
@@ -311,8 +413,45 @@ impl<T: PaneTransport> SessionSink for Sink<T> {
         }
     }
 
+    fn restore_key(&self) -> Option<String> {
+        self.0.transport.restore_key()
+    }
+
+    fn rebound(&self, session: u64) {
+        let shared = &self.0;
+        shared.transport.rebind(session);
+        // The new session is attached afresh: its first state is the first one.
+        shared.state_known.store(false, Ordering::SeqCst);
+        shared.controls_resize.store(false, Ordering::SeqCst);
+        shared.set_link(HostedLink::Reconnecting);
+    }
+
     fn disconnected(&self) {
-        self.0.set_link(HostedLink::HostLost);
+        // A host that announced its shutdown took the session with it.
+        if self.0.link() != HostedLink::HostStopped && !self.0.finished.load(Ordering::SeqCst) {
+            self.0.set_link(HostedLink::Reconnecting);
+        }
+    }
+
+    fn unavailable(&self, link: &Link) {
+        if self.0.finished.load(Ordering::SeqCst) {
+            return;
+        }
+        self.0.set_link(match link {
+            Link::Incompatible {
+                host,
+                sessions,
+                direction,
+            } => HostedLink::Incompatible {
+                host_build: host.build_id.clone(),
+                sessions: *sessions,
+                direction: *direction,
+            },
+            Link::Unresponsive { .. } => HostedLink::Detached,
+            Link::Absent | Link::Failed(_) | Link::Starting | Link::Connected { .. } => {
+                HostedLink::HostStopped
+            }
+        });
     }
 
     fn connection_lost(&self, reason: &str) {
@@ -321,6 +460,9 @@ impl<T: PaneTransport> SessionSink for Sink<T> {
             format!("\r\n\x1b[31mConnection lost: {reason}\x1b[0m\r\n").as_bytes(),
             false,
         );
+        self.0.set_link(HostedLink::SshLost {
+            reason: reason.to_string(),
+        });
         self.0.feed.mark_disconnected();
     }
 }
@@ -333,7 +475,11 @@ impl<T: PaneTransport> HostedControl for Control<T> {
     }
 
     fn link(&self) -> HostedLink {
-        *lock(&self.0.link)
+        self.0.link()
+    }
+
+    fn restore_key(&self) -> Option<String> {
+        self.0.transport.restore_key()
     }
 
     fn attachment_status(&self) -> Option<HostedAttachmentStatus> {
@@ -352,9 +498,10 @@ impl<T: PaneTransport> HostedControl for Control<T> {
     }
 
     fn reattach(&self) -> Result<(), String> {
-        let dims = *lock(&self.0.dims);
-        self.0.transport.reattach(dims)?;
-        self.0.set_link(HostedLink::Live);
+        if self.0.finished.load(Ordering::SeqCst) {
+            return Err("the session no longer exists".into());
+        }
+        self.0.reattach_now();
         Ok(())
     }
 
@@ -393,7 +540,7 @@ impl<T: PaneTransport> HostedControl for Control<T> {
     fn detach(&self) {
         if !self.0.finished.swap(true, Ordering::SeqCst) {
             // An exited session nobody else views has nothing left to resume:
-            // the last view leaving acknowledges it (ADR 0026).
+            // the last view leaving acknowledges it (ADR 0008).
             let exited = self.0.exited.load(Ordering::SeqCst);
             if exited && self.0.attached_count.load(Ordering::SeqCst) <= 1 {
                 self.0.transport.kill(true);
@@ -425,24 +572,8 @@ mod tests {
     }
 
     #[test]
-    fn replay_and_non_controllers_stay_silent_without_daemon_forwarding() {
+    fn the_host_forwards_notifications_not_the_byte_stream() {
         let (_, pane) = pane();
-        let sink = pane.sink();
-        sink.snapshot(b"\x1b]9;old\x07", false);
-        sink.snapshot(b"\x1b]9;old\x07", true);
-        assert_eq!(notification_count(&pane), 0);
-        sink.attachment_state(2, true);
-        sink.output(b"\x1b]9;live\x07");
-        assert_eq!(notification_count(&pane), 1);
-        sink.attachment_state(2, false);
-        sink.output(b"\x1b]9;other\x07");
-        assert_eq!(notification_count(&pane), 0);
-    }
-
-    #[test]
-    fn a_forwarding_daemon_replaces_the_byte_stream() {
-        let (fake, pane) = pane();
-        fake.forwards.store(true, Ordering::SeqCst);
         let sink = pane.sink();
         sink.output(b"\x1b]9;live\x07");
         assert_eq!(notification_count(&pane), 0);
@@ -452,16 +583,14 @@ mod tests {
 
     #[derive(Default)]
     struct Fake {
-        forwards: AtomicBool,
+        unreachable: AtomicBool,
         resizes: Mutex<Vec<(u16, u16)>>,
         /// `detach` / `kill(exited)` calls, in order.
         calls: Mutex<Vec<&'static str>>,
+        rebinds: Mutex<Vec<u64>>,
     }
 
     impl PaneTransport for Arc<Fake> {
-        fn host_forwards_notifications(&self) -> bool {
-            self.forwards.load(Ordering::SeqCst)
-        }
         fn wire_id(&self) -> u64 {
             7
         }
@@ -469,7 +598,11 @@ mod tests {
         fn resize(&self, cols: u16, rows: u16) {
             lock(&self.resizes).push((cols, rows));
         }
-        fn reattach(&self, _: (u16, u16)) -> Result<(), String> {
+        fn reattach(&self, _: (u16, u16)) -> Result<(), ClientError> {
+            if self.unreachable.load(Ordering::SeqCst) {
+                return Err(ClientError::NotConnected);
+            }
+            lock(&self.calls).push("reattach");
             Ok(())
         }
         fn request_resize_control(&self) -> Result<(), String> {
@@ -480,6 +613,12 @@ mod tests {
         }
         fn kill(&self, exited: bool) {
             lock(&self.calls).push(if exited { "ack" } else { "kill" });
+        }
+        fn restore_key(&self) -> Option<String> {
+            Some("pane-key".into())
+        }
+        fn rebind(&self, wire_id: u64) {
+            lock(&self.rebinds).push(wire_id);
         }
     }
 
@@ -500,6 +639,74 @@ mod tests {
         pane.remote
             .resize(TermDimensions::new(cols.into(), rows.into()))
             .unwrap();
+    }
+
+    fn wait_for(pane: &Pane<Arc<Fake>>, wanted: HostedLink) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while pane.shared.link() != wanted {
+            assert!(Instant::now() < deadline, "link: {:?}", pane.shared.link());
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn a_dropped_link_is_live_again_only_once_the_host_attached() {
+        let (fake, pane) = pane();
+        let sink = pane.sink();
+        sink.disconnected();
+        assert_eq!(pane.shared.link(), HostedLink::Reconnecting);
+        assert!(
+            lock(&fake.calls).is_empty(),
+            "the link owner reconnects, not the pane"
+        );
+        sink.attached(80, 24);
+        assert_eq!(pane.shared.link(), HostedLink::Live);
+    }
+
+    #[test]
+    fn a_session_the_restarted_host_restored_is_attached_instead_of_lost() {
+        let (fake, pane) = pane();
+        let sink = pane.sink();
+        pane.shared.set_link(HostedLink::HostStopped);
+        assert_eq!(sink.restore_key().as_deref(), Some("pane-key"));
+        sink.rebound(3);
+        assert_eq!(*lock(&fake.rebinds), [3]);
+        assert_eq!(pane.shared.link(), HostedLink::Reconnecting);
+        sink.attached(80, 24);
+        assert_eq!(pane.shared.link(), HostedLink::Live);
+    }
+
+    #[test]
+    fn what_the_link_owner_reports_becomes_the_pane_state() {
+        let (_, pane) = pane();
+        let sink = pane.sink();
+        sink.unavailable(&Link::Absent);
+        assert_eq!(pane.shared.link(), HostedLink::HostStopped);
+        sink.unavailable(&Link::Unresponsive { pid: 9 });
+        assert_eq!(pane.shared.link(), HostedLink::Detached);
+        sink.unavailable(&Link::Failed("x".into()));
+        assert_eq!(pane.shared.link(), HostedLink::HostStopped);
+    }
+
+    #[test]
+    fn a_pane_without_a_reachable_host_ends_in_host_stopped() {
+        let (fake, pane) = pane();
+        fake.unreachable.store(true, Ordering::SeqCst);
+        pane.shared.set_link(HostedLink::Detached);
+        Control(Arc::clone(&pane.shared)).reattach().unwrap();
+        wait_for(&pane, HostedLink::HostStopped);
+    }
+
+    #[test]
+    fn a_gone_session_is_never_addressed_again() {
+        let (fake, mut pane) = pane();
+        pane.sink().error(ErrorKind::Gone, "gone");
+        assert_eq!(pane.shared.link(), HostedLink::SessionLost);
+        resize(&mut pane, 100, 40);
+        let control = Control(Arc::clone(&pane.shared));
+        assert!(control.reattach().is_err());
+        control.kill();
+        assert!(lock(&fake.calls).is_empty() && lock(&fake.resizes).is_empty());
     }
 
     #[test]

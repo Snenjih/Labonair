@@ -16,17 +16,17 @@ use crate::Workspace;
 
 pub(crate) fn panel_toggle_icon(icon: PanelIcon) -> IconName {
     match icon {
-        PanelIcon::Explorer => IconName::FolderTree,
+        PanelIcon::Explorer => IconName::FileTree,
         PanelIcon::SourceControl => IconName::GitBranch,
-        PanelIcon::Snippets => IconName::Zap,
-        PanelIcon::Ai => IconName::MessageSquare,
+        PanelIcon::Snippets => IconName::BoltOutlined,
+        PanelIcon::Ai => IconName::Chat,
         PanelIcon::Tabs => IconName::Tab,
     }
 }
 
-fn panel_toggle_command(persistent_name: &str) -> Option<labonair_command_palette::CommandId> {
+fn panel_toggle_command(persistent_name: &str) -> Option<labonair_commands_core::CommandId> {
     match persistent_name {
-        "explorer" => Some(labonair_command_palette::CommandId::ToggleSidebar),
+        "explorer" => Some(crate::command_ids::SIDEBAR_TOGGLE),
         _ => None,
     }
 }
@@ -137,7 +137,6 @@ impl DockPanelButtons {
         for destination in positions {
             let is_current = destination == current;
             let move_name = name.clone();
-            let workspace = self.workspace.clone();
             let close = close.clone();
             items.push(
                 MenuItem::new(
@@ -147,13 +146,7 @@ impl DockPanelButtons {
                 .toggled(is_current)
                 .on_click(move |_, _, cx| {
                     if !is_current {
-                        let move_name = move_name.clone();
-                        workspace.update(cx, |workspace, cx| {
-                            if workspace.move_panel(move_name.as_ref(), destination, cx) {
-                                workspace.persist_docks(cx);
-                                cx.notify();
-                            }
-                        });
+                        dispatch_panel_move(move_name.as_ref(), destination, cx);
                     }
                     close(cx);
                 }),
@@ -161,13 +154,10 @@ impl DockPanelButtons {
         }
         items.push(MenuItem::separator());
         let hide_name = name;
-        let workspace = self.workspace.clone();
         let close_hide = close.clone();
         items.push(
             MenuItem::new("dock-hide", "Hide Button").on_click(move |_, _, cx| {
-                workspace.update(cx, |workspace, cx| {
-                    workspace.set_panel_toggle_visible(hide_name.to_string(), false, cx);
-                });
+                dispatch_panel_toggle_visibility(hide_name.as_ref(), false, cx);
                 close_hide(cx);
             }),
         );
@@ -226,7 +216,7 @@ impl StatusItem for DockPanelButtons {
     fn render_status(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let palette = Palette::from_theme(self.theme.read(cx));
         let keybind_display = cx
-            .try_global::<labonair_command_palette::KeybindDisplay>()
+            .try_global::<labonair_command_palette_core::KeybindDisplay>()
             .cloned()
             .unwrap_or_default();
         let mut panels = {
@@ -287,9 +277,7 @@ impl StatusItem for DockPanelButtons {
                 .tooltip(tooltip)
                 .render()
                 .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
-                    this.workspace.update(cx, |workspace, cx| {
-                        workspace.select_panel(click_name.as_ref(), cx);
-                    });
+                    dispatch_panel_toggle(&this.workspace, click_name.as_ref(), cx);
                 }))
                 .on_mouse_down(
                     MouseButton::Right,
@@ -301,6 +289,36 @@ impl StatusItem for DockPanelButtons {
             .children(dock_menu)
             .into_any_element()
     }
+}
+
+fn dispatch_panel_toggle(workspace: &gpui::Entity<Workspace>, name: &str, cx: &mut App) {
+    let workspace_state = workspace.read(cx);
+    let dock = workspace_state.dock(workspace_state.dock_for_panel(name));
+    let visible = !(dock.is_open() && dock.active_name() == Some(name));
+    labonair_commands::dispatch_user(
+        cx,
+        crate::command_ids::SET_DOCK_VISIBLE,
+        serde_json::json!({"dock": name, "visible": visible}),
+    );
+}
+
+fn dispatch_panel_move(name: &str, position: DockPosition, cx: &mut App) {
+    labonair_commands::dispatch_user(
+        cx,
+        crate::command_ids::MOVE_DOCK_PANEL,
+        serde_json::json!({
+            "dock": name,
+            "position": crate::dock::position_slug(position),
+        }),
+    );
+}
+
+fn dispatch_panel_toggle_visibility(name: &str, visible: bool, cx: &mut App) {
+    labonair_commands::dispatch_user(
+        cx,
+        crate::command_ids::SET_DOCK_TOGGLE_VISIBLE,
+        serde_json::json!({"dock": name, "visible": visible}),
+    );
 }
 
 /// Build a dock-panel status-bar contribution.
@@ -320,5 +338,136 @@ pub fn registration(
         build: std::sync::Arc::new(move |_window, _cx| {
             std::sync::Arc::new(handle.clone()) as labonair_panel::AnyStatusItemHandle
         }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use gpui::TestAppContext;
+    use labonair_panel::DockPosition;
+
+    use crate::command_test_support::install;
+    use crate::tabs_panel::{tabs_panel_registration, TabsPanel};
+    use crate::test_fixture::Fixture;
+
+    #[gpui::test]
+    fn dock_toggle_dispatches_set_dock_visible(cx: &mut TestAppContext) {
+        let (fixture, cx) = Fixture::new(cx);
+        install(&fixture, cx, &[], &[]);
+        let theme = cx.cx.update(|app| {
+            app.new(|_| labonair_theme::ThemeStore::new(gpui::WindowAppearance::Dark))
+        });
+        let panel = cx
+            .cx
+            .update(|app| app.new(|cx| TabsPanel::new(fixture.workspace.clone(), theme, cx)));
+        let registration = cx.cx.update(|app| tabs_panel_registration(&panel, app));
+        let layout = serde_json::json!([{
+            "position": "left",
+            "open": false,
+            "size": 260.0,
+            "zoomed": false,
+            "active_panel": "tabs",
+            "panel_order": ["tabs"]
+        }])
+        .to_string();
+        fixture.workspace.update_in(cx, |workspace, window, cx| {
+            workspace.panel_registry_mut().register(registration);
+            workspace.init_docks(&layout, window, cx);
+        });
+
+        cx.cx
+            .update(|app| dispatch_panel_toggle(&fixture.workspace, "tabs", app));
+        fixture.wait(cx, "the dock visibility command", |workspace, _| {
+            let dock = workspace.dock(DockPosition::Left);
+            dock.is_open() && dock.active_name() == Some("tabs")
+        });
+        cx.cx
+            .update(|app| dispatch_panel_toggle(&fixture.workspace, "tabs", app));
+        fixture.wait(cx, "the dock close command", |workspace, _| {
+            !workspace.dock(DockPosition::Left).is_open()
+        });
+    }
+
+    #[gpui::test]
+    fn dock_context_menu_move_dispatches_workspace_move_dock_panel(cx: &mut TestAppContext) {
+        let (fixture, cx) = Fixture::new(cx);
+        install(&fixture, cx, &[], &[]);
+        let theme = cx.cx.update(|app| {
+            app.new(|_| labonair_theme::ThemeStore::new(gpui::WindowAppearance::Dark))
+        });
+        let panel = cx
+            .cx
+            .update(|app| app.new(|cx| TabsPanel::new(fixture.workspace.clone(), theme, cx)));
+        let registration = cx.cx.update(|app| tabs_panel_registration(&panel, app));
+        let layout = serde_json::json!([{
+            "position": "left",
+            "open": false,
+            "size": 260.0,
+            "zoomed": false,
+            "active_panel": "tabs",
+            "panel_order": ["tabs"]
+        }])
+        .to_string();
+        fixture.workspace.update_in(cx, |workspace, window, cx| {
+            workspace.panel_registry_mut().register(registration);
+            workspace.init_docks(&layout, window, cx);
+        });
+
+        cx.cx
+            .update(|app| dispatch_panel_move("tabs", DockPosition::Right, app));
+        fixture.wait(cx, "the dock move command", |workspace, _| {
+            workspace.dock_of_panel("tabs") == Some(DockPosition::Right)
+        });
+    }
+
+    #[gpui::test]
+    fn dock_context_menu_hide_button_dispatches_workspace_set_dock_toggle_visible(
+        cx: &mut TestAppContext,
+    ) {
+        let (fixture, cx) = Fixture::new(cx);
+        install(&fixture, cx, &[], &[]);
+        let theme = cx.cx.update(|app| {
+            app.new(|_| labonair_theme::ThemeStore::new(gpui::WindowAppearance::Dark))
+        });
+        let panel = cx
+            .cx
+            .update(|app| app.new(|cx| TabsPanel::new(fixture.workspace.clone(), theme, cx)));
+        let registration = cx.cx.update(|app| tabs_panel_registration(&panel, app));
+        let layout = serde_json::json!([{
+            "position": "left",
+            "open": false,
+            "size": 260.0,
+            "zoomed": false,
+            "active_panel": "tabs",
+            "panel_order": ["tabs"]
+        }])
+        .to_string();
+        fixture.workspace.update_in(cx, |workspace, window, cx| {
+            workspace.panel_registry_mut().register(registration);
+            workspace.init_docks(&layout, window, cx);
+        });
+        let previous_tick = cx.cx.read(|app| {
+            app.try_global::<crate::status_placements::StatusBarLayoutTick>()
+                .map_or(0, |tick| tick.0)
+        });
+
+        cx.cx
+            .update(|app| dispatch_panel_toggle_visibility("tabs", false, app));
+        fixture.wait(cx, "the dock toggle visibility command", |_, cx| {
+            cx.try_global::<crate::status_placements::StatusBarLayoutTick>()
+                .is_some_and(|tick| tick.0 > previous_tick)
+        });
+        let config = std::fs::read_to_string(
+            fixture
+                .dirs
+                .config
+                .join(labonair_settings_json::config_file::CONFIG_FILE),
+        )
+        .expect("read fixture config");
+        let config: serde_json::Value =
+            serde_json::from_str(&config).expect("parse fixture config");
+        assert_eq!(config["panelToggleVisibility"]["tabs"], false);
     }
 }

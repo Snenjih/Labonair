@@ -15,7 +15,7 @@
 //! The derive supports structs with named fields; enum variants need no merge
 //! behavior in this tree.
 //!
-//! Also home to `#[derive(RegisterSetting)]` (T19-002) — a second, unrelated
+//! Also home to `#[derive(RegisterSetting)]` — a second, unrelated
 //! derive that only `labonair-settings` itself uses (for its concrete
 //! `Settings` structs, `crates/settings/src/concrete.rs`). Kept in this crate
 //! rather than a new one because it is equally tiny and the two derives never
@@ -67,7 +67,7 @@ pub fn derive_merge_from(input: TokenStream) -> TokenStream {
     .into()
 }
 
-/// `#[derive(RegisterSetting)]` (T19-002) — submits an `inventory::submit!`
+/// `#[derive(RegisterSetting)]` — submits an `inventory::submit!`
 /// entry that calls `<Self as Settings>::register(cx)` at
 /// `labonair_settings::register_all` time. Only usable from within
 /// `labonair-settings` (the generated code addresses everything through the

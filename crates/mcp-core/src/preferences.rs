@@ -11,7 +11,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-const CONFIG_FILE: &str = "config.json";
+use labonair_settings_json::config_file::{self, CONFIG_FILE};
 const KEY: &str = "mcp";
 const DEFAULT_PORT: u16 = 47823;
 const DEFAULT_MAX_COMMAND_TIMEOUT_SECS: u64 = 300;
@@ -42,10 +42,9 @@ impl McpPreferences {
     /// Load preferences from the shared config file, falling back per field to
     /// the capability defaults when the file or object is incomplete.
     pub fn load_from(dir: &Path) -> Self {
-        std::fs::read_to_string(dir.join(CONFIG_FILE))
+        config_file::read(&dir.join(CONFIG_FILE))
             .ok()
-            .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
-            .and_then(|value| value.get(KEY).cloned())
+            .and_then(|map| map.get(KEY).cloned())
             .and_then(|value| serde_json::from_value(value).ok())
             .unwrap_or_default()
     }
@@ -53,21 +52,10 @@ impl McpPreferences {
     /// Merge preferences into the shared config file without discarding other
     /// capability-owned top-level keys.
     pub fn save_to(&self, dir: &Path) -> Result<(), String> {
-        let path = dir.join(CONFIG_FILE);
-        let mut map = std::fs::read_to_string(&path)
-            .ok()
-            .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
-            .and_then(|value| value.as_object().cloned())
-            .unwrap_or_default();
-        map.insert(
-            KEY.to_string(),
-            serde_json::to_value(self).map_err(|error| error.to_string())?,
-        );
-        std::fs::create_dir_all(dir).map_err(|error| error.to_string())?;
-        let temp = path.with_extension("json.tmp");
-        let json = serde_json::to_string_pretty(&map).map_err(|error| error.to_string())?;
-        std::fs::write(&temp, json).map_err(|error| error.to_string())?;
-        std::fs::rename(&temp, &path).map_err(|error| error.to_string())
+        let value = serde_json::to_value(self).map_err(|error| error.to_string())?;
+        config_file::update(&dir.join(CONFIG_FILE), |map| {
+            map.insert(KEY.to_string(), value);
+        })
     }
 }
 
@@ -110,6 +98,20 @@ mod tests {
         let prefs = McpPreferences::load_from(&dir);
         assert!(prefs.bridge_enabled);
         assert_eq!(prefs.bridge_port, DEFAULT_PORT);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn saving_keeps_comments_and_foreign_keys() {
+        let dir = temp_dir("comments");
+        let path = dir.join(CONFIG_FILE);
+        std::fs::write(&path, "{\n  // mine\n  \"theme\": \"dark\",\n}\n").unwrap();
+
+        McpPreferences::default().save_to(&dir).unwrap();
+
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("// mine"), "{text}");
+        assert!(text.contains(r#""theme": "dark""#), "{text}");
         let _ = std::fs::remove_dir_all(dir);
     }
 }

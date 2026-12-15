@@ -3,37 +3,32 @@
 
 //! Background-owned editor for persisted background preferences.
 //!
-//! Embedded inline on the Settings "Themes" page (ADR 0006). The view is a
+//! Embedded inline on the Settings "Themes" page (ADR 0003). The view is a
 //! stack of `settings_row`s separated by hairlines; the Settings page supplies
 //! the surrounding card, so nothing here draws its own panel.
-
-use std::collections::{HashMap, HashSet};
-use std::rc::Rc;
-use std::sync::Arc;
-use std::time::Duration;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
     div, img, px, App, AppContext, Context, Div, ElementId, Entity, Image, InteractiveElement,
     IntoElement, KeyDownEvent, ObjectFit, ParentElement, Render, SharedString, Stateful,
-    StatefulInteractiveElement, Styled, StyledImage, Subscription, Task, Timer, Window,
+    StatefulInteractiveElement, Styled, StyledImage, Subscription, Window,
 };
 use gpui_component::color_picker::{ColorPicker, ColorPickerEvent, ColorPickerState};
 use labonair_theme::ThemeStore;
 use labonair_ui_kit::{
     button, button_disabled, divider, segmented_control, settings_row, slider_row, Axis,
     ButtonSize, ButtonVariant, Palette, SegmentSize, SegmentVariant, SettingsRow, SliderEvent,
-    SliderState, SliderValue,
+    SliderScale, SliderState,
 };
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
+use std::sync::Arc;
 
 use crate::{
     background_delete, background_import, BackgroundFit, BackgroundStore, BackgroundTarget,
 };
 
 type ErrorSink = Rc<dyn Fn(String, &mut App)>;
-
-/// How long a slider drag waits for a pause before the store persists it.
-const COMMIT_DELAY: Duration = Duration::from_millis(180);
 
 /// The three sliders of the editor, for keyboard stepping.
 #[derive(Clone, Copy)]
@@ -55,12 +50,6 @@ pub struct BackgroundSettingsView {
     confirm_delete: Option<String>,
     importing: bool,
     deleting: Option<String>,
-    pending_opacity: Option<u8>,
-    pending_blur: Option<u8>,
-    pending_tint_opacity: Option<u8>,
-    opacity_commit: Task<()>,
-    blur_commit: Task<()>,
-    tint_opacity_commit: Task<()>,
     /// Downscaled grid previews by filename (never the full image).
     thumbs: HashMap<String, Arc<Image>>,
     thumbs_pending: HashSet<String>,
@@ -109,52 +98,21 @@ impl BackgroundSettingsView {
         ));
 
         subscriptions.push(cx.subscribe(&opacity, |this, _, event: &SliderEvent, cx| {
-            if let SliderEvent::Change(SliderValue::Single(value)) = event {
-                let value = percent(*value);
-                this.pending_opacity = Some(value);
-                this.opacity_commit = cx.spawn(async move |this, cx| {
-                    Timer::after(COMMIT_DELAY).await;
-                    let _ = this.update(cx, |this, cx| {
-                        if let Some(value) = this.pending_opacity.take() {
-                            this.store
-                                .update(cx, |store, cx| store.set_opacity(value, cx));
-                        }
-                    });
-                });
-                cx.notify();
-            }
+            let SliderEvent::Change(value) = event;
+            this.store
+                .update(cx, |store, cx| store.set_opacity_live(percent(*value), cx));
         }));
         subscriptions.push(cx.subscribe(&blur, |this, _, event: &SliderEvent, cx| {
-            if let SliderEvent::Change(SliderValue::Single(value)) = event {
-                let value = percent(*value);
-                this.pending_blur = Some(value);
-                this.blur_commit = cx.spawn(async move |this, cx| {
-                    Timer::after(COMMIT_DELAY).await;
-                    let _ = this.update(cx, |this, cx| {
-                        if let Some(value) = this.pending_blur.take() {
-                            this.store.update(cx, |store, cx| store.set_blur(value, cx));
-                        }
-                    });
-                });
-                cx.notify();
-            }
+            let SliderEvent::Change(value) = event;
+            this.store
+                .update(cx, |store, cx| store.set_blur_live(percent(*value), cx));
         }));
         subscriptions.push(
             cx.subscribe(&tint_opacity, |this, _, event: &SliderEvent, cx| {
-                if let SliderEvent::Change(SliderValue::Single(value)) = event {
-                    let value = percent(*value);
-                    this.pending_tint_opacity = Some(value);
-                    this.tint_opacity_commit = cx.spawn(async move |this, cx| {
-                        Timer::after(COMMIT_DELAY).await;
-                        let _ = this.update(cx, |this, cx| {
-                            if let Some(value) = this.pending_tint_opacity.take() {
-                                this.store
-                                    .update(cx, |store, cx| store.set_tint_opacity(value, cx));
-                            }
-                        });
-                    });
-                    cx.notify();
-                }
+                let SliderEvent::Change(value) = event;
+                this.store.update(cx, |store, cx| {
+                    store.set_tint_opacity_live(percent(*value), cx)
+                });
             }),
         );
 
@@ -174,12 +132,6 @@ impl BackgroundSettingsView {
             confirm_delete: None,
             importing: false,
             deleting: None,
-            pending_opacity: None,
-            pending_blur: None,
-            pending_tint_opacity: None,
-            opacity_commit: Task::ready(()),
-            blur_commit: Task::ready(()),
-            tint_opacity_commit: Task::ready(()),
             thumbs: HashMap::new(),
             thumbs_pending: HashSet::new(),
             report_error,
@@ -196,33 +148,15 @@ impl BackgroundSettingsView {
     }
 
     /// Step a slider by `delta` percent from the keyboard and persist at once.
-    fn step_slider(
-        &mut self,
-        which: BackgroundSlider,
-        delta: i32,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let (slider, pending, commit) = match which {
-            BackgroundSlider::Opacity => (
-                &self.opacity,
-                &mut self.pending_opacity,
-                &mut self.opacity_commit,
-            ),
-            BackgroundSlider::Blur => (&self.blur, &mut self.pending_blur, &mut self.blur_commit),
-            BackgroundSlider::TintOpacity => (
-                &self.tint_opacity,
-                &mut self.pending_tint_opacity,
-                &mut self.tint_opacity_commit,
-            ),
+    fn step_slider(&mut self, which: BackgroundSlider, delta: i32, cx: &mut Context<Self>) {
+        let slider = match which {
+            BackgroundSlider::Opacity => &self.opacity,
+            BackgroundSlider::Blur => &self.blur,
+            BackgroundSlider::TintOpacity => &self.tint_opacity,
         };
-        let current = slider_value(slider, cx).unwrap_or(0);
+        let current = slider_value(slider, cx);
         let next = (i32::from(current) + delta).clamp(0, 100) as u8;
-        *pending = None;
-        *commit = Task::ready(());
-        slider.update(cx, |slider, cx| {
-            slider.set_value(f32::from(next), window, cx)
-        });
+        slider.update(cx, |slider, cx| slider.set_value(f64::from(next), cx));
         self.store.update(cx, |store, cx| match which {
             BackgroundSlider::Opacity => store.set_opacity(next, cx),
             BackgroundSlider::Blur => store.set_blur(next, cx),
@@ -244,7 +178,7 @@ impl BackgroundSettingsView {
             .w_full()
             .tab_index(0)
             .focus(move |style| style.bg(c.accent))
-            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _window, cx| {
                 let delta = match event.keystroke.key.as_str() {
                     "left" | "down" => -1,
                     "right" | "up" => 1,
@@ -252,7 +186,7 @@ impl BackgroundSettingsView {
                     "pageup" => 10,
                     _ => return,
                 };
-                this.step_slider(which, delta, window, cx);
+                this.step_slider(which, delta, cx);
                 cx.stop_propagation();
             }))
             .child(row)
@@ -332,7 +266,7 @@ impl BackgroundSettingsView {
 }
 
 impl Render for BackgroundSettingsView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = Palette::from_theme(self.theme.read(cx));
         let settings = self.store.read(cx).settings().clone();
         let image_loading = self.store.read(cx).is_loading();
@@ -439,7 +373,6 @@ impl Render for BackgroundSettingsView {
         }));
 
         let selected_for_delete = selected.clone();
-        let selected_for_removal = selected.clone();
         let delete_controls = if self.deleting.as_deref() == Some(selected.as_str()) {
             button_disabled(
                 "background-delete-pending",
@@ -449,37 +382,6 @@ impl Render for BackgroundSettingsView {
             )
             .child("Removing…")
             .into_any_element()
-        } else if self.confirm_delete.as_deref() == Some(selected.as_str()) {
-            div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .child(
-                    button(
-                        "background-delete-cancel",
-                        c,
-                        ButtonVariant::OutlinedGhost,
-                        ButtonSize::Xs,
-                    )
-                    .child("Cancel")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.confirm_delete = None;
-                        cx.notify();
-                    })),
-                )
-                .child(
-                    button(
-                        "background-delete-confirm",
-                        c,
-                        ButtonVariant::TintedError,
-                        ButtonSize::Xs,
-                    )
-                    .child("Remove image")
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.remove_image(selected_for_removal.clone(), cx)
-                    })),
-                )
-                .into_any_element()
         } else if !selected.is_empty() {
             button(
                 "background-delete-start",
@@ -524,10 +426,39 @@ impl Render for BackgroundSettingsView {
             .into_any_element()
         };
 
-        let opacity_value = slider_value(&self.opacity, cx).unwrap_or(settings.background_opacity);
-        let blur_value = slider_value(&self.blur, cx).unwrap_or(settings.background_blur);
-        let tint_opacity_value =
-            slider_value(&self.tint_opacity, cx).unwrap_or(settings.background_tint_opacity);
+        let opacity_value = slider_value(&self.opacity, cx);
+        let blur_value = slider_value(&self.blur, cx);
+        let tint_opacity_value = slider_value(&self.tint_opacity, cx);
+
+        let confirm = self.confirm_delete.clone().map(|filename| {
+            let prompt = labonair_ui_kit::ConfirmPrompt::destructive(
+                format!("Remove \u{201c}{filename}\u{201d}?"),
+                "The image is deleted from the background library. This cannot be undone.",
+                "Remove image",
+            );
+            let view = cx.entity();
+            let cancel = view.clone();
+            labonair_ui_kit::confirm_dialog_floating(
+                "background-delete-confirm",
+                c,
+                &prompt,
+                move |_, _, app| {
+                    cancel.update(app, |this, cx| {
+                        this.confirm_delete = None;
+                        cx.notify();
+                    })
+                },
+                move |_, _, app| {
+                    view.update(app, |this, cx| {
+                        if let Some(filename) = this.confirm_delete.take() {
+                            this.remove_image(filename, cx);
+                        }
+                    })
+                },
+                window,
+                cx,
+            )
+        });
 
         let hairline = || divider(Axis::Horizontal, c.line_subtle);
         div()
@@ -674,26 +605,20 @@ impl Render for BackgroundSettingsView {
                         ),
                     )
             })
+            .children(confirm)
     }
 }
 
 fn slider_state(value: u8) -> SliderState {
-    SliderState::new()
-        .min(0.0)
-        .max(100.0)
-        .step(1.0)
-        .default_value(f32::from(value))
+    SliderState::new(SliderScale::new(0.0, 100.0, 100), f64::from(value))
 }
 
-fn percent(value: f32) -> u8 {
+fn percent(value: f64) -> u8 {
     value.round().clamp(0.0, 100.0) as u8
 }
 
-fn slider_value(state: &Entity<SliderState>, cx: &App) -> Option<u8> {
-    match state.read(cx).value() {
-        SliderValue::Single(value) => Some(percent(value)),
-        SliderValue::Range(_, _) => None,
-    }
+fn slider_value(state: &Entity<SliderState>, cx: &App) -> u8 {
+    percent(state.read(cx).value())
 }
 
 #[cfg(test)]

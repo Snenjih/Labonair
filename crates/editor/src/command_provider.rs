@@ -7,46 +7,43 @@ use crate::command_ids;
 use crate::editing::{DeleteTarget, EditIntent};
 use crate::language::Language;
 use crate::language_services::{Diagnostic, DiagnosticSeverity};
+use crate::lifecycle::{Encoding, LineEnding};
 use crate::symbols::DocumentSymbol;
+use crate::Position;
 use labonair_command_palette_core::{
-    ArgKind, ArgSpec, CommandContext, CommandDescriptor, CommandIcon, CommandId, CommandProvider,
-    CommandSubmenu, PaletteAction, SubmenuAction, SubmenuDescriptor, SubmenuItem, SubmenuSnapshot,
+    CommandSubmenu, SubmenuAction, SubmenuDescriptor, SubmenuItem, SubmenuSnapshot,
 };
+use labonair_commands_core::{
+    Access, ArgKind, ArgSpec, CommandContext, CommandDescriptor, CommandError, CommandIcon,
+    CommandId, CommandTarget, ResultSchema, Scope,
+};
+use serde_json::Value;
 
-/// Palette action owner name of the editor capability.
-pub const PALETTE_OWNER: &str = "editor";
+pub const LANGUAGE_PAGE_ID: &str = "language";
 
-/// Row actions of the editor pages. The workspace executes them (it owns the
-/// tabs); this crate owns the vocabulary.
+/// Row actions of the editor pages.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum EditorPaletteAction {
+pub enum EditorSubmenuAction {
     /// Switch the active editor's language mode (`Language::id`, or
     /// [`LANGUAGE_AUTO_DETECT`]).
     SetLanguage(String),
     /// Activate an editor tab and jump to a 0-based line.
-    GoToLine { tab_id: u64, line: usize },
+    GoToLine { target: CommandTarget, line: usize },
 }
 
-impl EditorPaletteAction {
+impl EditorSubmenuAction {
     pub fn into_submenu(self) -> SubmenuAction {
-        SubmenuAction::Owner(match self {
-            Self::SetLanguage(id) => PaletteAction::new(PALETTE_OWNER, "set-language").with_arg(id),
-            Self::GoToLine { tab_id, line } => PaletteAction::new(PALETTE_OWNER, "go-to-line")
-                .with_args([tab_id.to_string(), line.to_string()]),
-        })
-    }
-
-    pub fn decode(action: &PaletteAction) -> Option<Self> {
-        if action.owner() != PALETTE_OWNER {
-            return None;
-        }
-        match action.kind() {
-            "set-language" => Some(Self::SetLanguage(action.arg(0)?.to_string())),
-            "go-to-line" => Some(Self::GoToLine {
-                tab_id: action.arg(0)?.parse().ok()?,
-                line: action.arg(1)?.parse().ok()?,
-            }),
-            _ => None,
+        match self {
+            Self::SetLanguage(language) => SubmenuAction::Run {
+                id: command_ids::SET_LANGUAGE,
+                args: serde_json::json!({"language": language}),
+                target: labonair_commands_core::CommandTarget::default(),
+            },
+            Self::GoToLine { target, line } => SubmenuAction::Run {
+                id: command_ids::GO_TO_LINE,
+                args: serde_json::json!({"line": line + 1}),
+                target,
+            },
         }
     }
 }
@@ -90,7 +87,7 @@ pub enum GitEditorCommand {
 /// document content or a language-service request.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EditorUiCommand {
-    GoToLineColumn,
+    GoToLinePrompt,
     GoToWorkspaceSymbol,
     ExpandEmmetAbbreviation,
     GoBack,
@@ -124,12 +121,28 @@ pub enum EditorCommandRoute {
     Ui(EditorUiCommand),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LanguageSelection {
+    AutoDetect,
+    Language(Language),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EditorCommandInvocation {
+    SetLanguage(LanguageSelection),
+    GoToLinePrompt,
+    GoToLine(Position),
+    SetEol(LineEnding),
+    SetEncoding(Encoding),
+}
+
 /// A symbol picker row collected from an open editor buffer in the active
 /// workspace. Workspace supplies the tab identity and display label; symbol
 /// extraction and row presentation remain owned by Editor.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EditorSymbolPickerRow {
     pub tab_id: u64,
+    pub target: CommandTarget,
     pub file_label: String,
     pub symbol: DocumentSymbol,
 }
@@ -138,6 +151,7 @@ pub struct EditorSymbolPickerRow {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EditorDiagnosticPickerRow {
     pub tab_id: u64,
+    pub target: CommandTarget,
     pub file_label: String,
     pub diagnostic: Diagnostic,
 }
@@ -163,9 +177,144 @@ pub struct EditorLanguagePicker {
     pub server: Option<LanguageServerPickerRow>,
 }
 
-/// Wire value of [`EditorPaletteAction::SetLanguage`] that resets the mode to
+/// Wire value of [`EditorSubmenuAction::SetLanguage`] that resets the mode to
 /// the path-detected language.
 pub const LANGUAGE_AUTO_DETECT: &str = "auto";
+
+pub fn invocation_for_command(
+    id: CommandId,
+    args: &Value,
+) -> Result<Option<EditorCommandInvocation>, CommandError> {
+    let string_arg = |name: &str| {
+        args.get(name)
+            .and_then(Value::as_str)
+            .ok_or_else(|| CommandError::bad_args(format!("missing or invalid argument `{name}`")))
+    };
+    let result = match id {
+        command_ids::SET_LANGUAGE => {
+            let language = string_arg("language")?;
+            let selection = if language == LANGUAGE_AUTO_DETECT {
+                LanguageSelection::AutoDetect
+            } else {
+                LanguageSelection::Language(Language::from_id(language).ok_or_else(|| {
+                    CommandError::bad_args(format!("unknown editor language `{language}`"))
+                })?)
+            };
+            Some(EditorCommandInvocation::SetLanguage(selection))
+        }
+        command_ids::GO_TO_LINE => {
+            let Some(line) = args.get("line").filter(|line| !line.is_null()) else {
+                if args.get("column").is_some_and(|column| !column.is_null()) {
+                    return Err(CommandError::bad_args(
+                        "`column` requires a positive `line` argument",
+                    ));
+                }
+                return Ok(Some(EditorCommandInvocation::GoToLinePrompt));
+            };
+            let line = line
+                .as_u64()
+                .ok_or_else(|| CommandError::bad_args("`line` must be a positive integer"))?;
+            if line == 0 {
+                return Err(CommandError::bad_args("`line` must be a positive integer"));
+            }
+            let line =
+                usize::try_from(line).map_err(|_| CommandError::bad_args("`line` is too large"))?;
+            let column = match args.get("column").filter(|column| !column.is_null()) {
+                Some(column) => {
+                    let column = column.as_u64().ok_or_else(|| {
+                        CommandError::bad_args("`column` must be a positive integer")
+                    })?;
+                    if column == 0 {
+                        return Err(CommandError::bad_args(
+                            "`column` must be a positive integer",
+                        ));
+                    }
+                    usize::try_from(column)
+                        .map_err(|_| CommandError::bad_args("`column` is too large"))?
+                }
+                None => 1,
+            };
+            Some(EditorCommandInvocation::GoToLine(Position::new(
+                line - 1,
+                column - 1,
+            )))
+        }
+        command_ids::SET_EOL => {
+            let eol = string_arg("eol")?;
+            let line_ending = LineEnding::from_id(eol)
+                .filter(|line_ending| *line_ending != LineEnding::Mixed)
+                .ok_or_else(|| CommandError::bad_args(format!("unknown line ending `{eol}`")))?;
+            Some(EditorCommandInvocation::SetEol(line_ending))
+        }
+        command_ids::SET_ENCODING => {
+            let encoding = string_arg("encoding")?;
+            let encoding = Encoding::from_id(encoding)
+                .ok_or_else(|| CommandError::bad_args(format!("unknown encoding `{encoding}`")))?;
+            Some(EditorCommandInvocation::SetEncoding(encoding))
+        }
+        _ => None,
+    };
+    Ok(result)
+}
+
+fn set_language_descriptor() -> CommandDescriptor {
+    let mut language =
+        ArgSpec::required("language", ArgKind::String, "Editor language id or `auto`");
+    let mut values = vec![LANGUAGE_AUTO_DETECT.to_owned()];
+    values.extend(
+        Language::ALL
+            .into_iter()
+            .map(|language| language.id().to_owned()),
+    );
+    language.enum_values = Some(values);
+    CommandDescriptor::new(command_ids::SET_LANGUAGE, "Set Language", "Editor")
+        .with_arg(language)
+        .with_access(Access::Change)
+        .with_scope(Scope::Editor)
+}
+
+fn go_to_line_descriptor() -> CommandDescriptor {
+    CommandDescriptor::new(command_ids::GO_TO_LINE, "Go to Line/Column", "Editor")
+        .with_arg(ArgSpec::optional(
+            "line",
+            ArgKind::Integer,
+            "1-based line number; omitted opens the line input for a user",
+        ))
+        .with_arg(ArgSpec::optional(
+            "column",
+            ArgKind::Integer,
+            "1-based column number; defaults to 1",
+        ))
+        .with_icon(CommandIcon::FileCode)
+        .with_access(Access::Change)
+        .with_scope(Scope::Editor)
+        .with_result(ResultSchema::any())
+}
+
+fn set_eol_descriptor() -> CommandDescriptor {
+    CommandDescriptor::new(command_ids::SET_EOL, "Set Line Ending", "Editor")
+        .with_arg(
+            ArgSpec::required("eol", ArgKind::String, "Line ending id")
+                .with_enum(&["lf", "crlf", "cr"]),
+        )
+        .with_access(Access::Change)
+        .with_scope(Scope::Editor)
+}
+
+fn set_encoding_descriptor() -> CommandDescriptor {
+    CommandDescriptor::new(command_ids::SET_ENCODING, "Set Encoding", "Editor")
+        .with_arg(
+            ArgSpec::required("encoding", ArgKind::String, "Encoding id").with_enum(&[
+                "utf-8",
+                "utf-16le",
+                "utf-16be",
+                "windows-1252",
+                "shift-jis",
+            ]),
+        )
+        .with_access(Access::Change)
+        .with_scope(Scope::Editor)
+}
 
 /// Build the editor-owned language page: language-server controls first, then
 /// the language mode (syntax grammar) choices. `None` (no active editor)
@@ -179,7 +328,11 @@ pub fn language_submenu(picker: Option<EditorLanguagePicker>) -> SubmenuSnapshot
                 SubmenuItem::new(
                     "server-restart",
                     format!("{restart} Language Server"),
-                    SubmenuAction::RunCommand(command_ids::RESTART_LANGUAGE_SERVER),
+                    SubmenuAction::Run {
+                        id: command_ids::RESTART_LANGUAGE_SERVER,
+                        args: Value::Null,
+                        target: labonair_commands_core::CommandTarget::default(),
+                    },
                 )
                 .with_subtitle(format!("{} \u{b7} {}", server.name, server.status))
                 .with_section("Language Server")
@@ -190,7 +343,11 @@ pub fn language_submenu(picker: Option<EditorLanguagePicker>) -> SubmenuSnapshot
                     SubmenuItem::new(
                         "server-stop",
                         "Stop Language Server",
-                        SubmenuAction::RunCommand(command_ids::STOP_LANGUAGE_SERVER),
+                        SubmenuAction::Run {
+                            id: command_ids::STOP_LANGUAGE_SERVER,
+                            args: Value::Null,
+                            target: labonair_commands_core::CommandTarget::default(),
+                        },
                     )
                     .with_subtitle(server.name.clone())
                     .with_section("Language Server")
@@ -202,7 +359,7 @@ pub fn language_submenu(picker: Option<EditorLanguagePicker>) -> SubmenuSnapshot
             SubmenuItem::new(
                 LANGUAGE_AUTO_DETECT,
                 "Auto Detect",
-                EditorPaletteAction::SetLanguage(LANGUAGE_AUTO_DETECT.to_string()).into_submenu(),
+                EditorSubmenuAction::SetLanguage(LANGUAGE_AUTO_DETECT.to_string()).into_submenu(),
             )
             .with_subtitle(picker.detected.label()),
         );
@@ -210,7 +367,7 @@ pub fn language_submenu(picker: Option<EditorLanguagePicker>) -> SubmenuSnapshot
             SubmenuItem::new(
                 language.id(),
                 language.label(),
-                EditorPaletteAction::SetLanguage(language.id().to_string()).into_submenu(),
+                EditorSubmenuAction::SetLanguage(language.id().to_string()).into_submenu(),
             )
             .with_subtitle_opt((language != Language::PlainText).then(|| {
                 if language.has_grammar() {
@@ -225,7 +382,7 @@ pub fn language_submenu(picker: Option<EditorLanguagePicker>) -> SubmenuSnapshot
     }
     SubmenuSnapshot {
         descriptor: SubmenuDescriptor::new(
-            "language",
+            LANGUAGE_PAGE_ID,
             "Language Mode",
             CommandSubmenu::EditorLanguage,
         )
@@ -264,7 +421,7 @@ pub fn route_for_command(id: CommandId) -> Option<EditorCommandRoute> {
         command_ids::PREVIOUS_SNIPPET_TABSTOP => {
             EditorCommandRoute::Ui(EditorUiCommand::PreviousSnippetTabstop)
         }
-        command_ids::GO_TO_LINE_COLUMN => EditorCommandRoute::Ui(EditorUiCommand::GoToLineColumn),
+        command_ids::GO_TO_LINE => EditorCommandRoute::Ui(EditorUiCommand::GoToLinePrompt),
         command_ids::GO_TO_WORKSPACE_SYMBOL => {
             EditorCommandRoute::Ui(EditorUiCommand::GoToWorkspaceSymbol)
         }
@@ -273,7 +430,7 @@ pub fn route_for_command(id: CommandId) -> Option<EditorCommandRoute> {
         }
         command_ids::GO_BACK => EditorCommandRoute::Ui(EditorUiCommand::GoBack),
         command_ids::GO_FORWARD => EditorCommandRoute::Ui(EditorUiCommand::GoForward),
-        CommandId::SearchToggleSelection => {
+        command_ids::TOGGLE_SEARCH_SELECTION => {
             EditorCommandRoute::Ui(EditorUiCommand::ToggleSearchSelection)
         }
         command_ids::TOGGLE_READ_ONLY => EditorCommandRoute::Ui(EditorUiCommand::ToggleReadOnly),
@@ -417,12 +574,12 @@ pub const EXECUTABLE_EDITOR_COMMAND_IDS: &[CommandId] = &[
     command_ids::REDO_SELECTION,
     command_ids::NEXT_SNIPPET_TABSTOP,
     command_ids::PREVIOUS_SNIPPET_TABSTOP,
-    command_ids::GO_TO_LINE_COLUMN,
+    command_ids::GO_TO_LINE,
     command_ids::GO_TO_WORKSPACE_SYMBOL,
     command_ids::EXPAND_EMMET_ABBREVIATION,
     command_ids::GO_BACK,
     command_ids::GO_FORWARD,
-    CommandId::SearchToggleSelection,
+    CommandId::new("search::ToggleSelection"),
     command_ids::TOGGLE_READ_ONLY,
     command_ids::TOGGLE_PREVIEW,
     command_ids::TOGGLE_BREADCRUMB,
@@ -488,6 +645,16 @@ pub const EXECUTABLE_EDITOR_COMMAND_IDS: &[CommandId] = &[
     command_ids::OPEN_PROJECT_DIFF,
 ];
 
+pub const PARAMETERIZED_EDITOR_COMMAND_IDS: &[CommandId] = &[
+    command_ids::SET_LANGUAGE,
+    command_ids::SET_EOL,
+    command_ids::SET_ENCODING,
+];
+
+fn is_executable_editor_command(id: CommandId) -> bool {
+    EXECUTABLE_EDITOR_COMMAND_IDS.contains(&id) || PARAMETERIZED_EDITOR_COMMAND_IDS.contains(&id)
+}
+
 pub fn outline_submenu(rows: impl IntoIterator<Item = EditorSymbolPickerRow>) -> SubmenuSnapshot {
     SubmenuSnapshot {
         descriptor: SubmenuDescriptor::new("outline", "Symbols", CommandSubmenu::Outline)
@@ -500,8 +667,8 @@ pub fn outline_submenu(rows: impl IntoIterator<Item = EditorSymbolPickerRow>) ->
                 SubmenuItem::new(
                     format!("{}:{index}", row.tab_id),
                     row.symbol.name,
-                    EditorPaletteAction::GoToLine {
-                        tab_id: row.tab_id,
+                    EditorSubmenuAction::GoToLine {
+                        target: row.target,
                         line: row.symbol.line,
                     }
                     .into_submenu(),
@@ -544,8 +711,8 @@ pub fn diagnostics_submenu(
                 SubmenuItem::new(
                     format!("{}:{index}", row.tab_id),
                     row.diagnostic.message,
-                    EditorPaletteAction::GoToLine {
-                        tab_id: row.tab_id,
+                    EditorSubmenuAction::GoToLine {
+                        target: row.target,
                         line,
                     }
                     .into_submenu(),
@@ -561,24 +728,26 @@ pub fn diagnostics_submenu(
     }
 }
 
-impl CommandProvider for EditorCommandProvider {
-    fn commands(&self) -> Vec<CommandDescriptor> {
-        vec![
-            CommandDescriptor::new(CommandId::OpenFile, "Open File…", "Editor")
-                .with_arg(ArgSpec::optional(
-                    "path",
-                    ArgKind::String,
-                    "Absolute file path; absent opens the file finder",
-                ))
-                .with_search_terms(&["browse files", "file picker", "find file"])
-                .with_default_binding("cmd-shift-o", None)
-                .with_icon(CommandIcon::File),
-            CommandDescriptor::new(CommandId::Find, "Find in Current Pane", "Search")
-                .with_search_terms(&["search text", "find text", "search in file"])
-                .with_default_binding("cmd-f", None)
-                .with_icon(CommandIcon::Search),
+/// `editor::OpenFile`: `{path}` opens that file, without it the file finder opens.
+pub fn open_file_descriptor() -> CommandDescriptor {
+    CommandDescriptor::new(command_ids::OPEN_FILE, "Open File…", "Editor")
+        .with_arg(ArgSpec::optional(
+            "path",
+            ArgKind::String,
+            "Absolute file path; absent opens the file finder",
+        ))
+        .with_search_terms(&["browse files", "file picker", "find file"])
+        .with_default_binding("cmd-shift-o", None)
+        .with_icon(CommandIcon::File)
+        .with_access(Access::Change)
+        .with_scope(Scope::App)
+}
+
+impl EditorCommandProvider {
+    pub fn commands(&self) -> Vec<CommandDescriptor> {
+        let descriptors = vec![
             CommandDescriptor::new(
-                CommandId::SearchToggleSelection,
+                CommandId::new("search::ToggleSelection"),
                 "Toggle Search Selection",
                 "Search",
             )
@@ -595,20 +764,10 @@ impl CommandProvider for EditorCommandProvider {
             .with_aliases(&["preview", "markdown", "svg", "image"])
             .with_search_terms(&["render preview", "document preview"])
             .with_default_binding("cmd-shift-v", Some(CommandContext::Editor)),
-            CommandDescriptor::new(
-                command_ids::CHANGE_LANGUAGE,
-                "Change Language Mode…",
-                "Editor",
-            )
-            .with_contexts(&[CommandContext::Editor])
-            .with_aliases(&["syntax", "highlighting", "language server", "lsp"])
-            .with_icon(CommandIcon::FileCode)
-            .with_submenu(CommandSubmenu::EditorLanguage),
-            CommandDescriptor::new(CommandId::GoToSymbol, "Go to Symbol…", "Editor")
-                .with_contexts(&[CommandContext::Editor])
-                .with_search_terms(&["symbol search", "function", "method", "outline"])
-                .with_icon(CommandIcon::FileCode)
-                .with_submenu(CommandSubmenu::Outline),
+            set_language_descriptor(),
+            go_to_line_descriptor(),
+            set_eol_descriptor(),
+            set_encoding_descriptor(),
             CommandDescriptor::new(command_ids::ADD_CURSOR, "Add Cursor Below", "Editor")
                 .with_contexts(&[CommandContext::Editor])
                 .with_default_binding("cmd-alt-down", Some(CommandContext::Editor))
@@ -664,12 +823,6 @@ impl CommandProvider for EditorCommandProvider {
             )
             .with_contexts(&[CommandContext::Editor])
             .with_default_binding("shift-tab", Some(CommandContext::EditorSnippetPrevious)),
-            CommandDescriptor::new(
-                command_ids::GO_TO_LINE_COLUMN,
-                "Go to Line/Column…",
-                "Editor",
-            )
-            .with_contexts(&[CommandContext::Editor]),
             CommandDescriptor::new(
                 command_ids::GO_TO_WORKSPACE_SYMBOL,
                 "Go to Workspace Symbol…",
@@ -875,7 +1028,7 @@ impl CommandProvider for EditorCommandProvider {
             .with_contexts(&[CommandContext::Editor]),
             CommandDescriptor::new(command_ids::SHOW_DIAGNOSTICS, "Show Diagnostics", "Editor")
                 .with_contexts(&[CommandContext::Editor])
-                .with_submenu(CommandSubmenu::Diagnostics),
+                .without_palette_row(),
             CommandDescriptor::new(command_ids::NEXT_DIAGNOSTIC, "Next Diagnostic", "Editor")
                 .with_contexts(&[CommandContext::Editor])
                 .with_default_binding("f8", Some(CommandContext::Editor)),
@@ -951,20 +1104,44 @@ impl CommandProvider for EditorCommandProvider {
             )
             .with_contexts(&[CommandContext::Editor])
             .with_default_binding("cmd-k cmd-]", Some(CommandContext::Editor)),
-        ]
+        ];
+        descriptors
+            .into_iter()
+            .map(classify_executable_command)
+            .collect()
     }
+}
+
+fn classify_executable_command(descriptor: CommandDescriptor) -> CommandDescriptor {
+    if !is_executable_editor_command(descriptor.id) {
+        return descriptor;
+    }
+    let result = if descriptor.id == command_ids::GO_TO_LINE {
+        ResultSchema::any()
+    } else {
+        ResultSchema::none()
+    };
+    descriptor
+        .with_access(Access::Change)
+        .with_scope(Scope::Editor)
+        .with_result(result)
+}
+
+pub fn executable_command_descriptors() -> Vec<CommandDescriptor> {
+    EditorCommandProvider
+        .commands()
+        .into_iter()
+        .filter(|descriptor| is_executable_editor_command(descriptor.id))
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use labonair_command_palette_core::{canonical_action_name, compatibility_action_names};
 
-    /// Owner ids resolve by name through the registry path (ADR 0018): every
-    /// `command_ids` constant is registered, and each legacy `editor.*` alias
-    /// canonicalizes to a registered editor id.
+    /// Owner ids resolve by name through the registry path (ADR 0005).
     #[test]
-    fn editor_ids_and_legacy_aliases_resolve_to_registered_commands() {
+    fn editor_ids_resolve_to_registered_commands() {
         let registered: Vec<CommandId> = EditorCommandProvider
             .commands()
             .iter()
@@ -974,21 +1151,12 @@ mod tests {
             command_ids::ADD_CURSOR,
             command_ids::SELECT_LINE,
             command_ids::FOLD_AT_LEVEL_3,
-            command_ids::GO_TO_LINE_COLUMN,
+            command_ids::GO_TO_LINE,
+            command_ids::SET_LANGUAGE,
+            command_ids::SET_EOL,
+            command_ids::SET_ENCODING,
         ] {
             assert!(registered.contains(&id), "{id} not registered");
-        }
-        let legacy: Vec<_> = compatibility_action_names()
-            .into_iter()
-            .filter(|n| n.starts_with("editor."))
-            .collect();
-        assert!(!legacy.is_empty());
-        for old in legacy {
-            let new = canonical_action_name(old).expect("alias resolves");
-            assert!(
-                registered.iter().any(|id| id.action_name() == new),
-                "alias {old} -> {new} targets an unregistered editor command"
-            );
         }
     }
 
@@ -1011,8 +1179,16 @@ mod tests {
         assert_eq!(
             actions[..2],
             [
-                SubmenuAction::RunCommand(command_ids::RESTART_LANGUAGE_SERVER),
-                SubmenuAction::RunCommand(command_ids::STOP_LANGUAGE_SERVER),
+                SubmenuAction::Run {
+                    id: command_ids::RESTART_LANGUAGE_SERVER,
+                    args: Value::Null,
+                    target: labonair_commands_core::CommandTarget::default(),
+                },
+                SubmenuAction::Run {
+                    id: command_ids::STOP_LANGUAGE_SERVER,
+                    args: Value::Null,
+                    target: labonair_commands_core::CommandTarget::default(),
+                },
             ]
         );
         assert_eq!(snapshot.items.len(), 2 + 1 + Language::ALL.len());
@@ -1020,7 +1196,7 @@ mod tests {
         assert_eq!(active.len(), 1);
         assert_eq!(
             active[0].action,
-            EditorPaletteAction::SetLanguage("rust".to_string()).into_submenu()
+            EditorSubmenuAction::SetLanguage("rust".to_string()).into_submenu()
         );
         assert!(language_submenu(None).items.is_empty());
     }
@@ -1029,6 +1205,10 @@ mod tests {
     fn outline_submenu_targets_the_source_editor_and_line() {
         let snapshot = outline_submenu([EditorSymbolPickerRow {
             tab_id: 17,
+            target: CommandTarget {
+                tab: Some("tab:source".to_string()),
+                ..CommandTarget::default()
+            },
             file_label: "src/main.rs".to_string(),
             symbol: DocumentSymbol {
                 name: "main".to_string(),
@@ -1047,8 +1227,11 @@ mod tests {
         );
         assert_eq!(
             snapshot.items[0].action,
-            EditorPaletteAction::GoToLine {
-                tab_id: 17,
+            EditorSubmenuAction::GoToLine {
+                target: CommandTarget {
+                    tab: Some("tab:source".to_string()),
+                    ..CommandTarget::default()
+                },
                 line: 8
             }
             .into_submenu()
@@ -1059,6 +1242,10 @@ mod tests {
     fn diagnostics_submenu_targets_the_diagnostic_buffer_and_line() {
         let snapshot = diagnostics_submenu([EditorDiagnosticPickerRow {
             tab_id: 23,
+            target: CommandTarget {
+                tab: Some("tab:diagnostic".to_string()),
+                ..CommandTarget::default()
+            },
             file_label: "src/lib.rs".to_string(),
             diagnostic: Diagnostic {
                 range: crate::LspRange {
@@ -1087,8 +1274,11 @@ mod tests {
         );
         assert_eq!(
             snapshot.items[0].action,
-            EditorPaletteAction::GoToLine {
-                tab_id: 23,
+            EditorSubmenuAction::GoToLine {
+                target: CommandTarget {
+                    tab: Some("tab:diagnostic".to_string()),
+                    ..CommandTarget::default()
+                },
                 line: 11
             }
             .into_submenu()
@@ -1160,20 +1350,47 @@ mod tests {
     fn executable_editor_ids_have_one_owner_descriptor() {
         let commands = EditorCommandProvider.commands();
         let mut ids = EXECUTABLE_EDITOR_COMMAND_IDS.to_vec();
+        ids.extend(PARAMETERIZED_EDITOR_COMMAND_IDS);
         ids.sort_by_key(|id| format!("{id:?}"));
         ids.dedup();
-        assert_eq!(ids.len(), EXECUTABLE_EDITOR_COMMAND_IDS.len());
-        for id in EXECUTABLE_EDITOR_COMMAND_IDS {
+        assert_eq!(
+            ids.len(),
+            EXECUTABLE_EDITOR_COMMAND_IDS.len() + PARAMETERIZED_EDITOR_COMMAND_IDS.len()
+        );
+        for id in ids {
             assert!(
-                commands.iter().any(|command| command.id == *id),
+                commands.iter().any(|command| command.id == id),
                 "missing editor descriptor for {id:?}"
             );
         }
     }
 
     #[test]
+    fn all_editor_commands_are_classified() {
+        let descriptors = executable_command_descriptors();
+        assert_eq!(
+            descriptors.len(),
+            EXECUTABLE_EDITOR_COMMAND_IDS.len() + PARAMETERIZED_EDITOR_COMMAND_IDS.len()
+        );
+        for descriptor in descriptors {
+            assert_eq!(descriptor.access, Access::Change, "{}", descriptor.id);
+            assert_eq!(descriptor.scope, Scope::Editor, "{}", descriptor.id);
+            assert_eq!(
+                descriptor.result,
+                if descriptor.id == command_ids::GO_TO_LINE {
+                    ResultSchema::any()
+                } else {
+                    ResultSchema::none()
+                },
+                "{}",
+                descriptor.id
+            );
+        }
+    }
+
+    #[test]
     fn route_contract_rejects_non_editor_commands_and_preserves_typed_actions() {
-        assert!(route_for_command(CommandId::NewEditorTab).is_none());
+        assert!(route_for_command(CommandId::new("tab::NewEditor")).is_none());
         for id in EXECUTABLE_EDITOR_COMMAND_IDS {
             assert!(
                 route_for_command(*id).is_some(),
@@ -1185,7 +1402,7 @@ mod tests {
             Some(EditorCommandRoute::Edit(EditIntent::SelectNextOccurrence))
         );
         assert_eq!(
-            route_for_command(CommandId::SearchToggleSelection),
+            route_for_command(CommandId::new("search::ToggleSelection")),
             Some(EditorCommandRoute::Ui(
                 EditorUiCommand::ToggleSearchSelection
             ))
@@ -1248,7 +1465,7 @@ mod tests {
         let command = EditorCommandProvider
             .commands()
             .into_iter()
-            .find(|command| command.id == CommandId::SearchToggleSelection)
+            .find(|command| command.id == CommandId::new("search::ToggleSelection"))
             .expect("selection search command");
 
         assert_eq!(command.title, "Toggle Search Selection");
@@ -1594,11 +1811,7 @@ mod tests {
 
     #[test]
     fn open_file_is_editor_owned_and_uses_a_palette_safe_default_binding() {
-        let command = EditorCommandProvider
-            .commands()
-            .into_iter()
-            .find(|command| command.id == CommandId::OpenFile)
-            .expect("Open File descriptor");
+        let command = open_file_descriptor();
         assert_eq!(command.id.action_name(), "editor::OpenFile");
         assert_eq!(command.default_bindings[0].keystrokes, "cmd-shift-o");
     }

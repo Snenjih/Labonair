@@ -33,6 +33,37 @@ pub fn host_blocks_agent_access(database: &Database, host_id: &str) -> Result<bo
         .ok_or_else(|| format!("SSH host '{host_id}' was not found; access denied"))
 }
 
+/// Every known host id and the subset whose agent access is blocked.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct AgentAccessRows {
+    pub known: Vec<String>,
+    pub blocked: Vec<String>,
+}
+
+/// Read the agent-access policy of all hosts in one query. Any lock or query
+/// failure is an error so callers can deny access.
+pub fn agent_access_rows(database: &Database) -> Result<AgentAccessRows, String> {
+    let connection = database.0.lock().map_err(|error| error.to_string())?;
+    let mut statement = connection
+        .prepare("SELECT id, block_agent_access FROM hosts")
+        .map_err(|error| format!("could not read SSH host access policy: {error}"))?;
+    let rows = statement
+        .query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+        })
+        .map_err(|error| format!("could not read SSH host access policy: {error}"))?;
+    let mut access = AgentAccessRows::default();
+    for row in rows {
+        let (id, blocked) =
+            row.map_err(|error| format!("could not read SSH host access policy: {error}"))?;
+        if blocked != 0 {
+            access.blocked.push(id.clone());
+        }
+        access.known.push(id);
+    }
+    Ok(access)
+}
+
 /// Input for creating a host. Secret values are accepted only by the store
 /// boundary and are never part of the persisted [`Host`] read model.
 #[derive(Debug, Clone)]
@@ -240,7 +271,11 @@ pub async fn groups_delete(database: &Database, id: String) -> Result<(), Labona
         .0
         .lock()
         .map_err(|error| LabonairError::Internal(error.to_string()))?;
-    connection.execute("DELETE FROM groups WHERE id=?1", rusqlite::params![id])?;
+    if connection.execute("DELETE FROM groups WHERE id=?1", rusqlite::params![id])? == 0 {
+        return Err(LabonairError::NotFound(
+            "the host group does not exist".into(),
+        ));
+    }
     Ok(())
 }
 
@@ -329,16 +364,16 @@ pub async fn hosts_duplicate(
         )?;
     }
 
-    if let Some(password) =
-        get_password(secrets, "labonair-app", &id).map_err(LabonairError::Internal)?
+    if let Some(password) = get_password(secrets, labonair_secrets::HOST_SERVICE, &id)
+        .map_err(LabonairError::Internal)?
     {
-        store_password(secrets, "labonair-app", &new_id, &password)
+        store_password(secrets, labonair_secrets::HOST_SERVICE, &new_id, &password)
             .map_err(LabonairError::Internal)?;
     }
-    if let Some(password) =
-        get_password(secrets, "labonair-sudo", &id).map_err(LabonairError::Internal)?
+    if let Some(password) = get_password(secrets, labonair_secrets::SUDO_SERVICE, &id)
+        .map_err(LabonairError::Internal)?
     {
-        store_password(secrets, "labonair-sudo", &new_id, &password)
+        store_password(secrets, labonair_secrets::SUDO_SERVICE, &new_id, &password)
             .map_err(LabonairError::Internal)?;
     }
 
@@ -415,13 +450,13 @@ pub async fn hosts_create(
 
     if let Some(password) = request.password {
         if !password.is_empty() {
-            store_password(secrets, "labonair-app", &id, &password)
+            store_password(secrets, labonair_secrets::HOST_SERVICE, &id, &password)
                 .map_err(LabonairError::Internal)?;
         }
     }
     if let Some(password) = request.sudo_password {
         if !password.is_empty() {
-            store_password(secrets, "labonair-sudo", &id, &password)
+            store_password(secrets, labonair_secrets::SUDO_SERVICE, &id, &password)
                 .map_err(LabonairError::Internal)?;
         }
     }
@@ -598,15 +633,15 @@ pub async fn hosts_update(
     }
     if let Some(password) = request.password {
         if password.is_empty() {
-            let _ = delete_password(secrets, "labonair-app", &id);
+            let _ = delete_password(secrets, labonair_secrets::HOST_SERVICE, &id);
         } else {
-            store_password(secrets, "labonair-app", &id, &password)
+            store_password(secrets, labonair_secrets::HOST_SERVICE, &id, &password)
                 .map_err(LabonairError::Internal)?;
         }
     }
     if let Some(password) = request.sudo_password {
         if password.is_empty() {
-            let _ = delete_password(secrets, "labonair-sudo", &id);
+            let _ = delete_password(secrets, labonair_secrets::SUDO_SERVICE, &id);
             let connection = database
                 .0
                 .lock()
@@ -616,7 +651,7 @@ pub async fn hosts_update(
                 rusqlite::params![id],
             );
         } else {
-            store_password(secrets, "labonair-sudo", &id, &password)
+            store_password(secrets, labonair_secrets::SUDO_SERVICE, &id, &password)
                 .map_err(LabonairError::Internal)?;
             let connection = database
                 .0
@@ -651,42 +686,18 @@ pub async fn hosts_delete(
             .0
             .lock()
             .map_err(|error| LabonairError::Internal(error.to_string()))?;
-        connection.execute("DELETE FROM hosts WHERE id=?1", rusqlite::params![id])?;
+        if connection.execute("DELETE FROM hosts WHERE id=?1", rusqlite::params![id])? == 0 {
+            return Err(LabonairError::NotFound("the host does not exist".into()));
+        }
     }
-    let _ = delete_password(secrets, "labonair-app", &id);
-    let _ = delete_password(secrets, "labonair-sudo", &id);
+    let _ = delete_password(secrets, labonair_secrets::HOST_SERVICE, &id);
+    let _ = delete_password(secrets, labonair_secrets::SUDO_SERVICE, &id);
     Ok(())
-}
-
-/// Resolve a host's sudo password only when its persisted marker is set.
-pub async fn get_sudo_password(
-    database: &Database,
-    secrets: &SecretsState,
-    host_id: String,
-) -> Result<Option<String>, LabonairError> {
-    let sudo_set = {
-        let connection = database
-            .0
-            .lock()
-            .map_err(|error| LabonairError::Internal(error.to_string()))?;
-        connection
-            .query_row(
-                "SELECT sudo_password_set FROM hosts WHERE id=?1",
-                rusqlite::params![host_id],
-                |row| row.get::<_, i64>(0),
-            )
-            .map(|value| value != 0)
-            .unwrap_or(false)
-    };
-    if !sudo_set {
-        return Ok(None);
-    }
-    get_password(secrets, "labonair-sudo", &host_id).map_err(LabonairError::Internal)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{hosts_create, hosts_get_all, HostCreateRequest};
+    use super::{agent_access_rows, hosts_create, hosts_get_all, HostCreateRequest};
     use labonair_persistence::{initialize_database, Database};
     use labonair_secrets::{get_password, SecretsState};
     use std::sync::Mutex;
@@ -734,11 +745,37 @@ mod tests {
 
         assert_eq!(host.name, "Build host");
         assert_eq!(
-            get_password(&secrets, "labonair-app", &host.id).unwrap(),
+            get_password(&secrets, labonair_secrets::HOST_SERVICE, &host.id).unwrap(),
             Some("secret".to_string())
         );
         assert_eq!(hosts_get_all(&database).await.unwrap(), vec![host]);
 
         std::fs::remove_dir_all(data_dir).expect("cleanup host store test");
+    }
+
+    #[test]
+    fn agent_access_rows_report_known_and_blocked_hosts() {
+        let connection = labonair_persistence::initialize_in_memory_database().expect("schema");
+        for (id, blocked) in [("open", 0), ("closed", 1)] {
+            connection
+                .execute(
+                    "INSERT INTO hosts (id, name, host_address, port, username, auth_method, created_at, block_agent_access) VALUES (?1, 'H', 'localhost', 22, 'user', 'none', 0, ?2)",
+                    rusqlite::params![id, blocked],
+                )
+                .expect("insert host");
+        }
+        let database = Database(std::sync::Arc::new(Mutex::new(connection)));
+        let mut rows = agent_access_rows(&database).expect("rows");
+        rows.known.sort();
+        assert_eq!(rows.known, ["closed", "open"]);
+        assert_eq!(rows.blocked, ["closed"]);
+
+        database
+            .0
+            .lock()
+            .expect("lock")
+            .execute_batch("DROP TABLE hosts")
+            .expect("drop");
+        assert!(agent_access_rows(&database).is_err());
     }
 }

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Snenjih
 
-//! Compile-time `Settings` registration via `inventory` (T19-002
-//! Anweisung #4). `#[derive(RegisterSetting)]` (see `crates/settings-macros`)
+//! Compile-time `Settings` registration via `inventory`.
+//! `#[derive(RegisterSetting)]` (see `crates/settings-macros`)
 //! emits an `inventory::submit! { RegisteredSetting { .. } }` for its type;
 //! [`register_all`] walks every submitted entry and calls it once, at
 //! `labonair_settings::init` time.
@@ -51,7 +51,7 @@ mod tests {
             // Panics (via `SettingsStore::get`'s `unwrap_or_else`) if any of
             // these was never registered — the assertion is just "this
             // doesn't panic", plus a couple of sanity default checks.
-            assert_eq!(ThemeSettings::get(cx).app_theme(), "default");
+            assert_eq!(ThemeSettings::get(cx).light_theme(), "default");
             assert_eq!(TerminalSettings::get(cx).terminal_opacity(), 100);
             let _ = EditorSettings::get(cx);
             let _ = WorkspaceSettings::get(cx);

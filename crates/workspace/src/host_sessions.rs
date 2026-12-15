@@ -1,76 +1,58 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Snenjih
 
-//! Workspace side of the detached session host (ADR 0009) outside of pane
-//! creation and restore: recovered ("orphaned") sessions and quitting with
-//! every session stopped.
+//! Workspace side of the detached session host (ADR 0006) outside of pane
+//! creation and restore: sweeping sessions no pane holds (ADR 0008) and quitting
+//! with every session stopped.
 
-use gpui::{App, Context, Window};
+use gpui::{App, Context, Task, Window};
+use labonair_commands::DecisionSender;
+use labonair_commands_core::{Actor, CommandError, CommandResult, Decision};
 use labonair_notifications::notification_center;
-use labonair_settings::content::terminal::{OrphanSessions, SessionHostMode};
-use labonair_terminal::{BackgroundSession, HostControl, SessionStatus};
+use labonair_terminal::{BackgroundSession, HostControl, HostedLink, SessionStatus};
 use std::collections::HashSet;
-use std::time::Duration;
-
-/// Upper bound on awaiting the scrollback save when quitting.
-const QUIT_SCROLLBACK_TIMEOUT: Duration = Duration::from_secs(2);
+use tokio::sync::oneshot;
 
 use crate::host_sessions_notices as notices;
 use crate::pane::{PaneId, WorkspaceLayout};
 use crate::pane_kind::PaneKind;
 use crate::session_lifecycle::{
-    close_action, orphan_plan, quit_action, CloseAction, CloseFacts, QuitAction, QuitMode,
+    close_action, quit_action, sweep_plan, CloseAction, CloseFacts, QuitAction, QuitMode,
 };
 use crate::tabs::Tab;
-use crate::{terminal_settings, PaneEntry, Workspace};
+use crate::{terminal_settings, AdoptedSession, PaneEntry, Workspace};
 
-/// Notification actions of the "background sessions found" offer.
-pub(crate) const ORPHANS_OPEN_ACTION: &str = "terminal-orphans-open";
-pub(crate) const ORPHANS_MANAGE_ACTION: &str = "terminal-orphans-manage";
-/// Confirming action of the `Restart` prompt (R-06).
-pub(crate) const HOST_RESTART_ACTION: &str = "terminal-host-restart-confirm";
-
-/// Body of the restart confirmation: the host is shared by every window and
-/// app instance, so the count and the reach are stated up front.
-pub(crate) fn restart_prompt(sessions: usize) -> String {
-    let what = if sessions == 1 {
-        "1 session".to_string()
-    } else {
-        format!("{sessions} sessions")
-    };
-    format!("Restarting ends {what} in ALL app windows and instances connected to this host.")
+pub(crate) enum PendingHostConfirmation {
+    RestartBackgroundHost(oneshot::Sender<CommandResult>),
+    QuitAndStopAllSessions(DecisionSender),
+    KillBackgroundSession {
+        id: u64,
+        label: String,
+        reply: oneshot::Sender<CommandResult>,
+    },
 }
 
-/// Inline confirm label on the SSH loading screen (`None` = count unknown).
-pub(crate) fn restart_confirm_label(sessions: Option<usize>) -> String {
-    match sessions {
-        Some(n) => format!("Confirm: end {n} sessions in all windows"),
-        None => "Confirm restart (ends sessions in all windows)".to_string(),
-    }
-}
-
-/// Context-menu actions on a hosted session (K-04); the same operations as
-/// the `terminal::Detach` / `KillSession` commands and Manage Terminals.
+/// Context-menu actions on a hosted terminal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HostedAction {
-    Detach,
+    /// The recovery command of the pane's [`labonair_terminal::HostedLink`].
+    Recover(labonair_commands_core::CommandId),
     Kill,
     ShowInTerminals,
     CopyInfo,
+    /// `Terminal: Background Host — Show Status`.
+    Details,
+    ShowHostLog,
+    ClosePane,
+    EditHost,
+    /// Show or hide the SSH connection log inside the pane's notice.
+    ToggleSshLog,
 }
 
-/// `(menu item id, label, action)` of the hosted-session menu entries. Only
-/// offered for hosted terminals; empty otherwise.
-pub fn hosted_menu_specs(hosted: bool) -> Vec<(&'static str, &'static str, HostedAction)> {
-    if !hosted {
-        return Vec::new();
-    }
+/// `(menu item id, label, action)` of the host-session menu entries of a
+/// terminal.
+pub(crate) fn hosted_menu_specs() -> Vec<(&'static str, &'static str, HostedAction)> {
     vec![
-        (
-            "host-detach",
-            "Detach (keep session running)",
-            HostedAction::Detach,
-        ),
         ("host-kill", "Kill Session", HostedAction::Kill),
         (
             "host-show",
@@ -112,11 +94,11 @@ pub(crate) struct HostedEnd {
     closing: ClosingTab,
 }
 
-/// The control contract of the background host (ADR 0025): async, never
+/// The control contract of the background host (ADR 0006): async, never
 /// blocks the UI thread, every call has a hard timeout.
 pub(crate) fn host_control(cx: &App) -> HostControl {
     HostControl::new(
-        labonair_filesystem::paths::data_dir(),
+        crate::WorkspaceDirs::data(cx),
         terminal_settings(cx).detached_scrollback_lines(),
     )
 }
@@ -128,82 +110,153 @@ impl Workspace {
         &self,
         sessions: &[BackgroundSession],
         cx: &App,
-    ) -> Vec<(BackgroundSession, Option<u64>)> {
+    ) -> Vec<(BackgroundSession, Option<String>)> {
         sessions
             .iter()
             .map(|session| {
                 let tab = self
                     .panes
-                    .iter()
-                    .find(|(_, entry)| {
-                        entry.view.read(cx).handle().host_session_id() == Some(session.id)
-                    })
-                    .and_then(|(pane, _)| self.tab_of_pane(*pane));
+                    .terminals()
+                    .find(|(_, entry)| entry.view.read(cx).handle().host_session_id() == session.id)
+                    .and_then(|(pane, _)| self.tab_of_pane(pane))
+                    .and_then(|tab| {
+                        self.tabs
+                            .read(cx)
+                            .get(tab)
+                            .map(|tab| crate::command_exec::tab_public(tab.shared_id))
+                    });
                 (session.clone(), tab)
             })
             .collect()
     }
 
-    /// Attach background session `id` as a new tab.
-    pub fn open_background_terminal(
+    pub(crate) fn open_background_session_command(
+        &mut self,
+        id: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Task<CommandResult> {
+        let control = host_control(cx);
+        let (reply, receiver) = oneshot::channel();
+        cx.spawn_in(window, async move |this, cx| {
+            let session = control
+                .list()
+                .await
+                .map_err(CommandError::failed)?
+                .into_iter()
+                .find(|session| session.id == id)
+                .ok_or_else(|| CommandError::no_target("the background session does not exist"))?;
+            this.update_in(cx, |this, window, cx| {
+                this.open_adopted_tab(&session, window, cx, Some(reply));
+            })
+            .map_err(|_| CommandError::unavailable("the workspace is gone"))?;
+            receiver.await.unwrap_or_else(|_| {
+                Err(CommandError::unavailable(
+                    "the workspace closed before the session opened",
+                ))
+            })
+        })
+    }
+
+    fn close_background_session_views(
         &mut self,
         id: u64,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let panes = self
+            .panes
+            .terminals()
+            .filter(|(_, entry)| entry.view.read(cx).handle().host_session_id() == id)
+            .map(|(pane, entry)| (pane, entry.session_id))
+            .collect::<Vec<_>>();
+        for (pane, session_id) in panes {
+            self.registry.close(session_id);
+            self.do_close_pane(pane, window, cx);
+        }
+    }
+
+    pub(crate) fn kill_background_session_command(
+        &mut self,
+        id: u64,
+        actor: Actor,
+        force: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Task<CommandResult> {
         let control = host_control(cx);
         cx.spawn_in(window, async move |this, cx| {
             let session = control
                 .list()
                 .await
-                .ok()
-                .and_then(|sessions| sessions.into_iter().find(|s| s.id == id));
-            this.update_in(cx, |this, window, cx| match session {
-                Some(session) => this.open_adopted_tab(&session, window, cx),
-                None => notification_center(cx).update(cx, |center, cx| {
-                    center.push(notices::terminal_gone(), cx);
-                }),
+                .map_err(CommandError::failed)?
+                .into_iter()
+                .find(|session| session.id == id)
+                .ok_or_else(|| CommandError::no_target("the background session does not exist"))?;
+            if actor == Actor::Automation && !force {
+                return Err(CommandError::confirmation_required(
+                    "killing a background session ends it; repeat with `force`",
+                ));
+            }
+            let (reply, receiver) = oneshot::channel();
+            this.update_in(cx, |this, window, cx| {
+                if actor == Actor::User && !force {
+                    this.queue_host_confirmation(
+                        PendingHostConfirmation::KillBackgroundSession {
+                            id,
+                            label: session
+                                .label
+                                .clone()
+                                .or_else(|| session.title.clone())
+                                .unwrap_or_else(|| format!("Terminal {id}")),
+                            reply,
+                        },
+                        cx,
+                    )
+                } else {
+                    this.end_background_session(id, reply, window, cx);
+                    Ok(serde_json::Value::Null)
+                }
             })
-            .ok();
+            .map_err(|_| CommandError::unavailable("the workspace is gone"))??;
+            receiver.await.unwrap_or_else(|_| {
+                Err(CommandError::unavailable(
+                    "the workspace closed before the session ended",
+                ))
+            })
         })
-        .detach();
     }
 
-    /// Close background session `id`: through its pane when this window shows
-    /// it (the pane ends with it), else directly in the host.
-    pub fn kill_background_terminal(
+    fn end_background_session(
         &mut self,
         id: u64,
+        reply: oneshot::Sender<CommandResult>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let pane = self
-            .panes
-            .iter()
-            .find(|(_, entry)| entry.view.read(cx).handle().host_session_id() == Some(id))
-            .map(|(pane, entry)| (*pane, entry.session_id));
-        match pane {
-            Some((pane, session_id)) => {
-                self.registry.kill(session_id);
-                self.close_pane_id(pane, window, cx);
-            }
-            None => {
-                let control = host_control(cx);
-                cx.spawn(async move |_this, _cx| {
-                    if let Err(error) = control.kill(id).await {
-                        tracing::warn!(%error, "could not end the background session");
-                    }
-                })
-                .detach();
-            }
-        }
+        let control = host_control(cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let result = match control.kill(id).await {
+                Ok(()) => this
+                    .update_in(cx, |this, window, cx| {
+                        this.close_background_session_views(id, window, cx);
+                        Ok(serde_json::Value::Null)
+                    })
+                    .unwrap_or_else(|_| Err(CommandError::unavailable("the workspace is gone"))),
+                Err(error) => Err(CommandError::failed(error)),
+            };
+            let _ = reply.send(result);
+        })
+        .detach();
     }
 
     /// Host ids of every hosted pane this window holds.
     fn adopted_host_ids(&self, cx: &App) -> Vec<u64> {
         self.panes
-            .values()
-            .filter_map(|entry| entry.view.read(cx).handle().host_session_id())
+            .terminals()
+            .map(|(_, e)| e)
+            .map(|entry| entry.view.read(cx).handle().host_session_id())
+            .chain(self.attaching_sessions.iter().copied())
             .collect()
     }
 
@@ -214,23 +267,18 @@ impl Workspace {
 
     /// What is known about `pane`'s hosted session; `None` for any other pane.
     fn hosted_close_facts(&self, pane: PaneId, cx: &App) -> Option<(CloseFacts, u64, String)> {
-        let entry = self.panes.get(&pane)?;
+        let entry = self.panes.terminal(pane)?;
         let handle = entry.view.read(cx).handle();
-        let host_id = handle.host_session_id()?;
+        let host_id = handle.host_session_id();
         let key = self
-            .ssh_tabs
-            .get(&entry.session_id)
+            .panes
+            .ssh(pane)
             .map_or_else(|| entry.scrollback_id.clone(), |ssh| ssh.ssh_id.clone());
         let facts = CloseFacts {
-            hosted: true,
             exited: matches!(handle.status(), SessionStatus::Exited(_)),
-            attached_count: handle
-                .hosted_attachment_status()
-                .map_or(0, |s| s.attached_count),
             // Unknown without I/O; `end_hosted_session` asks the store.
             referenced_by_other_space: false,
             foreground_running: handle.has_foreground_job(),
-            explicit_detach: self.detaching_pane == Some(pane),
         };
         Some((facts, host_id, key))
     }
@@ -252,38 +300,31 @@ impl Workspace {
         cx: &App,
     ) -> Option<HostedEnd> {
         let (facts, host_id, key) = self.hosted_close_facts(pane, cx)?;
-        (!facts.exited && close_action(&facts) != CloseAction::Detach).then_some(HostedEnd {
-            host_id,
-            key,
-            facts,
-            closing,
-        })
+        (!facts.exited && close_action(&facts) != CloseAction::KeepReferenced).then_some(
+            HostedEnd {
+                host_id,
+                key,
+                facts,
+                closing,
+            },
+        )
     }
 
     /// Ends the host session unless a persisted tab elsewhere still references
     /// it. The reference lookup runs off the UI thread; a failed lookup keeps
     /// the session (detach only).
     pub(crate) fn end_hosted_session(&self, end: HostedEnd, cx: &mut Context<Self>) {
-        let storage = self.shared_storage.clone();
+        let keys = self.server_workspace.update(cx, |server, cx| {
+            server.scrollback_keys(Some(end.closing), cx)
+        });
         let control = host_control(cx);
-        cx.spawn(async move |_this, cx| {
-            let referenced = match storage {
-                Some(storage) => {
-                    let (key, (space, tab)) = (end.key.clone(), end.closing);
-                    cx.background_executor()
-                        .spawn(async move {
-                            storage.scrollback_key_referenced_outside(&key, space, tab)
-                        })
-                        .await
-                        .unwrap_or(true)
-                }
-                None => false,
-            };
+        cx.spawn(async move |_this, _cx| {
+            let referenced = keys.await.map_or(true, |keys| keys.contains(&end.key));
             let facts = CloseFacts {
                 referenced_by_other_space: referenced,
                 ..end.facts
             };
-            if close_action(&facts) == CloseAction::Detach {
+            if close_action(&facts) == CloseAction::KeepReferenced {
                 return;
             }
             if let Err(error) = control.kill(end.host_id).await {
@@ -293,157 +334,257 @@ impl Workspace {
         .detach();
     }
 
-    /// Startup: sort the unclaimed background sessions by
-    /// `terminal.orphanSessions` (ADR 0026), never opening them silently
-    /// unless the user chose `open`.
-    pub(crate) fn open_background_sessions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.handle_orphans(terminal_settings(cx).orphan_sessions(), false, window, cx);
-    }
-
-    /// `Terminal: Background Host — Open Orphaned Sessions`: open every live
-    /// session no tab shows as a new tab (ADR 0026).
-    pub fn recover_background_sessions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.handle_orphans(OrphanSessions::Open, true, window, cx);
-    }
-
-    /// `explicit`: a user command, so sessions a Space still references count
-    /// as unclaimed and an empty result is reported.
-    fn handle_orphans(
-        &mut self,
-        mode: OrphanSessions,
-        explicit: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    /// Startup and after joining a Space: end the host sessions no pane holds
+    /// (no session outlives its pane, ADR 0008) and acknowledge exited ones.
+    pub(crate) fn sweep_unheld_sessions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let control = host_control(cx);
-        let storage = self.shared_storage.clone().filter(|_| !explicit);
+        let keys = self
+            .server_workspace
+            .update(cx, |server, cx| server.scrollback_keys(None, cx));
         cx.spawn_in(window, async move |this, cx| {
             let alive = control.list().await.unwrap_or_default();
-            let space_tags: HashSet<String> = match storage {
-                Some(storage) => cx
-                    .background_executor()
-                    .spawn(async move { storage.referenced_scrollback_keys() })
-                    .await
-                    .unwrap_or_default()
-                    .into_iter()
-                    .collect(),
-                None => HashSet::new(),
+            let space_tags: Option<HashSet<String>> = match keys.await {
+                Ok(keys) => Some(keys.into_iter().collect()),
+                Err(error) => {
+                    tracing::warn!(%error, "could not look up Space sessions; keeping all");
+                    None
+                }
             };
-            let ack = this
-                .update_in(cx, |this, window, cx| {
-                    let plan = orphan_plan(&alive, &this.adopted_host_ids(cx), &space_tags, mode);
-                    if explicit && plan.open.is_empty() && plan.ack.is_empty() {
-                        notification_center(cx).update(cx, |center, cx| {
-                            center.push(notices::no_background_sessions(), cx);
-                        });
-                    }
-                    for session in &plan.open {
-                        this.open_adopted_tab(session, window, cx);
-                    }
-                    if !plan.offer.is_empty() && this.orphans_offered.is_none() {
-                        this.offer_orphans(plan.offer.len(), cx);
-                    }
-                    plan.ack
+            let plan = this
+                .update_in(cx, |this, _window, cx| {
+                    sweep_plan(&alive, &this.adopted_host_ids(cx), space_tags.as_ref())
                 })
                 .unwrap_or_default();
-            for id in ack {
+            for id in plan.ack {
                 if let Err(error) = control.ack(id).await {
-                    tracing::warn!(%error, "could not clear an ended background session");
+                    tracing::warn!(%error, "could not clear an ended session");
+                }
+            }
+            for id in plan.end {
+                if let Err(error) = control.kill(id).await {
+                    tracing::warn!(%error, "could not end a session no pane holds");
                 }
             }
         })
         .detach();
     }
 
-    /// The one actionable notification for live orphans, once per start.
-    fn offer_orphans(&mut self, count: usize, cx: &mut Context<Self>) {
-        let title = if count == 1 {
-            "1 background session found".to_string()
-        } else {
-            format!("{count} background sessions found")
-        };
-        let id = notification_center(cx).update(cx, |center, cx| {
-            center.push(notices::orphans_found(title), cx)
-        });
-        self.orphans_offered = id;
-    }
-
-    fn open_adopted_tab(
+    /// The tab appears once the attach succeeded.
+    pub(crate) fn open_adopted_tab(
         &mut self,
         session: &BackgroundSession,
         window: &mut Window,
         cx: &mut Context<Self>,
+        reply: Option<oneshot::Sender<CommandResult>>,
     ) {
+        let host_session_id = session.id;
+        if self.attaching_sessions.contains(&host_session_id) {
+            if let Some(reply) = reply {
+                let _ = reply.send(Err(CommandError::unavailable(
+                    "the background session is already opening",
+                )));
+            }
+            return;
+        }
         let scrollback_id = session
             .pane_tag
             .clone()
             .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-        let adopted = match self.adopt_hosted_session(session.id, scrollback_id, cx) {
+        let adopted = match self.adopt_hosted_session(host_session_id, scrollback_id, cx) {
             Ok(adopted) => adopted,
             Err(err) => {
-                notification_center(cx).update(cx, |center, cx| {
-                    center.push(notices::open_session_failed(err), cx);
-                });
+                if let Some(reply) = reply {
+                    let _ = reply.send(Err(CommandError::failed(err)));
+                } else {
+                    notification_center(cx).update(cx, |center, cx| {
+                        center.push(notices::open_session_failed(err), cx);
+                    });
+                }
                 return;
             }
         };
-        let (session_id, handle, scrollback_id) = adopted;
-        let pane_id = self.alloc_pane();
-        let tab_id = self.tabs.update(cx, |s, cx| {
-            s.open_workspace(session_id, session.cwd.clone(), cx)
-        });
-        let view = self.new_terminal_view(handle, tab_id, pane_id, window, cx);
-        self.panes.insert(
-            pane_id,
-            PaneEntry {
+        self.attaching_sessions.insert(host_session_id);
+        let cwd = session.cwd.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let AdoptedSession {
                 session_id,
-                view,
+                handle,
                 scrollback_id,
-            },
-        );
-        self.register_pane(pane_id, PaneKind::Terminal);
-        self.layouts.insert(tab_id, WorkspaceLayout::new(pane_id));
-        self.focus_active(window, cx);
-        self.save_session_soon(cx);
-    }
-}
-
-impl Workspace {
-    /// Whether the detached session host is enabled; tells the user if not.
-    fn require_host(&self, cx: &mut Context<Self>) -> bool {
-        if terminal_settings(cx).session_host() == SessionHostMode::Detached {
-            return true;
-        }
-        notification_center(cx).update(cx, |center, cx| center.push(notices::host_off(), cx));
-        false
-    }
-
-    /// `Terminal: Background Host — Restart`: ask first (it ends the sessions
-    /// of every window), then [`Self::restart_host_now`] on confirmation.
-    pub(crate) fn restart_host_command(&mut self, cx: &mut Context<Self>) {
-        if !self.require_host(cx) {
-            return;
-        }
-        let control = host_control(cx);
-        cx.spawn(async move |this, cx| {
-            let sessions = control.list().await.map_or(0, |list| list.len());
-            this.update(cx, |this, cx| {
-                this.host_restart_offered = notification_center(cx).update(cx, |center, cx| {
-                    center.push(notices::restart_confirm(restart_prompt(sessions)), cx)
-                });
+                attached,
+            } = adopted;
+            let attached = attached
+                .await
+                .unwrap_or_else(|_| Err("the attach was abandoned".to_string()));
+            this.update_in(cx, |this, window, cx| {
+                this.attaching_sessions.remove(&host_session_id);
+                if let Err(err) = attached {
+                    this.registry.close(session_id);
+                    if let Some(reply) = reply {
+                        let _ = reply.send(Err(CommandError::failed(err)));
+                    } else {
+                        notification_center(cx).update(cx, |center, cx| {
+                            center.push(notices::open_session_failed(err), cx);
+                        });
+                    }
+                    return;
+                }
+                let pane_id = this.alloc_pane();
+                let tab_id = this
+                    .tabs
+                    .update(cx, |s, cx| s.open_workspace(session_id, cwd, cx));
+                let view = this.new_terminal_view(handle, tab_id, pane_id, window, cx);
+                this.panes.set_terminal(
+                    pane_id,
+                    PaneEntry {
+                        session_id,
+                        view,
+                        scrollback_id,
+                    },
+                );
+                this.register_pane(pane_id, PaneKind::Terminal);
+                this.layouts.insert(tab_id, WorkspaceLayout::new(pane_id));
+                this.focus_active(window, cx);
+                let result = this.created(tab_id, pane_id, cx);
+                if let Some(reply) = reply {
+                    let _ = reply.send(Ok(result));
+                }
             })
             .ok();
         })
         .detach();
     }
+}
 
-    /// Stop the background host with all its sessions and start a fresh one.
-    pub(crate) fn restart_host_now(&self, cx: &mut Context<Self>) {
+impl Workspace {
+    /// `Terminal: Background Host — Restart`: ask first (it ends the sessions
+    /// of every window), then [`Self::restart_host_now`] on confirmation.
+    pub(crate) fn restart_host_command(&mut self, cx: &mut Context<Self>) {
+        labonair_commands::dispatch_user(
+            cx,
+            labonair_terminal::command_ids::RESTART_BACKGROUND_HOST,
+            serde_json::Value::Null,
+        );
+    }
+
+    pub(crate) fn restart_background_host_command(
+        &mut self,
+        actor: Actor,
+        force: bool,
+        cx: &mut Context<Self>,
+    ) -> Task<CommandResult> {
+        if actor == Actor::Automation && !force {
+            return Task::ready(Err(CommandError::confirmation_required(
+                "restarting the background host ends its sessions; repeat with `force`",
+            )));
+        }
+        if actor == Actor::Automation {
+            return self.restart_host_now(cx);
+        }
+        let (reply, receiver) = oneshot::channel();
+        match self
+            .queue_host_confirmation(PendingHostConfirmation::RestartBackgroundHost(reply), cx)
+        {
+            Ok(_) => cx.spawn(async move |_, _| {
+                receiver.await.unwrap_or_else(|_| {
+                    Err(CommandError::unavailable(
+                        "the workspace closed before the host restarted",
+                    ))
+                })
+            }),
+            Err(error) => Task::ready(Err(error)),
+        }
+    }
+
+    pub(crate) fn quit_stop_all_sessions_command(
+        &mut self,
+        actor: Actor,
+        force: bool,
+        reply: DecisionSender,
+        cx: &mut Context<Self>,
+    ) -> CommandResult {
+        if actor == Actor::Automation && !force {
+            return Err(CommandError::confirmation_required(
+                "quitting and stopping all sessions requires confirmation; repeat with `force`",
+            ));
+        }
+        if actor == Actor::Automation {
+            self.quit_and_stop_all_sessions(cx);
+            reply.send(Decision::Confirmed);
+            return Ok(serde_json::Value::Null);
+        }
+        self.queue_host_confirmation(PendingHostConfirmation::QuitAndStopAllSessions(reply), cx)
+    }
+
+    fn queue_host_confirmation(
+        &mut self,
+        pending: PendingHostConfirmation,
+        cx: &mut Context<Self>,
+    ) -> CommandResult {
+        if self.pending_host_confirmation.is_some()
+            || self.pending_quit.is_some()
+            || !self.pending_close.is_empty()
+        {
+            return Err(CommandError::unavailable(
+                "another confirmation is already waiting for an answer",
+            ));
+        }
+        self.pending_host_confirmation = Some(pending);
+        cx.notify();
+        Ok(serde_json::Value::Null)
+    }
+
+    pub(crate) fn cancel_host_confirmation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(pending) = self.pending_host_confirmation.take() {
+            match pending {
+                PendingHostConfirmation::QuitAndStopAllSessions(reply) => {
+                    reply.send(Decision::Cancelled)
+                }
+                PendingHostConfirmation::RestartBackgroundHost(reply) => {
+                    let _ = reply.send(Err(CommandError::cancelled()));
+                }
+                PendingHostConfirmation::KillBackgroundSession { reply, .. } => {
+                    let _ = reply.send(Err(CommandError::cancelled()));
+                }
+            }
+            self.focus_active(window, cx);
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn confirm_host_confirmation(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(pending) = self.pending_host_confirmation.take() else {
+            return;
+        };
+        match pending {
+            PendingHostConfirmation::RestartBackgroundHost(reply) => {
+                let task = self.restart_host_now(cx);
+                cx.spawn(async move |_, _| {
+                    let _ = reply.send(task.await);
+                })
+                .detach();
+            }
+            PendingHostConfirmation::QuitAndStopAllSessions(reply) => {
+                self.quit_and_stop_all_sessions(cx);
+                reply.send(Decision::Confirmed);
+            }
+            PendingHostConfirmation::KillBackgroundSession { id, reply, .. } => {
+                self.end_background_session(id, reply, window, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    /// `Terminal: Background Host — Start`.
+    pub(crate) fn start_host_command(&mut self, cx: &mut Context<Self>) {
         let control = host_control(cx);
         cx.spawn(async move |_this, cx| {
-            let note = match control.restart().await {
-                Ok(()) => notices::host_restarted(),
-                Err(error) => notices::host_restart_failed(error),
+            let note = match control.start().await {
+                Ok(()) => notices::host_started(),
+                Err(error) => notices::host_start_failed(error),
             };
             cx.update(|cx| notification_center(cx).update(cx, |center, cx| center.push(note, cx)))
                 .ok();
@@ -451,74 +592,64 @@ impl Workspace {
         .detach();
     }
 
-    /// The focused pane's hosted session: `(pane, host session id)`.
-    fn active_hosted(&self, cx: &App) -> Option<(PaneId, u64)> {
-        let (_, pane) = self.active_pane(cx)?;
-        let id = self
-            .panes
-            .get(&pane)?
-            .view
-            .read(cx)
-            .handle()
-            .host_session_id()?;
-        Some((pane, id))
+    /// Stop the background host with all its sessions and start a fresh one.
+    pub(crate) fn restart_host_now(&self, cx: &mut Context<Self>) -> Task<CommandResult> {
+        let control = host_control(cx);
+        cx.spawn(async move |_, cx| match control.restart().await {
+            Ok(()) => {
+                cx.update(|cx| {
+                    notification_center(cx)
+                        .update(cx, |center, cx| center.push(notices::host_restarted(), cx))
+                })
+                .ok();
+                Ok(serde_json::Value::Null)
+            }
+            Err(error) => Err(CommandError::failed(error)),
+        })
     }
 
+    /// The focused pane's hosted session: `(pane, host session id)`.
     fn notify_not_hosted(cx: &mut Context<Self>) {
         notification_center(cx).update(cx, |center, cx| center.push(notices::not_hosted(), cx));
     }
 
-    /// `Terminal: Kill Session`: end the focused hosted session. A running
-    /// foreground job goes through the close confirmation (ADR 0026); else the
-    /// session ends at once, like `Close` in Manage Terminals.
-    pub(crate) fn kill_active_hosted_session(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some((pane, host_id)) = self.active_hosted(cx) else {
-            Self::notify_not_hosted(cx);
-            return;
-        };
-        if self.pane_close_ends_foreground_job(pane, cx) {
-            self.close_pane_id(pane, window, cx);
-        } else {
-            self.kill_background_terminal(host_id, window, cx);
-        }
-    }
-
-    /// `Terminal: Detach`: close the focused hosted pane's view, keep its
-    /// session running (it shows up as an orphan in Manage Terminals).
-    pub(crate) fn detach_active_hosted_session(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some((pane, _)) = self.active_hosted(cx) else {
-            Self::notify_not_hosted(cx);
-            return;
-        };
-        self.detach_hosted_pane(pane, window, cx);
-    }
-
-    /// Close `pane` through the normal close path with the lifecycle table's
-    /// explicit-detach row (no confirmation, the session survives).
-    pub(crate) fn detach_hosted_pane(
+    pub(crate) fn kill_terminal_session(
         &mut self,
         pane: PaneId,
+        actor: Actor,
+        force: bool,
+        reply: DecisionSender,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
-        let Some(tab) = self.tab_of_pane(pane) else {
-            return;
+    ) -> CommandResult {
+        let Some((host_id, session_id)) = self.panes.terminal(pane).map(|entry| {
+            (
+                entry.view.read(cx).handle().host_session_id(),
+                entry.session_id,
+            )
+        }) else {
+            return Err(CommandError::unavailable("the terminal pane is gone"));
         };
-        self.detaching_pane = Some(pane);
-        if self.layouts.get(&tab).map_or(1, |l| l.len()) <= 1 {
-            self.do_close(tab, window, cx);
-        } else {
-            self.do_close_pane(pane, window, cx);
+        let target = self
+            .close_target_of_pane(pane)
+            .ok_or_else(|| CommandError::unavailable("the terminal pane is gone"))?;
+        self.check_close_target_for_command(target, cx)?;
+        let foreground_job = self.pane_close_ends_foreground_job(pane, cx);
+        if foreground_job && actor == Actor::Automation && !force {
+            return Err(CommandError::confirmation_required(
+                "closing this would lose work; repeat with `force` to close without asking",
+            ));
         }
-        self.detaching_pane = None;
+        if foreground_job && actor == Actor::User && !force {
+            self.queue_close_for_command(target, reply, window, cx)?;
+            return Ok(serde_json::Value::Null);
+        }
+        if host_id != 0 && !foreground_job {
+            self.registry.kill(session_id);
+        }
+        self.close_target_for_command(target, window, cx)?;
+        reply.send(Decision::Confirmed);
+        Ok(serde_json::Value::Null)
     }
 
     /// Run a hosted-session menu action on `pane`.
@@ -529,26 +660,45 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // These also apply to panes without a hosted session.
+        match action {
+            HostedAction::Details => return self.show_host_status(cx),
+            HostedAction::ShowHostLog => return self.show_host_log(window, cx),
+            HostedAction::ClosePane => return self.close_pane_id(pane, window, cx),
+            HostedAction::EditHost => return self.open_hosts_settings(cx),
+            HostedAction::ToggleSshLog => return self.toggle_ssh_log(pane, cx),
+            _ => {}
+        }
         let Some(id) = self
             .panes
-            .get(&pane)
-            .and_then(|e| e.view.read(cx).handle().host_session_id())
+            .terminal(pane)
+            .map(|e| e.view.read(cx).handle().host_session_id())
         else {
             Self::notify_not_hosted(cx);
             return;
         };
         match action {
-            HostedAction::Detach => self.detach_hosted_pane(pane, window, cx),
-            HostedAction::Kill => {
-                if self.pane_close_ends_foreground_job(pane, cx) {
-                    self.close_pane_id(pane, window, cx);
+            HostedAction::Recover(command) => {
+                if command == labonair_terminal::command_ids::START_HOST_NEW_SHELL {
+                    self.start_host_new_shell(Some(pane), window, cx);
+                } else if command == labonair_terminal::command_ids::RECONNECT_TO_HOST {
+                    self.reconnect_pane_to_host(pane, cx);
                 } else {
-                    self.kill_background_terminal(id, window, cx);
+                    self.restart_host_command(cx);
                 }
             }
+            HostedAction::Kill if id == 0 => self.close_pane_id(pane, window, cx),
+            HostedAction::Kill => labonair_commands::dispatch_user(
+                cx,
+                labonair_terminal::command_ids::KILL_BACKGROUND_SESSION,
+                serde_json::json!({"session": id}),
+            ),
             HostedAction::ShowInTerminals => cx.emit(crate::WorkspaceEvent::ManageTerminals),
             HostedAction::CopyInfo => {
-                let handle = self.panes[&pane].view.read(cx).handle().clone();
+                let Some(entry) = self.panes.terminal(pane) else {
+                    return;
+                };
+                let handle = entry.view.read(cx).handle().clone();
                 let tab = self
                     .tab_of_pane(pane)
                     .and_then(|t| self.tabs.read(cx).get(t).cloned());
@@ -567,28 +717,16 @@ impl Workspace {
                 );
                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
             }
+            HostedAction::Details
+            | HostedAction::ShowHostLog
+            | HostedAction::ClosePane
+            | HostedAction::EditHost
+            | HostedAction::ToggleSshLog => {}
         }
     }
 
-    /// `Terminal: Take Resize Control` (the shared-view banner action).
-    pub(crate) fn take_terminal_resize_control(&mut self, cx: &mut Context<Self>) {
-        let Some(view) = self
-            .active_hosted(cx)
-            .and_then(|(pane, _)| self.panes.get(&pane))
-        else {
-            Self::notify_not_hosted(cx);
-            return;
-        };
-        let result = view.view.read(cx).handle().request_host_resize_control();
-        labonair_notifications::notify_err("Could not take terminal resize control", result, cx);
-    }
-
-    /// `Terminal: Reconnect to Host` (the host-disconnected banner action).
-    pub(crate) fn reconnect_terminal_to_host(&mut self, cx: &mut Context<Self>) {
-        let Some(view) = self
-            .active_hosted(cx)
-            .and_then(|(pane, _)| self.panes.get(&pane))
-        else {
+    fn reconnect_pane_to_host(&mut self, pane: PaneId, cx: &mut Context<Self>) {
+        let Some(view) = self.panes.terminal(pane) else {
             Self::notify_not_hosted(cx);
             return;
         };
@@ -596,11 +734,158 @@ impl Workspace {
         labonair_notifications::notify_err("Could not reattach the session", result, cx);
     }
 
-    /// `Terminal: Background Host — Show Status`.
-    pub(crate) fn show_host_status(&mut self, cx: &mut Context<Self>) {
-        if !self.require_host(cx) {
+    /// `Terminal: Start Host and New Shell Here`: replace the ended hosted
+    /// session of `pane` (default: the focused one) with a new one.
+    pub(crate) fn start_host_new_shell(
+        &mut self,
+        pane: Option<PaneId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let target = pane
+            .or_else(|| self.active_pane(cx).map(|(_, pane)| pane))
+            .filter(|pane| {
+                self.panes.terminal(*pane).is_some_and(|entry| {
+                    matches!(
+                        entry.view.read(cx).handle().hosted_link(),
+                        HostedLink::HostStopped | HostedLink::SessionLost
+                    )
+                })
+            });
+        let Some((pane, tab)) = target.and_then(|pane| Some((pane, self.tab_of_pane(pane)?)))
+        else {
+            notification_center(cx).update(cx, |center, cx| {
+                center.push(notices::session_not_ended(), cx);
+            });
+            return;
+        };
+        // Only a stopped host has to be started; a running one just gets a
+        // new shell for the lost session (ADR 0004).
+        let stopped = self.panes.terminal(pane).is_some_and(|entry| {
+            entry.view.read(cx).handle().hosted_link() == HostedLink::HostStopped
+        });
+        if stopped {
+            self.start_host_then_resume(pane, tab, window, cx);
             return;
         }
+        self.resume_in_new_shell(pane, tab, window, cx);
+    }
+
+    fn resume_in_new_shell(
+        &mut self,
+        pane: PaneId,
+        tab: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // A lost server connection must come back first: no session can be
+        // created without it. The pane resumes once the server is up.
+        if self.session_server_down(cx) {
+            self.retry_session_server(cx);
+            self.pending_resume.push(pane);
+            cx.notify();
+            return;
+        }
+        self.respawn_terminal_pane(tab, pane, window, cx);
+    }
+
+    /// Start the host off the UI thread (it recreates the sessions of its
+    /// snapshot, ADR 0008). A pane whose session came back under its own key
+    /// has already reattached; any other gets a new shell.
+    fn start_host_then_resume(
+        &mut self,
+        pane: PaneId,
+        tab: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let control = host_control(cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let started = control.start().await;
+            this.update_in(cx, |this, window, cx| {
+                if let Err(error) = started {
+                    notification_center(cx).update(cx, |center, cx| {
+                        center.push(notices::host_start_failed(error), cx);
+                    });
+                    return;
+                }
+                let still_gone = this.panes.terminal(pane).is_some_and(|entry| {
+                    matches!(
+                        entry.view.read(cx).handle().hosted_link(),
+                        HostedLink::HostStopped | HostedLink::SessionLost
+                    )
+                });
+                if still_gone {
+                    this.resume_in_new_shell(pane, tab, window, cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Queue a pane whose session the running host no longer has for an
+    /// automatic resume (once per loss). Called from the periodic sync.
+    pub(crate) fn queue_lost_sessions(&mut self, cx: &App) {
+        let lost: Vec<PaneId> = self
+            .panes
+            .terminals()
+            .filter(|(_, e)| e.view.read(cx).handle().hosted_link() == HostedLink::SessionLost)
+            .map(|(id, _)| id)
+            .collect();
+        for (id, record) in self.panes.records_mut() {
+            let lost = lost.contains(&id);
+            if lost && !record.auto_resumed {
+                self.pending_resume.push(id);
+            }
+            record.auto_resumed = lost;
+        }
+    }
+
+    /// Resume the queued panes in a new shell with their scrollback.
+    pub(crate) fn resume_lost_sessions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.pending_resume.is_empty() {
+            return;
+        }
+        if self.session_server_down(cx) {
+            // Reconnect once; the render after the connection change retries.
+            if !self.resume_waits_for_server {
+                self.resume_waits_for_server = true;
+                self.retry_session_server(cx);
+            }
+            return;
+        }
+        self.resume_waits_for_server = false;
+        for pane in std::mem::take(&mut self.pending_resume) {
+            if let Some(tab) = self.tab_of_pane(pane) {
+                self.respawn_terminal_pane(tab, pane, window, cx);
+            }
+        }
+    }
+
+    fn toggle_ssh_log(&mut self, pane: PaneId, cx: &mut Context<Self>) {
+        let Some(entry) = self.panes.terminal(pane) else {
+            return;
+        };
+        let log = self
+            .panes
+            .ssh(pane)
+            .and_then(|tab| self.ssh_store(cx).read(cx).get(&tab.ssh_id))
+            .map(|connection| connection.log.clone())
+            .unwrap_or_default();
+        entry
+            .view
+            .update(cx, |view, cx| view.toggle_ssh_log(log, cx));
+    }
+
+    /// `Terminal: Background Host — Show Log`.
+    pub(crate) fn show_host_log(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let path = host_control(cx).log_path();
+        self.open_file(path.to_string_lossy().into_owned(), false, window, cx);
+    }
+
+    /// `Terminal: Background Host — Show Status`.
+    pub(crate) fn show_host_status(&mut self, cx: &mut Context<Self>) {
         let control = host_control(cx);
         cx.spawn(async move |_this, cx| {
             let note = match control.list().await {
@@ -618,9 +903,6 @@ impl Workspace {
 
     /// `Terminal: Background Host — Remove Exited Sessions`.
     pub(crate) fn remove_exited_background_sessions(&mut self, cx: &mut Context<Self>) {
-        if !self.require_host(cx) {
-            return;
-        }
         let control = host_control(cx);
         cx.spawn(async move |_this, cx| {
             let note = match control.remove_exited().await {
@@ -633,30 +915,12 @@ impl Workspace {
         .detach();
     }
 
-    /// `Terminal: Quit and Stop All Sessions`: save the session snapshot like a
-    /// normal window close, stop the background host with all its sessions,
-    /// then quit. App-bound sessions end with the process as usual. Never
-    /// blocks the UI thread: the host call has a hard timeout, and a timeout
-    /// is logged and the app quits anyway.
+    /// Stop the background host with all its sessions, then quit without
+    /// asking. Never blocks the UI thread: the host call has a hard timeout,
+    /// and a timeout is logged and the app quits anyway.
     pub fn quit_and_stop_all_sessions(&mut self, cx: &mut Context<Self>) {
-        let save = (terminal_settings(cx).session_host() == SessionHostMode::Detached).then(|| {
-            let capture = self.session_capture(cx);
-            let data_dir = labonair_filesystem::paths::data_dir();
-            cx.background_executor().spawn(async move {
-                let saved =
-                    crate::shared_workspace::run_bounded(QUIT_SCROLLBACK_TIMEOUT, move || {
-                        super::persist_scrollback_captures(&data_dir, capture.scrollbacks)
-                    });
-                if saved.is_none() {
-                    tracing::warn!("scrollback save timed out before quit; quitting anyway");
-                }
-            })
-        });
         let control = host_control(cx);
         cx.spawn(async move |this, cx| {
-            if let Some(save) = save {
-                save.await;
-            }
             if quit_action(QuitMode::StopAllSessions) == QuitAction::StopAll {
                 if let Err(error) = control.stop_all().await {
                     tracing::warn!(%error, "background host not stopped before quit");
@@ -664,7 +928,7 @@ impl Workspace {
             }
             // Commit the last layout and drop the lease (bounded), as a window
             // close does; `cx.quit()` does not run the window-close hook.
-            let _ = this.update(cx, |this, cx| this.release_shared_lease(cx));
+            let _ = this.update(cx, |this, cx| this.close_session_server(cx));
             let _ = cx.update(|cx| cx.quit());
         })
         .detach();
@@ -676,17 +940,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn hosted_menu_only_for_hosted_terminals() {
-        assert!(hosted_menu_specs(false).is_empty());
-        let labels: Vec<_> = hosted_menu_specs(true).iter().map(|s| s.1).collect();
+    fn hosted_menu_lists_the_host_session_actions() {
+        let labels: Vec<_> = hosted_menu_specs().iter().map(|s| s.1).collect();
         assert_eq!(
             labels,
-            [
-                "Detach (keep session running)",
-                "Kill Session",
-                "Show in Terminals",
-                "Copy Session Info"
-            ]
+            ["Kill Session", "Show in Terminals", "Copy Session Info"]
         );
     }
 
@@ -697,19 +955,5 @@ mod tests {
             "Host session: 7\nLabel: Ciel\nCwd: /work/Ciel\nAttached views: 2\nState: running"
         );
         assert!(session_info_text(1, "x", None, 1, "exited (0)").contains("Cwd: -"));
-    }
-
-    #[test]
-    fn restart_confirm_label_covers_known_and_unknown_count() {
-        assert!(restart_confirm_label(Some(3)).contains("end 3 sessions in all windows"));
-        assert!(restart_confirm_label(None).contains("all windows"));
-    }
-
-    #[test]
-    fn restart_prompt_states_the_count_and_all_windows() {
-        let one = restart_prompt(1);
-        assert!(one.contains("1 session ") && one.contains("ALL app windows"));
-        assert!(restart_prompt(0).contains("0 sessions"));
-        assert!(restart_prompt(5).contains("5 sessions"));
     }
 }

@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Snenjih
 
 //! Exit-fade plumbing for the workspace-owned floating surfaces (popovers and
-//! context menus, R10-002). Each is a `MenuSlot` (ui-kit `PresenceSlot`: the
+//! context menus). Each is a `MenuSlot` (ui-kit `PresenceSlot`: the
 //! surface data plus its open/closing/closed state); the helpers here dismiss
 //! them with a fade and tick them once per render.
 
@@ -54,7 +54,6 @@ impl Workspace {
     pub(crate) fn close_new_space_menu(&mut self, cx: &mut Context<Self>) {
         let motion = self.motion(cx);
         self.new_space_menu.close(&motion);
-        self.new_space_search.clear();
         cx.notify();
     }
 

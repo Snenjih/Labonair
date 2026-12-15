@@ -3,25 +3,22 @@
 
 //! Safe setup and inspection for the user-facing Labonair agent skill.
 
-use labonair_command_palette_core::{CommandDescriptor, CommandId, CommandProvider};
+use labonair_commands_core::{Access, CommandDescriptor, CommandId, ResultSchema, Scope};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
 pub const INSTALL_COMMAND: CommandId = CommandId::new("cli::InstallLabonairForAgents");
-pub const SKILL_TEXT: &str = "---\nname: labonair\ndescription: Use Labonair terminal, workspace, pane, and automation commands safely.\n---\n\n<!-- labonair-managed-skill-v1 -->\n\nBefore using Labonair, read the installed CLI help with `labonair help`. Discover available automation methods with `labonair api list`, and read a method's current schema with `labonair api describe METHOD`. Do not assume command arguments from memory when the installed CLI can describe them.\n\nUse the CLI only for the operation the user requested. Prefer `--json` for machine-readable output. Avoid sending secrets or private command arguments to public event subscriptions.\n";
-
-#[derive(Clone, Copy, Debug, Default)]
-pub struct InstallCommandProvider;
-
-impl CommandProvider for InstallCommandProvider {
-    fn commands(&self) -> Vec<CommandDescriptor> {
-        vec![CommandDescriptor::new(
-            INSTALL_COMMAND,
-            "Install Labonair for Agents",
-            "Application",
-        )]
-    }
+pub fn command_descriptor() -> CommandDescriptor {
+    CommandDescriptor::new(
+        INSTALL_COMMAND,
+        "Install Labonair for Agents",
+        "Application",
+    )
+    .with_access(Access::Change)
+    .with_scope(Scope::App)
+    .with_result(ResultSchema::none())
 }
+pub const SKILL_TEXT: &str = "---\nname: labonair\ndescription: Use Labonair terminal, workspace, pane, and automation commands safely.\n---\n\n<!-- labonair-managed-skill-v1 -->\n\nBefore using Labonair, read the installed CLI help with `labonair help`. Discover available automation methods with `labonair api list`, and read a method's current schema with `labonair api describe METHOD`. Do not assume command arguments from memory when the installed CLI can describe them.\n\nUse the CLI only for the operation the user requested. Prefer `--json` for machine-readable output. Avoid sending secrets or private command arguments to public event subscriptions.\n";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -378,10 +375,7 @@ fn write_generated(target: &Path, replace_file: bool) -> Result<(), SkillError> 
         }
         _ => {}
     }
-    let nonce = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
+    let nonce = uuid::Uuid::new_v4();
     let temporary = skill_dir.join(format!(".SKILL.md.{}.{}.tmp", std::process::id(), nonce));
     let write = (|| {
         use std::io::Write;

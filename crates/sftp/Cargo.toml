@@ -8,3 +8,6 @@ license = "GPL-3.0-or-later"
 labonair-errors = { path = "../errors" }
 labonair-ssh = { path = "../ssh" }
 serde = { workspace = true }
+
+[lints]
+workspace = true

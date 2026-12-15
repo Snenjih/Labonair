@@ -10,11 +10,12 @@
 
 use base64::Engine as _;
 use labonair_persistence::Database;
+use labonair_secrets::CREDENTIAL_SERVICE;
 use labonair_secrets::{delete_password, store_password, SecretsState};
 use labonair_util::time::now_millis;
+use rusqlite::OptionalExtension;
 use std::path::Path;
 
-const CRED_SERVICE: &str = "labonair-cred";
 const SELECT_CREDS: &str =
     "SELECT id, name, cred_type, key_path, key_type, public_key, has_secret, created_at FROM credentials";
 
@@ -28,12 +29,6 @@ pub struct Credential {
     pub public_key: Option<String>,
     pub has_secret: bool,
     pub created_at: i64,
-}
-
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-pub struct HostRef {
-    pub id: String,
-    pub name: String,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -58,6 +53,30 @@ fn row_to_credential(row: &rusqlite::Row<'_>) -> rusqlite::Result<Credential> {
     })
 }
 
+/// Fields of a credential to create. `secret` is stored in the secrets
+/// store, never in SQLite.
+#[derive(Debug, Clone, Default)]
+pub struct NewCredential {
+    pub name: String,
+    pub cred_type: String,
+    pub key_path: Option<String>,
+    pub key_type: Option<String>,
+    pub public_key: Option<String>,
+    pub secret: Option<String>,
+}
+
+/// Fields of a credential to change; `None` leaves a field untouched, an
+/// empty `secret` deletes the stored secret.
+#[derive(Debug, Clone, Default)]
+pub struct CredentialPatch {
+    pub name: Option<String>,
+    pub cred_type: Option<String>,
+    pub key_path: Option<String>,
+    pub key_type: Option<String>,
+    pub public_key: Option<String>,
+    pub secret: Option<String>,
+}
+
 /// Return all credential metadata. Secret values never enter this model.
 pub async fn credentials_get_all(database: &Database) -> Result<Vec<Credential>, String> {
     let connection = database.0.lock().map_err(|error| error.to_string())?;
@@ -72,17 +91,19 @@ pub async fn credentials_get_all(database: &Database) -> Result<Vec<Credential>,
     Ok(credentials)
 }
 
-#[allow(clippy::too_many_arguments)]
 pub async fn credentials_create(
     database: &Database,
     secrets: &SecretsState,
-    name: String,
-    cred_type: String,
-    key_path: Option<String>,
-    key_type: Option<String>,
-    public_key: Option<String>,
-    secret: Option<String>,
+    new: NewCredential,
 ) -> Result<Credential, String> {
+    let NewCredential {
+        name,
+        cred_type,
+        key_path,
+        key_type,
+        public_key,
+        secret,
+    } = new;
     let id = uuid::Uuid::new_v4().to_string();
     let created_at = now_millis();
     let has_secret = secret
@@ -110,7 +131,7 @@ pub async fn credentials_create(
     }
     if let Some(secret) = secret {
         if !secret.is_empty() {
-            store_password(secrets, CRED_SERVICE, &id, &secret)?;
+            store_password(secrets, CREDENTIAL_SERVICE, &id, &secret)?;
         }
     }
     let connection = database.0.lock().map_err(|error| error.to_string())?;
@@ -123,18 +144,20 @@ pub async fn credentials_create(
         .map_err(|error| error.to_string())
 }
 
-#[allow(clippy::too_many_arguments)]
 pub async fn credentials_update(
     database: &Database,
     secrets: &SecretsState,
     id: String,
-    name: Option<String>,
-    cred_type: Option<String>,
-    key_path: Option<String>,
-    key_type: Option<String>,
-    public_key: Option<String>,
-    secret: Option<String>,
+    patch: CredentialPatch,
 ) -> Result<Credential, String> {
+    let CredentialPatch {
+        name,
+        cred_type,
+        key_path,
+        key_type,
+        public_key,
+        secret,
+    } = patch;
     {
         let connection = database.0.lock().map_err(|error| error.to_string())?;
         if let Some(value) = &name {
@@ -180,14 +203,14 @@ pub async fn credentials_update(
     }
     if let Some(secret) = secret {
         if secret.is_empty() {
-            let _ = delete_password(secrets, CRED_SERVICE, &id);
+            let _ = delete_password(secrets, CREDENTIAL_SERVICE, &id);
             let connection = database.0.lock().map_err(|error| error.to_string())?;
             let _ = connection.execute(
                 "UPDATE credentials SET has_secret=0 WHERE id=?1",
                 rusqlite::params![id],
             );
         } else {
-            store_password(secrets, CRED_SERVICE, &id, &secret)?;
+            store_password(secrets, CREDENTIAL_SERVICE, &id, &secret)?;
             let connection = database.0.lock().map_err(|error| error.to_string())?;
             let _ = connection.execute(
                 "UPDATE credentials SET has_secret=1 WHERE id=?1",
@@ -213,14 +236,15 @@ pub async fn credentials_delete(
 ) -> Result<(), String> {
     let key_path: Option<String> = {
         let connection = database.0.lock().map_err(|error| error.to_string())?;
-        connection
+        let key_path = connection
             .query_row(
                 "SELECT key_path FROM credentials WHERE id=?1",
                 rusqlite::params![id],
                 |row| row.get(0),
             )
-            .ok()
-            .flatten()
+            .optional()
+            .map_err(|error| error.to_string())?;
+        key_path.ok_or_else(|| "Not found: credential does not exist".to_string())?
     };
     {
         let connection = database.0.lock().map_err(|error| error.to_string())?;
@@ -233,11 +257,15 @@ pub async fn credentials_delete(
                 rusqlite::params![id],
             )
             .map_err(|error| error.to_string())?;
-        connection
+        if connection
             .execute("DELETE FROM credentials WHERE id=?1", rusqlite::params![id])
-            .map_err(|error| error.to_string())?;
+            .map_err(|error| error.to_string())?
+            == 0
+        {
+            return Err("Not found: credential does not exist".to_string());
+        }
     }
-    let _ = delete_password(secrets, CRED_SERVICE, &id);
+    let _ = delete_password(secrets, CREDENTIAL_SERVICE, &id);
 
     if let Some(path) = key_path {
         let keys_dir = data_dir.join("keys");
@@ -247,27 +275,6 @@ pub async fn credentials_delete(
         }
     }
     Ok(())
-}
-
-pub async fn credentials_get_hosts_using(
-    database: &Database,
-    id: String,
-) -> Result<Vec<HostRef>, String> {
-    let connection = database.0.lock().map_err(|error| error.to_string())?;
-    let mut statement = connection
-        .prepare("SELECT id, name FROM hosts WHERE credential_id=?1 ORDER BY name")
-        .map_err(|error| error.to_string())?;
-    let references = statement
-        .query_map(rusqlite::params![id], |row| {
-            Ok(HostRef {
-                id: row.get(0)?,
-                name: row.get(1)?,
-            })
-        })
-        .map_err(|error| error.to_string())?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|error| error.to_string())?;
-    Ok(references)
 }
 
 fn ssh_wire_string(value: &[u8]) -> Vec<u8> {
@@ -368,7 +375,7 @@ pub async fn credential_generate_keypair(
             .map_err(|error| error.to_string())?;
     }
     if let Some(passphrase) = passphrase.as_deref().filter(|value| !value.is_empty()) {
-        store_password(secrets, CRED_SERVICE, &cred_id, passphrase)?;
+        store_password(secrets, CREDENTIAL_SERVICE, &cred_id, passphrase)?;
         let connection = database.0.lock().map_err(|error| error.to_string())?;
         let _ = connection.execute(
             "UPDATE credentials SET has_secret=1 WHERE id=?1",
@@ -383,6 +390,8 @@ pub async fn credential_generate_keypair(
 
 #[cfg(test)]
 mod tests {
+    use crate::NewCredential;
+
     fn pem_for(key_type: &str, passphrase: Option<&str>) -> String {
         let key = match key_type {
             "ed25519" => openssl::pkey::PKey::generate_ed25519().unwrap(),
@@ -443,12 +452,11 @@ mod tests {
         let credential = block_on(credentials_create(
             &database,
             &secrets,
-            "deploy".into(),
-            "key".into(),
-            None,
-            None,
-            None,
-            None,
+            NewCredential {
+                name: "deploy".into(),
+                cred_type: "key".into(),
+                ..Default::default()
+            },
         ))
         .unwrap();
         database
@@ -502,12 +510,11 @@ mod tests {
         let credential = block_on(credentials_create(
             &database,
             &secrets,
-            "k".into(),
-            "key".into(),
-            None,
-            None,
-            None,
-            None,
+            NewCredential {
+                name: "k".into(),
+                cred_type: "key".into(),
+                ..Default::default()
+            },
         ))
         .unwrap();
         let result = block_on(credential_generate_keypair(

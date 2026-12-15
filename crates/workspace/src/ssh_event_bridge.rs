@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Snenjih
 
-//! SSH connection-event bridge (T17-008).
+//! SSH connection-event bridge.
 //!
 //! The workspace receives only the typed SSH connection contract. The concrete
 //! source is composed by the shell and may translate a platform event stream;

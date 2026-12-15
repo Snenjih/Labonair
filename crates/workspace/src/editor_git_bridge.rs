@@ -67,7 +67,7 @@ impl WorkspaceGitBridge {
         }
     }
 
-    pub fn set_context(&self, context: EditorGitContext) {
+    pub(crate) fn set_context(&self, context: EditorGitContext) {
         if let Ok(mut state) = self.state.lock() {
             if state.context != context {
                 state.context = context;
@@ -87,7 +87,7 @@ impl WorkspaceGitBridge {
 
     /// Drain only review intents. The returned actions are consumed by
     /// Workspace and never rendered as a second diff surface.
-    pub fn take_review_actions(&self) -> Vec<QueuedEditorGitAction> {
+    pub(crate) fn take_review_actions(&self) -> Vec<QueuedEditorGitAction> {
         self.state
             .lock()
             .map(|mut state| std::mem::take(&mut state.review_actions))

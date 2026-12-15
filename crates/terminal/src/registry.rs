@@ -1,167 +1,84 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Snenjih
 
-//! Local terminal session registry (T03-005).
+//! Terminal session registry.
 //!
-//! Owns every live local PTY-backed [`TerminalSession`] and hands out cheap,
-//! `Clone`able [`SessionHandle`]s keyed by a monotonic [`SessionId`]. Sessions
-//! run fully independently: each has its own PTY, its own reader thread and its
-//! own emulator, so any number can be alive at once and none is ever paused —
+//! Owns every live terminal session of the app and hands out cheap,
+//! `Clone`able [`SessionHandle`]s keyed by a monotonic [`SessionId`]. Every
+//! session lives in the host server (ADR 0006, ADR 0007): the registry holds
+//! the pane's local emulator plus the control surface towards the host. Any
+//! number of sessions can be alive at once and none is ever paused --
 //! switching which tab is *visible* is purely a UI concern and never touches
 //! this layer.
 //!
-//! # Interface for the Phase 3 tab system
+//! # Interface for the tab system
 //!
 //! The tab system does **not** own terminal logic. It holds an
-//! `Arc<TerminalRegistry>` plus, per local-terminal tab, a [`SessionId`]. It
-//! calls:
+//! `Arc<TerminalRegistry>` plus, per terminal tab, a [`SessionId`]. It calls:
 //!
-//! * [`TerminalRegistry::create`] when a new local terminal tab is opened —
-//!   passing the resolved shell, the inherited working directory (from the
-//!   previous tab's [`crate::SessionMetadata::cwd`], see T03-004) and an
-//!   optional startup command.
+//! * [`TerminalRegistry::create_with_host`] when a new terminal tab is
+//!   opened, with the [`SessionHost`](crate::SessionHost) that creates the
+//!   session in the host server.
 //! * [`TerminalRegistry::handle`] to get a [`SessionHandle`] for writing input,
 //!   resizing, rendering and draining events for the currently visible tab.
 //! * [`SessionHandle::status`] / [`SessionHandle::has_foreground_job`] to render
-//!   the "shell exited — click to restart" screen and the close-confirmation
-//!   prompt (Labonair's KeepTerminal behaviour).
-//! * [`SessionHandle::restart`] when the user clicks that screen — a fresh shell
-//!   is spawned in place with the same options, keeping the same [`SessionId`]
-//!   and therefore the same tab.
-//! * [`TerminalRegistry::close`] when a tab view is closed — local PTYs are
-//!   terminated, while Detached host sessions only detach this view.
+//!   the "shell exited" state and the close-confirmation prompt (Labonair's
+//!   KeepTerminal behaviour).
+//! * [`TerminalRegistry::close`] when a tab view is closed: the host session
+//!   is only detached, it keeps running in the host.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
 use crate::engine::{TermDimensions, TerminalEvent};
-use crate::host::{HostedLink, HostedSession, InProcessHost, SessionHost};
-use crate::session::{
-    ForegroundProcess, RemoteFeed, RemoteResizer, RemoteSession, RemoteWriter, SessionAccess,
-    SessionOptions, TerminalSession,
-};
+use crate::host::{HostedLink, HostedSession, SessionHost};
+use crate::session::{ForegroundProcess, SessionAccess, SessionOptions};
 use crate::TerminalColors;
 use labonair_util::sync::lock;
 
-/// The transport backing one registered session: a local PTY, an external
-/// (SSH) transport, or a session hosted by the detached session host. All
-/// expose the same operations to [`SessionHandle`]. Public only so a
-/// [`crate::SessionHost`] can return it.
-pub enum SessionBackend {
-    Local(TerminalSession),
-    Remote(RemoteSession),
-    /// A session living in the detached session host daemon (ADR 0009). It
-    /// reuses the [`RemoteSession`] / [`RemoteFeed`] seam: the host client
-    /// pumps daemon output into the feed and forwards writes/resizes.
-    Hosted(HostedSession),
-}
-
-impl SessionBackend {
+impl HostedSession {
     fn write(&self, bytes: &[u8]) -> Result<(), String> {
-        match self {
-            SessionBackend::Local(s) => s.write(bytes),
-            SessionBackend::Remote(s) => s.write(bytes),
-            SessionBackend::Hosted(s) => s.remote.write(bytes),
-        }
+        self.remote.write(bytes)
     }
 
     fn resize(&mut self, dimensions: TermDimensions) -> Result<(), String> {
-        match self {
-            SessionBackend::Local(s) => s.resize(dimensions),
-            SessionBackend::Remote(s) => s.resize(dimensions),
-            SessionBackend::Hosted(s) => s.remote.resize(dimensions),
-        }
+        self.remote.resize(dimensions)
     }
 
     fn set_colors(&self, colors: TerminalColors) -> Result<(), String> {
-        match self {
-            SessionBackend::Local(s) => s.set_colors(colors),
-            SessionBackend::Remote(s) => s.set_colors(colors),
-            SessionBackend::Hosted(s) => s.remote.set_colors(colors),
-        }
+        self.remote.set_colors(colors)
     }
 
     fn drain_events(&self) -> Vec<TerminalEvent> {
-        match self {
-            SessionBackend::Local(s) => s.drain_events(),
-            SessionBackend::Remote(s) => s.drain_events(),
-            SessionBackend::Hosted(s) => s.remote.drain_events(),
-        }
+        self.remote.drain_events()
     }
 
     fn has_foreground_job(&self) -> bool {
-        match self {
-            SessionBackend::Local(s) => s.has_foreground_job(),
-            SessionBackend::Remote(_) => false,
-            SessionBackend::Hosted(s) => s.control.foreground().is_some(),
-        }
+        self.control.foreground().is_some()
     }
 
     fn foreground_process(&self) -> Option<ForegroundProcess> {
-        match self {
-            SessionBackend::Local(s) => s.foreground_process(),
-            SessionBackend::Remote(_) => None,
-            SessionBackend::Hosted(s) => s.control.foreground(),
-        }
+        self.control.foreground()
     }
 
-    /// Explicitly terminate a session, including the host-wide hosted session.
+    /// Explicitly terminate the host-wide session.
     fn terminate(&self) {
-        match self {
-            SessionBackend::Local(s) => s.terminate(),
-            SessionBackend::Remote(_) => {}
-            SessionBackend::Hosted(s) => s.control.kill(),
-        }
+        self.control.kill();
     }
 
-    /// Closing one Workspace view must not stop a Detached session shared by
-    /// another process or Space.
-    fn close_view(&self) {
-        match self {
-            SessionBackend::Hosted(s) => s.control.detach(),
-            other => other.terminate(),
-        }
-    }
-
-    /// The app is going away: hosted sessions keep running in the daemon,
-    /// everything else is terminated as on close.
-    fn release(&self) {
-        match self {
-            SessionBackend::Hosted(s) => s.control.detach(),
-            other => other.terminate(),
-        }
+    /// Closing one Workspace view must not stop a session shared by another
+    /// process or Space; neither must the app going away.
+    fn detach(&self) {
+        self.control.detach();
     }
 
     fn access(&self) -> &dyn SessionAccess {
-        match self {
-            SessionBackend::Local(s) => s,
-            SessionBackend::Remote(s) => s,
-            SessionBackend::Hosted(s) => &s.remote,
-        }
+        &self.remote
     }
 
-    fn serialize_scrollback(&self, max_lines: Option<usize>) -> Option<String> {
-        match self {
-            SessionBackend::Local(s) => s
-                .with_emulator(|e| e.serialize_scrollback(max_lines))
-                .ok()
-                .filter(|t| !t.trim().is_empty()),
-            // The hosted pane's local emulator holds the full history.
-            SessionBackend::Hosted(s) => s.remote.serialize_scrollback(max_lines),
-            // Remote (SSH) panes are not persisted with scrollback.
-            SessionBackend::Remote(_) => None,
-        }
-    }
-
-    fn subscribe_agent_output(&self) -> Result<tokio::sync::broadcast::Receiver<Vec<u8>>, String> {
-        match self {
-            SessionBackend::Local(session) => Ok(session.subscribe_agent_output()),
-            SessionBackend::Hosted(s) => Ok(s.remote.subscribe_agent_output()),
-            SessionBackend::Remote(_) => {
-                Err("agent output subscription is only available for local sessions".to_string())
-            }
-        }
+    fn subscribe_agent_output(&self) -> tokio::sync::broadcast::Receiver<Vec<u8>> {
+        self.remote.subscribe_agent_output()
     }
 }
 
@@ -179,13 +96,10 @@ pub enum SessionStatus {
 }
 
 struct Slot {
-    /// The live session. Behind a `Mutex` only so [`restart`] can swap the
-    /// whole value; all hot-path access (`write`, `render`) is `&self` on the
-    /// inner session and never contends.
-    session: Mutex<SessionBackend>,
-    /// Everything needed to respawn this session in place on restart.
-    colors: Mutex<TerminalColors>,
-    options: SessionOptions,
+    /// The live session. Behind a `Mutex` because resizing needs `&mut`; all
+    /// hot-path access (`write`, `render`) is `&self` on the inner session and
+    /// never contends.
+    session: Mutex<HostedSession>,
     status: Mutex<SessionStatus>,
     event_notify: Arc<tokio::sync::Notify>,
 }
@@ -209,11 +123,8 @@ impl SessionHandle {
     }
 
     /// Subscribe to raw output from this session without disturbing the
-    /// terminal renderer. Remote sessions are intentionally not exposed here;
-    /// SSH has its own transport-owned observation path.
-    pub fn subscribe_agent_output(
-        &self,
-    ) -> Result<tokio::sync::broadcast::Receiver<Vec<u8>>, String> {
+    /// terminal renderer.
+    pub fn subscribe_agent_output(&self) -> tokio::sync::broadcast::Receiver<Vec<u8>> {
         lock(&self.slot.session).subscribe_agent_output()
     }
 
@@ -222,9 +133,8 @@ impl SessionHandle {
         lock(&self.slot.session).resize(dimensions)
     }
 
-    /// Swap the theme palette (light/dark switch). Also remembered for restart.
+    /// Swap the theme palette (light/dark switch).
     pub fn set_colors(&self, colors: TerminalColors) -> Result<(), String> {
-        *lock(&self.slot.colors) = colors;
         lock(&self.slot.session).set_colors(colors)
     }
 
@@ -264,13 +174,6 @@ impl SessionHandle {
         self.slot.event_notify.notified().await;
     }
 
-    /// Serialize this session's scrollback + visible screen as plain text for
-    /// session persistence (T14-002). `None` for a remote session, an
-    /// alt-screen buffer, or an empty grid.
-    pub fn serialize_scrollback(&self, max_lines: Option<usize>) -> Option<String> {
-        lock(&self.slot.session).serialize_scrollback(max_lines)
-    }
-
     /// Current lifecycle state of the shell.
     pub fn status(&self) -> SessionStatus {
         *lock(&self.slot.status)
@@ -282,96 +185,52 @@ impl SessionHandle {
         lock(&self.slot.session).has_foreground_job()
     }
 
-    /// The foreground job (other than the shell) and its process name, for
-    /// local and hosted sessions — remote (SSH) sessions report `None`.
+    /// The foreground job (other than the shell) and its process name.
     pub fn foreground_process(&self) -> Option<ForegroundProcess> {
         lock(&self.slot.session).foreground_process()
     }
 
-    /// The daemon's id of this session, when it is hosted.
-    pub fn host_session_id(&self) -> Option<u64> {
-        match &*lock(&self.slot.session) {
-            SessionBackend::Hosted(s) => Some(s.control.host_session_id()),
-            _ => None,
-        }
+    /// The host's id of this session.
+    pub fn host_session_id(&self) -> u64 {
+        lock(&self.slot.session).control.host_session_id()
     }
 
-    /// Whether the session lives in the detached session host.
-    pub fn is_hosted(&self) -> bool {
-        matches!(&*lock(&self.slot.session), SessionBackend::Hosted(_))
+    /// Link state of the session towards the host.
+    pub fn hosted_link(&self) -> HostedLink {
+        lock(&self.slot.session).control.link()
     }
 
-    /// Link state of a hosted session (`None` for every other kind).
-    pub fn hosted_link(&self) -> Option<HostedLink> {
-        match &*lock(&self.slot.session) {
-            SessionBackend::Hosted(s) => Some(s.control.link()),
-            _ => None,
-        }
+    /// The pane's restore key (its scrollback uuid) when the session is
+    /// hosted under one.
+    pub fn hosted_restore_key(&self) -> Option<String> {
+        lock(&self.slot.session).control.restore_key()
     }
 
-    /// Number of views attached to this hosted session and whether this view
-    /// owns its resize-control lease.
+    /// Number of views attached to this session and whether this view owns its
+    /// resize-control lease.
     pub fn hosted_attachment_status(&self) -> Option<crate::HostedAttachmentStatus> {
-        match &*lock(&self.slot.session) {
-            SessionBackend::Hosted(s) => s.control.attachment_status(),
-            _ => None,
-        }
+        lock(&self.slot.session).control.attachment_status()
     }
 
-    /// Drain the user-visible notices of a hosted session (refused requests).
+    /// Drain the user-visible notices of the session (refused requests).
     pub fn take_host_notices(&self) -> Vec<String> {
-        match &*lock(&self.slot.session) {
-            SessionBackend::Hosted(s) => s.control.take_notices(),
-            _ => Vec::new(),
-        }
+        lock(&self.slot.session).control.take_notices()
     }
 
     /// Ask the host to make this view the sole owner of PTY resize control.
     pub fn request_host_resize_control(&self) -> Result<(), String> {
-        match &*lock(&self.slot.session) {
-            SessionBackend::Hosted(s) => s.control.request_resize_control(),
-            _ => Err("terminal is not hosted".into()),
-        }
+        lock(&self.slot.session).control.request_resize_control()
     }
 
-    /// Reattach a hosted session after [`HostedLink::HostLost`].
+    /// Reattach the session after [`HostedLink::Detached`] and friends.
     pub fn reattach(&self) -> Result<(), String> {
-        let control = match &*lock(&self.slot.session) {
-            SessionBackend::Hosted(s) => Arc::clone(&s.control),
-            _ => return Err("not a hosted session".to_string()),
-        };
+        let control = Arc::clone(&lock(&self.slot.session).control);
         // Outside the slot lock: this may wait on the daemon.
         control.reattach()
     }
-
-    /// Respawn the shell in place after it exited, reusing the original options
-    /// (shell, cwd, startup command) and the latest palette. Keeps the same
-    /// [`SessionId`], so the owning tab is untouched. Errors if the session is
-    /// still running.
-    pub fn restart(&self, dimensions: TermDimensions) -> Result<(), String> {
-        let mut session = lock(&self.slot.session);
-        if !matches!(&*session, SessionBackend::Local(_)) {
-            return Err("cannot restart a remote session".to_string());
-        }
-        if !matches!(*lock(&self.slot.status), SessionStatus::Exited(_)) {
-            return Err("session is still running".to_string());
-        }
-        let colors = *lock(&self.slot.colors);
-        let fresh = TerminalSession::spawn_with_notifier(
-            colors,
-            dimensions,
-            self.slot.options.clone(),
-            Arc::clone(&self.slot.event_notify),
-        )?;
-        session.terminate();
-        *session = SessionBackend::Local(fresh);
-        *lock(&self.slot.status) = SessionStatus::Running;
-        self.slot.event_notify.notify_one();
-        Ok(())
-    }
 }
 
-/// Thread-safe map of all live local terminal sessions.
+/// Thread-safe map of all live terminal sessions.
 pub struct TerminalRegistry {
     sessions: RwLock<HashMap<SessionId, Arc<Slot>>>,
     next_id: AtomicU64,
@@ -392,19 +251,8 @@ impl TerminalRegistry {
         Self::default()
     }
 
-    /// Spawn a new local session and register it. Returns its id.
-    pub fn create(
-        &self,
-        colors: TerminalColors,
-        dimensions: TermDimensions,
-        options: SessionOptions,
-    ) -> Result<SessionId, String> {
-        self.create_with_host(&InProcessHost, colors, dimensions, options)
-    }
-
-    /// Create a session through `host` (in-process PTY or the detached session
-    /// host) and register it. The host is chosen per session, so one registry
-    /// can hold both kinds.
+    /// Create a session through `host` (the host server) and register it.
+    /// Returns its id.
     pub fn create_with_host(
         &self,
         host: &dyn SessionHost,
@@ -413,17 +261,11 @@ impl TerminalRegistry {
         options: SessionOptions,
     ) -> Result<SessionId, String> {
         let event_notify = Arc::new(tokio::sync::Notify::new());
-        let session = host.create_session(
-            colors,
-            dimensions,
-            options.clone(),
-            Arc::clone(&event_notify),
-        )?;
+        let session =
+            host.create_session(colors, dimensions, options, Arc::clone(&event_notify))?;
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let slot = Arc::new(Slot {
             session: Mutex::new(session),
-            colors: Mutex::new(colors),
-            options,
             status: Mutex::new(SessionStatus::Running),
             event_notify,
         });
@@ -432,40 +274,6 @@ impl TerminalRegistry {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(id, slot);
         Ok(id)
-    }
-
-    /// Register a session backed by an external transport (SSH). Returns its id
-    /// plus a [`RemoteFeed`] the caller wires to the transport's output reader
-    /// (T07-001). `writer` / `resizer` carry user input and resize requests back
-    /// out over the transport.
-    pub fn create_remote(
-        &self,
-        colors: TerminalColors,
-        dimensions: TermDimensions,
-        writer: RemoteWriter,
-        resizer: RemoteResizer,
-    ) -> (SessionId, RemoteFeed) {
-        let event_notify = Arc::new(tokio::sync::Notify::new());
-        let (session, feed) = RemoteSession::new_with_notifier(
-            colors,
-            dimensions,
-            writer,
-            resizer,
-            Arc::clone(&event_notify),
-        );
-        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        let slot = Arc::new(Slot {
-            session: Mutex::new(SessionBackend::Remote(session)),
-            colors: Mutex::new(colors),
-            options: SessionOptions::default(),
-            status: Mutex::new(SessionStatus::Running),
-            event_notify,
-        });
-        self.sessions
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(id, slot);
-        (id, feed)
     }
 
     /// A handle to a registered session, if `id` is known.
@@ -509,8 +317,8 @@ impl TerminalRegistry {
             .is_empty()
     }
 
-    /// Close one tab view and unregister its process-local session. Local
-    /// PTYs are terminated; a Detached host session is only detached.
+    /// Close one tab view and unregister it. The host session is only
+    /// detached: it keeps running in the host.
     pub fn close(&self, id: SessionId) {
         let slot = self
             .sessions
@@ -518,8 +326,7 @@ impl TerminalRegistry {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove(&id);
         if let Some(slot) = slot {
-            lock(&slot.session).close_view();
-            // `slot` (and the inner `TerminalSession`) drops here.
+            lock(&slot.session).detach();
         }
     }
 
@@ -536,8 +343,8 @@ impl TerminalRegistry {
         }
     }
 
-    /// Terminate and unregister every session. Hosted sessions are only
-    /// detached: they keep running in the daemon.
+    /// Unregister every session. The host sessions are only detached: they
+    /// keep running in the daemon.
     pub fn close_all(&self) {
         let slots: Vec<_> = self
             .sessions
@@ -547,7 +354,7 @@ impl TerminalRegistry {
             .map(|(_, slot)| slot)
             .collect();
         for slot in slots {
-            lock(&slot.session).release();
+            lock(&slot.session).detach();
         }
     }
 }
@@ -555,6 +362,8 @@ impl TerminalRegistry {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{RemoteFeed, RemoteResizer, RemoteSession, RemoteWriter};
+    use std::sync::Mutex as StdMutex;
     use std::time::{Duration, Instant};
 
     fn colors() -> TerminalColors {
@@ -565,164 +374,8 @@ mod tests {
         TermDimensions::new(80, 24)
     }
 
-    fn sh(startup: Option<&str>) -> SessionOptions {
-        SessionOptions {
-            shell: Some("/bin/sh".to_string()),
-            startup_command: startup.map(str::to_string),
-            env: vec![("PS1".to_string(), "$ ".to_string())],
-            ..SessionOptions::default()
-        }
-    }
-
-    fn wait_for(h: &SessionHandle, timeout: Duration, pred: impl Fn(&str) -> bool) -> String {
-        let start = Instant::now();
-        loop {
-            let _ = h.drain_events();
-            let text = h.with(|s| s.render().unwrap().to_text());
-            if pred(&text) || start.elapsed() > timeout {
-                return text;
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
-    }
-
-    #[test]
-    fn manages_multiple_independent_sessions() {
-        let reg = TerminalRegistry::new();
-        let a = reg.create(colors(), dims(), sh(None)).unwrap();
-        let b = reg.create(colors(), dims(), sh(None)).unwrap();
-        assert_ne!(a, b);
-        assert_eq!(reg.len(), 2);
-
-        let ha = reg.handle(a).unwrap();
-        let hb = reg.handle(b).unwrap();
-        ha.write(b"printf 'AAA_MARKER\\n'\n").unwrap();
-        hb.write(b"printf 'BBB_MARKER\\n'\n").unwrap();
-
-        let ta = wait_for(&ha, Duration::from_secs(5), |t| t.contains("AAA_MARKER"));
-        let tb = wait_for(&hb, Duration::from_secs(5), |t| t.contains("BBB_MARKER"));
-        assert!(
-            ta.contains("AAA_MARKER") && !ta.contains("BBB_MARKER"),
-            "A:\n{ta}"
-        );
-        assert!(
-            tb.contains("BBB_MARKER") && !tb.contains("AAA_MARKER"),
-            "B:\n{tb}"
-        );
-
-        reg.close_all();
-        assert!(reg.is_empty());
-    }
-
-    #[test]
-    fn runs_a_startup_command() {
-        let reg = TerminalRegistry::new();
-        let id = reg
-            .create(colors(), dims(), sh(Some("printf 'STARTUP_OK\\n'")))
-            .unwrap();
-        let h = reg.handle(id).unwrap();
-        let text = wait_for(&h, Duration::from_secs(5), |t| t.contains("STARTUP_OK"));
-        assert!(text.contains("STARTUP_OK"), "screen:\n{text}");
-        reg.close(id);
-    }
-
-    #[test]
-    fn closes_cleanly_with_a_foreground_process() {
-        let reg = TerminalRegistry::new();
-        let id = reg.create(colors(), dims(), sh(None)).unwrap();
-        let h = reg.handle(id).unwrap();
-        h.write(b"sleep 300\n").unwrap();
-
-        // Wait until the `sleep` owns the tty.
-        let start = Instant::now();
-        while start.elapsed() < Duration::from_secs(5) && !h.has_foreground_job() {
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        assert!(h.has_foreground_job(), "sleep never took the foreground");
-
-        let close_started = Instant::now();
-        reg.close(id);
-        assert!(
-            close_started.elapsed() < Duration::from_secs(3),
-            "close() hung on a foreground job"
-        );
-        assert!(reg.handle(id).is_none());
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn reports_the_foreground_process_by_name() {
-        let reg = TerminalRegistry::new();
-        let id = reg.create(colors(), dims(), sh(None)).unwrap();
-        let h = reg.handle(id).unwrap();
-        assert_eq!(h.foreground_process(), None, "idle shell is not a job");
-        h.write(b"sleep 300\n").unwrap();
-        let start = Instant::now();
-        while start.elapsed() < Duration::from_secs(5) && h.foreground_process().is_none() {
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        let fg = h
-            .foreground_process()
-            .expect("sleep never took the foreground");
-        assert_eq!(fg.name, "sleep");
-        reg.close(id);
-    }
-
-    #[test]
-    fn keeps_running_while_not_the_visible_tab() {
-        let reg = TerminalRegistry::new();
-        let bg = reg.create(colors(), dims(), sh(None)).unwrap();
-        let fg = reg.create(colors(), dims(), sh(None)).unwrap();
-        let hbg = reg.handle(bg).unwrap();
-
-        // Kick off work on the "background" session, then only ever touch the
-        // "foreground" one for a while (simulating a tab switch).
-        hbg.write(b"sleep 1; printf 'BG_DONE\\n'\n").unwrap();
-        let hfg = reg.handle(fg).unwrap();
-        for _ in 0..30 {
-            let _ = hfg.drain_events();
-            std::thread::sleep(Duration::from_millis(50));
-        }
-
-        let text = wait_for(&hbg, Duration::from_secs(5), |t| t.contains("BG_DONE"));
-        assert!(
-            text.contains("BG_DONE"),
-            "background session did not progress:\n{text}"
-        );
-        reg.close_all();
-    }
-
-    #[test]
-    fn restarts_in_place_after_the_shell_exits() {
-        let reg = TerminalRegistry::new();
-        let id = reg.create(colors(), dims(), sh(None)).unwrap();
-        let h = reg.handle(id).unwrap();
-
-        h.write(b"exit 7\n").unwrap();
-        let start = Instant::now();
-        while start.elapsed() < Duration::from_secs(5) && h.status() == SessionStatus::Running {
-            let _ = h.drain_events();
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        assert!(
-            matches!(h.status(), SessionStatus::Exited(_)),
-            "shell did not exit"
-        );
-
-        h.restart(dims()).unwrap();
-        assert!(
-            h.restart(dims()).is_err(),
-            "restart on a running session must fail"
-        );
-        assert_eq!(h.status(), SessionStatus::Running);
-        h.write(b"printf 'REBORN\\n'\n").unwrap();
-        let text = wait_for(&h, Duration::from_secs(5), |t| t.contains("REBORN"));
-        assert!(text.contains("REBORN"), "restarted shell dead:\n{text}");
-        reg.close(id);
-    }
-
     /// A hosted backend with no daemon behind it, counting what the registry
-    /// asks of its control surface.
+    /// asks of its control surface and recording what the session sends out.
     #[derive(Default)]
     struct CountingControl {
         kills: std::sync::atomic::AtomicUsize,
@@ -750,7 +403,13 @@ mod tests {
         }
     }
 
-    struct FakeHostedHost(Arc<CountingControl>);
+    #[derive(Default)]
+    struct FakeHostedHost {
+        control: Arc<CountingControl>,
+        sent: Arc<StdMutex<Vec<u8>>>,
+        resized: Arc<StdMutex<Vec<(u16, u16)>>>,
+        feed: StdMutex<Option<RemoteFeed>>,
+    }
 
     impl SessionHost for FakeHostedHost {
         fn create_session(
@@ -759,37 +418,67 @@ mod tests {
             dimensions: TermDimensions,
             _options: SessionOptions,
             event_notify: Arc<tokio::sync::Notify>,
-        ) -> Result<SessionBackend, String> {
-            let (remote, _feed) = RemoteSession::new_with_notifier(
-                colors,
-                dimensions,
-                Arc::new(|_| {}),
-                Arc::new(|_, _| {}),
-                event_notify,
-            );
-            Ok(SessionBackend::Hosted(HostedSession::new(
-                remote,
-                self.0.clone(),
-            )))
+        ) -> Result<HostedSession, String> {
+            let writer: RemoteWriter = {
+                let sent = Arc::clone(&self.sent);
+                Arc::new(move |b| sent.lock().unwrap().extend(b))
+            };
+            let resizer: RemoteResizer = {
+                let resized = Arc::clone(&self.resized);
+                Arc::new(move |c, r| resized.lock().unwrap().push((c, r)))
+            };
+            let (remote, feed) =
+                RemoteSession::new_with_notifier(colors, dimensions, writer, resizer, event_notify);
+            *self.feed.lock().unwrap() = Some(feed);
+            Ok(HostedSession::new(remote, self.control.clone()))
         }
+    }
+
+    /// A host that cannot create sessions (no host server to talk to).
+    struct UnreachableHost;
+
+    impl SessionHost for UnreachableHost {
+        fn create_session(
+            &self,
+            _colors: TerminalColors,
+            _dimensions: TermDimensions,
+            _options: SessionOptions,
+            _event_notify: Arc<tokio::sync::Notify>,
+        ) -> Result<HostedSession, String> {
+            Err("host unreachable".to_string())
+        }
+    }
+
+    #[test]
+    fn a_failed_create_registers_nothing() {
+        let reg = TerminalRegistry::new();
+        let err = reg
+            .create_with_host(
+                &UnreachableHost,
+                colors(),
+                dims(),
+                SessionOptions::default(),
+            )
+            .unwrap_err();
+        assert_eq!(err, "host unreachable");
+        assert!(reg.is_empty());
     }
 
     #[test]
     fn closing_a_view_detaches_but_explicit_kill_stops_a_hosted_session() {
         use std::sync::atomic::Ordering::SeqCst;
 
-        let control = Arc::new(CountingControl::default());
-        let host = FakeHostedHost(control.clone());
+        let host = FakeHostedHost::default();
+        let control = host.control.clone();
         let reg = TerminalRegistry::new();
 
         // Closing one tab view must not stop the shared daemon session.
         let id = reg
-            .create_with_host(&host, colors(), dims(), sh(None))
+            .create_with_host(&host, colors(), dims(), SessionOptions::default())
             .unwrap();
         let handle = reg.handle(id).unwrap();
-        assert!(handle.is_hosted());
-        assert_eq!(handle.host_session_id(), Some(42));
-        assert_eq!(handle.hosted_link(), Some(HostedLink::Live));
+        assert_eq!(handle.host_session_id(), 42);
+        assert_eq!(handle.hosted_link(), HostedLink::Live);
         reg.close(id);
         assert_eq!(
             (control.kills.load(SeqCst), control.detaches.load(SeqCst)),
@@ -797,7 +486,7 @@ mod tests {
         );
 
         let killed = reg
-            .create_with_host(&host, colors(), dims(), sh(None))
+            .create_with_host(&host, colors(), dims(), SessionOptions::default())
             .unwrap();
         reg.kill(killed);
         assert_eq!(
@@ -805,16 +494,12 @@ mod tests {
             (1, 1)
         );
 
-        // Quit with a hosted and an app-bound session side by side: the hosted
-        // one detaches, the app-bound one is terminated as before.
         let hosted = reg
-            .create_with_host(&host, colors(), dims(), sh(None))
+            .create_with_host(&host, colors(), dims(), SessionOptions::default())
             .unwrap();
-        let local = reg.create(colors(), dims(), sh(None)).unwrap();
-        assert!(!reg.handle(local).unwrap().is_hosted());
         reg.close_all();
         assert!(reg.is_empty());
-        assert!(reg.handle(hosted).is_none() && reg.handle(local).is_none());
+        assert!(reg.handle(hosted).is_none());
         assert_eq!(
             (control.kills.load(SeqCst), control.detaches.load(SeqCst)),
             (1, 2)
@@ -822,25 +507,15 @@ mod tests {
     }
 
     #[test]
-    fn remote_session_feeds_output_and_forwards_input() {
-        use std::sync::Mutex as StdMutex;
-
+    fn hosted_session_feeds_output_and_forwards_input() {
+        let host = FakeHostedHost::default();
         let reg = TerminalRegistry::new();
-        let sent: Arc<StdMutex<Vec<u8>>> = Arc::new(StdMutex::new(Vec::new()));
-        let resized: Arc<StdMutex<Vec<(u16, u16)>>> = Arc::new(StdMutex::new(Vec::new()));
-        let writer: RemoteWriter = {
-            let sent = Arc::clone(&sent);
-            Arc::new(move |b| sent.lock().unwrap().extend(b))
-        };
-        let resizer: RemoteResizer = {
-            let resized = Arc::clone(&resized);
-            Arc::new(move |c, r| resized.lock().unwrap().push((c, r)))
-        };
-
-        let (id, feed) = reg.create_remote(colors(), dims(), writer, resizer);
+        let id = reg
+            .create_with_host(&host, colors(), dims(), SessionOptions::default())
+            .unwrap();
         let h = reg.handle(id).unwrap();
+        let feed = host.feed.lock().unwrap().clone().unwrap();
 
-        // Remote output → emulator grid.
         feed.feed(b"\x1b]0;remote title\x07\x1b]7;file:///tmp/remote\x07\x1b[?\x07\x1b]133;C\x07echo secret\x1b]133;D;0\x07REMOTE_HELLO\r\n");
         let events = h.drain_events();
         let public: Vec<_> = events
@@ -857,13 +532,14 @@ mod tests {
             .with(|s| s.render().unwrap().to_text())
             .contains("REMOTE_HELLO"));
 
-        // User input → transport writer.
         h.write(b"ls\n").unwrap();
-        assert_eq!(&*sent.lock().unwrap(), b"ls\n");
+        assert_eq!(&*host.sent.lock().unwrap(), b"ls\n");
 
-        // Resize → transport resizer + emulator grid.
         h.resize(TermDimensions::new(120, 40)).unwrap();
-        assert_eq!(resized.lock().unwrap().last().copied(), Some((120, 40)));
+        assert_eq!(
+            host.resized.lock().unwrap().last().copied(),
+            Some((120, 40))
+        );
         assert_eq!(h.with(|s| s.render().unwrap().columns), 120);
 
         // Transport loss surfaces as a shell exit.
@@ -874,9 +550,6 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         assert!(matches!(h.status(), SessionStatus::Exited(_)));
-
-        // Remote sessions cannot be restarted in place.
-        assert!(h.restart(dims()).is_err());
         reg.close(id);
     }
 }

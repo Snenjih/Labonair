@@ -166,6 +166,10 @@ pub trait GitService: Send + Sync {
     ) -> GitFuture<String> {
         Box::pin(async { Err("remote URL lookup is not available".to_string()) })
     }
+    /// Staged, unstaged and untracked paths, relative to the repository root.
+    fn status(&self, _path: String, _session_id: Option<String>) -> GitFuture<GitStatus> {
+        Box::pin(async { Err("status is not available".to_string()) })
+    }
     fn workspace_state(
         &self,
         path: String,
@@ -310,10 +314,21 @@ pub trait GitService: Send + Sync {
         path: String,
         remote: Option<String>,
         branch: Option<String>,
+        force: bool,
         session_id: Option<String>,
     ) -> GitFuture<String>;
-    fn pull(&self, path: String, session_id: Option<String>) -> GitFuture<String>;
-    fn fetch(&self, path: String, session_id: Option<String>) -> GitFuture<String>;
+    fn pull(
+        &self,
+        path: String,
+        remote: Option<String>,
+        session_id: Option<String>,
+    ) -> GitFuture<String>;
+    fn fetch(
+        &self,
+        path: String,
+        remote: Option<String>,
+        session_id: Option<String>,
+    ) -> GitFuture<String>;
     fn abort(&self, path: String, session_id: Option<String>) -> GitFuture<()>;
     fn continue_operation(&self, path: String, session_id: Option<String>) -> GitFuture<()>;
     fn checkout_branch(

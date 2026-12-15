@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Snenjih
 
-//! Program-raised notifications (OSC 9 / OSC 777, ADR 0031). The text is
+//! Program-raised notifications (OSC 9 / OSC 777). The text is
 //! untrusted program or remote output: it is sanitised, bounded and
 //! rate-limited here, before any consumer sees it.
 

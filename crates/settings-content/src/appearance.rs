@@ -59,8 +59,10 @@ impl MergeFrom for Animations {
 )]
 #[serde(default, rename_all = "camelCase")]
 pub struct AppearanceContent {
-    /// Active JSON theme id (`"default"` = built-in light/dark).
-    pub app_theme: Option<String>,
+    /// Theme family id used in light mode (`"default"` = built-in family).
+    pub light_theme: Option<String>,
+    /// Theme family id used in dark mode (`"default"` = built-in).
+    pub dark_theme: Option<String>,
     /// Active icon theme id (`"default"` = built-in "Labonair" glyph set).
     pub icon_theme: Option<String>,
     /// Per-theme light/dark variant overrides (`{ id: { light?, dark? } }`).
@@ -74,12 +76,6 @@ pub struct AppearanceContent {
     pub app_line_height: Option<f32>,
     /// OpenType contextual alternates (`calt`) in UI text.
     pub app_font_ligatures: Option<bool>,
-    /// Legacy boolean superseded by [`Self::animations`]. Still read: `true`
-    /// without an explicit `animations` resolves to `Animations::Off`
-    /// (`ThemeSettings`) and the legacy preferences migrator writes
-    /// `animations` instead. Remove once no v2 `config.json` carries it.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub reduce_motion: Option<bool>,
     /// UI motion level; `system` is meant to follow the OS "Reduce motion"
     /// preference but currently behaves like `full`.
     pub animations: Option<Animations>,
@@ -96,10 +92,10 @@ pub struct AppearanceContent {
     /// vendored gpui glyph-coverage gamma; live, no restart.
     pub font_smoothing: Option<String>,
     /// UI density (`"compact"` | `"default"` | `"comfortable"`) — spacing/size
-    /// multiplier around the layout-contract base metrics (T20-007).
+    /// multiplier around the layout-contract base metrics.
     pub ui_density: Option<String>,
     /// Corner-radius multiplier applied to the active theme's radius scale
-    /// (`1.0` = unchanged) (T20-007).
+    /// (`1.0` = unchanged).
     pub corner_radius_scale: Option<f32>,
     /// Paint window chrome and surfaces translucent over the native window
     /// blur (`false` = opaque Ciel fills).
@@ -111,14 +107,24 @@ pub struct AppearanceContent {
     pub glass_blur: Option<u32>,
     /// `"titlebar"` | `"sidebar"`.
     pub tabs_location: Option<String>,
+    /// `"floating"` | `"integrated"` — how the sidebar tab list sits on the
+    /// window (only with `tabsLocation = "sidebar"`).
+    pub sidebar_style: Option<String>,
+    /// Most icons a tab shows, 0–3: one per pane up to this count; 0 hides
+    /// the icon. Applies to every tab kind.
+    pub tab_icon_count: Option<u32>,
     /// Tabs share the whole strip equally instead of sizing to their title.
     pub tab_fill_space: Option<bool>,
-    /// Draw the backdrop strip behind the row of tabs.
-    pub tab_bar_background: Option<bool>,
     /// `"round"` | `"soft"` — corner shape of tabs.
     pub tab_shape: Option<String>,
     /// Darken inactive panes so the active one stands out.
     pub dim_inactive_panes: Option<bool>,
+    /// Space left and right of every pane's content in pixels, density-scaled.
+    /// `-1` = automatic (the pane layout decides; only terminals get a margin).
+    /// Range -1..=64.
+    pub pane_padding_x: Option<i32>,
+    /// Space above and below every pane's content; like [`Self::pane_padding_x`].
+    pub pane_padding_y: Option<i32>,
     /// Zen mode: show the bottom status bar.
     pub zen_mode_show_statusbar: Option<bool>,
 }
@@ -126,7 +132,8 @@ pub struct AppearanceContent {
 impl AppearanceContent {
     pub fn defaults() -> Self {
         Self {
-            app_theme: Some("default".to_string()),
+            light_theme: Some("default".to_string()),
+            dark_theme: Some("default".to_string()),
             icon_theme: Some("default".to_string()),
             theme_variant_overrides: Some(BTreeMap::new()),
             app_font_family: Some("Inter".to_string()),
@@ -134,7 +141,6 @@ impl AppearanceContent {
             app_font_weight: Some(FontWeight::NORMAL),
             app_line_height: Some(1.6),
             app_font_ligatures: Some(true),
-            reduce_motion: None,
             animations: Some(Animations::System),
             pane_layout: Some(PaneLayout::Comfortable),
             pane_highlight: Some(false),
@@ -147,11 +153,32 @@ impl AppearanceContent {
             glass_transparency: Some(30),
             glass_blur: Some(40),
             tabs_location: Some("titlebar".to_string()),
+            sidebar_style: Some("floating".to_string()),
+            tab_icon_count: Some(3),
             tab_fill_space: Some(false),
-            tab_bar_background: Some(true),
             tab_shape: Some("round".to_string()),
             dim_inactive_panes: Some(false),
+            pane_padding_x: Some(-1),
+            pane_padding_y: Some(-1),
             zen_mode_show_statusbar: Some(true),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pane_padding_defaults_to_automatic_and_is_whole_pixels() {
+        let d = AppearanceContent::defaults();
+        assert_eq!((d.pane_padding_x, d.pane_padding_y), (Some(-1), Some(-1)));
+        let parsed: AppearanceContent =
+            serde_json::from_str(r#"{"panePaddingX":0,"panePaddingY":24}"#).unwrap();
+        assert_eq!(
+            (parsed.pane_padding_x, parsed.pane_padding_y),
+            (Some(0), Some(24))
+        );
+        assert!(serde_json::from_str::<AppearanceContent>(r#"{"panePaddingX":2.5}"#).is_err());
     }
 }

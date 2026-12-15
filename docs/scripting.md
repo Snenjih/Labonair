@@ -1,6 +1,6 @@
 # User scripting
 
-User scripting is implemented through [ADR 0038](adr/0038-luau-user-scripting-runtime.md). At app startup, `<config_dir>/init.lua` (or `LABONAIR_INIT`) is evaluated by Luau via `mlua` on a dedicated thread. One state is limited to 256 MiB, and script loading is interrupted after two seconds. `--safe-mode` and `LABONAIR_NO_INIT=1` skip scripts.
+User scripting is implemented through [ADR 0012](adr/0012-luau-scripting.md). At app startup, `<config_dir>/init.lua` (or `LABONAIR_INIT`) is evaluated by Luau via `mlua` on a dedicated thread. One state is limited to 256 MiB, and script loading is interrupted after two seconds. `--safe-mode` and `LABONAIR_NO_INIT=1` skip scripts.
 
 The runtime accepts staged settings and key binding declarations, plus script-owned palette actions, public automation event handlers, and timers. It watches
 the entry file plus Lua/Luau files under the user config directory and reloads
@@ -81,13 +81,6 @@ layer. `lab.get` reads only values staged by the current load, and `lab.unbind`
 adds an explicit null-command binding to the Script layer. String command
 bindings go through the ordinary command registry; malformed declarations and
 unknown commands are skipped with a warning that includes the source line when
-available. Script bindings show their `init.lua` line in the keymap editor and cannot be edited there. Actions are registered as `user::` commands and reloaded as one runtime contribution. Event callbacks subscribe only to names in the public catalog at [automation-events.md](automation-events.md); delivery uses a bounded queue. Callbacks run serially on the Lua worker with five-second event/timer and 30-second action budgets, and are disabled after three failures. Safe mode (`--safe-mode` or `LABONAIR_NO_INIT=1`) skips loading and watching; the **Open init.lua** palette command remains available to find and edit the entry file. Repeated callback failures disable that handler and publish one deduplicated Notifications entry with an action to open the script file. UI prompts, function-valued key bindings, dynamic status items, and layout construction are deferred with owner prerequisites under [ADR 0048](adr/0048-defer-lua-ui-and-contribution-apis.md).
+available. Script bindings show their `init.lua` line in the keymap editor and cannot be edited there. Actions are registered as `user::` commands and reloaded as one runtime contribution. Event callbacks subscribe only to names in the public catalog at [automation.md](automation.md); delivery uses a bounded queue. Callbacks run serially on the Lua worker with five-second event/timer and 30-second action budgets, and are disabled after three failures. Safe mode (`--safe-mode` or `LABONAIR_NO_INIT=1`) skips loading and watching; the **Open init.lua** palette command remains available to find and edit the entry file. Repeated callback failures disable that handler and publish one deduplicated Notifications entry with an action to open the script file. UI prompts, function-valued key bindings, dynamic status items, and layout construction are deferred with owner prerequisites under [ADR 0012](adr/0012-luau-scripting.md).
 
-`lab.invoke(name, args, target)` is the first host-call operation. It runs a
-registered command through the same owner dispatcher used by the local control
-API, returns the command result or `nil, error`, and accepts optional explicit
-`space`, `tab`, and `pane` ids in `target`. The request and response are bounded
-and the Lua worker is the only thread that waits; SSH owner policy still
-applies. `lab.exec` and `lab.fs` are available with the limits above. UI
-prompts, function-valued key bindings, dynamic status items, and layout construction
-are deferred under [ADR 0048](adr/0048-defer-lua-ui-and-contribution-apis.md).
+`lab.invoke(name, args, target)` runs a registered command through the same owner dispatcher as the control API, returns the result or `nil, error`, and accepts optional `space`, `tab` and `pane` ids in `target`; SSH owner policy applies. Each invocation and workspace list call runs independently, so a pending command does not block later host requests. Host results larger than 64 KiB fail with an error.

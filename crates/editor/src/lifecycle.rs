@@ -24,6 +24,25 @@ pub enum LineEnding {
 }
 
 impl LineEnding {
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Lf => "lf",
+            Self::CrLf => "crlf",
+            Self::Cr => "cr",
+            Self::Mixed => "mixed",
+        }
+    }
+
+    pub fn from_id(id: &str) -> Option<Self> {
+        match id {
+            "lf" => Some(Self::Lf),
+            "crlf" => Some(Self::CrLf),
+            "cr" => Some(Self::Cr),
+            "mixed" => Some(Self::Mixed),
+            _ => None,
+        }
+    }
+
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Lf => "LF",
@@ -53,6 +72,27 @@ pub enum Encoding {
 }
 
 impl Encoding {
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Utf8 => "utf-8",
+            Self::Utf16Le => "utf-16le",
+            Self::Utf16Be => "utf-16be",
+            Self::Windows1252 => "windows-1252",
+            Self::ShiftJis => "shift-jis",
+        }
+    }
+
+    pub fn from_id(id: &str) -> Option<Self> {
+        match id {
+            "utf-8" => Some(Self::Utf8),
+            "utf-16le" => Some(Self::Utf16Le),
+            "utf-16be" => Some(Self::Utf16Be),
+            "windows-1252" => Some(Self::Windows1252),
+            "shift-jis" => Some(Self::ShiftJis),
+            _ => None,
+        }
+    }
+
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Utf8 => "UTF-8",

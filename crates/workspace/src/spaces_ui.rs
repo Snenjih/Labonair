@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Snenjih
 
 //! Spaces UI: the Spaces popover, space headers, the Recent Projects section,
-//! the per-space "..." menu and the sidebar "New Space" dropdown (R10-002).
+//! the per-space "..." menu and the sidebar "New Space" dropdown.
 //!
 //! Rows are ui-kit `ListItem`s (28 px, `radius.md`, accent hover, the active
 //! space on the selected fill with a semibold label); there is no colour badge.
@@ -14,14 +14,49 @@ use gpui::{
     div, px, App, Context, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
     ParentElement, SharedString, StatefulInteractiveElement, Styled, Window,
 };
+use labonair_commands_core::{CommandId, CommandTarget};
 use labonair_ui_kit::{
-    caret, context_menu_with_exit, divider, icon_button_builder, list_header, popover_with_exit,
-    Axis, ButtonSize, IconButtonShape, IconName, ListItem, MenuItem, Palette, PaneLayoutStyle,
+    context_menu_with_exit, divider, icon_button_builder, list_header, popover_with_exit, Axis,
+    ButtonSize, IconButtonShape, IconName, ListItem, MenuItem, Palette, PaneLayoutStyle,
 };
 
 use crate::recent_projects;
 use crate::spaces::Space;
 use crate::Workspace;
+use serde_json::{json, Value};
+
+pub(crate) fn dispatch_space_action(
+    workspace: &Workspace,
+    id: crate::spaces::SpaceId,
+    command: CommandId,
+    args: Value,
+    cx: &mut gpui::App,
+) {
+    let Some(space) = workspace
+        .spaces
+        .read(cx)
+        .get(id)
+        .map(|space| space.shared_id)
+    else {
+        return;
+    };
+    if matches!(
+        command,
+        crate::command_ids::SPACE_SWITCH | crate::command_ids::SPACE_JOIN
+    ) {
+        labonair_commands::dispatch_user(cx, command, args);
+    } else {
+        labonair_commands::dispatch_user_to(
+            cx,
+            command,
+            args,
+            CommandTarget {
+                space: Some(crate::command_exec::space_public(space)),
+                ..CommandTarget::default()
+            },
+        );
+    }
+}
 
 /// Width of the Spaces popover and the sidebar "New Space" dropdown.
 const POPOVER_WIDTH: f32 = 300.0;
@@ -31,10 +66,14 @@ const POPOVER_MAX_HEIGHT: f32 = 420.0;
 const NESTED_INDENT: f32 = 28.0;
 
 impl Workspace {
-    /// `Space: Rename`: open the Spaces popover on the active space and start
-    /// its inline rename (the same field the "..." menu's Rename uses).
-    pub(crate) fn rename_active_space(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let id = self.spaces.read(cx).active_id();
+    /// `Space: Rename`: open the Spaces popover on space `id` and start its
+    /// inline rename (the same field the "..." menu's Rename uses).
+    pub(crate) fn rename_space(
+        &mut self,
+        id: crate::spaces::SpaceId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         // ponytail: fixed top-left anchor, no trigger position outside a click.
         self.open_spaces_menu(gpui::point(px(12.0), px(44.0)), cx);
         self.begin_space_rename(id, window, cx);
@@ -51,6 +90,7 @@ impl Workspace {
             .iter()
             .map(|space| crate::command_provider::SpaceRow {
                 id: space.id,
+                public_id: crate::command_exec::space_public(space.shared_id),
                 name: space.name.clone(),
                 loaded: space.loaded,
                 active: space.id == active,
@@ -60,24 +100,19 @@ impl Workspace {
                     space.shared_tab_count as usize
                 },
                 participants: space.participants,
-                joinable: !space.loaded || (space.id == active && self.shared_taken_over),
+                joinable: !space.loaded,
             })
             .collect()
     }
 
-    /// `Space: Join`: the explicit join of an unjoined Space, or of the active
-    /// one after another window took it over.
+    /// `Space: Join`: the explicit join of an unjoined Space.
     pub(crate) fn join_space(&mut self, id: crate::spaces::SpaceId, cx: &mut Context<Self>) {
-        if self.shared_taken_over && id == self.spaces.read(cx).active_id() {
-            self.rejoin_taken_over_space(cx);
-        } else {
-            self.switch_space(id, cx);
-        }
+        self.switch_space(id, cx);
     }
 
     /// One space's header row: collapse chevron, name (or the inline rename
     /// field), the tab count and a hover-only "..." button. Shared by the
-    /// Spaces popover and the Tabs sidebar (T20-008), so both presentations
+    /// Spaces popover and the Tabs sidebar, so both presentations
     /// stay identical. Clicking the row or chevron toggles collapse; selecting
     /// one of its tabs switches spaces; "..." opens the space's actions menu.
     pub(crate) fn render_space_header(
@@ -99,48 +134,35 @@ impl Workspace {
             space.shared_tab_count as usize
         };
 
-        let name_slot: gpui::AnyElement =
-            match self.space_rename.as_ref().filter(|(rid, _)| *rid == id) {
-                Some((_, buf)) => div()
-                    .id(("space-rename", id))
-                    .track_focus(&self.rename_focus)
-                    .key_context("SpaceRename")
-                    .on_key_down(cx.listener(Self::on_space_rename_key))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, _: &MouseDownEvent, window, cx| {
-                            // Explicit re-focus, not just `stop_propagation` — GPUI's
-                            // automatic focus-on-click for `track_focus` and this
-                            // listener share the same mouse-down dispatch pass, and
-                            // `stop_propagation` aborts it before the automatic
-                            // focus transfer runs, silently killing click-to-refocus.
-                            window.focus(&this.rename_focus);
-                            cx.stop_propagation();
-                        }),
-                    )
-                    .on_click(cx.listener(|_, _, _, cx| cx.stop_propagation()))
-                    .flex_1()
-                    .min_w_0()
-                    .px_1()
-                    .rounded_sm()
-                    .border_1()
-                    .border_color(c.ring)
-                    .flex()
-                    .items_center()
-                    .child(SharedString::from(buf.clone()))
-                    .when(self.rename_blink.read(cx).visible(), |d| {
-                        d.child(caret(c.fg, 14.0))
-                    })
-                    .into_any_element(),
-                None => div()
-                    .flex_1()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-                    .child(space.name.clone())
-                    .into_any_element(),
-            };
+        let name_slot: gpui::AnyElement = match self.space_rename.filter(|rid| *rid == id) {
+            Some(_) => div()
+                .id(("space-rename", id))
+                .on_key_down(cx.listener(Self::on_rename_key))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|_, _: &MouseDownEvent, _, cx| cx.stop_propagation()),
+                )
+                .on_click(cx.listener(|_, _, _, cx| cx.stop_propagation()))
+                .flex_1()
+                .min_w_0()
+                .h(px(22.0))
+                .px_1()
+                .rounded_sm()
+                .border_1()
+                .border_color(c.ring)
+                .flex()
+                .items_center()
+                .child(labonair_ui_kit::text_input(&self.rename_input, c))
+                .into_any_element(),
+            None => div()
+                .flex_1()
+                .min_w_0()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .child(space.name.clone())
+                .into_any_element(),
+        };
 
         let chevron = div()
             .id(("space-collapse", id))
@@ -275,7 +297,19 @@ impl Workspace {
                 )
                 .on_click(cx.listener(move |this, _, _w, cx| {
                     this.close_spaces_menu(cx);
-                    this.activate_parked_tab(space_id, tab_id, cx);
+                    this.pending_shared_tab = Some(tab_id);
+                    let public = this
+                        .spaces
+                        .read(cx)
+                        .get(space_id)
+                        .map(|space| crate::command_exec::space_public(space.shared_id));
+                    if let Some(space) = public {
+                        labonair_commands::dispatch_user(
+                            cx,
+                            crate::command_ids::SPACE_SWITCH,
+                            json!({"space": space}),
+                        );
+                    }
                 }))
                 .extra(move |row| {
                     let row = if sidebar {
@@ -339,7 +373,7 @@ impl Workspace {
                 let root = entry.root.clone();
                 let remove_root = entry.root.clone();
                 let name = SharedString::from(entry.name.clone());
-                let remove = icon_button_builder(("recent-remove", idx), c, IconName::X)
+                let remove = icon_button_builder(("recent-remove", idx), c, IconName::Close)
                     .size(ButtonSize::IconXs)
                     .shape(IconButtonShape::Square)
                     .tooltip("Remove from recent")
@@ -349,7 +383,10 @@ impl Workspace {
                     .on_click(cx.listener(move |this, _, _w, cx| {
                         cx.stop_propagation();
                         this.recent_projects.remove(&remove_root);
-                        recent_projects::save(&this.recent_projects);
+                        recent_projects::save(
+                            &crate::WorkspaceDirs::data(cx),
+                            &this.recent_projects,
+                        );
                         cx.notify();
                     }));
                 rows.push(
@@ -367,7 +404,7 @@ impl Workspace {
                         .trailing(remove)
                         .on_click(cx.listener(move |this, _, _w, cx| {
                             this.close_spaces_menu(cx);
-                            this.open_or_create_project_space(root.clone(), cx);
+                            dispatch_recent_project(root.clone(), cx);
                         }))
                         .extra(move |row| {
                             row.group("recent-project-row")
@@ -395,7 +432,7 @@ impl Workspace {
                 .child("New space")
                 .on_click(cx.listener(move |this, _, _w, cx| {
                     close(this, cx);
-                    this.create_space_standalone(cx);
+                    labonair_commands::dispatch_user(cx, crate::command_ids::SPACE_NEW, json!({}));
                 }))
                 .into_any_element(),
             ListItem::new("spaces-new-project-footer", c)
@@ -423,44 +460,26 @@ impl Workspace {
     ) -> gpui::AnyElement {
         let c = Palette::from_theme(self.theme.read(cx));
         let view = cx.entity();
-        let query = self.new_space_search.clone();
-        let matches = self.filtered_recent_projects();
+        let matches = self.filtered_recent_projects(cx);
 
         let mut rows: Vec<gpui::AnyElement> = Vec::new();
 
         rows.push(
             div()
                 .id("new-space-search")
-                .track_focus(&self.new_space_search_focus)
-                .key_context("NewSpaceSearch")
                 .on_key_down(cx.listener(Self::on_new_space_search_key))
                 .on_mouse_down(
                     MouseButton::Left,
-                    cx.listener(|this, _: &MouseDownEvent, window, cx| {
-                        // Explicit re-focus, see the space rename field.
-                        window.focus(&this.new_space_search_focus);
-                        cx.stop_propagation();
-                    }),
+                    cx.listener(|_, _: &MouseDownEvent, _, cx| cx.stop_propagation()),
                 )
                 .mb_1()
-                .px_2()
-                .h(px(28.0))
-                .rounded(px(c.radius.md))
-                .border_1()
-                .border_color(c.border)
-                .bg(c.input)
-                .flex()
-                .items_center()
-                .text_size(labonair_ui_kit::ui_text(cx, 13.0))
-                .when(query.is_empty(), |d| {
-                    d.text_color(c.muted).child("Search projects\u{2026}")
-                })
-                .when(!query.is_empty(), |d| {
-                    d.text_color(c.fg).child(SharedString::from(query.clone()))
-                })
-                .when(self.new_space_search_blink.read(cx).visible(), |d| {
-                    d.child(caret(c.fg, 14.0))
-                })
+                .child(labonair_ui_kit::search_field(
+                    "new-space-search-field",
+                    c,
+                    true,
+                    labonair_ui_kit::search_input(&self.new_space_search, c),
+                    None,
+                ))
                 .into_any_element(),
         );
 
@@ -496,7 +515,7 @@ impl Workspace {
                         )
                         .on_click(cx.listener(move |this, _, _w, cx| {
                             this.close_new_space_menu(cx);
-                            this.open_or_create_project_space(root.clone(), cx);
+                            dispatch_recent_project(root.clone(), cx);
                         }))
                         .into_any_element(),
                 );
@@ -534,10 +553,9 @@ impl Workspace {
         popover_with_exit(anchor, px(POPOVER_WIDTH), c, closing, dismiss, content)
     }
 
-    /// The Spaces popover (T20-008): a switcher for every open Space,
-    /// collapsible, each listing its tabs — the reference Warp-style
-    /// "Spaces" switcher's compact presentation of the same data the Tabs
-    /// sidebar shows expanded (`render_tab_list_vertical`).
+    /// The Spaces popover: a collapsible switcher for every open Space, each
+    /// listing its tabs; the compact presentation of what the Tabs sidebar
+    /// shows expanded (`render_tab_list_vertical`).
     pub(crate) fn render_spaces_popover(
         &mut self,
         anchor: gpui::Point<gpui::Pixels>,
@@ -558,7 +576,7 @@ impl Workspace {
             .render()
             .on_click(cx.listener(|this, _, _w, cx| {
                 this.close_spaces_menu(cx);
-                this.create_space_standalone(cx);
+                labonair_commands::dispatch_user(cx, crate::command_ids::SPACE_NEW, json!({}));
             }));
         let header = div()
             .flex()
@@ -598,8 +616,15 @@ impl Workspace {
                         )
                         .on_click(cx.listener(move |this, _, _w, cx| {
                             this.close_spaces_menu(cx);
-                            this.switch_space(space_id, cx);
-                            this.tabs.update(cx, |s, cx| s.set_active(tab_id, cx));
+                            let Some(tab) = this.tabs.read(cx).get(tab_id).map(|tab| tab.shared_id)
+                            else {
+                                return;
+                            };
+                            labonair_commands::dispatch_user(
+                                cx,
+                                crate::command_ids::TAB_SELECT,
+                                json!({"id": crate::command_exec::tab_public(tab)}),
+                            );
                         }))
                         .extra(move |row| {
                             row.pl(px(NESTED_INDENT)).text_color(if current {
@@ -664,18 +689,28 @@ impl Workspace {
             .get(id)
             .is_some_and(|space| space.loaded);
         if !loaded {
-            let items = vec![MenuItem::new("space-join", "Join shared Space")
-                .icon(IconName::FolderOpen)
-                .on_click({
-                    let v = view.clone();
-                    move |_, _w, cx| {
-                        v.update(cx, |this, cx| {
-                            this.close_space_actions_menu(cx);
-                            this.close_spaces_menu(cx);
-                            this.switch_space(id, cx);
-                        })
-                    }
-                })];
+            let items =
+                vec![MenuItem::new("space-join", "Join shared Space")
+                    .icon(IconName::FolderOpen)
+                    .on_click({
+                        let v = view.clone();
+                        move |_, _w, cx| {
+                            v.update(cx, |this, cx| {
+                                this.close_space_actions_menu(cx);
+                                this.close_spaces_menu(cx);
+                                let Some(space) = this.spaces.read(cx).get(id).map(|space| {
+                                    crate::command_exec::space_public(space.shared_id)
+                                }) else {
+                                    return;
+                                };
+                                labonair_commands::dispatch_user(
+                                    cx,
+                                    crate::command_ids::SPACE_JOIN,
+                                    json!({"space": space}),
+                                );
+                            })
+                        }
+                    })];
             let dismiss = move |_w: &mut Window, cx: &mut App| {
                 view.update(cx, |this, cx| this.close_space_actions_menu(cx));
             };
@@ -689,8 +724,17 @@ impl Workspace {
                     move |_, _w, cx| {
                         v.update(cx, |this, cx| {
                             this.close_space_actions_menu(cx);
+                            dispatch_space_action(
+                                this,
+                                id,
+                                crate::command_ids::SPACE_SWITCH,
+                                this.spaces.read(cx).get(id).map_or_else(
+                                    || json!({}),
+                                    |space| json!({"space": crate::command_exec::space_public(space.shared_id)}),
+                                ),
+                                cx,
+                            );
                             this.close_spaces_menu(cx);
-                            this.switch_space(id, cx);
                             this.open_new_tab_menu(anchor, cx);
                         })
                     }
@@ -699,26 +743,32 @@ impl Workspace {
                 .icon(IconName::Pencil)
                 .on_click({
                     let v = view.clone();
-                    move |_, w, cx| {
+                    move |_, _w, cx| {
                         v.update(cx, |this, cx| {
                             this.close_space_actions_menu(cx);
-                            this.begin_space_rename(id, w, cx);
+                            dispatch_space_action(
+                                this,
+                                id,
+                                crate::command_ids::SPACE_RENAME,
+                                json!({}),
+                                cx,
+                            );
                         })
                     }
                 }),
         ];
         items.push(MenuItem::separator());
-        // Leaves the Space; deletes it when nobody else is in it (ADR 0027).
+        // Leaves the Space; deletes it when nobody else is in it (ADR 0007).
         items.push(MenuItem::label(
             "Leaves the space; deletes it when nobody else is in it",
         ));
         items.push(MenuItem::new("space-close", "Close Space").on_click({
             let v = view.clone();
-            move |_, w, cx| {
+            move |_, _w, cx| {
                 v.update(cx, |this, cx| {
                     this.close_space_actions_menu(cx);
                     this.close_spaces_menu(cx);
-                    this.close_space(id, w, cx);
+                    dispatch_space_action(this, id, crate::command_ids::SPACE_CLOSE, json!({}), cx);
                 })
             }
         }));
@@ -726,5 +776,84 @@ impl Workspace {
             view.update(cx, |this, cx| this.close_space_actions_menu(cx));
         };
         context_menu_with_exit(anchor, c, closing, dismiss, items)
+    }
+}
+
+pub(crate) fn dispatch_recent_project(root: std::path::PathBuf, cx: &mut gpui::App) {
+    labonair_commands::dispatch_user(
+        cx,
+        crate::command_ids::OPEN_RECENT_PROJECT,
+        json!({"path": root.to_string_lossy()}),
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use gpui::TestAppContext;
+    use labonair_commands_core::{Actor, CommandTarget};
+
+    use crate::command_test_support::run;
+    use crate::test_fixture::Fixture;
+
+    #[gpui::test]
+    fn space_switch_click_dispatches_space_switch(cx: &mut TestAppContext) {
+        let (fixture, cx) = Fixture::new(cx);
+        crate::command_test_support::install(&fixture, cx, &[], &[]);
+        let (target_id, target_public) = fixture.workspace.read_with(cx, |workspace, cx| {
+            let spaces = workspace.spaces.read(cx);
+            let target = &spaces.spaces()[0];
+            (
+                target.id,
+                crate::command_exec::space_public(target.shared_id),
+            )
+        });
+        run(
+            cx,
+            crate::command_ids::SPACE_NEW,
+            json!({}),
+            Actor::User,
+            CommandTarget::default(),
+        )
+        .unwrap();
+        fixture.workspace.update(cx, |workspace, cx| {
+            dispatch_space_action(
+                workspace,
+                target_id,
+                crate::command_ids::SPACE_SWITCH,
+                json!({"space": target_public}),
+                cx,
+            );
+        });
+        fixture.wait(cx, "the Space switch command", |workspace, cx| {
+            workspace.spaces.read(cx).active_id() == target_id
+        });
+    }
+
+    #[gpui::test]
+    fn recent_project_click_dispatches_open_recent_project(cx: &mut TestAppContext) {
+        let (fixture, cx) = Fixture::new(cx);
+        crate::command_test_support::install(&fixture, cx, &[], &[]);
+        cx.cx.update(|app| {
+            app.set_global(labonair_settings::SettingsStore::new(
+                fixture.dirs.config.join("settings.json"),
+            ));
+        });
+        let root = std::env::temp_dir().join(format!("labonair-recent-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).expect("create recent project directory");
+        fixture.workspace.update(cx, |workspace, _| {
+            workspace.recent_projects.record(root.clone());
+        });
+        cx.cx
+            .update(|app| dispatch_recent_project(root.clone(), app));
+        fixture.wait(cx, "the recent project command", |workspace, cx| {
+            workspace
+                .spaces
+                .read(cx)
+                .active()
+                .is_some_and(|space| space.identity.project_root() == Some(root.as_path()))
+        });
+        std::fs::remove_dir_all(root).expect("remove recent project directory");
     }
 }

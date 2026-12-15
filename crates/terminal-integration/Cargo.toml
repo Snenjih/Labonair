@@ -7,3 +7,6 @@ license = "GPL-3.0-or-later"
 [lib]
 name = "labonair_terminal_integration"
 path = "src/lib.rs"
+
+[lints]
+workspace = true

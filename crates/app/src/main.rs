@@ -1,13 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Snenjih
 
+//! Labonair desktop app entry point: sets up logging, user scripting and the
+//! automation hub, then opens the native GPUI window hosting `labonair-shell`.
+
+use std::sync::Arc;
+
 use gpui::{
-    point, prelude::*, px, size, App, Application, Bounds, TitlebarOptions, WindowBounds,
+    point, prelude::*, px, size, App, Application, AsyncApp, Bounds, TitlebarOptions, WindowBounds,
     WindowOptions,
 };
 
 use gpui_component::Root;
-use std::io::Read;
 
 mod dock_icon;
 use labonair_shell::{window_state, AppComposition, AppShell};
@@ -51,52 +55,32 @@ fn init_logging() {
         .init();
 }
 
-fn main() {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    match labonair_cli::dispatch(args) {
-        Ok(labonair_cli::Dispatch::RunCli(args)) => std::process::exit(labonair_cli::run(&args)),
-        Ok(labonair_cli::Dispatch::StartApp) => {}
-        Err(error) => {
-            eprintln!("labonair: {error}\nRun `labonair help` for usage.");
-            std::process::exit(2);
-        }
-    }
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    init_logging();
     let safe_mode = std::env::args().any(|arg| arg == "--safe-mode")
         || std::env::var("LABONAIR_NO_INIT").is_ok_and(|value| value == "1");
     let (script_contribution, script_runtime) = load_user_script(safe_mode);
     let script_settings = script_contribution
         .settings_content()
         .unwrap_or_else(|error| {
-            eprintln!("labonair init.lua: {error}");
+            tracing::error!(%error, "labonair init.lua");
             Default::default()
         });
     let script_bindings = script_contribution.bindings.clone();
     let script_setting_lines = script_contribution.setting_lines.clone();
-    init_logging();
 
-    let runtime = tokio::runtime::Runtime::new().expect("failed to start tokio runtime");
+    let runtime = tokio::runtime::Runtime::new()
+        .map_err(|error| format!("failed to start tokio runtime: {error}"))?;
     let tokio_handle = runtime.handle().clone();
     let guard = runtime.enter();
 
-    // ADR 0022: fold the legacy `labonair` data dir into `Labonair` before
-    // anything resolves `data_dir()`.
-    match labonair_filesystem::paths::migrate_legacy_data_dir() {
-        Ok(outcome) => tracing::info!("data dir migration: {outcome:?}"),
-        Err(e) => tracing::warn!("data dir migration failed: {e}"),
-    }
     let data_dir = labonair_filesystem::paths::data_dir();
-    let composition =
-        AppComposition::new(&data_dir).expect("failed to initialize application state");
+    let composition = AppComposition::new(&data_dir)
+        .map_err(|error| format!("failed to initialize application state: {error}"))?;
     let automation_events = composition.automation_events().clone();
     composition.spawn_workers();
     #[cfg(debug_assertions)]
     composition.spawn_event_logger();
-
-    // T19-009: one-time migration of the legacy `preferences`/`editor`/`mcp`
-    // split into the flat `SettingsContent` area layout (+ `keymap.json` for
-    // keybind overrides). Hosts remain owned by their SQLite registry; no
-    // host definitions are projected into Settings.
-    labonair_shell::migrate_legacy_settings();
 
     // Keep both the runtime and the entered guard alive for the process: GPUI
     // drives its foreground executor (`cx.spawn`) on this same main thread,
@@ -157,7 +141,7 @@ fn main() {
         // (a packaged `.app` uses the embedded `icon.icns` instead).
         dock_icon::set_dock_icon();
         labonair_shell::init_fonts(cx);
-        // T19-002: layered SettingsStore (default < user < …) — before
+        // layered SettingsStore (default < user < …) — before
         // the first render, before gpui-component so nothing built below
         // can race a `XSettings::get(cx)` call against an unpopulated
         // store.
@@ -169,7 +153,7 @@ fn main() {
         gpui_component::init(cx);
         let bounds = window_state::load()
             .unwrap_or_else(|| Bounds::centered(None, size(px(1200.0), px(800.0)), cx));
-        let window = cx
+        let Some(window) = cx
             .open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -237,7 +221,12 @@ fn main() {
                     cx.new(|cx| Root::new(shell_view, window, cx))
                 },
             )
-            .expect("failed to open window");
+            .inspect_err(|error| tracing::error!(%error, "failed to open window"))
+            .ok()
+        else {
+            cx.quit();
+            return;
+        };
         if let Some(worker) = cx
             .try_global::<UserScriptRuntime>()
             .and_then(|runtime| runtime.worker.clone())
@@ -246,9 +235,9 @@ fn main() {
         }
         labonair_shell::init_menus(cx);
         cx.activate(true);
-        window
-            .update(cx, |_, window, _| window.activate_window())
-            .expect("failed to activate main window");
+        if let Err(error) = window.update(cx, |_, window, _| window.activate_window()) {
+            tracing::warn!(%error, "failed to activate main window");
+        }
 
         let mut open_urls_rx = open_urls_rx;
         cx.spawn(async move |cx| {
@@ -265,6 +254,7 @@ fn main() {
         })
         .detach();
     });
+    Ok(())
 }
 
 fn load_user_script(
@@ -294,10 +284,7 @@ fn load_user_script(
     let source = match std::fs::read_to_string(&entry) {
         Ok(source) => source,
         Err(error) => {
-            eprintln!(
-                "labonair init.lua: could not read {}: {error}",
-                entry.display()
-            );
+            tracing::error!(path = %entry.display(), %error, "labonair init.lua: could not read");
             return (
                 Default::default(),
                 Some(UserScriptRuntime {
@@ -312,7 +299,7 @@ fn load_user_script(
     let worker = match labonair_scripting::ScriptWorker::spawn(config_dir.clone()) {
         Ok(worker) => worker,
         Err(error) => {
-            eprintln!("labonair init.lua: {error}");
+            tracing::error!(%error, "labonair init.lua");
             return (
                 Default::default(),
                 Some(UserScriptRuntime {
@@ -341,7 +328,7 @@ fn load_user_script(
                 }),
             ),
             Err(error) => {
-                eprintln!("labonair init.lua ({}): {error}", entry.display());
+                tracing::error!(path = %entry.display(), %error, "labonair init.lua");
                 (
                     Default::default(),
                     Some(UserScriptRuntime {
@@ -354,7 +341,7 @@ fn load_user_script(
             }
         },
         Err(error) => {
-            eprintln!("labonair init.lua ({}): {error}", entry.display());
+            tracing::error!(path = %entry.display(), %error, "labonair init.lua");
             (
                 Default::default(),
                 Some(UserScriptRuntime {
@@ -379,7 +366,9 @@ fn sync_script_commands(
     worker: labonair_scripting::ScriptWorker,
     actions: Vec<labonair_scripting::ScriptAction>,
 ) {
-    use labonair_command_palette_core::{ArgKind, ArgSpec, CommandDescriptor, CommandId};
+    use labonair_commands_core::{
+        Access, ArgKind, ArgSpec, CommandDescriptor, CommandId, ResultSchema, Scope,
+    };
 
     let mut contributions = Vec::new();
     for action in actions {
@@ -390,7 +379,10 @@ fn sync_script_commands(
                 continue;
             }
         };
-        let mut descriptor = CommandDescriptor::new(id, action.title, action.category);
+        let mut descriptor = CommandDescriptor::new(id, action.title, action.category)
+            .with_access(Access::Execute)
+            .with_scope(Scope::App)
+            .with_result(ResultSchema::object([("queued", ResultSchema::boolean())]));
         let keywords = action
             .keywords
             .iter()
@@ -449,51 +441,50 @@ fn sync_script_commands(
         let callback_id = action.callback_id;
         let action_name = action.name;
         let worker = worker.clone();
-        let handler: labonair_command_palette_runtime::TypedCommandHandler =
-            std::rc::Rc::new(move |args, _invocation, _window, _cx| {
-                let callback = worker.invoke(callback_id.clone(), args).map_err(|error| {
-                    labonair_command_palette_core::CommandError::unavailable(error.to_string())
-                })?;
-                drop(callback);
-                Ok(serde_json::json!({"queued": true}))
-            });
+        let handler: labonair_commands::Handler = std::rc::Rc::new(move |call, _cx| {
+            match worker.invoke(callback_id.clone(), call.args) {
+                Ok(callback) => {
+                    drop(callback);
+                    gpui::Task::ready(Ok(serde_json::json!({"queued": true})))
+                }
+                Err(error) => gpui::Task::ready(Err(
+                    labonair_commands_core::CommandError::unavailable(error.to_string()),
+                )),
+            }
+        });
         tracing::debug!(command = action_name, "staging user script command");
         contributions.push((descriptor, handler));
     }
-    if let Err(error) =
-        labonair_command_palette_runtime::replace_runtime_commands(cx, "user-script", contributions)
-    {
+    let mut commands = cx
+        .try_global::<labonair_commands::Commands>()
+        .cloned()
+        .unwrap_or_default();
+    if let Err(error) = commands.replace_runtime("user-script", contributions) {
         tracing::warn!(%error, "user script commands were not replaced");
+        return;
     }
+    cx.set_global(commands);
 }
 
 fn register_script_guidance(cx: &mut App) {
-    let id = match labonair_command_palette_core::CommandId::intern("scripting::OpenInitLua") {
-        Ok(id) => id,
-        Err(error) => {
-            tracing::warn!(%error, "could not register script guidance command");
-            return;
-        }
-    };
-    let descriptor =
-        labonair_command_palette_core::CommandDescriptor::new(id, "Open init.lua", "Scripting")
-            .with_search_terms(&["user script", "safe mode", "configuration"]);
+    let descriptor = labonair_scripting::command_provider::open_init_lua_descriptor();
     let init_file = labonair_filesystem::paths::config_dir().join("init.lua");
-    if let Err(error) = labonair_command_palette_runtime::register_runtime_command(
-        cx,
-        "scripting-guidance",
-        descriptor,
-        move |_args, _invocation, _window, cx| {
-            cx.reveal_path(&init_file);
-            Ok(serde_json::json!({"opened": true}))
-        },
-    ) {
+    let handler: labonair_commands::Handler = std::rc::Rc::new(move |_call, cx| {
+        cx.reveal_path(&init_file);
+        gpui::Task::ready(Ok(serde_json::json!({"opened": true})))
+    });
+    let mut commands = cx
+        .try_global::<labonair_commands::Commands>()
+        .cloned()
+        .unwrap_or_default();
+    if let Err(error) = commands.register_runtime("scripting-guidance", descriptor, handler) {
         tracing::warn!(%error, "could not register script guidance command");
     }
+    cx.set_global(commands);
 }
 
-fn script_command_context(context: &str) -> Option<labonair_command_palette_core::CommandContext> {
-    use labonair_command_palette_core::CommandContext;
+fn script_command_context(context: &str) -> Option<labonair_commands_core::CommandContext> {
+    use labonair_commands_core::CommandContext;
     Some(match context {
         "Terminal" => CommandContext::Terminal,
         "Editor" => CommandContext::Editor,
@@ -611,38 +602,40 @@ fn sync_script_host_pump(cx: &mut App, worker: labonair_scripting::ScriptWorker)
                 let method = request.method.clone();
                 match method.as_str() {
                     "workspace.list" => {
-                        match script_workspace_list_kind(&request.params) {
-                            Ok("pane") => request.respond(
-                                client.list("pane.list").await.map_err(|error| error.message),
-                            ),
-                            Ok("tab") => request.respond(
-                                client.list("tab.list").await.map_err(|error| error.message),
-                            ),
-                            Ok("space") => request.respond(
-                                client.list("space.list").await.map_err(|error| error.message),
-                            ),
+                        match labonair_scripting::host_calls::script_workspace_list_kind(&request.params) {
+                            Ok(kind @ ("pane" | "tab" | "space")) => {
+                                start_script_host_command(
+                                    cx,
+                                    client,
+                                    request,
+                                    ScriptHostCommand::List(kind),
+                                );
+                            }
                             Ok(_) => unreachable!("workspace list parser limits kinds"),
                             Err(error) => request.respond(Err(error)),
                         }
                     }
-                    "command.invoke" => match script_command_args(&request.params) {
+                    "command.invoke" => match labonair_scripting::host_calls::script_command_args(&request.params) {
                         Ok((command, args, target)) => {
-                        // Only this worker task awaits the owner-routed call.
-                        // The GPUI foreground never waits for Lua.
-                        let result = client
-                            .invoke(command, args, target)
-                            .await
-                            .map_err(|error| error.message);
-                        request.respond(result);
+                            start_script_host_command(
+                                cx,
+                                client,
+                                request,
+                                ScriptHostCommand::Invoke {
+                                    command,
+                                    args,
+                                    target,
+                                },
+                            );
                         }
                         Err(error) => request.respond(Err(error)),
                     },
-                    "process.exec" => match script_exec_args(&request.params) {
+                    "process.exec" => match labonair_scripting::host_calls::script_exec_args(&request.params) {
                         Ok((argv, cwd, timeout)) => {
                             let spawn_result = std::thread::Builder::new()
                                 .name("labonair-script-process".into())
                                 .spawn(move || {
-                                    let result = run_script_process(
+                                    let result = labonair_scripting::host_calls::run_script_process(
                                         &request,
                                         &argv,
                                         cwd.as_deref(),
@@ -696,239 +689,35 @@ fn sync_script_host_pump(cx: &mut App, worker: labonair_scripting::ScriptWorker)
     .detach();
 }
 
-fn script_workspace_list_kind(params: &serde_json::Value) -> Result<&'static str, String> {
-    let object = params
-        .as_object()
-        .ok_or_else(|| "workspace list request must be an object".to_owned())?;
-    if object.len() != 1 || !object.contains_key("kind") {
-        return Err("workspace list request accepts only kind".into());
-    }
-    match object.get("kind").and_then(serde_json::Value::as_str) {
-        Some("pane") => Ok("pane"),
-        Some("tab") => Ok("tab"),
-        Some("space") => Ok("space"),
-        _ => Err("workspace list kind must be pane, tab, or space".into()),
-    }
+enum ScriptHostCommand {
+    List(&'static str),
+    Invoke {
+        command: String,
+        args: serde_json::Value,
+        target: labonair_commands_core::CommandTarget,
+    },
 }
 
-fn script_exec_args(
-    params: &serde_json::Value,
-) -> Result<(Vec<String>, Option<std::path::PathBuf>, std::time::Duration), String> {
-    let object = params
-        .as_object()
-        .ok_or_else(|| "script process request must be an object".to_owned())?;
-    if object
-        .keys()
-        .any(|key| !["argv", "cwd", "timeout_ms"].contains(&key.as_str()))
-    {
-        return Err("script process request has unexpected fields".into());
-    }
-    let values = object
-        .get("argv")
-        .and_then(serde_json::Value::as_array)
-        .filter(|argv| !argv.is_empty() && argv.len() <= 256)
-        .ok_or_else(|| "script process argv must contain 1 to 256 strings".to_owned())?;
-    let argv = values
-        .iter()
-        .map(|value| {
-            value
-                .as_str()
-                .filter(|value| value.len() <= 32 * 1024)
-                .map(str::to_owned)
-                .ok_or_else(|| {
-                    "script process argv entries must be strings under 32 KiB".to_owned()
-                })
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    if argv[0].trim().is_empty() {
-        return Err("script process executable cannot be empty".into());
-    }
-    let cwd = match object.get("cwd") {
-        None | Some(serde_json::Value::Null) => None,
-        Some(serde_json::Value::String(path)) if !path.is_empty() && path.len() <= 4096 => {
-            let path = std::path::PathBuf::from(path);
-            let path = if path.is_absolute() {
-                path
-            } else {
-                std::env::current_dir()
-                    .map_err(|error| error.to_string())?
-                    .join(path)
-            };
-            let path = path.canonicalize().map_err(|error| error.to_string())?;
-            if !path.is_dir() {
-                return Err("script process cwd must be a directory".into());
-            }
-            Some(path)
+fn start_script_host_command(
+    cx: &mut AsyncApp,
+    client: labonair_shell::ScriptCommandClient,
+    request: labonair_scripting::ScriptHostRequest,
+    command: ScriptHostCommand,
+) {
+    let cancel = Arc::clone(&request.cancel);
+    cx.spawn(async move |cx| {
+        let result = match command {
+            ScriptHostCommand::List(kind) => client.list(cx, kind, cancel).await,
+            ScriptHostCommand::Invoke {
+                command,
+                args,
+                target,
+            } => client.invoke(cx, command, args, target, cancel).await,
         }
-        _ => return Err("script process cwd is invalid".into()),
-    };
-    let timeout_ms = object
-        .get("timeout_ms")
-        .and_then(serde_json::Value::as_u64)
-        .filter(|timeout| (100..=25_000).contains(timeout))
-        .ok_or_else(|| "script process timeout must be between 100 and 25000 ms".to_owned())?;
-    Ok((argv, cwd, std::time::Duration::from_millis(timeout_ms)))
-}
-
-fn run_script_process(
-    request: &labonair_scripting::ScriptHostRequest,
-    argv: &[String],
-    cwd: Option<&std::path::Path>,
-    timeout: std::time::Duration,
-) -> Result<serde_json::Value, String> {
-    use std::process::{Command, Stdio};
-    const OUTPUT_LIMIT: usize = 1024 * 1024;
-    let mut command = Command::new(&argv[0]);
-    command
-        .args(&argv[1..])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        command.process_group(0);
-    }
-    if let Some(cwd) = cwd {
-        command.current_dir(cwd);
-    }
-    let mut child = command.spawn().map_err(|error| error.to_string())?;
-    let stdout = child
-        .stdout
-        .take()
-        .ok_or_else(|| "stdout pipe unavailable".to_owned())?;
-    let stderr = child
-        .stderr
-        .take()
-        .ok_or_else(|| "stderr pipe unavailable".to_owned())?;
-    let stdout_reader = std::thread::spawn(move || read_capped_output(stdout, OUTPUT_LIMIT));
-    let stderr_reader = std::thread::spawn(move || read_capped_output(stderr, OUTPUT_LIMIT));
-    let deadline = std::time::Instant::now() + timeout;
-    let status = loop {
-        if request.is_cancelled() {
-            terminate_script_process(&mut child);
-            return Err("script process cancelled with its callback".into());
-        }
-        if let Some(status) = child.try_wait().map_err(|error| error.to_string())? {
-            #[cfg(unix)]
-            terminate_script_process(&mut child);
-            break status;
-        }
-        if std::time::Instant::now() >= deadline {
-            terminate_script_process(&mut child);
-            return Err("script process timed out".into());
-        }
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    };
-    let (stdout, stdout_truncated) = stdout_reader
-        .join()
-        .map_err(|_| "stdout reader failed".to_owned())?;
-    let (stderr, stderr_truncated) = stderr_reader
-        .join()
-        .map_err(|_| "stderr reader failed".to_owned())?;
-    Ok(serde_json::json!({
-        "success": status.success(),
-        "code": status.code(),
-        "stdout": String::from_utf8_lossy(&stdout),
-        "stderr": String::from_utf8_lossy(&stderr),
-        "output_truncated": stdout_truncated || stderr_truncated,
-    }))
-}
-
-fn terminate_script_process(child: &mut std::process::Child) {
-    #[cfg(unix)]
-    unsafe {
-        let process_group = -(child.id() as i32);
-        let _ = libc::kill(process_group, libc::SIGKILL);
-    }
-    let _ = child.kill();
-    let _ = child.wait();
-}
-
-fn read_capped_output(mut reader: impl Read, limit: usize) -> (Vec<u8>, bool) {
-    let mut output = Vec::with_capacity(limit.min(8192));
-    let mut buffer = [0; 8192];
-    let mut truncated = false;
-    loop {
-        match reader.read(&mut buffer) {
-            Ok(0) | Err(_) => break,
-            Ok(read) => {
-                let remaining = limit.saturating_sub(output.len());
-                truncated |= read > remaining;
-                output.extend_from_slice(&buffer[..read.min(remaining)]);
-            }
-        }
-    }
-    (output, truncated)
-}
-
-fn script_command_args(
-    params: &serde_json::Value,
-) -> Result<
-    (
-        String,
-        serde_json::Value,
-        labonair_command_palette_core::CommandTarget,
-    ),
-    String,
-> {
-    use labonair_command_palette_core::CommandTarget;
-
-    let object = params
-        .as_object()
-        .ok_or_else(|| "script command request must be an object".to_owned())?;
-    if object
-        .keys()
-        .any(|key| !["command", "args", "target"].contains(&key.as_str()))
-    {
-        return Err("script command request has unexpected fields".into());
-    }
-    let command = object
-        .get("command")
-        .and_then(serde_json::Value::as_str)
-        .filter(|command| !command.trim().is_empty() && command.len() <= 128)
-        .ok_or_else(|| "script command name is invalid".to_owned())?
-        .to_owned();
-    let args = object
-        .get("args")
-        .cloned()
-        .unwrap_or_else(|| serde_json::json!({}));
-    if !args.is_object() {
-        return Err("script command arguments must be an object".into());
-    }
-    let target_value = object
-        .get("target")
-        .cloned()
-        .unwrap_or_else(|| serde_json::json!({}));
-    let target_object = target_value
-        .as_object()
-        .ok_or_else(|| "script command target must be an object".to_owned())?;
-    if target_object
-        .keys()
-        .any(|key| !["space", "tab", "pane"].contains(&key.as_str()))
-    {
-        return Err("script command target has unexpected fields".into());
-    }
-    let parse_id = |name: &str| -> Result<Option<String>, String> {
-        match target_object.get(name) {
-            None | Some(serde_json::Value::Null) => Ok(None),
-            Some(serde_json::Value::String(value))
-                if !value.trim().is_empty() && value.len() <= 256 =>
-            {
-                Ok(Some(value.clone()))
-            }
-            _ => Err(format!("script command target `{name}` is invalid")),
-        }
-    };
-    Ok((
-        command,
-        args,
-        CommandTarget {
-            space: parse_id("space")?,
-            tab: parse_id("tab")?,
-            pane: parse_id("pane")?,
-        },
-    ))
+        .map_err(|error| error.message);
+        request.respond(result);
+    })
+    .detach();
 }
 
 fn reload_user_script(cx: &mut App) {
@@ -1003,9 +792,202 @@ fn reload_user_script(cx: &mut App) {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        load_user_script, script_command_args, script_exec_args, script_workspace_list_kind,
+    use std::{
+        fs,
+        path::PathBuf,
+        rc::Rc,
+        sync::{
+            atomic::{AtomicBool, AtomicU64, Ordering},
+            mpsc::Receiver,
+            Arc,
+        },
+        thread,
+        time::{Duration, Instant},
     };
+
+    use gpui::{App, Task, TestAppContext};
+    use labonair_commands::{CommandServices, Commands, Handler, HostAccessSource};
+    use labonair_commands_core::{
+        Access, CommandDescriptor, CommandError, CommandId, CommandTarget, HostAccess, Scope,
+    };
+    use serde_json::{json, Value};
+
+    use super::load_user_script;
+    use super::{start_script_host_command, sync_script_commands, ScriptHostCommand};
+    use labonair_scripting::{ScriptHostRequest, ScriptWorker};
+    use labonair_shell::ScriptCommandClient;
+
+    static NEXT_CONFIG: AtomicU64 = AtomicU64::new(0);
+
+    struct UnrestrictedHostAccess;
+
+    impl HostAccessSource for UnrestrictedHostAccess {
+        fn snapshot(&self, _cx: &App) -> Task<Result<HostAccess, String>> {
+            Task::ready(Ok(HostAccess::unrestricted()))
+        }
+    }
+
+    struct DropSignal(Arc<AtomicBool>);
+
+    impl Drop for DropSignal {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Release);
+        }
+    }
+
+    struct ScriptInvocation {
+        config_dir: PathBuf,
+        worker: ScriptWorker,
+        callback: Option<Receiver<Result<Value, labonair_scripting::ScriptError>>>,
+        request: ScriptHostRequest,
+    }
+
+    fn script_worker_for_command(command: &str, event_callback: bool) -> ScriptInvocation {
+        let root = std::env::temp_dir().join(format!(
+            "labonair-app-script-host-{}-{}",
+            std::process::id(),
+            NEXT_CONFIG.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&root).expect("create script config directory");
+        let worker = ScriptWorker::spawn(root.clone()).expect("start script worker");
+        let source = if event_callback {
+            format!(
+                "lab.on('terminal.bell', function() local value, err = lab.invoke('{command}', {{}}); return {{value=value,error=err}} end)"
+            )
+        } else {
+            format!(
+                "lab.action{{name='user::Call', run=function() local value, err = lab.invoke('{command}', {{}}); return {{value=value,error=err}} end}}"
+            )
+        };
+        let contribution = worker
+            .reload(source)
+            .expect("queue script load")
+            .recv_timeout(Duration::from_secs(5))
+            .expect("script load response")
+            .expect("script loads");
+        let callback = if event_callback {
+            worker
+                .publish_event("terminal.bell", Value::Null)
+                .expect("publish event");
+            None
+        } else {
+            Some(
+                worker
+                    .invoke(contribution.actions[0].callback_id.clone(), Value::Null)
+                    .expect("queue script action"),
+            )
+        };
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let request = loop {
+            if let Some(request) = worker.try_recv_host_request().expect("host receiver") {
+                break request;
+            }
+            assert!(Instant::now() < deadline, "script command request");
+            thread::sleep(Duration::from_millis(2));
+        };
+        assert_eq!(request.method, "command.invoke");
+        assert!(request.try_begin());
+        ScriptInvocation {
+            config_dir: root,
+            worker,
+            callback,
+            request,
+        }
+    }
+
+    fn install_host_access(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            cx.set_global(CommandServices {
+                host_access: Some(Rc::new(UnrestrictedHostAccess)),
+                ..Default::default()
+            });
+        });
+    }
+
+    fn register_command(commands: &mut Commands, name: &str, handler: Handler) {
+        let id = CommandId::intern(name).expect("command id");
+        commands
+            .register(
+                CommandDescriptor::new(id, name, "Test")
+                    .with_access(Access::Change)
+                    .with_scope(Scope::App),
+                handler,
+            )
+            .expect("register test command");
+    }
+
+    fn start_host_command(cx: &mut TestAppContext, request: ScriptHostRequest, command: &str) {
+        let command = command.to_owned();
+        cx.update(|cx| {
+            cx.spawn(async move |cx| {
+                start_script_host_command(
+                    cx,
+                    ScriptCommandClient,
+                    request,
+                    ScriptHostCommand::Invoke {
+                        command,
+                        args: Value::Null,
+                        target: CommandTarget::default(),
+                    },
+                );
+            })
+            .detach();
+        });
+    }
+
+    #[gpui::test]
+    fn script_actions_are_invokable_through_the_owner_dispatcher(cx: &mut TestAppContext) {
+        let root = std::env::temp_dir().join(format!(
+            "labonair-app-script-action-{}-{}",
+            std::process::id(),
+            NEXT_CONFIG.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&root).expect("create script config directory");
+        let worker = ScriptWorker::spawn(root.clone()).expect("start script worker");
+        let contribution = worker
+            .reload(
+                "lab.action{name='user::Queued', title='Queued', category='Test', run=function() return true end}"
+                    .to_owned(),
+            )
+            .expect("queue script load")
+            .recv_timeout(Duration::from_secs(5))
+            .expect("script load response")
+            .expect("script loads");
+        cx.update(|cx| sync_script_commands(cx, worker.clone(), contribution.actions));
+        install_host_access(cx);
+
+        let result = Rc::new(std::cell::RefCell::new(None));
+        let slot = result.clone();
+        cx.update(|cx| {
+            cx.spawn(async move |cx| {
+                let task = ScriptCommandClient.invoke(
+                    cx,
+                    "user::Queued".into(),
+                    Value::Null,
+                    CommandTarget::default(),
+                    Arc::new(AtomicBool::new(false)),
+                );
+                *slot.borrow_mut() = Some(task.await);
+            })
+            .detach();
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            result
+                .borrow_mut()
+                .take()
+                .expect("command answered")
+                .unwrap(),
+            json!({"queued": true})
+        );
+        cx.update(|cx| {
+            let mut commands = cx.global::<Commands>().clone();
+            commands.remove_source("user-script");
+            cx.set_global(commands);
+        });
+        drop(worker);
+        fs::remove_dir_all(root).expect("remove script config directory");
+    }
 
     #[test]
     fn safe_mode_skips_script_runtime_and_contributions() {
@@ -1015,88 +997,165 @@ mod tests {
         assert!(runtime.is_none());
     }
 
-    #[test]
-    fn script_command_bridge_validates_args_and_explicit_targets() {
-        let (command, args, target) = script_command_args(&serde_json::json!({
-            "command": "pane::Capture",
-            "args": {"lines": 20},
-            "target": {"pane": "pane:1234"}
-        }))
-        .expect("valid command request");
-        assert_eq!(command, "pane::Capture");
-        assert_eq!(args, serde_json::json!({"lines": 20}));
-        assert_eq!(target.pane.as_deref(), Some("pane:1234"));
+    #[gpui::test]
+    fn two_lab_invoke_calls_run_concurrently(cx: &mut TestAppContext) {
+        let slow = script_worker_for_command("user::Slow", false);
+        let fast = script_worker_for_command("user::Fast", false);
+        let slow_callback = slow.callback.expect("action callback");
+        let fast_callback = fast.callback.expect("action callback");
 
-        assert!(script_command_args(&serde_json::json!({
-            "command": "pane::Capture",
-            "args": [],
-            "target": {}
-        }))
-        .is_err());
-        assert!(script_command_args(&serde_json::json!({
-            "command": "pane::Capture",
-            "args": {},
-            "target": {"pane": "pane:1234", "secret": "value"}
-        }))
-        .is_err());
-    }
-
-    #[test]
-    fn script_exec_bridge_accepts_only_bounded_argv_requests() {
-        let (argv, cwd, timeout) = script_exec_args(&serde_json::json!({
-            "argv": ["git", "status", "--short"],
-            "cwd": null,
-            "timeout_ms": 1000
-        }))
-        .expect("valid argv request");
-        assert_eq!(argv, ["git", "status", "--short"]);
-        assert!(cwd.is_none());
-        assert_eq!(timeout, std::time::Duration::from_secs(1));
-
-        assert!(script_exec_args(&serde_json::json!({
-            "argv": "git status",
-            "cwd": null,
-            "timeout_ms": 1000
-        }))
-        .is_err());
-        assert!(script_exec_args(&serde_json::json!({
-            "argv": ["git"],
-            "cwd": null,
-            "timeout_ms": 30000
-        }))
-        .is_err());
-        assert!(script_exec_args(&serde_json::json!({
-            "argv": ["git"],
-            "cwd": null,
-            "timeout_ms": 1000,
-            "shell": true
-        }))
-        .is_err());
-    }
-
-    #[test]
-    fn script_workspace_list_bridge_rejects_unexpected_fields() {
-        assert_eq!(
-            script_workspace_list_kind(&serde_json::json!({"kind":"pane"})),
-            Ok("pane")
+        let slow_started = Arc::new(AtomicBool::new(false));
+        let slow_started_handler = Arc::clone(&slow_started);
+        let (release_slow, wait_for_slow) = tokio::sync::oneshot::channel::<()>();
+        let wait_for_slow = std::cell::RefCell::new(Some(wait_for_slow));
+        let mut commands = Commands::default();
+        register_command(
+            &mut commands,
+            "user::Slow",
+            Rc::new(move |_, cx| {
+                slow_started_handler.store(true, Ordering::Release);
+                let wait = wait_for_slow
+                    .borrow_mut()
+                    .take()
+                    .expect("slow command runs once");
+                cx.spawn(async move |_| {
+                    wait.await.map_err(|_| CommandError::cancelled())?;
+                    Ok(json!({"kind": "slow"}))
+                })
+            }),
         );
-        assert!(script_workspace_list_kind(&serde_json::json!({
-            "kind":"pane",
-            "target":{"pane":"pane:1234"}
-        }))
-        .is_err());
-        assert!(script_workspace_list_kind(&serde_json::json!({"kind":"host"})).is_err());
+        register_command(
+            &mut commands,
+            "user::Fast",
+            Rc::new(|_, _| Task::ready(Ok(json!({"kind": "fast"})))),
+        );
+        cx.update(|cx| cx.set_global(commands));
+        install_host_access(cx);
+
+        start_host_command(cx, slow.request, "user::Slow");
+        start_host_command(cx, fast.request, "user::Fast");
+        cx.run_until_parked();
+
+        assert!(slow_started.load(Ordering::Acquire));
+        assert_eq!(
+            fast_callback
+                .recv_timeout(Duration::from_secs(1))
+                .expect("fast callback answers while slow command is pending")
+                .expect("fast callback succeeds"),
+            json!({"value": {"kind": "fast"}})
+        );
+        assert!(matches!(
+            slow_callback.try_recv(),
+            Err(std::sync::mpsc::TryRecvError::Empty)
+        ));
+
+        release_slow.send(()).expect("release slow command");
+        cx.run_until_parked();
+        assert_eq!(
+            slow_callback
+                .recv_timeout(Duration::from_secs(1))
+                .expect("slow callback answers after its command finishes")
+                .expect("slow callback succeeds"),
+            json!({"value": {"kind": "slow"}})
+        );
+
+        drop((slow.worker, fast.worker));
+        fs::remove_dir_all(slow.config_dir).expect("remove slow config directory");
+        fs::remove_dir_all(fast.config_dir).expect("remove fast config directory");
     }
 
-    #[test]
-    fn script_process_output_is_capped_and_reports_truncation() {
-        let input = std::io::Cursor::new(b"0123456789".to_vec());
-        let (output, truncated) = super::read_capped_output(input, 6);
-        assert_eq!(output, b"012345");
-        assert!(truncated);
-        let (output, truncated) =
-            super::read_capped_output(std::io::Cursor::new(b"123".to_vec()), 6);
-        assert_eq!(output, b"123");
-        assert!(!truncated);
+    #[gpui::test]
+    fn a_budget_expiry_drops_the_pending_command_task(cx: &mut TestAppContext) {
+        let invocation = script_worker_for_command("user::Pending", true);
+        assert!(invocation.callback.is_none());
+        let cancel = Arc::clone(&invocation.request.cancel);
+        let result_waiter_dropped = Arc::new(AtomicBool::new(false));
+        let result_waiter_dropped_handler = Arc::clone(&result_waiter_dropped);
+        let result_waiter_started = Arc::new(AtomicBool::new(false));
+        let result_waiter_started_handler = Arc::clone(&result_waiter_started);
+        let owner_work_started = Arc::new(AtomicBool::new(false));
+        let owner_work_started_handler = Arc::clone(&owner_work_started);
+        let owner_work_completed = Arc::new(AtomicBool::new(false));
+        let owner_work_completed_handler = Arc::clone(&owner_work_completed);
+        let (release_owner_work, wait_for_owner_work) = tokio::sync::oneshot::channel::<()>();
+        let wait_for_owner_work = std::cell::RefCell::new(Some(wait_for_owner_work));
+        let release_owner_work = std::cell::RefCell::new(Some(release_owner_work));
+        let mut commands = Commands::default();
+        register_command(
+            &mut commands,
+            "user::Pending",
+            Rc::new(move |_, cx| {
+                let wait = wait_for_owner_work
+                    .borrow_mut()
+                    .take()
+                    .expect("pending command runs once");
+                let (complete, result) =
+                    tokio::sync::oneshot::channel::<Result<Value, CommandError>>();
+                let owner_work_started = Arc::clone(&owner_work_started_handler);
+                let owner_work_completed = Arc::clone(&owner_work_completed_handler);
+                cx.spawn(async move |_| {
+                    owner_work_started.store(true, Ordering::Release);
+                    let _ = wait.await;
+                    owner_work_completed.store(true, Ordering::Release);
+                    let _ = complete.send(Ok(Value::Null));
+                })
+                .detach();
+                let result_waiter_dropped = Arc::clone(&result_waiter_dropped_handler);
+                let result_waiter_started = Arc::clone(&result_waiter_started_handler);
+                let signal = DropSignal(result_waiter_dropped);
+                cx.spawn(async move |_| {
+                    let _signal = signal;
+                    result_waiter_started.store(true, Ordering::Release);
+                    result
+                        .await
+                        .unwrap_or_else(|_| Err(CommandError::cancelled()))
+                })
+            }),
+        );
+        cx.update(|cx| cx.set_global(commands));
+        install_host_access(cx);
+        start_host_command(cx, invocation.request, "user::Pending");
+        cx.run_until_parked();
+
+        let waiter_deadline = Instant::now() + Duration::from_secs(2);
+        while !result_waiter_started.load(Ordering::Acquire) {
+            assert!(Instant::now() < waiter_deadline, "result waiter starts");
+            cx.executor().advance_clock(Duration::from_millis(10));
+            cx.run_until_parked();
+            thread::sleep(Duration::from_millis(5));
+        }
+
+        let deadline = Instant::now() + Duration::from_secs(7);
+        while !cancel.load(Ordering::Acquire) {
+            assert!(Instant::now() < deadline, "event callback budget expires");
+            cx.executor().advance_clock(Duration::from_millis(10));
+            cx.run_until_parked();
+            thread::sleep(Duration::from_millis(10));
+        }
+        let drop_deadline = Instant::now() + Duration::from_secs(2);
+        while !result_waiter_dropped.load(Ordering::Acquire) {
+            assert!(
+                Instant::now() < drop_deadline,
+                "command result waiter is dropped"
+            );
+            cx.executor().advance_clock(Duration::from_millis(10));
+            cx.run_until_parked();
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(owner_work_started.load(Ordering::Acquire));
+        assert!(result_waiter_dropped.load(Ordering::Acquire));
+        assert!(!owner_work_completed.load(Ordering::Acquire));
+        release_owner_work
+            .borrow_mut()
+            .take()
+            .expect("owner work release")
+            .send(())
+            .expect("release owner work");
+        cx.executor().advance_clock(Duration::from_millis(10));
+        cx.run_until_parked();
+        assert!(owner_work_completed.load(Ordering::Acquire));
+
+        drop(invocation.worker);
+        fs::remove_dir_all(invocation.config_dir).expect("remove config directory");
     }
 }

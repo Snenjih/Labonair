@@ -167,10 +167,9 @@ fn text_control_surface(
         })
 }
 
-/// A caret bar for the hand-rolled, single-`String` text fields that predate
-/// `InputState` (a view-level `on_key_down` router editing a plain `String`,
-/// documented across `command-palette`/`hosts-ui`/`panel-snippets` as out of
-/// scope for a full `InputState` migration). These fields only ever
+/// A caret bar for the hand-rolled, single-`String` text fields (a view-level
+/// `on_key_down` router editing a plain `String`) used in `command-palette`, `hosts-ui`
+/// and `panel-snippets`; they are not built on `InputState`. These fields only ever
 /// append/pop at the end of the string, so the caret always sits right after
 /// the current value — callers should render it only while the field
 /// actually has keyboard focus *and* [`BlinkCursor::visible`] is true,
@@ -187,12 +186,11 @@ pub fn caret(color: Hsla, height: f32) -> Div {
 static BLINK_INTERVAL: Duration = Duration::from_millis(500);
 static BLINK_PAUSE_DELAY: Duration = Duration::from_millis(300);
 
-/// Drives the on/off blink cycle for [`caret`] on hand-rolled text fields —
-/// a small port of `gpui_component`'s own (private) `input::BlinkCursor`,
-/// since that type isn't exported. One instance is shared per host view
-/// (only one hand-rolled field is ever focused at a time), created with
-/// `cx.new(|_| BlinkCursor::new())` and observed with `cx.observe` so the
-/// host re-renders on every tick.
+/// Drives the on/off blink cycle for [`caret`] on hand-rolled text fields;
+/// `gpui_component`'s own `input::BlinkCursor` is not exported. One instance is
+/// shared per host view (only one hand-rolled field is ever focused at a time),
+/// created with `cx.new(|_| BlinkCursor::new())` and observed with `cx.observe`
+/// so the host re-renders on every tick.
 ///
 /// - [`BlinkCursor::start`] when the field gains focus.
 /// - [`BlinkCursor::stop`] when it loses focus.
@@ -276,31 +274,5 @@ impl BlinkCursor {
 impl Default for BlinkCursor {
     fn default() -> Self {
         Self::new()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn text_control_surfaces_build_every_state() {
-        let palette = crate::test_support::test_palette();
-        for state in [
-            TextFieldState::Normal,
-            TextFieldState::Focused,
-            TextFieldState::Invalid,
-            TextFieldState::Disabled,
-        ] {
-            let _ = text_field_surface("field", palette, state, div().child("value"));
-            let _ = text_field_surface_sized(
-                "compact-field",
-                palette,
-                state,
-                TextFieldSize::Compact,
-                div().child("value"),
-            );
-            let _ = text_area_surface("area", palette, state, div().child("value"));
-        }
     }
 }

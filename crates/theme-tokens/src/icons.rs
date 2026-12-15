@@ -3,9 +3,8 @@
 
 //! Icon-theme data types + the built-in file/folder glyph tables.
 //!
-//! Moved out of `labonair-theme::icon_theme` in R08-008 so `labonair-ui-kit`
-//! can resolve file/folder icons without depending on the Themes feature
-//! crate. The runtime registry (`IconThemeRegistry`, user-theme loading)
+//! Lives here so `labonair-ui-kit` can resolve file/folder icons without depending on the
+//! Themes feature crate. The runtime registry (`IconThemeRegistry`, embedded catalog)
 //! stays in `labonair-theme`.
 
 use std::collections::BTreeMap;

@@ -1,11 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Snenjih
 
-//! Design tokens — the foundation-level visual contract (R08-008).
+//! Design tokens — the foundation-level visual contract.
 //!
-//! The reference stylesheet supplies the base light/dark palette, transcribed
-//! into typed Rust data ([`Theme`]) with Oklch colors converted to
-//! [`gpui::Hsla`]. Labonair's native window materials and semantic opacity
+//! The base light/dark palette is typed Rust data ([`Theme`]) with Oklch
+//! colors converted to [`gpui::Hsla`]. Labonair's native window materials and semantic opacity
 //! layers are defined alongside those palette tokens.
 //!
 //! This crate was split out of `labonair-theme` so `labonair-ui-kit` can build

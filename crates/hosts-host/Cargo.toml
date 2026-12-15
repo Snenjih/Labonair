@@ -16,3 +16,6 @@ labonair-ssh = { path = "../ssh" }
 
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }
+
+[lints]
+workspace = true

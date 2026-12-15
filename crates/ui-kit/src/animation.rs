@@ -488,8 +488,11 @@ impl<E: IntoElement + 'static> Element for StateTransition<E> {
         if running {
             window.request_animation_frame();
         }
-        let element = self.element.take().expect("should only be called once");
-        let mut element = (self.apply)(element, amount).into_any_element();
+        // `request_layout` runs once per frame; a repeat call renders nothing.
+        let mut element = match self.element.take() {
+            Some(element) => (self.apply)(element, amount).into_any_element(),
+            None => gpui::Empty.into_any_element(),
+        };
         (element.request_layout(window, cx), element)
     }
 
@@ -524,8 +527,8 @@ impl<E: Styled + IntoElement + 'static> MotionExt for E {}
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{test_palette, TestTheme};
-    use gpui::div;
+    use crate::test_support::TestTheme;
+
     use labonair_theme_tokens::Theme;
 
     fn prefs(level: MotionLevel) -> MotionPrefs {
@@ -685,17 +688,5 @@ mod tests {
             geo.advance(true, t0, &motion(MotionLevel::Reduced), true),
             (1.0, false)
         );
-    }
-
-    #[test]
-    fn wrappers_build_for_every_level() {
-        for level in [MotionLevel::Full, MotionLevel::Reduced, MotionLevel::Off] {
-            let mut c = test_palette();
-            c.motion.level = level;
-            let _ = div().motion_fade_in("fade", c);
-            let _ = div().motion_slide_in_y("slide", c, px(6.0));
-            let _ = div().motion_reveal("reveal", c, Axis::Vertical, px(0.0), px(40.0));
-            let _ = div().motion_state_fade("state", c, true);
-        }
     }
 }

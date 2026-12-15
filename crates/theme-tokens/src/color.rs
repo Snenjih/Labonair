@@ -3,10 +3,9 @@
 
 //! Color handling for the theme system.
 //!
-//! Labonair authors every color in `reference-src/src/styles/globals.css` in the
-//! Oklch color space. GPUI has no Oklch type, so every token is converted once,
-//! here, to [`gpui::Hsla`] via sRGB. The Oklch -> sRGB math is delegated to the
-//! `palette` crate rather than reimplemented.
+//! Colors are authored in the Oklch color space. GPUI has no Oklch type, so
+//! every token is converted once, here, to [`gpui::Hsla`] via sRGB. The Oklch
+//! -> sRGB math is delegated to the `palette` crate rather than reimplemented.
 
 use gpui::{Hsla, Rgba};
 use palette::{FromColor, Oklch, Srgb};
@@ -50,7 +49,7 @@ pub fn transparent() -> Hsla {
 /// and in user-imported themes: `oklch(...)`, `#rgb`/`#rgba`/`#rrggbb`/`#rrggbbaa`,
 /// `rgb(...)`/`rgba(...)`, and the `transparent` keyword.
 ///
-/// This is a convenience helper for [`T02-003`] theme import — the built-in
+/// This is a convenience helper for theme import — the built-in
 /// light/dark themes are constructed directly from [`oklch`] calls.
 pub fn parse_color(input: &str) -> Result<Hsla, String> {
     let s = input.trim();
@@ -185,7 +184,7 @@ pub fn to_rgb8(color: Hsla) -> [u8; 3] {
 }
 
 /// Serialize an `Hsla` to a `#rrggbb` (opaque) or `#rrggbbaa` hex string — the
-/// format Labonair theme files use. Used by theme export (T02-003).
+/// format Labonair theme files use. Used by theme export.
 pub fn to_hex(color: Hsla) -> String {
     let [r, g, b] = to_rgb8(color);
     let rgba: Rgba = color.into();

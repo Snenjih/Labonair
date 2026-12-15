@@ -21,7 +21,6 @@ labonair-util = { path = "../util" }
 log = "0.4"
 rand = { version = "0.8", features = ["getrandom"] }
 rmcp = { version = "2.2.0", features = ["server", "macros", "transport-streamable-http-server"] }
-rusqlite = { version = "0.40", features = ["bundled"] }
 schemars = "1"
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -29,3 +28,6 @@ tokio = { workspace = true }
 tokio-util = "0.7"
 uuid = { version = "1", features = ["v4"] }
 vte = "0.15"
+
+[lints]
+workspace = true

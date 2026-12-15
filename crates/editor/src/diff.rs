@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Snenjih
 
-//! Text diffing (T06-004).
+//! Text diffing.
 //!
 //! A line-based **Myers** diff (`myers` — the classic O(ND) shortest-edit-
 //! script algorithm, same family Git uses) that turns two strings into a
@@ -11,8 +11,7 @@
 //! The input is always *two text contents* and the output is a plain data
 //! structure (line list with per-line status + numbers) — deliberately not
 //! the textual `git diff` format, so callers can render or mutate it freely.
-//! This is the shared core the Git UI (Phase 8) and the AI diff (Phase 10)
-//! build their diff panes on.
+//! This is the shared core for the Git UI and the AI diff panes.
 
 /// Per-line change classification.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -57,21 +56,6 @@ impl Hunk {
             "@@ -{},{} +{},{} @@",
             self.old_start, self.old_len, self.new_start, self.new_len
         )
-    }
-
-    /// Number of inserted and deleted lines in this hunk.
-    pub fn change_counts(&self) -> (usize, usize) {
-        let ins = self
-            .lines
-            .iter()
-            .filter(|l| l.tag == ChangeTag::Insert)
-            .count();
-        let del = self
-            .lines
-            .iter()
-            .filter(|l| l.tag == ChangeTag::Delete)
-            .count();
-        (ins, del)
     }
 }
 

@@ -6,6 +6,7 @@ license = "GPL-3.0-or-later"
 
 [dependencies]
 labonair-automation-core = { path = "../automation-core" }
+labonair-commands-core = { path = "../commands-core" }
 labonair-util = { path = "../util" }
 libc = { workspace = true }
 serde = { workspace = true }
@@ -13,3 +14,9 @@ serde_json = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true }
 tokio-util = "0.7"
+
+[features]
+test-support = []
+
+[lints]
+workspace = true

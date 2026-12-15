@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Snenjih
 
-//! Pure path helpers for the statusbar CWD breadcrumb — port of
-//! `reference-src/src/modules/statusbar/lib/pathUtils.ts` and the
-//! `resolveProvider` seam from `CwdBreadcrumb.tsx`.
+//! Pure path helpers for the statusbar CWD breadcrumb.
 //!
 //! The interactive rendering lives in the Workspace-owned statusbar view;
 //! everything testable is kept as pure helpers here.
@@ -38,12 +36,9 @@ pub fn relative_path(from: &str, to: &str) -> String {
 /// `segmentsFromCwd(cwd, home)` — the first segment is `~`/home or `/`, then one
 /// clickable segment per path component with its accumulated absolute path.
 pub fn segments_from_cwd(cwd: &str, home: Option<&str>) -> Vec<Segment> {
-    let using_home = match home {
-        Some(h) => !h.is_empty() && (cwd == h || cwd.starts_with(&format!("{h}/"))),
-        None => false,
-    };
-    let tail = if using_home {
-        let h = home.unwrap();
+    let home_match =
+        home.filter(|h| !h.is_empty() && (cwd == *h || cwd.starts_with(&format!("{h}/"))));
+    let tail = if let Some(h) = home_match {
         cwd[h.len()..].trim_start_matches('/').to_string()
     } else {
         cwd.trim_start_matches('/').to_string()
@@ -55,10 +50,10 @@ pub fn segments_from_cwd(cwd: &str, home: Option<&str>) -> Vec<Segment> {
     };
 
     let mut segments = Vec::new();
-    if using_home {
+    if let Some(h) = home_match {
         segments.push(Segment {
             label: "~".to_string(),
-            full_path: home.unwrap().to_string(),
+            full_path: h.to_string(),
             is_home: true,
         });
     } else {
@@ -99,8 +94,8 @@ pub fn basename(path: &str) -> &str {
     }
 }
 
-/// The fs-provider identity the breadcrumb browses through — `"local"` or
-/// `"ssh:<hostId>"`. Port of `resolveProvider` (`CwdBreadcrumb.test.ts`).
+/// The fs-provider identity the breadcrumb browses through: `"local"` or
+/// `"ssh:<hostId>"`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProviderId(pub String);
 

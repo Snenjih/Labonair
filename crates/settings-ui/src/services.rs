@@ -26,17 +26,30 @@ pub trait SystemFontService: Send + Sync {
     fn list(&self) -> ServiceFuture<Vec<String>>;
 }
 
-/// Whether the detached session host (ADR 0009) is up, as the Settings status
+/// Whether the detached session host (ADR 0006) is up, as the Settings status
 /// block reports it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BackgroundHostStatus {
     NotRunning,
     Running,
-    /// A host built for another protocol is running; `sessions` end when it is
-    /// restarted.
+    /// A host process exists but does not answer; restarting it kills it.
+    Unresponsive {
+        pid: u32,
+    },
+    /// The host could not be started or keeps stopping.
+    Failed {
+        reason: String,
+    },
+    /// A host speaking another API revision is running (ADR 0006). An older host
+    /// can be restarted (`sessions` end); a newer one must not be touched, the
+    /// app has to be updated.
     Incompatible {
         build_id: String,
         sessions: u32,
+        /// The direction-specific sentence to show.
+        notice: String,
+        /// Whether Restart / Stop may be offered.
+        restartable: bool,
     },
 }
 
@@ -57,6 +70,10 @@ pub struct BackgroundHostSession {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BackgroundHostSnapshot {
     pub status: BackgroundHostStatus,
+    /// Host version line and app version, ready to show.
+    pub versions: String,
+    /// Unix milliseconds; `None` when the host does not report it.
+    pub started_at: Option<u64>,
     pub sessions: Vec<BackgroundHostSession>,
 }
 
@@ -68,11 +85,6 @@ pub trait BackgroundHostService: Send + Sync {
     fn kill(&self, id: u64) -> ServiceFuture<()>;
     /// Acknowledge every exited session so the host forgets it.
     fn remove_exited(&self) -> ServiceFuture<()>;
-    /// Kill every session and stop the host.
-    fn stop_all(&self) -> ServiceFuture<()>;
-    /// Stop the host (ending its sessions, for every app window connected to
-    /// it) and start a fresh one; starts one when none runs.
-    fn restart(&self) -> ServiceFuture<()>;
 }
 
 #[derive(Clone, Copy)]
@@ -147,7 +159,7 @@ impl SettingsServices {
         self.background_host.clone()
     }
 
-    pub fn open_settings_file(
+    pub(crate) fn open_settings_file(
         &self,
         target: SettingsFileTarget,
         window: &mut Window,
@@ -175,13 +187,13 @@ impl SettingsServices {
         self.surfaces.inline_view(id, window, cx)
     }
 
-    pub fn open_surface(&self, id: SettingsSurfaceId, cx: &mut App) -> Result<(), String> {
+    pub(crate) fn open_surface(&self, id: SettingsSurfaceId, cx: &mut App) -> Result<(), String> {
         self.surfaces.open(id, cx)
     }
 }
 
 impl AboutService {
-    pub fn check_for_updates(&self, cx: &mut App) {
+    pub(crate) fn check_for_updates(&self, cx: &mut App) {
         (self.check_for_updates)(cx);
     }
 }

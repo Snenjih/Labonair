@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Snenjih
 
-//! Open/close reveal of the edge docks (R10-002).
+//! Open/close reveal of the edge docks.
 //!
 //! A dock is only built while it is open, so a reveal needs two pieces of
 //! per-dock state: the open flag seen on the previous frame (a *flip*, never

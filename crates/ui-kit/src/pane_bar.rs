@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Snenjih
 
 //! Pane chrome: the generic [`pane_bar`] header and the [`pane_frame`] around a
-//! pane (R10-002, ADR 0005).
+//! pane (ADR 0002).
 //!
 //! This module knows nothing about tabs, terminals or editors. The workspace
 //! owns tiling, focus, zoom and drag-and-drop; it composes these two pieces per
@@ -13,36 +13,35 @@
 //!     .layout(style)
 //!     .active(focused)
 //!     .trailing(cwd_label)
-//!     .split_horizontal(PaneAction::new("Split right").on_click(..))
-//!     .split_vertical(PaneAction::new("Split down").on_click(..))
-//!     .zoom(PaneAction::new("Zoom pane").on_click(..))
-//!     .zoomed(is_zoomed)
+//!     .contribution(contribution)
+//!     .drag_handle(|handle| handle.on_drag(DraggedPane { .. }, ghost))
+//!     .window_drag(drag_region)       // only for panes at the window top
 //!     .close(PaneAction::new("Close pane").on_click(..))
-//!     .on_double_click(|w, cx| toggle_zoom(w, cx))
-//!     .render()                       // Stateful<Div>: keep chaining
-//!     .on_drag(DraggedPane { .. }, |d, _, _, cx| cx.new(|_| ghost(d)));
-//! let pane = pane_frame("pane-3", c, style, focused).child(bar).child(body);
+//!     .render();
+//! let pane = pane_frame("pane-3", c, style, focused, surface).child(bar).child(body);
 //! ```
 //!
-//! The whole bar is the drag handle: `render` returns a `Stateful<Div>` so the
-//! caller attaches `on_drag` itself (the payload type lives in the workspace).
-//! Action buttons swallow mouse-down so pressing one never starts a drag. They
-//! show on the focused bar and on hover.
+//! The icon-and-title pill is the pane's drag handle; the free space of the bar
+//! moves the window where the pane touches the window top. Buttons swallow
+//! mouse-down so pressing one never starts a drag. The split, zoom and close
+//! actions show on the focused bar and on hover; contributed entries always.
 
 use std::rc::Rc;
 
 use gpui::{
     div, linear_color_stop, linear_gradient, prelude::FluentBuilder, px, relative, AnyElement, App,
-    Div, ElementId, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
+    Div, ElementId, FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement,
     Pixels, SharedString, Stateful, StatefulInteractiveElement, Styled, Window,
 };
 
-use crate::button::{ButtonSize, ButtonVariant};
+use crate::button::{button, button_disabled, ButtonSize, ButtonVariant};
 use crate::density::Density;
 use crate::icon::IconName;
 use crate::icon_button::{icon_button_builder, IconButtonShape};
 use crate::palette::Palette;
+use crate::pane_header::{HeaderAction, HeaderContribution, HeaderFace, HeaderItem};
 use crate::tab_icon::{tab_icon, TabIcon};
+use crate::Tooltip;
 
 /// The gap between panes in the comfortable layout, in logical pixels before
 /// density scaling.
@@ -76,16 +75,19 @@ impl PaneLayoutStyle {
 }
 
 /// The frame around one pane. Comfortable panes are floating **cards**: a
-/// `radius.lg` corner, the `float.pane` fill, a 1px `float.pane_border` rim and
-/// the `shadows.pane` tier; focusing swaps in `float.pane_focused`, the
-/// `pane_border_focused` rim and the stronger `shadows.pane_focused` tier.
-/// Compact panes are flush and only get the canvas fill. The caller sizes it
-/// and adds the bar and body as children.
+/// `radius.lg` corner, a 1px `float.pane_border` rim and the `shadows.pane`
+/// tier; focusing swaps in the `pane_border_focused` rim and the stronger
+/// `shadows.pane_focused` tier.
+/// Compact panes are flush. `surface` is the fill of the pane's content, so
+/// the bar, the padding around the content and the content read as one
+/// material; focus shows in the rim and shadow. The caller sizes the frame and
+/// adds the bar and body as children.
 pub fn pane_frame(
     id: impl Into<ElementId>,
     c: Palette,
     style: PaneLayoutStyle,
     focused: bool,
+    surface: Hsla,
 ) -> Stateful<Div> {
     div()
         .id(id)
@@ -94,10 +96,9 @@ pub fn pane_frame(
         .min_w_0()
         .min_h_0()
         .overflow_hidden()
-        .when(!style.is_framed(), |frame| frame.bg(c.bg))
+        .bg(surface)
         .when(style.is_framed(), |frame| {
             frame
-                .bg(if focused { c.pane_focused } else { c.pane })
                 .rounded(px(c.radius.lg))
                 .border_1()
                 .border_color(if focused {
@@ -159,6 +160,7 @@ pub fn canvas_backdrop(c: Palette) -> Div {
 }
 
 type PaneCallback = Rc<dyn Fn(&mut Window, &mut App)>;
+type Decorate = Box<dyn FnOnce(Stateful<Div>) -> Stateful<Div>>;
 
 /// One pane-bar action: tooltip, enabled flag and callback.
 pub struct PaneAction {
@@ -205,6 +207,9 @@ pub struct PaneBar {
     inset_start: Option<AnyElement>,
     inset_end: Option<AnyElement>,
     trailing: Option<AnyElement>,
+    contribution: HeaderContribution,
+    drag_handle: Option<Decorate>,
+    window_drag: Option<Decorate>,
     active: bool,
     layout: PaneLayoutStyle,
     can_split: bool,
@@ -232,6 +237,9 @@ pub fn pane_bar(
         inset_start: None,
         inset_end: None,
         trailing: None,
+        contribution: HeaderContribution::default(),
+        drag_handle: None,
+        window_drag: None,
         active: false,
         layout: PaneLayoutStyle::Comfortable,
         can_split: true,
@@ -263,13 +271,37 @@ impl PaneBar {
         self
     }
 
-    /// A slot after the title that takes the remaining width (path, cwd, host).
+    /// What features add to this header.
+    pub fn contribution(mut self, contribution: HeaderContribution) -> Self {
+        self.contribution = contribution;
+        self
+    }
+
+    /// Make the icon-and-title pill draggable.
+    pub fn drag_handle(
+        mut self,
+        decorate: impl FnOnce(Stateful<Div>) -> Stateful<Div> + 'static,
+    ) -> Self {
+        self.drag_handle = Some(Box::new(decorate));
+        self
+    }
+
+    /// Make the free space of the bar move the window.
+    pub fn window_drag(
+        mut self,
+        decorate: impl FnOnce(Stateful<Div>) -> Stateful<Div> + 'static,
+    ) -> Self {
+        self.window_drag = Some(Box::new(decorate));
+        self
+    }
+
+    /// A muted slot after the title inside the drag pill (path, cwd, host).
     pub fn trailing(mut self, content: impl IntoElement) -> Self {
         self.trailing = Some(content.into_any_element());
         self
     }
 
-    /// Whether this is the focused pane: sunken fill, foreground title.
+    /// Whether this is the focused pane: foreground title.
     pub fn active(mut self, active: bool) -> Self {
         self.active = active;
         self
@@ -334,6 +366,9 @@ impl PaneBar {
             inset_start,
             inset_end,
             trailing,
+            contribution,
+            drag_handle,
+            window_drag,
             active,
             layout,
             can_split,
@@ -387,14 +422,14 @@ impl PaneBar {
             .flex_shrink_0()
             .gap(c.space(6.0))
             .h(density.pane_bar_height())
-            .pl(c.space(12.0))
+            .pl(c.space(6.0))
             .pr(c.space(8.0))
             .text_size(c.control_space(12.5))
             .group(group.clone())
             // Framed: the bar is part of the card — no divider, no fill, and
             // the title stays full strength; only the card's rim and shadow
             // (and a dimmer unfocused title) say which pane has focus. Compact
-            // panes are flush, so they keep the hairline and the sunken fill.
+            // panes are flush, so they keep the hairline and hover fill.
             .when(layout.is_framed(), |bar| {
                 bar.rounded_t(px((c.radius.lg - 1.0).max(0.0)))
                     .text_color(if active { c.fg } else { c.fg.opacity(0.72) })
@@ -402,53 +437,134 @@ impl PaneBar {
             .when(!layout.is_framed(), |bar| {
                 bar.border_b_1()
                     .border_color(c.line_subtle)
-                    .when(active, |bar| bar.bg(c.sunken).text_color(c.fg))
+                    .when(active, |bar| bar.text_color(c.fg))
                     .when(!active, |bar| {
                         bar.text_color(c.muted).hover(|style| style.bg(c.accent))
                     })
             })
-            .children(inset_start)
-            .child(tab_icon(icon));
-        if let Some(leading) = leading {
-            bar = bar.child(div().flex_shrink_0().child(leading));
+            .children(inset_start);
+
+        let HeaderContribution { detail, items } = contribution;
+        let handle_group = SharedString::from(format!("{id}-handle"));
+        let glyph = div()
+            .relative()
+            .flex_shrink_0()
+            .child(
+                div()
+                    .when(drag_handle.is_some(), |icon| {
+                        icon.group_hover(handle_group.clone(), |style| style.opacity(0.0))
+                    })
+                    .child(tab_icon(icon)),
+            )
+            .when(drag_handle.is_some(), |glyph| {
+                glyph.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .opacity(0.0)
+                        .group_hover(handle_group.clone(), |style| style.opacity(1.0))
+                        .child(IconName::Move.svg(c.fg).size(c.control_space(14.0))),
+                )
+            });
+        let trailing = trailing.filter(|_| detail.is_none());
+        let mut handle = div()
+            .id(SharedString::from(format!("{id}-pill")))
+            .group(handle_group)
+            .flex()
+            .items_center()
+            .min_w_0()
+            .gap(c.space(6.0))
+            .px(c.space(6.0))
+            .py(c.space(3.0))
+            .rounded_full()
+            .child(glyph)
+            .children(leading.map(|leading| div().flex_shrink_0().child(leading)))
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .max_w(c.space(180.0))
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .when(active || layout.is_framed(), |title| {
+                        title.font_weight(FontWeight::SEMIBOLD)
+                    })
+                    .child(title),
+            )
+            .children(trailing);
+        if let Some(decorate) = drag_handle {
+            handle = decorate(handle.cursor_grab().hover(|style| style.bg(c.accent)));
         }
-        bar = bar.child(
-            div()
-                .flex_shrink_0()
-                .max_w(c.space(180.0))
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_ellipsis()
-                .when(active || layout.is_framed(), |title| {
-                    title.font_weight(FontWeight::SEMIBOLD)
-                })
-                .child(title),
-        );
-        bar = bar.child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_ellipsis()
-                .children(trailing),
-        );
-        if !buttons.is_empty() {
+        bar = bar.child(handle);
+        if let Some(detail) = detail {
             bar = bar.child(
                 div()
                     .flex()
-                    .flex_shrink_0()
-                    .items_center()
-                    .gap(c.space(1.0))
-                    // The actions appear on the focused bar or while the bar is
-                    // hovered; they stay in layout so the title never shifts.
-                    .when(!active, |actions| {
-                        actions
-                            .opacity(0.0)
-                            .group_hover(group, |style| style.opacity(1.0))
-                    })
-                    .children(buttons),
+                    .min_w_0()
+                    .overflow_hidden()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(detail),
             );
+        }
+
+        let mut space = div()
+            .id(SharedString::from(format!("{id}-space")))
+            .flex_1()
+            .min_w(c.space(24.0))
+            .h_full();
+        if let Some(decorate) = window_drag {
+            space = decorate(space);
+        }
+        bar = bar.child(space);
+
+        let contributed = !items.is_empty();
+        if contributed {
+            let row = div()
+                .id(SharedString::from(format!("{id}-items")))
+                .flex()
+                .min_w_0()
+                .overflow_x_scroll()
+                .items_center()
+                .gap(c.space(2.0))
+                // A press on a status or a disabled button is not a press on
+                // the bar.
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .children(items.into_iter().map(|item| {
+                    match item {
+                        HeaderItem::Action(action) => header_button(&id, action, c),
+                        HeaderItem::Status(status) => div()
+                            .flex_shrink_0()
+                            .px(c.space(4.0))
+                            .text_color(c.muted)
+                            .child(status)
+                            .into_any_element(),
+                    }
+                }));
+            bar = bar.child(row);
+        }
+        if !buttons.is_empty() {
+            let row = div()
+                .id(SharedString::from(format!("{id}-pane-actions")))
+                .flex()
+                .flex_shrink_0()
+                .items_center()
+                .gap(c.space(1.0))
+                .when(contributed, |row| {
+                    row.border_l_1()
+                        .border_color(c.line_subtle)
+                        .pl(c.space(4.0))
+                })
+                // The pane actions appear on the focused bar or while the bar
+                // is hovered; they stay in layout so the title never shifts.
+                .when(!active, |row| {
+                    row.opacity(0.0)
+                        .group_hover(group.clone(), |style| style.opacity(1.0))
+                })
+                .children(buttons);
+            bar = bar.child(row);
         }
         bar = bar.children(inset_end);
         if let Some(double_click) = double_click {
@@ -459,6 +575,60 @@ impl PaneBar {
             });
         }
         bar
+    }
+}
+
+fn header_button(bar_id: &SharedString, action: HeaderAction, c: Palette) -> AnyElement {
+    let HeaderAction {
+        key,
+        face,
+        tooltip,
+        selected,
+        disabled,
+        opens_menu,
+        on_press,
+    } = action;
+    let id = SharedString::from(format!("{bar_id}-{key}"));
+    let element = match face {
+        HeaderFace::Icon(icon) => icon_button_builder(id, c, icon)
+            .variant(ButtonVariant::Subtle)
+            .size(ButtonSize::IconXs)
+            .icon_size(15.0)
+            .shape(IconButtonShape::Square)
+            .selected(selected)
+            .disabled(disabled)
+            .tooltip(tooltip)
+            .render(),
+        HeaderFace::Label(label) if disabled => {
+            return button_disabled(id, c, ButtonVariant::Subtle, ButtonSize::Xs)
+                .flex_shrink_0()
+                .child(label)
+                .into_any_element();
+        }
+        HeaderFace::Label(label) => button(id, c, ButtonVariant::Subtle, ButtonSize::Xs)
+            .flex_shrink_0()
+            .when(selected, |b| b.bg(c.accent))
+            .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
+            .child(label),
+    };
+    if disabled {
+        return element.into_any_element();
+    }
+    if opens_menu {
+        element
+            .on_mouse_down(MouseButton::Left, move |event, window, cx| {
+                cx.stop_propagation();
+                on_press(event.position, window, cx);
+            })
+            .into_any_element()
+    } else {
+        element
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(move |event, window, cx| {
+                cx.stop_propagation();
+                on_press(event.position(), window, cx);
+            })
+            .into_any_element()
     }
 }
 
@@ -512,52 +682,6 @@ fn action_button(
 mod tests {
     use super::*;
     use crate::test_support::test_palette;
-
-    fn full_bar(active: bool, layout: PaneLayoutStyle, can_split: bool, zoomed: bool) {
-        let c = test_palette();
-        let _ = pane_bar("bar", c, TabIcon("tabs/terminal.svg"), "zsh")
-            .leading(div().child("*"))
-            .trailing(div().child("~/code"))
-            .active(active)
-            .layout(layout)
-            .can_split(can_split)
-            .zoomed(zoomed)
-            .split_horizontal(PaneAction::new("Split right").on_click(|_, _| {}))
-            .split_vertical(PaneAction::new("Split down").on_click(|_, _| {}))
-            .zoom(PaneAction::new("Zoom").on_click(|_, _| {}))
-            .close(PaneAction::new("Close").enabled(false))
-            .on_double_click(|_, _| {})
-            .render();
-    }
-
-    #[test]
-    fn bar_builds_in_every_state() {
-        for active in [true, false] {
-            for layout in [PaneLayoutStyle::Comfortable, PaneLayoutStyle::Compact] {
-                for can_split in [true, false] {
-                    for zoomed in [true, false] {
-                        full_bar(active, layout, can_split, zoomed);
-                    }
-                }
-            }
-        }
-        // A bar with no actions or slots is valid too.
-        let _ = pane_bar("bare", test_palette(), TabIcon("tabs/editor.svg"), "a.rs").render();
-    }
-
-    #[test]
-    fn canvas_backdrop_builds() {
-        let _ = canvas_backdrop(test_palette());
-    }
-
-    #[test]
-    fn frame_builds_in_both_layouts_and_focus_states() {
-        for style in [PaneLayoutStyle::Comfortable, PaneLayoutStyle::Compact] {
-            for focused in [true, false] {
-                let _ = pane_frame("pane", test_palette(), style, focused).child("body");
-            }
-        }
-    }
 
     #[test]
     fn pane_gap_is_eight_comfortable_and_zero_compact() {

@@ -35,7 +35,8 @@ pub(crate) fn request_install(plan: PathInstallPlan, cx: &mut App) {
 pub(crate) fn notify_error(message: String, cx: &mut App) {
     notification_center(cx).update(cx, |center, cx| {
         center.push(
-            Notification::error("Could not prepare PATH install", message).source("Labonair CLI"),
+            Notification::problem(&crate::problems::COULD_NOT_PREPARE_PATH_INSTALL, message)
+                .source("Labonair CLI"),
             cx,
         );
     });

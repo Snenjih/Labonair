@@ -9,6 +9,8 @@ name = "labonair_panel_explorer"
 path = "src/panel_explorer.rs"
 
 [dependencies]
+labonair-problems = { path = "../problems" }
+labonair-git = { path = "../git" }
 gpui = { workspace = true }
 tracing = { workspace = true }
 notify = "6"
@@ -21,7 +23,15 @@ labonair-notifications = { path = "../notifications" }
 labonair-filesystem = { path = "../filesystem" }
 labonair-explorer-host = { path = "../explorer-host" }
 labonair-settings = { path = "../settings" }
+labonair-commands = { path = "../commands" }
+labonair-commands-core = { path = "../commands-core" }
+serde_json = { workspace = true }
 tokio = { workspace = true }
 
 [dev-dependencies]
+uuid = { workspace = true }
 gpui = { workspace = true, features = ["test-support"] }
+labonair-commands = { path = "../commands", features = ["test-support"] }
+
+[lints]
+workspace = true

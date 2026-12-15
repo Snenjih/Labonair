@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Snenjih
 
 //! Attention signals beside OS notifications: alert sounds and the Dock icon
-//! badge (ADR 0032). GPUI-free. Only macOS has adapters; elsewhere both log
+//! badge. GPUI-free. Only macOS has adapters; elsewhere both log
 //! once and do nothing. Call from the main thread; neither call blocks.
 
 use std::{
@@ -84,7 +84,7 @@ mod platform {
             AlertSound::Done => "Glass",
         });
         let Some(sound) = NSSound::soundNamed(&name) else {
-            eprintln!("agent alert sound `{name}` is not available");
+            tracing::warn!(%name, "agent alert sound is not available");
             return;
         };
         sound.setVolume(volume);
@@ -94,7 +94,7 @@ mod platform {
 
     pub(super) fn set_badge(count: usize) {
         let Some(mtm) = MainThreadMarker::new() else {
-            eprintln!("Dock badge update skipped: not on the main thread");
+            tracing::warn!("Dock badge update skipped: not on the main thread");
             return;
         };
         let label = (count > 0).then(|| NSString::from_str(&count.to_string()));

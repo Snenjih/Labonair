@@ -6,209 +6,681 @@
 //! The workspace capability contributes its discoverable commands and their
 //! executable handlers without importing the palette UI or application shell.
 
+use labonair_commands::{decision_channel, Commands, ConfirmationPrompt, Decision};
 use std::rc::Rc;
 
-use gpui::{App, Entity, Window};
+use gpui::{App, Entity, Task, Window};
 use labonair_command_palette_core::{
-    CommandContext, CommandDescriptor, CommandError, CommandIcon, CommandId, CommandProvider,
-    CommandSubmenu, PaletteAction, SubmenuAction, SubmenuDescriptor, SubmenuItem, SubmenuSnapshot,
+    CommandSubmenu, SubmenuAction, SubmenuDescriptor, SubmenuItem, SubmenuSnapshot,
 };
-use labonair_command_palette_runtime::CommandHandlerRegistry;
-use labonair_forwards::{ForwardsIntent, ForwardsUiEvent};
-use labonair_terminal::command_provider::TerminalCommandTarget;
+use labonair_commands_core::{Actor, CommandError, CommandRegistryError};
+use labonair_commands_core::{CommandContext, CommandIcon, CommandId};
+use labonair_terminal::command_provider::{ResumeReportRecord, TerminalAppHost, TerminalHost};
 use labonair_terminal::Scroll;
+use serde::Deserialize;
 
-use crate::command_args;
 use crate::command_ids;
-use crate::context::WorkspaceTransition;
-use crate::views::project_diff::DiffAction;
 use crate::Workspace;
-use labonair_editor_ui::PreviewImageAction;
 
-/// Terminal font-size bounds, px (`None` delta resets to the default).
-const TERMINAL_FONT_RANGE: (u32, u32) = (8, 48);
-const TERMINAL_FONT_DEFAULT: u32 = 14;
+/// Opens the Hosts or SFTP host picker for a host-less tab command.
+pub type HostPicker = Rc<dyn Fn(bool, &mut Window, &mut App)>;
 
-fn step_terminal_font_size(delta: Option<i32>, cx: &mut App) {
-    use labonair_settings::SettingsStore;
-    if !cx.has_global::<SettingsStore>() {
-        return;
-    }
-    let _ = cx.global_mut::<SettingsStore>().update_user_settings(|c| {
-        let cur = c
-            .terminal
-            .terminal_font_size
-            .unwrap_or(TERMINAL_FONT_DEFAULT);
-        c.terminal.terminal_font_size = Some(match delta {
-            Some(d) => cur
-                .saturating_add_signed(d)
-                .clamp(TERMINAL_FONT_RANGE.0, TERMINAL_FONT_RANGE.1),
-            None => TERMINAL_FONT_DEFAULT,
-        });
-    });
+#[derive(Deserialize)]
+struct HostOpenArgs {
+    host: Option<String>,
 }
 
-/// Flip `general.sessionRestore`; read once at the next start.
-fn toggle_session_restore(cx: &mut App) {
-    use labonair_settings::SettingsStore;
-    if !cx.has_global::<SettingsStore>() {
-        return;
-    }
-    let _ = cx.global_mut::<SettingsStore>().update_user_settings(|c| {
-        c.general.session_restore = Some(!c.general.session_restore.unwrap_or(true));
-    });
+#[derive(Deserialize)]
+struct ForwardEditorArgs {
+    host: Option<String>,
+    forward: Option<String>,
+    quick: Option<String>,
 }
 
-/// Stable command metadata contributed by the workspace capability.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct WorkspaceCommandProvider;
-
-/// Host operation used to present or dismiss the workspace search overlay.
-pub type SearchToggleHandler = Rc<dyn Fn(&mut Window, &mut App)>;
-
-/// Host operation used to present or dismiss the Editor-owned Open File modal.
-pub type FileFinderToggleHandler = Rc<dyn Fn(&mut Window, &mut App)>;
-
-/// Register the executable search contribution owned by Workspace.
-pub fn register_search_handler(registry: &mut CommandHandlerRegistry, toggle: SearchToggleHandler) {
-    registry
-        .register(CommandId::Find, move |window, cx| {
-            toggle(window, cx);
-        })
-        .expect("workspace search handler must have a unique id");
+#[derive(Deserialize)]
+struct HostForwardArgs {
+    host: String,
+    forward: String,
 }
 
-/// Register the Editor-owned Open File contribution: `{path}` opens that file,
-/// without it the modal composition boundary shows the file finder. Workspace
-/// supplies the view/adapter; the shell supplies the ModalLayer host callback.
-pub fn register_file_finder_handler(
-    registry: &mut CommandHandlerRegistry,
+#[derive(Deserialize)]
+struct StartSavedArgs {
+    host: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct ForwardIdArgs {
+    forward: String,
+}
+
+#[derive(Deserialize)]
+struct JumpRouteArgs {
+    host: String,
+    route: Vec<String>,
+}
+
+/// Register the Hosts-owned SSH/SFTP tab commands with Workspace execution.
+pub fn register_host_commands(
+    commands: &mut Commands,
     workspace: &Entity<Workspace>,
-    toggle: FileFinderToggleHandler,
-) {
-    let workspace = workspace.clone();
-    registry
-        .register_typed(CommandId::OpenFile, move |args, call, window, cx| {
-            if args.get("path").is_none() {
-                if !call.target.is_empty() {
-                    return Err(CommandError::unavailable("the file finder takes no target"));
-                }
-                toggle(window, cx);
-                return Ok(serde_json::Value::Null);
-            }
-            let request = command_args::parse(CommandId::OpenFile, &args)?;
-            workspace.update(cx, |workspace, cx| {
-                workspace.run_request(request, call, window, cx)
-            })
-        })
-        .expect("workspace file finder handler must have a unique id");
-}
-
-/// The Hosts-owned open commands (`{host}`) executed by the Workspace.
-pub fn host_open_command(
-    workspace: &Entity<Workspace>,
-) -> labonair_hosts_ui::command_provider::HostCommandHandler {
-    let workspace = workspace.clone();
-    Rc::new(move |request, window, cx| {
-        workspace.update(cx, |workspace, cx| {
-            workspace.open_host_command(request, window, cx)
-        })
-    })
-}
-
-/// Register the keymap-management entry point owned by Workspace.
-///
-/// The keymap tab presents the full command catalog, so composition supplies
-/// the descriptor snapshot; the [`KeymapManagementView`](labonair_keymap_ui::KeymapManagementView)
-/// is created and cached by Workspace as a tab (mirrors `CommandId::OpenGitGraph`).
-pub fn register_keymap_handler(
-    registry: &mut CommandHandlerRegistry,
-    workspace: &Entity<Workspace>,
-    descriptors: Vec<CommandDescriptor>,
-) {
-    let workspace = workspace.clone();
-    registry
-        .register(CommandId::OpenKeymapJson, move |window, cx| {
-            workspace.update(cx, |workspace, cx| {
-                workspace.open_keymap_tab(descriptors.clone(), window, cx);
-            });
-        })
-        .expect("workspace keymap handler must have a unique id");
-}
-
-/// Register the host-management entry point owned by Workspace (opens the
-/// Settings Hosts page through the shell).
-pub fn register_hosts_handler(
-    registry: &mut CommandHandlerRegistry,
-    workspace: &Entity<Workspace>,
-) {
-    let workspace = workspace.clone();
-    registry
-        .register(CommandId::OpenHosts, move |_window, cx| {
-            workspace.update(cx, |workspace, cx| {
-                workspace.open_hosts_settings(cx);
-            });
-        })
-        .expect("workspace hosts handler must have a unique id");
-}
-
-/// Register the forwards commands that run directly (no picker step). The
-/// forwards owner decides meaning; the workspace performs the request.
-pub fn register_forwards_handlers(
-    registry: &mut CommandHandlerRegistry,
-    workspace: &Entity<Workspace>,
-) {
-    for (id, event) in [
-        (CommandId::ForwardsStopAll, ForwardsUiEvent::StopAll),
+    picker: HostPicker,
+) -> Result<(), CommandRegistryError> {
+    for (descriptor, sftp) in [
         (
-            CommandId::ForwardsManage,
-            ForwardsUiEvent::Manage { host_id: None },
+            labonair_hosts::command_provider::new_ssh_descriptor(),
+            false,
+        ),
+        (
+            labonair_hosts::command_provider::new_sftp_descriptor(),
+            true,
         ),
     ] {
-        let workspace = workspace.clone();
-        registry
-            .register(id, move |_window, cx| {
-                workspace.update(cx, |workspace, cx| {
-                    workspace.handle_forwards_event(event.clone(), cx)
-                });
-            })
-            .expect("forwards command handler must have a unique id");
+        let workspace = workspace.downgrade();
+        let picker = picker.clone();
+        commands.register(
+            descriptor,
+            Rc::new(move |call, cx| {
+                let args = match serde_json::from_value::<HostOpenArgs>(call.args) {
+                    Ok(args) => args,
+                    Err(error) => {
+                        return Task::ready(Err(CommandError::bad_args(error.to_string())))
+                    }
+                };
+                let Some(host_id) = args.host else {
+                    if call.actor == Actor::Automation {
+                        return Task::ready(Err(CommandError::bad_args("`host` is required")));
+                    }
+                    let Some(window) = call.window else {
+                        return Task::ready(Err(CommandError::unavailable("no window available")));
+                    };
+                    return match window.update(cx, |_, window, cx| picker(sftp, window, cx)) {
+                        Ok(()) => Task::ready(Ok(serde_json::Value::Null)),
+                        Err(_) => Task::ready(Err(CommandError::unavailable("the window is gone"))),
+                    };
+                };
+                let request = if sftp {
+                    labonair_hosts::HostOpenRequest::sftp(host_id)
+                } else {
+                    labonair_hosts::HostOpenRequest::ssh(host_id)
+                };
+                let Some(window) = call.window else {
+                    return Task::ready(Err(CommandError::unavailable("no window available")));
+                };
+                let opened = window
+                    .update(cx, |_, window, cx| {
+                        workspace.update(cx, |workspace, cx| {
+                            workspace.open_host_command(request, window, cx)
+                        })
+                    })
+                    .map_err(|_| CommandError::unavailable("the window is gone"))
+                    .and_then(|result| {
+                        result.map_err(|_| CommandError::unavailable("the workspace is gone"))?
+                    });
+                match opened {
+                    Ok(created) => created.into_task(cx),
+                    Err(error) => Task::ready(Err(error)),
+                }
+            }),
+        )?;
+    }
+    Ok(())
+}
+
+/// Register saved-forward start and stop operations against Workspace state.
+pub fn register_forwards_commands(
+    commands: &mut Commands,
+    workspace: &Entity<Workspace>,
+) -> Result<(), CommandRegistryError> {
+    let editor_workspace = workspace.downgrade();
+    let new_editor_workspace = editor_workspace.clone();
+    commands.register(
+        labonair_forwards::palette::open_editor_command_descriptor(),
+        Rc::new(move |call, cx| {
+            if call.actor == Actor::Automation {
+                return Task::ready(Err(CommandError::unavailable(
+                    "the port-forward editor requires the user interface",
+                )));
+            }
+            let args = match serde_json::from_value::<ForwardEditorArgs>(call.args) {
+                Ok(args) => args,
+                Err(error) => return Task::ready(Err(CommandError::bad_args(error.to_string()))),
+            };
+            let quick = match args.quick.as_deref() {
+                Some(quick) => match labonair_forwards::parse_quick(quick) {
+                    Ok(quick) => Some(quick),
+                    Err(error) => {
+                        return Task::ready(Err(CommandError::bad_args(error.to_string())))
+                    }
+                },
+                None => None,
+            };
+            if args.forward.is_some() && quick.is_some() {
+                return Task::ready(Err(CommandError::bad_args(
+                    "`quick` cannot be combined with `forward`",
+                )));
+            }
+            let result = new_editor_workspace
+                .update(cx, |workspace, cx| {
+                    let edit = workspace.port_forwards().update(cx, |forwards, cx| {
+                        forwards.editor_request(args.host.as_deref(), args.forward.as_deref(), cx)
+                    })?;
+                    cx.emit(crate::WorkspaceEvent::OpenForwardEditor {
+                        host_id: args.host,
+                        quick,
+                        edit,
+                    });
+                    Ok::<_, CommandError>(())
+                })
+                .map_err(|_| CommandError::unavailable("the workspace is gone"))
+                .and_then(|result| result);
+            Task::ready(result.map(|()| serde_json::Value::Null))
+        }),
+    )?;
+
+    let new_workspace = workspace.downgrade();
+    commands.register(
+        labonair_forwards::palette::new_descriptor(),
+        Rc::new(move |call, cx| {
+            let args = match serde_json::from_value::<ForwardNewArgs>(call.args) {
+                Ok(args) => args,
+                Err(error) => return Task::ready(Err(CommandError::bad_args(error.to_string()))),
+            };
+            if let Some(quick) = args.quick {
+                if call.actor == Actor::User {
+                    let parsed = match labonair_forwards::parse_quick(&quick) {
+                        Ok(parsed) => parsed,
+                        Err(error) => {
+                            return Task::ready(Err(CommandError::bad_args(error.to_string())))
+                        }
+                    };
+                    let result = editor_workspace
+                        .update(cx, |workspace, cx| {
+                            let edit = workspace.port_forwards().update(cx, |forwards, cx| {
+                                forwards.editor_request(Some(&args.host), None, cx)
+                            })?;
+                            cx.emit(crate::WorkspaceEvent::OpenForwardEditor {
+                                host_id: Some(args.host),
+                                quick: Some(parsed),
+                                edit,
+                            });
+                            Ok::<_, CommandError>(())
+                        })
+                        .map_err(|_| CommandError::unavailable("the workspace is gone"))
+                        .and_then(|result| result);
+                    return Task::ready(result.map(|()| serde_json::Value::Null));
+                }
+                let result = new_workspace
+                    .update(cx, |workspace, cx| {
+                        workspace.port_forwards().update(cx, |forwards, cx| {
+                            forwards.new_command(&args.host, &quick, call.force, cx)
+                        })
+                    })
+                    .map_err(|_| CommandError::unavailable("the workspace is gone"))
+                    .and_then(|result| result);
+                return Task::ready(result);
+            }
+            if call.actor == Actor::Automation {
+                return Task::ready(Err(CommandError::bad_args(
+                    "`quick` is required for automation",
+                )));
+            }
+            let result = editor_workspace
+                .update(cx, |workspace, cx| {
+                    let valid = workspace.port_forwards().update(cx, |forwards, cx| {
+                        forwards.editor_request(Some(&args.host), None, cx)
+                    })?;
+                    cx.emit(crate::WorkspaceEvent::OpenForwardEditor {
+                        host_id: Some(args.host),
+                        quick: None,
+                        edit: valid,
+                    });
+                    Ok::<_, CommandError>(())
+                })
+                .map_err(|_| CommandError::unavailable("the workspace is gone"))
+                .and_then(|result| result);
+            Task::ready(result.map(|()| serde_json::Value::Null))
+        }),
+    )?;
+
+    for (descriptor, operation) in [
+        (
+            labonair_forwards::palette::start_descriptor(),
+            ForwardsOperation::Start,
+        ),
+        (
+            labonair_forwards::palette::toggle_descriptor(),
+            ForwardsOperation::Toggle,
+        ),
+        (
+            labonair_forwards::palette::start_saved_descriptor(),
+            ForwardsOperation::StartSaved,
+        ),
+        (
+            labonair_forwards::palette::stop_descriptor(),
+            ForwardsOperation::Stop,
+        ),
+        (
+            labonair_forwards::palette::stop_all_descriptor(),
+            ForwardsOperation::StopAll,
+        ),
+        (
+            labonair_forwards::palette::manage_descriptor(),
+            ForwardsOperation::Manage,
+        ),
+        (
+            labonair_forwards::palette::open_in_browser_descriptor(),
+            ForwardsOperation::OpenInBrowser,
+        ),
+        (
+            labonair_forwards::palette::copy_address_descriptor(),
+            ForwardsOperation::CopyAddress,
+        ),
+        (
+            labonair_forwards::palette::edit_jump_route_descriptor(),
+            ForwardsOperation::EditJumpRoute,
+        ),
+        (
+            labonair_forwards::palette::open_ssh_via_descriptor(),
+            ForwardsOperation::OpenSshVia,
+        ),
+    ] {
+        let workspace = workspace.downgrade();
+        commands.register(
+            descriptor,
+            Rc::new(move |call, cx| match operation {
+                ForwardsOperation::Start => {
+                    let args = match serde_json::from_value::<HostForwardArgs>(call.args) {
+                        Ok(args) => args,
+                        Err(error) => {
+                            return Task::ready(Err(CommandError::bad_args(error.to_string())))
+                        }
+                    };
+                    Task::ready(
+                        workspace
+                            .update(cx, |workspace, cx| {
+                                workspace.port_forwards().update(cx, |forwards, cx| {
+                                    forwards.start_saved_command(&args.host, &args.forward, cx)
+                                })
+                            })
+                            .map_err(|_| CommandError::unavailable("the workspace is gone"))
+                            .and_then(|result| result),
+                    )
+                }
+                ForwardsOperation::Toggle => {
+                    let args = match serde_json::from_value::<HostForwardArgs>(call.args) {
+                        Ok(args) => args,
+                        Err(error) => {
+                            return Task::ready(Err(CommandError::bad_args(error.to_string())))
+                        }
+                    };
+                    Task::ready(
+                        workspace
+                            .update(cx, |workspace, cx| {
+                                workspace.port_forwards().update(cx, |forwards, cx| {
+                                    forwards.toggle_command(&args.host, &args.forward, cx)
+                                })
+                            })
+                            .map_err(|_| CommandError::unavailable("the workspace is gone"))
+                            .and_then(|result| result),
+                    )
+                }
+                ForwardsOperation::StartSaved => {
+                    let args = match serde_json::from_value::<StartSavedArgs>(call.args) {
+                        Ok(args) => args,
+                        Err(error) => {
+                            return Task::ready(Err(CommandError::bad_args(error.to_string())))
+                        }
+                    };
+                    let Some(host) = args.host else {
+                        return Task::ready(Err(CommandError::bad_args(
+                            "`host` is required to start saved forwards",
+                        )));
+                    };
+                    Task::ready(
+                        workspace
+                            .update(cx, |workspace, cx| {
+                                workspace.port_forwards().update(cx, |forwards, cx| {
+                                    forwards.start_saved_for_host(&host, cx)
+                                })
+                            })
+                            .map_err(|_| CommandError::unavailable("the workspace is gone"))
+                            .and_then(|result| result),
+                    )
+                }
+                ForwardsOperation::Stop => {
+                    let args = match serde_json::from_value::<ForwardIdArgs>(call.args) {
+                        Ok(args) => args,
+                        Err(error) => {
+                            return Task::ready(Err(CommandError::bad_args(error.to_string())))
+                        }
+                    };
+                    Task::ready(
+                        workspace
+                            .update(cx, |workspace, cx| {
+                                workspace
+                                    .port_forwards()
+                                    .update(cx, |forwards, _| forwards.stop_command(&args.forward))
+                            })
+                            .map_err(|_| CommandError::unavailable("the workspace is gone"))
+                            .and_then(|result| result),
+                    )
+                }
+                ForwardsOperation::StopAll => Task::ready(
+                    workspace
+                        .update(cx, |workspace, cx| {
+                            workspace
+                                .port_forwards()
+                                .update(cx, |forwards, _| forwards.stop_all_command())
+                        })
+                        .map_err(|_| CommandError::unavailable("the workspace is gone")),
+                ),
+                ForwardsOperation::Manage => Task::ready(
+                    workspace
+                        .update(cx, |workspace, cx| workspace.open_hosts_settings(cx))
+                        .map(|()| serde_json::Value::Null)
+                        .map_err(|_| CommandError::unavailable("the workspace is gone")),
+                ),
+                ForwardsOperation::OpenInBrowser => {
+                    let args = match serde_json::from_value::<ForwardIdArgs>(call.args) {
+                        Ok(args) => args,
+                        Err(error) => {
+                            return Task::ready(Err(CommandError::bad_args(error.to_string())))
+                        }
+                    };
+                    Task::ready(
+                        workspace
+                            .update(cx, |workspace, cx| {
+                                workspace.port_forwards().update(cx, |forwards, cx| {
+                                    forwards.open_in_browser_command(&args.forward, cx)
+                                })
+                            })
+                            .map_err(|_| CommandError::unavailable("the workspace is gone"))
+                            .and_then(|result| result),
+                    )
+                }
+                ForwardsOperation::CopyAddress => {
+                    let args = match serde_json::from_value::<ForwardIdArgs>(call.args) {
+                        Ok(args) => args,
+                        Err(error) => {
+                            return Task::ready(Err(CommandError::bad_args(error.to_string())))
+                        }
+                    };
+                    Task::ready(
+                        workspace
+                            .update(cx, |workspace, cx| {
+                                workspace.port_forwards().update(cx, |forwards, cx| {
+                                    forwards.copy_address_command(&args.forward, cx)
+                                })
+                            })
+                            .map_err(|_| CommandError::unavailable("the workspace is gone"))
+                            .and_then(|result| result),
+                    )
+                }
+                ForwardsOperation::EditJumpRoute => {
+                    let args = match serde_json::from_value::<HostIdArgs>(call.args) {
+                        Ok(args) => args,
+                        Err(error) => {
+                            return Task::ready(Err(CommandError::bad_args(error.to_string())))
+                        }
+                    };
+                    if call.actor == Actor::Automation {
+                        return Task::ready(Err(CommandError::unavailable(
+                            "editing a jump route requires the user interface",
+                        )));
+                    }
+                    labonair_commands::dispatch_user(
+                        cx,
+                        labonair_hosts::command_ids::HOST_EDIT,
+                        serde_json::json!({"host": args.host}),
+                    );
+                    Task::ready(Ok(serde_json::Value::Null))
+                }
+                ForwardsOperation::OpenSshVia => {
+                    let args = match serde_json::from_value::<JumpRouteArgs>(call.args) {
+                        Ok(args) => args,
+                        Err(error) => {
+                            return Task::ready(Err(CommandError::bad_args(error.to_string())))
+                        }
+                    };
+                    let Some(window) = call.window else {
+                        return Task::ready(Err(CommandError::unavailable("no window available")));
+                    };
+                    let result = window
+                        .update(cx, |_, window, cx| {
+                            workspace.update(cx, |workspace, cx| {
+                                workspace.open_host_command(
+                                    labonair_hosts::HostOpenRequest::ssh_via(args.host, args.route),
+                                    window,
+                                    cx,
+                                )
+                            })
+                        })
+                        .map_err(|_| CommandError::unavailable("the window is gone"))
+                        .and_then(|result| {
+                            result
+                                .map_err(|_| CommandError::unavailable("the workspace is gone"))?
+                        });
+                    match result {
+                        Ok(created) => created.into_task(cx),
+                        Err(error) => Task::ready(Err(error)),
+                    }
+                }
+            }),
+        )?;
+    }
+
+    let delete_workspace = workspace.clone();
+    commands.register(
+        labonair_forwards::palette::delete_descriptor(),
+        Rc::new(move |call, cx| {
+            let args = match serde_json::from_value::<HostForwardArgs>(call.args) {
+                Ok(args) => args,
+                Err(error) => return Task::ready(Err(CommandError::bad_args(error.to_string()))),
+            };
+            delete_saved_forward(
+                delete_workspace.clone(),
+                args.host,
+                args.forward,
+                call.actor,
+                call.force,
+                cx,
+            )
+        }),
+    )?;
+    Ok(())
+}
+
+#[derive(Clone, Copy)]
+enum ForwardsOperation {
+    Start,
+    Toggle,
+    StartSaved,
+    Stop,
+    StopAll,
+    Manage,
+    OpenInBrowser,
+    CopyAddress,
+    EditJumpRoute,
+    OpenSshVia,
+}
+
+#[derive(Deserialize)]
+struct ForwardNewArgs {
+    host: String,
+    quick: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct HostIdArgs {
+    host: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ForwardDeleteFlow {
+    AskUser,
+    RequireAutomationForce,
+    Delete,
+}
+
+fn forward_delete_flow(actor: Actor, force: bool) -> ForwardDeleteFlow {
+    match (actor, force) {
+        (Actor::User, _) => ForwardDeleteFlow::AskUser,
+        (Actor::Automation, false) => ForwardDeleteFlow::RequireAutomationForce,
+        (Actor::Automation, true) => ForwardDeleteFlow::Delete,
     }
 }
 
-/// Register the forwards/jump-route palette actions. `labonair-forwards`
-/// decodes them into typed intents; the workspace executes.
-pub fn register_forwards_palette_handlers(
-    registry: &mut labonair_command_palette_runtime::PaletteActionHandlerRegistry,
-    workspace: &Entity<Workspace>,
-) {
-    let workspace = workspace.clone();
-    registry
-        .register(
-            labonair_forwards::palette::PALETTE_OWNER,
-            move |action, window, cx| {
-                let Some(intent) = labonair_forwards::decode_action(action) else {
-                    return false;
-                };
-                workspace.update(cx, |workspace, cx| match intent {
-                    ForwardsIntent::Ui(event) => workspace.handle_forwards_event(event, cx),
-                    ForwardsIntent::OpenSshVia { host_id, route } => workspace.open_host_request(
-                        labonair_hosts::HostOpenRequest::ssh_via(host_id, route),
-                        window,
-                        cx,
-                    ),
-                });
-                true
-            },
-        )
-        .expect("forwards palette action handler must have a unique owner");
+fn delete_saved_forward(
+    workspace: Entity<Workspace>,
+    host: String,
+    forward: String,
+    actor: Actor,
+    force: bool,
+    cx: &mut App,
+) -> Task<Result<serde_json::Value, CommandError>> {
+    let target_check = workspace.update(cx, |workspace, cx| {
+        workspace.port_forwards().update(cx, |forwards, cx| {
+            forwards
+                .saved_forward_command(&host, &forward, cx)
+                .map(|_| ())
+        })
+    });
+    if let Err(error) = target_check {
+        return Task::ready(Err(error));
+    }
+    let flow = forward_delete_flow(actor, force);
+    if flow == ForwardDeleteFlow::RequireAutomationForce {
+        return Task::ready(Err(CommandError::confirmation_required(
+            "deleting a saved forward requires confirmation; pass `force: true` to proceed",
+        )));
+    }
+    let manager = workspace.update(cx, |workspace, cx| {
+        if flow == ForwardDeleteFlow::AskUser {
+            workspace.open_hosts_settings(cx);
+        }
+        workspace.hosts_view()
+    });
+    if flow == ForwardDeleteFlow::AskUser {
+        let (reply, receiver) = decision_channel();
+        if let Err(error) = manager.update(cx, |view, cx| {
+            view.request_delete_forward(&host, &forward, reply, cx)
+        }) {
+            return Task::ready(Err(CommandError::unavailable(error.to_string())));
+        }
+        cx.spawn(async move |cx| {
+            if receiver.await != Decision::Confirmed {
+                return Err(CommandError::cancelled());
+            }
+            let task = cx
+                .update(|cx| {
+                    manager.update(cx, |view, cx| {
+                        view.delete_saved_forward_command(host.clone(), forward.clone(), cx)
+                    })
+                })
+                .map_err(|_| CommandError::unavailable("the application is shutting down"))?;
+            let result = task.await?;
+            cx.update(|cx| {
+                workspace.update(cx, |workspace, cx| {
+                    workspace
+                        .port_forwards()
+                        .update(cx, |forwards, _| forwards.stop_forward_if_running(&forward));
+                })
+            })
+            .map_err(|_| CommandError::unavailable("the application is shutting down"))?;
+            Ok(result)
+        })
+    } else {
+        let task = manager.update(cx, |view, cx| {
+            view.delete_saved_forward_command(host.clone(), forward.clone(), cx)
+        });
+        let workspace = workspace.downgrade();
+        cx.spawn(async move |cx| {
+            let result = task.await?;
+            cx.update(|cx| {
+                workspace.update(cx, |workspace, cx| {
+                    workspace
+                        .port_forwards()
+                        .update(cx, |forwards, _| forwards.stop_forward_if_running(&forward));
+                })
+            })
+            .map_err(|_| CommandError::unavailable("the application is shutting down"))?
+            .map_err(|_| CommandError::unavailable("the workspace is gone"))?;
+            Ok(result)
+        })
+    }
 }
 
-struct WorkspaceTerminalCommandTarget(Entity<Workspace>);
+struct WorkspaceTerminalHost(Entity<Workspace>);
+
+fn terminal_pane(
+    workspace: &Workspace,
+    public_id: &str,
+    cx: &App,
+) -> Result<(u64, crate::pane::PaneId), CommandError> {
+    let (tab, pane) = workspace.pane_with_public_id(public_id, cx)?;
+    if workspace.panes.terminal(pane).is_none() {
+        return Err(CommandError::unavailable("the pane is not a terminal"));
+    }
+    Ok((tab, pane))
+}
+
+impl WorkspaceTerminalHost {
+    fn with_terminal(
+        &self,
+        public_id: &str,
+        cx: &mut App,
+        operation: impl FnOnce(
+            &mut Workspace,
+            u64,
+            crate::pane::PaneId,
+            &mut gpui::Context<Workspace>,
+        ) -> Result<serde_json::Value, CommandError>,
+    ) -> Result<serde_json::Value, CommandError> {
+        self.0.update(cx, |workspace, cx| {
+            terminal_pane(workspace, public_id, cx)
+                .and_then(|(tab, pane)| operation(workspace, tab, pane, cx))
+        })
+    }
+
+    fn with_terminal_and_window(
+        &self,
+        public_id: &str,
+        window: &mut Window,
+        cx: &mut App,
+        operation: impl FnOnce(
+            &mut Workspace,
+            u64,
+            crate::pane::PaneId,
+            &mut Window,
+            &mut gpui::Context<Workspace>,
+        ) -> Result<serde_json::Value, CommandError>,
+    ) -> Result<serde_json::Value, CommandError> {
+        self.0.update(cx, |workspace, cx| {
+            terminal_pane(workspace, public_id, cx)
+                .and_then(|(tab, pane)| operation(workspace, tab, pane, window, cx))
+        })
+    }
+
+    fn scroll(
+        &self,
+        pane: &str,
+        amount: Scroll,
+        cx: &mut App,
+    ) -> Result<serde_json::Value, CommandError> {
+        self.with_terminal(pane, cx, |workspace, _, pane, cx| {
+            let view = workspace
+                .panes
+                .terminal(pane)
+                .ok_or_else(|| CommandError::unavailable("the terminal pane is gone"))?;
+            view.view.read(cx).scroll(amount);
+            Ok(serde_json::Value::Null)
+        })
+    }
+}
 
 /// Surfaces that live in a pane: the `pane::*` commands are offered in all of
 /// them (the key context `Pane` wraps every pane).
-const PANE_CONTEXTS: &[CommandContext] = &[
+pub(crate) const PANE_CONTEXTS: &[CommandContext] = &[
     CommandContext::Terminal,
     CommandContext::SshTerminal,
     CommandContext::Editor,
@@ -218,646 +690,376 @@ const PANE_CONTEXTS: &[CommandContext] = &[
     CommandContext::Sftp,
 ];
 
-impl TerminalCommandTarget for WorkspaceTerminalCommandTarget {
-    fn clear_active_terminal(&self, cx: &mut gpui::App) {
-        self.0
-            .update(cx, |workspace, cx| workspace.clear_active_terminal(cx));
+impl TerminalHost for WorkspaceTerminalHost {
+    fn clear_terminal(&self, pane: &str, cx: &mut App) -> Result<serde_json::Value, CommandError> {
+        self.with_terminal(pane, cx, |workspace, _, pane, cx| {
+            let view = workspace
+                .panes
+                .terminal(pane)
+                .ok_or_else(|| CommandError::unavailable("the terminal pane is gone"))?;
+            let _ = view.view.read(cx).handle().write(b"\x1b[2J\x1b[H");
+            Ok(serde_json::Value::Null)
+        })
     }
 
-    fn copy_selection(&self, cx: &mut gpui::App) {
-        self.0
-            .update(cx, |workspace, cx| workspace.terminal_copy_selection(cx));
+    fn copy_selection(&self, pane: &str, cx: &mut App) -> Result<serde_json::Value, CommandError> {
+        self.with_terminal(pane, cx, |workspace, _, pane, cx| {
+            let view = workspace
+                .panes
+                .terminal(pane)
+                .ok_or_else(|| CommandError::unavailable("the terminal pane is gone"))?
+                .view
+                .clone();
+            view.update(cx, |view, cx| view.copy_selection(cx));
+            Ok(serde_json::Value::Null)
+        })
     }
 
-    fn paste(&self, cx: &mut gpui::App) {
-        self.0
-            .update(cx, |workspace, cx| workspace.terminal_paste(cx));
+    fn paste(&self, pane: &str, cx: &mut App) -> Result<serde_json::Value, CommandError> {
+        self.with_terminal(pane, cx, |workspace, _, pane, cx| {
+            let view = workspace
+                .panes
+                .terminal(pane)
+                .ok_or_else(|| CommandError::unavailable("the terminal pane is gone"))?
+                .view
+                .clone();
+            view.update(cx, |view, cx| view.paste_from_clipboard(cx));
+            Ok(serde_json::Value::Null)
+        })
     }
 
-    fn scroll_to_top(&self, cx: &mut gpui::App) {
-        self.0
-            .update(cx, |workspace, cx| workspace.terminal_scroll_to_top(cx));
+    fn scroll_to_top(&self, pane: &str, cx: &mut App) -> Result<serde_json::Value, CommandError> {
+        self.with_terminal(pane, cx, |workspace, _, pane, cx| {
+            let view = workspace
+                .panes
+                .terminal(pane)
+                .ok_or_else(|| CommandError::unavailable("the terminal pane is gone"))?;
+            view.view.read(cx).scroll_to_top();
+            Ok(serde_json::Value::Null)
+        })
     }
 
-    fn scroll_to_bottom(&self, cx: &mut gpui::App) {
-        self.0
-            .update(cx, |workspace, cx| workspace.terminal_scroll_to_bottom(cx));
+    fn scroll_to_bottom(
+        &self,
+        pane: &str,
+        cx: &mut App,
+    ) -> Result<serde_json::Value, CommandError> {
+        self.with_terminal(pane, cx, |workspace, _, pane, cx| {
+            let view = workspace
+                .panes
+                .terminal(pane)
+                .ok_or_else(|| CommandError::unavailable("the terminal pane is gone"))?;
+            view.view.read(cx).snap_to_bottom();
+            Ok(serde_json::Value::Null)
+        })
     }
 
-    fn reset(&self, cx: &mut gpui::App) {
-        self.0
-            .update(cx, |workspace, cx| workspace.terminal_reset(cx));
+    fn reset(&self, pane: &str, cx: &mut App) -> Result<serde_json::Value, CommandError> {
+        self.with_terminal(pane, cx, |workspace, _, pane, cx| {
+            let view = workspace
+                .panes
+                .terminal(pane)
+                .ok_or_else(|| CommandError::unavailable("the terminal pane is gone"))?;
+            view.view.read(cx).reset();
+            Ok(serde_json::Value::Null)
+        })
     }
 
-    fn scroll_page_up(&self, cx: &mut gpui::App) {
+    fn scroll_page_up(&self, pane: &str, cx: &mut App) -> Result<serde_json::Value, CommandError> {
+        self.scroll(pane, Scroll::PageUp, cx)
+    }
+
+    fn scroll_page_down(
+        &self,
+        pane: &str,
+        cx: &mut App,
+    ) -> Result<serde_json::Value, CommandError> {
+        self.scroll(pane, Scroll::PageDown, cx)
+    }
+
+    fn scroll_line_up(&self, pane: &str, cx: &mut App) -> Result<serde_json::Value, CommandError> {
+        self.scroll(pane, Scroll::Delta(1), cx)
+    }
+
+    fn scroll_line_down(
+        &self,
+        pane: &str,
+        cx: &mut App,
+    ) -> Result<serde_json::Value, CommandError> {
+        self.scroll(pane, Scroll::Delta(-1), cx)
+    }
+
+    fn paste_text(&self, pane: &str, cx: &mut App) -> Result<serde_json::Value, CommandError> {
+        self.with_terminal(pane, cx, |workspace, _, pane, cx| {
+            let view = workspace
+                .panes
+                .terminal(pane)
+                .ok_or_else(|| CommandError::unavailable("the terminal pane is gone"))?
+                .view
+                .clone();
+            view.update(cx, |view, cx| view.paste_text(cx));
+            Ok(serde_json::Value::Null)
+        })
+    }
+
+    fn rename(
+        &self,
+        pane: &str,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Result<serde_json::Value, CommandError> {
+        self.with_terminal_and_window(pane, window, cx, |workspace, tab, _, window, cx| {
+            workspace.begin_tab_rename(tab, window, cx);
+            Ok(serde_json::Value::Null)
+        })
+    }
+
+    fn restart_shell(
+        &self,
+        pane: &str,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Result<serde_json::Value, CommandError> {
+        self.with_terminal_and_window(pane, window, cx, |workspace, tab, pane, window, cx| {
+            workspace.respawn_terminal_pane(tab, pane, window, cx);
+            Ok(serde_json::Value::Null)
+        })
+    }
+
+    fn take_resize_control(
+        &self,
+        pane: &str,
+        cx: &mut App,
+    ) -> Result<serde_json::Value, CommandError> {
+        self.with_terminal(pane, cx, |workspace, _, pane, cx| {
+            let view = workspace
+                .panes
+                .terminal(pane)
+                .ok_or_else(|| CommandError::unavailable("the terminal pane is gone"))?;
+            let result = view.view.read(cx).handle().request_host_resize_control();
+            labonair_notifications::notify_err(
+                "Could not take terminal resize control",
+                result,
+                cx,
+            );
+            Ok(serde_json::Value::Null)
+        })
+    }
+
+    fn reconnect_to_host(
+        &self,
+        pane: &str,
+        cx: &mut App,
+    ) -> Result<serde_json::Value, CommandError> {
+        self.with_terminal(pane, cx, |workspace, _, pane, cx| {
+            let view = workspace
+                .panes
+                .terminal(pane)
+                .ok_or_else(|| CommandError::unavailable("the terminal pane is gone"))?;
+            let result = view.view.read(cx).handle().reattach();
+            labonair_notifications::notify_err("Could not reattach the session", result, cx);
+            Ok(serde_json::Value::Null)
+        })
+    }
+
+    fn start_host_new_shell(
+        &self,
+        pane: &str,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Result<serde_json::Value, CommandError> {
+        self.with_terminal_and_window(pane, window, cx, |workspace, _, pane, window, cx| {
+            workspace.start_host_new_shell(Some(pane), window, cx);
+            Ok(serde_json::Value::Null)
+        })
+    }
+
+    fn kill_session(
+        &self,
+        pane: &str,
+        actor: labonair_commands_core::Actor,
+        force: bool,
+        reply: labonair_commands::DecisionSender,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Result<serde_json::Value, CommandError> {
+        self.with_terminal_and_window(pane, window, cx, |workspace, _, pane, window, cx| {
+            workspace.kill_terminal_session(pane, actor, force, reply, window, cx)
+        })
+    }
+}
+
+impl TerminalAppHost for WorkspaceTerminalHost {
+    fn quit_confirmation_prompt(&self, cx: &App) -> ConfirmationPrompt {
+        let unsent = self.0.read(cx).unsent_remote_edits(cx);
+        let body = if unsent.is_empty() {
+            "Quitting stops every background session and exits Labonair.".to_string()
+        } else {
+            format!(
+                "These remote files have changes the server has not received: {}. Quitting stops every background session and discards them.",
+                unsent.join(", ")
+            )
+        };
+        ConfirmationPrompt::new("Quit and stop all sessions?", body, "Quit and stop all")
+    }
+
+    fn quit_and_stop_all_sessions(
+        &self,
+        actor: labonair_commands_core::Actor,
+        force: bool,
+        reply: labonair_commands::DecisionSender,
+        cx: &mut App,
+    ) -> Result<serde_json::Value, CommandError> {
         self.0.update(cx, |workspace, cx| {
-            workspace.terminal_scroll(Scroll::PageUp, cx)
-        });
+            workspace.quit_stop_all_sessions_command(actor, force, reply, cx)
+        })
     }
 
-    fn scroll_page_down(&self, cx: &mut gpui::App) {
+    fn restart_background_host(
+        &self,
+        actor: labonair_commands_core::Actor,
+        force: bool,
+        cx: &mut App,
+    ) -> Task<labonair_commands_core::CommandResult> {
         self.0.update(cx, |workspace, cx| {
-            workspace.terminal_scroll(Scroll::PageDown, cx)
-        });
+            workspace.restart_background_host_command(actor, force, cx)
+        })
     }
 
-    fn scroll_line_up(&self, cx: &mut gpui::App) {
-        self.0.update(cx, |workspace, cx| {
-            workspace.terminal_scroll(Scroll::Delta(1), cx)
-        });
-    }
-
-    fn scroll_line_down(&self, cx: &mut gpui::App) {
-        self.0.update(cx, |workspace, cx| {
-            workspace.terminal_scroll(Scroll::Delta(-1), cx)
-        });
-    }
-
-    fn paste_text(&self, cx: &mut gpui::App) {
+    fn show_host_log(
+        &self,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Result<serde_json::Value, CommandError> {
         self.0
-            .update(cx, |workspace, cx| workspace.terminal_paste_text(cx));
+            .update(cx, |workspace, cx| workspace.show_host_log(window, cx));
+        Ok(serde_json::Value::Null)
     }
 
-    fn rename(&self, window: &mut gpui::Window, cx: &mut gpui::App) {
+    fn start_background_host(&self, cx: &mut App) {
         self.0
-            .update(cx, |workspace, cx| workspace.rename_active_tab(window, cx));
+            .update(cx, |workspace, cx| workspace.start_host_command(cx));
     }
 
-    fn recover_background_sessions(&self, window: &mut gpui::Window, cx: &mut gpui::App) {
-        self.0.update(cx, |workspace, cx| {
-            workspace.recover_background_sessions(window, cx)
-        });
-    }
-
-    fn quit_and_stop_all_sessions(&self, cx: &mut gpui::App) {
-        self.0
-            .update(cx, |workspace, cx| workspace.quit_and_stop_all_sessions(cx));
-    }
-
-    fn restart_background_host(&self, cx: &mut gpui::App) {
-        self.0
-            .update(cx, |workspace, cx| workspace.restart_host_command(cx));
-    }
-
-    fn kill_session(&self, window: &mut gpui::Window, cx: &mut gpui::App) {
-        self.0.update(cx, |workspace, cx| {
-            workspace.kill_active_hosted_session(window, cx)
-        });
-    }
-
-    fn detach_session(&self, window: &mut gpui::Window, cx: &mut gpui::App) {
-        self.0.update(cx, |workspace, cx| {
-            workspace.detach_active_hosted_session(window, cx)
-        });
-    }
-
-    fn take_resize_control(&self, cx: &mut gpui::App) {
-        self.0.update(cx, |workspace, cx| {
-            workspace.take_terminal_resize_control(cx)
-        });
-    }
-
-    fn reconnect_to_host(&self, cx: &mut gpui::App) {
-        self.0
-            .update(cx, |workspace, cx| workspace.reconnect_terminal_to_host(cx));
-    }
-
-    fn show_host_status(&self, cx: &mut gpui::App) {
+    fn show_host_status(&self, cx: &mut App) {
         self.0
             .update(cx, |workspace, cx| workspace.show_host_status(cx));
     }
 
-    fn remove_exited_background_sessions(&self, cx: &mut gpui::App) {
+    fn remove_exited_background_sessions(&self, cx: &mut App) {
         self.0.update(cx, |workspace, cx| {
             workspace.remove_exited_background_sessions(cx)
         });
     }
-}
 
-/// Adapt Workspace's active-pane operation to the terminal command contract.
-pub fn terminal_command_target(workspace: &Entity<Workspace>) -> Rc<dyn TerminalCommandTarget> {
-    Rc::new(WorkspaceTerminalCommandTarget(workspace.clone()))
-}
-
-/// Register executable handlers for commands owned by Workspace.
-///
-/// The callbacks capture only the Workspace entity and therefore remain
-/// usable by any composition root. The shell supplies the active window and
-/// application context when dispatching; it does not define these behaviors.
-pub fn register_handlers(registry: &mut CommandHandlerRegistry, workspace: &Entity<Workspace>) {
-    macro_rules! register {
-        ($id:expr, $handler:expr) => {
-            registry
-                .register($id, $handler)
-                .expect("workspace command handler must have a unique id");
-        };
+    fn open_background_session(
+        &self,
+        session: u64,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> gpui::Task<labonair_commands_core::CommandResult> {
+        self.0.update(cx, |workspace, cx| {
+            workspace.open_background_session_command(session, window, cx)
+        })
     }
 
-    let workspace_handle = workspace.clone();
-    command_args::register_argument_handlers(
-        registry,
-        Rc::new(move |request, call, window, cx| {
-            workspace_handle.update(cx, |workspace, cx| {
-                workspace.run_request(request, call, window, cx)
-            })
-        }),
-    );
-
-    let workspace_handle = workspace.clone();
-    register!(command_ids::SPACE_NEW, move |_window, cx| {
-        workspace_handle.update(cx, |workspace, cx| {
-            workspace.create_space_standalone(cx);
-        });
-    });
-    let workspace_handle = workspace.clone();
-    register!(command_ids::SPACE_RENAME, move |window, cx| {
-        workspace_handle.update(cx, |workspace, cx| {
-            workspace.rename_active_space(window, cx)
-        });
-    });
-    let workspace_handle = workspace.clone();
-    register!(command_ids::SPACE_CLOSE, move |window, cx| {
-        workspace_handle.update(cx, |workspace, cx| {
-            let active = workspace.spaces.read(cx).active_id();
-            workspace.close_space(active, window, cx)
-        });
-    });
-    let workspace_handle = workspace.clone();
-    register!(command_ids::SESSION_SAVE_NOW, move |_window, cx| {
-        workspace_handle.update(cx, |workspace, cx| workspace.save_session_now(cx));
-    });
-    register!(command_ids::TOGGLE_SESSION_RESTORE, |_window, cx| {
-        toggle_session_restore(cx)
-    });
-
-    let workspace_handle = workspace.clone();
-    register!(CommandId::NewEditorTab, move |window, cx| {
-        workspace_handle.update(cx, |workspace, cx| workspace.new_editor_tab(window, cx));
-    });
-
-    for (command, action) in [
-        (CommandId::PreviewImageZoomIn, PreviewImageAction::ZoomIn),
-        (CommandId::PreviewImageZoomOut, PreviewImageAction::ZoomOut),
-        (
-            CommandId::PreviewImageResetZoom,
-            PreviewImageAction::ResetZoom,
-        ),
-        (
-            CommandId::PreviewImageZoomToActualSize,
-            PreviewImageAction::ZoomToActualSize,
-        ),
-        (
-            CommandId::PreviewImageZoomToFit,
-            PreviewImageAction::ZoomToFit,
-        ),
-    ] {
-        let workspace_handle = workspace.clone();
-        registry
-            .register(command, move |window, cx| {
-                workspace_handle.update(cx, |workspace, cx| {
-                    workspace.apply_active_preview_image_action(action, window, cx);
-                });
-            })
-            .expect("workspace image-viewer command handler must have a unique id");
+    fn kill_background_session(
+        &self,
+        session: u64,
+        actor: labonair_commands_core::Actor,
+        force: bool,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> gpui::Task<labonair_commands_core::CommandResult> {
+        self.0.update(cx, |workspace, cx| {
+            workspace.kill_background_session_command(session, actor, force, window, cx)
+        })
     }
 
-    let workspace_handle = workspace.clone();
-    register!(CommandId::Save, move |_window, cx| {
-        workspace_handle.update(cx, |workspace, cx| workspace.save_active(cx));
-    });
-
-    let workspace_handle = workspace.clone();
-    register!(CommandId::CloseTab, move |window, cx| {
-        workspace_handle.update(cx, |workspace, cx| workspace.close_active(window, cx));
-    });
-
-    let workspace_handle = workspace.clone();
-    register!(CommandId::DuplicateTab, move |window, cx| {
-        workspace_handle.update(cx, |workspace, cx| {
-            workspace.duplicate_active_tab(window, cx)
-        });
-    });
-
-    let workspace_handle = workspace.clone();
-    register!(CommandId::CloseOtherTabs, move |window, cx| {
-        workspace_handle.update(cx, |workspace, cx| workspace.close_other_tabs(window, cx));
-    });
-
-    let workspace_handle = workspace.clone();
-    register!(CommandId::NextTab, move |window, cx| {
-        workspace_handle.update(cx, |workspace, cx| workspace.cycle(true, window, cx));
-    });
-
-    let workspace_handle = workspace.clone();
-    register!(CommandId::PrevTab, move |window, cx| {
-        workspace_handle.update(cx, |workspace, cx| workspace.cycle(false, window, cx));
-    });
-
-    let workspace_handle = workspace.clone();
-    register!(CommandId::FocusNextPane, move |window, cx| {
-        workspace_handle.update(cx, |workspace, cx| workspace.focus_next_pane(window, cx));
-    });
-
-    for (id, dir) in [
-        (CommandId::FocusPaneLeft, crate::pane::SplitDirection::Left),
-        (
-            CommandId::FocusPaneRight,
-            crate::pane::SplitDirection::Right,
-        ),
-        (CommandId::FocusPaneUp, crate::pane::SplitDirection::Up),
-        (CommandId::FocusPaneDown, crate::pane::SplitDirection::Down),
-    ] {
-        let workspace_handle = workspace.clone();
-        register!(id, move |window, cx| {
-            workspace_handle.update(cx, |workspace, cx| {
-                workspace.focus_pane_dir(dir, window, cx)
-            });
-        });
-    }
-    for (id, dir) in [
-        (CommandId::MovePaneLeft, crate::pane::SplitDirection::Left),
-        (CommandId::MovePaneRight, crate::pane::SplitDirection::Right),
-        (CommandId::MovePaneUp, crate::pane::SplitDirection::Up),
-        (CommandId::MovePaneDown, crate::pane::SplitDirection::Down),
-    ] {
-        let workspace_handle = workspace.clone();
-        register!(id, move |window, cx| {
-            workspace_handle.update(cx, |workspace, cx| workspace.move_pane_dir(dir, window, cx));
-        });
-    }
-    let workspace_handle = workspace.clone();
-    register!(CommandId::MovePaneToNewTab, move |window, cx| {
-        workspace_handle.update(cx, |workspace, cx| {
-            workspace.move_focused_pane_to_new_tab(window, cx)
-        });
-    });
-    let workspace_handle = workspace.clone();
-    register!(CommandId::CloseOtherPanes, move |window, cx| {
-        workspace_handle.update(cx, |workspace, cx| {
-            workspace.close_other_panes_of_active(window, cx)
-        });
-    });
-    let workspace_handle = workspace.clone();
-    register!(CommandId::FocusPrevPane, move |window, cx| {
-        workspace_handle.update(cx, |workspace, cx| {
-            workspace.focus_pane_cycle(false, window, cx)
-        });
-    });
-    let workspace_handle = workspace.clone();
-    register!(CommandId::TogglePaneZoom, move |window, cx| {
-        workspace_handle.update(cx, |workspace, cx| workspace.toggle_zoom(window, cx));
-    });
-
-    for (id, index) in [
-        (CommandId::SelectTab1, 0),
-        (CommandId::SelectTab2, 1),
-        (CommandId::SelectTab3, 2),
-        (CommandId::SelectTab4, 3),
-        (CommandId::SelectTab5, 4),
-        (CommandId::SelectTab6, 5),
-        (CommandId::SelectTab7, 6),
-        (CommandId::SelectTab8, 7),
-        (CommandId::SelectTab9, 8),
-    ] {
-        let workspace_handle = workspace.clone();
-        register!(id, move |window, cx| {
-            workspace_handle.update(cx, |workspace, cx| {
-                workspace.select_tab_by_index(index, window, cx)
-            });
-        });
-    }
-
-    let workspace_handle = workspace.clone();
-    register!(CommandId::RestartTerminalShell, move |window, cx| {
-        workspace_handle.update(cx, |workspace, cx| {
-            workspace.restart_terminal_shell(window, cx)
-        });
-    });
-
-    let workspace_handle = workspace.clone();
-    register!(CommandId::ResetPaneSizes, move |_window, cx| {
-        workspace_handle.update(cx, |workspace, cx| workspace.reset_pane_sizes(cx));
-    });
-
-    // Terminal font size: write through user settings; the theme layer applies it.
-    for (id, delta) in [
-        (CommandId::TerminalFontIncrease, Some(1)),
-        (CommandId::TerminalFontDecrease, Some(-1)),
-        (CommandId::TerminalFontReset, None),
-    ] {
-        register!(id, move |_window, cx| step_terminal_font_size(delta, cx));
-    }
-
-    let workspace_handle = workspace.clone();
-    register!(CommandId::ClosePane, move |window, cx| {
-        workspace_handle.update(cx, |workspace, cx| workspace.close_pane(window, cx));
-    });
-
-    let workspace_handle = workspace.clone();
-    register!(CommandId::ReturnToStandalone, move |_window, cx| {
-        workspace_handle.update(cx, |workspace, cx| {
-            workspace.apply_transition(WorkspaceTransition::ReturnToStandalone, cx);
-        });
-    });
-
-    let workspace_handle = workspace.clone();
-    register!(CommandId::OpenProjectSettings, move |window, cx| {
-        workspace_handle.update(cx, |workspace, cx| {
-            workspace.open_or_create_project_settings(window, cx);
-        });
-    });
-
-    let workspace_handle = workspace.clone();
-    register!(CommandId::OpenSettingsJson, move |window, cx| {
-        workspace_handle.update(cx, |workspace, cx| {
-            workspace.open_or_create_user_settings_json(window, cx);
-        });
-    });
-
-    let workspace_handle = workspace.clone();
-    register!(CommandId::ToggleSidebar, move |_window, cx| {
-        workspace_handle.update(cx, |workspace, cx| {
-            let position = workspace.primary_dock();
-            workspace.dock_mut(position).toggle_open();
-            workspace.persist_docks(cx);
-            cx.notify();
-        });
-    });
-
-    let workspace_handle = workspace.clone();
-    register!(CommandId::OpenSnippetsPanel, move |_window, cx| {
-        workspace_handle.update(cx, |workspace, cx| workspace.open_panel("snippets", cx));
-    });
-
-    let workspace_handle = workspace.clone();
-    register!(CommandId::FocusSourceControl, move |_window, cx| {
-        workspace_handle.update(cx, |workspace, cx| {
-            workspace.open_panel("source-control", cx)
-        });
-    });
-
-    for (command, source) in [
-        (
-            CommandId::GitViewUncommittedChanges,
-            labonair_panel::DiffSource::WorkingTree,
-        ),
-        (
-            CommandId::GitViewUnstagedChanges,
-            labonair_panel::DiffSource::Unstaged,
-        ),
-        (
-            CommandId::GitViewStagedChanges,
-            labonair_panel::DiffSource::Staged,
-        ),
-    ] {
-        let workspace_handle = workspace.clone();
-        register!(command, move |_window, cx| {
-            workspace_handle.update(cx, |workspace, cx| {
-                workspace.open_diff_source(source.clone(), cx)
-            });
-        });
-    }
-
-    let workspace_handle = workspace.clone();
-    register!(CommandId::EditorSelectForCompare, move |_window, cx| {
-        workspace_handle.update(cx, |workspace, cx| workspace.select_for_diff_compare(cx));
-    });
-
-    let workspace_handle = workspace.clone();
-    register!(CommandId::EditorCompareWithSelected, move |_window, cx| {
-        workspace_handle.update(cx, |workspace, cx| workspace.compare_with_selected_file(cx));
-    });
-
-    let workspace_handle = workspace.clone();
-    register!(
-        CommandId::EditorDiffClipboardWithSelection,
-        move |_window, cx| {
-            workspace_handle.update(cx, |workspace, cx| {
-                workspace.diff_clipboard_with_selection(cx)
-            });
-        }
-    );
-
-    let workspace_handle = workspace.clone();
-    register!(CommandId::GitDiff, move |_window, cx| {
-        workspace_handle.update(cx, |workspace, cx| workspace.open_default_diff(cx));
-    });
-
-    let workspace_handle = workspace.clone();
-    register!(CommandId::GitToggleDiffBase, move |_window, cx| {
-        workspace_handle.update(cx, |workspace, cx| workspace.toggle_diff_base(cx));
-    });
-
-    let workspace_handle = workspace.clone();
-    register!(CommandId::GitDiffBranch, move |_window, cx| {
-        workspace_handle.update(cx, |workspace, cx| workspace.open_diff_since_default(cx));
-    });
-
-    let workspace_handle = workspace.clone();
-    register!(CommandId::GitOpenFileDiff, move |_window, cx| {
-        workspace_handle.update(cx, |workspace, cx| workspace.open_active_file_diff(cx));
-    });
-
-    for (command, action) in [
-        (CommandId::EditorGoToHunk, DiffAction::GoToHunk),
-        (
-            CommandId::EditorGoToPreviousHunk,
-            DiffAction::GoToPreviousHunk,
-        ),
-        (CommandId::GitToggleStaged, DiffAction::ToggleStaged),
-        (CommandId::GitStageAndNext, DiffAction::StageAndNext),
-        (CommandId::GitUnstageAndNext, DiffAction::UnstageAndNext),
-        (CommandId::GitStageAll, DiffAction::StageAll),
-        (CommandId::GitUnstageAll, DiffAction::UnstageAll),
-        (CommandId::EditorToggleSplitDiff, DiffAction::ToggleSplit),
-        (CommandId::GitUndoRestore, DiffAction::UndoRestore),
-        (CommandId::GitCopySelection, DiffAction::CopySelection),
-        (CommandId::GitRestoreAndNext, DiffAction::RestoreAndNext),
-    ] {
-        let workspace_handle = workspace.clone();
-        register!(command, move |_window, cx| {
-            workspace_handle.update(cx, |workspace, cx| {
-                workspace.perform_project_diff_action(action, cx)
-            });
-        });
-    }
-
-    let workspace_handle = workspace.clone();
-    register!(CommandId::OpenGitGraph, move |_window, cx| {
-        workspace_handle.update(cx, |workspace, cx| workspace.open_git_graph_tab(cx));
-    });
-
-    #[cfg(debug_assertions)]
-    let workspace_handle = workspace.clone();
-    #[cfg(debug_assertions)]
-    register!(CommandId::DebugCyclePanelDock, move |_window, cx| {
-        workspace_handle.update(cx, |workspace, cx| {
-            let position = workspace.primary_dock();
-            let Some(name) = workspace.dock(position).active_name().map(str::to_owned) else {
-                return;
-            };
-            if workspace.move_panel(&name, position.next(), cx) {
-                workspace.persist_docks(cx);
+    fn list_resume_reports(&self, cx: &mut App) -> Task<Result<Vec<ResumeReportRecord>, String>> {
+        let control = self
+            .0
+            .update(cx, |_, cx| crate::host_sessions::host_control(cx));
+        cx.spawn(async move |_| {
+            let sessions = control.list().await?;
+            let mut rows = Vec::new();
+            for session in sessions.into_iter().filter(|session| !session.exited) {
+                let reports = control.list_program_resume_reports(session.id).await?;
+                rows.extend(reports.into_iter().map(|report| ResumeReportRecord {
+                    session: session.id,
+                    pane: session.pane_tag.clone(),
+                    report,
+                }));
             }
-        });
-    });
-
-    #[cfg(debug_assertions)]
-    let workspace_handle = workspace.clone();
-    #[cfg(debug_assertions)]
-    register!(CommandId::DebugToggleDockZoom, move |_window, cx| {
-        workspace_handle.update(cx, |workspace, cx| {
-            let position = workspace.primary_dock();
-            let zoomed = workspace.dock(position).is_zoomed();
-            workspace.dock_mut(position).set_zoomed(!zoomed);
-            workspace.persist_docks(cx);
-            cx.notify();
-        });
-    });
-}
-
-/// Register the executable Editor contribution at the Workspace composition
-/// boundary. The Editor owns command meaning and metadata; Workspace only
-/// resolves the active tab and forwards the typed command to its view.
-pub fn register_editor_handlers(
-    registry: &mut CommandHandlerRegistry,
-    workspace: &Entity<Workspace>,
-) {
-    macro_rules! register {
-        ($id:expr) => {
-            let workspace = workspace.clone();
-            registry
-                .register($id, move |_window, cx| {
-                    workspace.update(cx, |workspace, cx| {
-                        workspace.dispatch_active_editor_command($id, cx);
-                    });
-                })
-                .expect("editor command handler must have a unique id");
-        };
+            Ok(rows)
+        })
     }
 
-    for id in labonair_editor::command_provider::EXECUTABLE_EDITOR_COMMAND_IDS {
-        register!(*id);
+    fn clear_resume_report(
+        &self,
+        session: u64,
+        owner_pid: u32,
+        cx: &mut App,
+    ) -> Task<Result<(), String>> {
+        let control = self
+            .0
+            .update(cx, |_, cx| crate::host_sessions::host_control(cx));
+        cx.spawn(async move |_| {
+            control
+                .clear_program_resume_report(session, owner_pid)
+                .await
+        })
     }
 }
 
-/// Palette action owner name of the workspace capability.
-pub const PALETTE_OWNER: &str = "workspace";
+/// Adapt Workspace's pane operations to the terminal command contract.
+pub fn terminal_host(workspace: &Entity<Workspace>) -> Rc<dyn TerminalHost> {
+    Rc::new(WorkspaceTerminalHost(workspace.clone()))
+}
 
-/// Row actions the workspace owns itself (tab and status-bar placement).
+pub fn terminal_app_host(workspace: &Entity<Workspace>) -> Rc<dyn TerminalAppHost> {
+    Rc::new(WorkspaceTerminalHost(workspace.clone()))
+}
+
+/// Row actions owned by the Workspace capability.
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum WorkspacePaletteAction {
-    SwitchTab(u64),
+enum WorkspaceSubmenuCommand {
+    SwitchTab(String),
     ShowStatusItem(String),
-    SwitchSpace(u64),
-    JoinSpace(u64),
+    SwitchSpace(String),
+    JoinSpace(String),
 }
 
-impl WorkspacePaletteAction {
+impl WorkspaceSubmenuCommand {
     fn into_submenu(self) -> SubmenuAction {
-        SubmenuAction::Owner(match self {
-            Self::SwitchTab(id) => {
-                PaletteAction::new(PALETTE_OWNER, "switch-tab").with_arg(id.to_string())
-            }
-            Self::ShowStatusItem(id) => {
-                PaletteAction::new(PALETTE_OWNER, "show-status-item").with_arg(id)
-            }
-            Self::SwitchSpace(id) => {
-                PaletteAction::new(PALETTE_OWNER, "switch-space").with_arg(id.to_string())
-            }
-            Self::JoinSpace(id) => {
-                PaletteAction::new(PALETTE_OWNER, "join-space").with_arg(id.to_string())
-            }
-        })
-    }
-
-    fn decode(action: &PaletteAction) -> Option<Self> {
-        match action.kind() {
-            "switch-tab" => Some(Self::SwitchTab(action.arg(0)?.parse().ok()?)),
-            "show-status-item" => Some(Self::ShowStatusItem(action.arg(0)?.to_string())),
-            "switch-space" => Some(Self::SwitchSpace(action.arg(0)?.parse().ok()?)),
-            "join-space" => Some(Self::JoinSpace(action.arg(0)?.parse().ok()?)),
-            _ => None,
+        match self {
+            Self::SwitchTab(tab) => SubmenuAction::Run {
+                id: CommandId::new("tab::Select"),
+                args: serde_json::json!({"id": tab}),
+                target: labonair_commands_core::CommandTarget::default(),
+            },
+            Self::ShowStatusItem(item) => SubmenuAction::Run {
+                id: CommandId::new("view::ShowStatusBarItem"),
+                args: serde_json::json!({"item": item}),
+                target: labonair_commands_core::CommandTarget::default(),
+            },
+            Self::SwitchSpace(space) => SubmenuAction::Run {
+                id: command_ids::SPACE_SWITCH,
+                args: serde_json::json!({"space": space}),
+                target: labonair_commands_core::CommandTarget::default(),
+            },
+            Self::JoinSpace(space) => SubmenuAction::Run {
+                id: command_ids::SPACE_JOIN,
+                args: serde_json::json!({"space": space}),
+                target: labonair_commands_core::CommandTarget::default(),
+            },
         }
     }
-}
-
-/// Register the dynamic palette actions the Workspace executes. The palette
-/// only emits opaque values; each producing crate (`workspace`, `terminal`,
-/// `editor`) owns its action vocabulary and the Workspace — which owns tabs,
-/// editors and the background-host handle — performs it.
-pub fn register_palette_action_handlers(
-    registry: &mut labonair_command_palette_runtime::PaletteActionHandlerRegistry,
-    workspace: &Entity<Workspace>,
-) {
-    use labonair_editor::command_provider::EditorPaletteAction;
-    use labonair_terminal::command_provider::TerminalPaletteAction;
-
-    let handle = workspace.clone();
-    registry
-        .register(PALETTE_OWNER, move |action, window, cx| {
-            let Some(action) = WorkspacePaletteAction::decode(action) else {
-                return false;
-            };
-            handle.update(cx, |workspace, cx| match action {
-                WorkspacePaletteAction::SwitchTab(id) => workspace.reveal_tab(id, window, cx),
-                WorkspacePaletteAction::ShowStatusItem(id) => {
-                    workspace.show_status_bar_item(&id, cx)
-                }
-                WorkspacePaletteAction::SwitchSpace(id) => workspace.switch_space(id, cx),
-                WorkspacePaletteAction::JoinSpace(id) => workspace.join_space(id, cx),
-            });
-            true
-        })
-        .expect("workspace palette action handler must have a unique owner");
-
-    let handle = workspace.clone();
-    registry
-        .register(
-            labonair_terminal::command_provider::PALETTE_OWNER,
-            move |action, window, cx| {
-                let Some(action) = TerminalPaletteAction::decode(action) else {
-                    return false;
-                };
-                handle.update(cx, |workspace, cx| match action {
-                    TerminalPaletteAction::RevealTab(id) => workspace.reveal_tab(id, window, cx),
-                    TerminalPaletteAction::OpenBackground(id) => {
-                        workspace.open_background_terminal(id, window, cx)
-                    }
-                    TerminalPaletteAction::KillBackground(id) => {
-                        workspace.kill_background_terminal(id, window, cx)
-                    }
-                });
-                true
-            },
-        )
-        .expect("terminal palette action handler must have a unique owner");
-
-    let handle = workspace.clone();
-    registry
-        .register(
-            labonair_editor::command_provider::PALETTE_OWNER,
-            move |action, window, cx| {
-                let Some(action) = EditorPaletteAction::decode(action) else {
-                    return false;
-                };
-                handle.update(cx, |workspace, cx| match action {
-                    EditorPaletteAction::SetLanguage(id) => {
-                        workspace.set_active_editor_language(&id, cx)
-                    }
-                    EditorPaletteAction::GoToLine { tab_id, line } => {
-                        workspace.goto_editor_line(tab_id, line, window, cx)
-                    }
-                });
-                true
-            },
-        )
-        .expect("editor palette action handler must have a unique owner");
 }
 
 /// Build the workspace-owned open-tab snapshot without exposing workspace
 /// entities to the palette UI.
-pub fn tabs_submenu(rows: impl IntoIterator<Item = (u64, String, String)>) -> SubmenuSnapshot {
+pub fn tabs_submenu(rows: impl IntoIterator<Item = (String, String, String)>) -> SubmenuSnapshot {
     SubmenuSnapshot {
         descriptor: SubmenuDescriptor::new("tabs", "Open Tabs", CommandSubmenu::Tabs)
             .with_icon(CommandIcon::Terminal)
@@ -870,7 +1072,7 @@ pub fn tabs_submenu(rows: impl IntoIterator<Item = (u64, String, String)>) -> Su
                 SubmenuItem::new(
                     id.to_string(),
                     title,
-                    WorkspacePaletteAction::SwitchTab(id).into_submenu(),
+                    WorkspaceSubmenuCommand::SwitchTab(id.clone()).into_submenu(),
                 )
                 .with_subtitle(kind)
             })
@@ -882,6 +1084,7 @@ pub fn tabs_submenu(rows: impl IntoIterator<Item = (u64, String, String)>) -> Su
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SpaceRow {
     pub id: u64,
+    pub public_id: String,
     pub name: String,
     pub loaded: bool,
     pub active: bool,
@@ -912,7 +1115,7 @@ fn space_subtitle(row: &SpaceRow) -> String {
 fn space_items(
     rows: &[SpaceRow],
     keep: impl Fn(&SpaceRow) -> bool,
-    action: fn(u64) -> WorkspacePaletteAction,
+    action: fn(String) -> WorkspaceSubmenuCommand,
 ) -> Vec<SubmenuItem> {
     rows.iter()
         .filter(|row| keep(row))
@@ -920,7 +1123,7 @@ fn space_items(
             SubmenuItem::new(
                 row.id.to_string(),
                 row.name.clone(),
-                action(row.id).into_submenu(),
+                action(row.public_id.clone()).into_submenu(),
             )
             .with_subtitle(space_subtitle(row))
             .active(row.active)
@@ -940,7 +1143,7 @@ pub fn spaces_switch_submenu(rows: &[SpaceRow]) -> SubmenuSnapshot {
         .with_placeholder("Search spaces\u{2026}")
         .with_empty_hint("No spaces")
         .with_count_label("spaces"),
-        items: space_items(rows, |_| true, WorkspacePaletteAction::SwitchSpace),
+        items: space_items(rows, |_| true, WorkspaceSubmenuCommand::SwitchSpace),
     }
 }
 
@@ -956,7 +1159,7 @@ pub fn spaces_join_submenu(rows: &[SpaceRow]) -> SubmenuSnapshot {
         .with_icon(CommandIcon::Folder)
         .with_placeholder("Search spaces to join\u{2026}")
         .with_empty_hint("No spaces to join"),
-        items: space_items(rows, |row| row.joinable, WorkspacePaletteAction::JoinSpace),
+        items: space_items(rows, |row| row.joinable, WorkspaceSubmenuCommand::JoinSpace),
     }
 }
 
@@ -978,7 +1181,7 @@ pub fn hidden_status_items_submenu(
                 SubmenuItem::new(
                     id.clone(),
                     title,
-                    WorkspacePaletteAction::ShowStatusItem(id).into_submenu(),
+                    WorkspaceSubmenuCommand::ShowStatusItem(id).into_submenu(),
                 )
             })
             .collect(),
@@ -999,492 +1202,75 @@ pub fn status_item_label(id: &str) -> &'static str {
         "updater" => "Updater",
         "transfers" => "Transfers",
         "agent-access" => "Agent Access",
+        "host-status" => "Session Host",
         _ => "Status Bar Item",
-    }
-}
-
-impl CommandProvider for WorkspaceCommandProvider {
-    fn commands(&self) -> Vec<CommandDescriptor> {
-        let mut commands = vec![
-            CommandDescriptor::new(CommandId::OpenProject, "Open Project…", "Workspace")
-                .with_icon(CommandIcon::Folder),
-            CommandDescriptor::new(
-                CommandId::ReturnToStandalone,
-                "Return to Standalone",
-                "Workspace",
-            )
-            .with_icon(CommandIcon::Folder),
-            CommandDescriptor::new(CommandId::NewTerminalTab, "New Terminal Tab", "Layout")
-                .with_default_binding("cmd-t", None)
-                .with_icon(CommandIcon::Terminal),
-            CommandDescriptor::new(CommandId::NewEditorTab, "New Editor Tab", "Layout")
-                .with_default_binding("cmd-e", None)
-                .with_icon(CommandIcon::File),
-            CommandDescriptor::new(
-                CommandId::GitViewUncommittedChanges,
-                "Git: View Uncommitted Changes",
-                "Source Control",
-            )
-            .with_icon(CommandIcon::GitBranch),
-            CommandDescriptor::new(
-                CommandId::GitViewUnstagedChanges,
-                "Git: View Unstaged Changes",
-                "Source Control",
-            )
-            .with_icon(CommandIcon::GitBranch),
-            CommandDescriptor::new(
-                CommandId::GitViewStagedChanges,
-                "Git: View Staged Changes",
-                "Source Control",
-            )
-            .with_icon(CommandIcon::GitBranch),
-            CommandDescriptor::new(
-                CommandId::EditorSelectForCompare,
-                "Editor: Select File for Compare",
-                "Editor",
-            )
-            .with_contexts(&[CommandContext::Editor]),
-            CommandDescriptor::new(
-                CommandId::EditorCompareWithSelected,
-                "Editor: Compare File with Selected",
-                "Editor",
-            )
-            .with_contexts(&[CommandContext::Editor]),
-            CommandDescriptor::new(
-                CommandId::EditorDiffClipboardWithSelection,
-                "Editor: Compare Clipboard with Selection",
-                "Editor",
-            )
-            .with_contexts(&[CommandContext::Editor]),
-            CommandDescriptor::new(CommandId::GitDiff, "Git: Diff", "Source Control")
-                .with_icon(CommandIcon::GitBranch),
-            CommandDescriptor::new(
-                CommandId::GitToggleDiffBase,
-                "Git: Toggle Diff Base",
-                "Source Control",
-            )
-            .with_icon(CommandIcon::GitBranch),
-            CommandDescriptor::new(
-                CommandId::GitDiffBranch,
-                "Git: Changes Since Default Branch",
-                "Source Control",
-            )
-            .with_icon(CommandIcon::GitBranch),
-            CommandDescriptor::new(
-                CommandId::GitOpenFileDiff,
-                "Git: Open File Diff",
-                "Source Control",
-            )
-            .with_contexts(&[CommandContext::Editor])
-            .with_icon(CommandIcon::GitBranch),
-            CommandDescriptor::new(CommandId::EditorGoToHunk, "Diff: Go to Next Hunk", "Diff")
-                .with_contexts(&[CommandContext::Diff])
-                .with_default_binding("cmd-f8", Some(CommandContext::Diff)),
-            CommandDescriptor::new(
-                CommandId::EditorGoToPreviousHunk,
-                "Diff: Go to Previous Hunk",
-                "Diff",
-            )
-            .with_contexts(&[CommandContext::Diff])
-            .with_default_binding("cmd-shift-f8", Some(CommandContext::Diff)),
-            CommandDescriptor::new(
-                CommandId::GitToggleStaged,
-                "Diff: Toggle Hunk Staged",
-                "Diff",
-            )
-            .with_contexts(&[CommandContext::Diff])
-            .with_default_binding("cmd-alt-y", Some(CommandContext::Diff)),
-            CommandDescriptor::new(
-                CommandId::GitStageAndNext,
-                "Diff: Stage Hunk and Go to Next",
-                "Diff",
-            )
-            .with_contexts(&[CommandContext::Diff])
-            .with_default_binding("cmd-y", Some(CommandContext::Diff)),
-            CommandDescriptor::new(
-                CommandId::GitUnstageAndNext,
-                "Diff: Unstage Hunk and Go to Next",
-                "Diff",
-            )
-            .with_contexts(&[CommandContext::Diff]),
-            CommandDescriptor::new(CommandId::GitStageAll, "Diff: Stage All", "Diff")
-                .with_contexts(&[CommandContext::Diff])
-                .with_default_binding("cmd-ctrl-y", Some(CommandContext::Diff)),
-            CommandDescriptor::new(CommandId::GitUnstageAll, "Diff: Unstage All", "Diff")
-                .with_contexts(&[CommandContext::Diff])
-                .with_default_binding("cmd-ctrl-shift-y", Some(CommandContext::Diff)),
-            CommandDescriptor::new(
-                CommandId::GitRestoreAndNext,
-                "Diff: Restore Hunk and Go to Next",
-                "Diff",
-            )
-            .with_contexts(&[CommandContext::Diff])
-            .with_default_binding("cmd-alt-z", Some(CommandContext::Diff)),
-            CommandDescriptor::new(
-                CommandId::GitCopySelection,
-                "Diff: Copy Selected Lines",
-                "Diff",
-            )
-            .with_contexts(&[CommandContext::Diff])
-            .with_default_binding("cmd-c", Some(CommandContext::Diff)),
-            CommandDescriptor::new(CommandId::GitUndoRestore, "Diff: Undo Restore Hunk", "Diff")
-                .with_contexts(&[CommandContext::Diff])
-                .with_default_binding("cmd-z", Some(CommandContext::Diff)),
-            CommandDescriptor::new(
-                CommandId::EditorToggleSplitDiff,
-                "Diff: Toggle Split View",
-                "Diff",
-            )
-            .with_contexts(&[CommandContext::Diff]),
-            CommandDescriptor::new(
-                CommandId::PreviewImageZoomIn,
-                "Image Viewer: Zoom In",
-                "Image Viewer",
-            )
-            .with_contexts(&[CommandContext::Preview])
-            .with_default_binding("cmd-=", Some(CommandContext::Preview))
-            .with_default_binding("cmd-+", Some(CommandContext::Preview)),
-            CommandDescriptor::new(
-                CommandId::PreviewImageZoomOut,
-                "Image Viewer: Zoom Out",
-                "Image Viewer",
-            )
-            .with_contexts(&[CommandContext::Preview])
-            .with_default_binding("cmd--", Some(CommandContext::Preview)),
-            CommandDescriptor::new(
-                CommandId::PreviewImageResetZoom,
-                "Image Viewer: Reset Zoom",
-                "Image Viewer",
-            )
-            .with_contexts(&[CommandContext::Preview])
-            .with_default_binding("cmd-0", Some(CommandContext::Preview)),
-            CommandDescriptor::new(
-                CommandId::PreviewImageZoomToActualSize,
-                "Image Viewer: Actual Size",
-                "Image Viewer",
-            )
-            .with_contexts(&[CommandContext::Preview])
-            .with_default_binding("cmd-1", Some(CommandContext::Preview)),
-            CommandDescriptor::new(
-                CommandId::PreviewImageZoomToFit,
-                "Image Viewer: Fit to Window",
-                "Image Viewer",
-            )
-            .with_contexts(&[CommandContext::Preview])
-            .with_default_binding("cmd-shift-0", Some(CommandContext::Preview)),
-            CommandDescriptor::new(CommandId::Save, "Save", "Tab Actions")
-                .with_icon(CommandIcon::Edit),
-            CommandDescriptor::new(CommandId::CloseTab, "Close Current Tab", "Tab Actions")
-                .with_default_binding("cmd-w", None)
-                .with_icon(CommandIcon::Close),
-            CommandDescriptor::new(CommandId::DuplicateTab, "Duplicate Tab", "Layout")
-                .with_icon(CommandIcon::Copy),
-            CommandDescriptor::new(CommandId::CloseOtherTabs, "Close Other Tabs", "Layout")
-                .with_icon(CommandIcon::Close),
-            CommandDescriptor::new(CommandId::NextTab, "Next Tab", "Tab Actions")
-                .with_default_binding("ctrl-tab", None)
-                .with_default_binding("cmd-shift-]", None)
-                .with_icon(CommandIcon::ChevronRight),
-            CommandDescriptor::new(CommandId::PrevTab, "Previous Tab", "Tab Actions")
-                .with_default_binding("ctrl-shift-tab", None)
-                .with_default_binding("cmd-shift-[", None)
-                .with_icon(CommandIcon::ChevronRight),
-            CommandDescriptor::new(CommandId::FocusNextPane, "Focus Next Pane", "Layout")
-                .with_default_binding("cmd-]", None)
-                .with_icon(CommandIcon::ChevronRight),
-            CommandDescriptor::new(CommandId::FocusPrevPane, "Focus Previous Pane", "Layout")
-                .with_default_binding("cmd-[", None)
-                .with_icon(CommandIcon::ChevronRight),
-            CommandDescriptor::new(CommandId::SwitchTab, "Switch Tab…", "Layout")
-                .with_icon(CommandIcon::Terminal)
-                .with_submenu(CommandSubmenu::Tabs),
-            CommandDescriptor::new(CommandId::ToggleSidebar, "Toggle Sidebar", "View")
-                .with_default_binding("cmd-b", None)
-                .with_icon(CommandIcon::PanelLeft),
-            CommandDescriptor::new(
-                CommandId::ShowStatusBarItem,
-                "Statusbar: Show Hidden Item…",
-                "View",
-            )
-            .with_icon(CommandIcon::Eye)
-            .with_submenu(CommandSubmenu::StatusBarHidden),
-        ];
-
-        // Dock debug shortcuts exist only in debug builds (ADR 0029).
-        #[cfg(debug_assertions)]
-        commands.extend([
-            CommandDescriptor::new(
-                CommandId::DebugCyclePanelDock,
-                "Debug: Cycle Panel Dock",
-                "Application",
-            )
-            .with_default_binding("cmd-alt-shift-m", None)
-            .with_icon(CommandIcon::PanelLeft),
-            CommandDescriptor::new(
-                CommandId::DebugToggleDockZoom,
-                "Debug: Toggle Dock Zoom",
-                "Application",
-            )
-            .with_default_binding("cmd-alt-shift-z", None)
-            .with_icon(CommandIcon::Square),
-        ]);
-
-        for (id, index) in [
-            (CommandId::SelectTab1, 1),
-            (CommandId::SelectTab2, 2),
-            (CommandId::SelectTab3, 3),
-            (CommandId::SelectTab4, 4),
-            (CommandId::SelectTab5, 5),
-            (CommandId::SelectTab6, 6),
-            (CommandId::SelectTab7, 7),
-            (CommandId::SelectTab8, 8),
-            (CommandId::SelectTab9, 9),
-        ] {
-            commands.push(
-                CommandDescriptor::new(id, format!("Select Tab {index}"), "Tab Actions")
-                    .with_default_binding(format!("cmd-{index}"), None)
-                    .with_icon(CommandIcon::Terminal),
-            );
-        }
-
-        commands.extend([
-            CommandDescriptor::new(CommandId::SplitLeft, "Split Pane Left", "Layout")
-                .with_contexts(PANE_CONTEXTS)
-                .with_default_binding("cmd-k left", Some(CommandContext::Pane)),
-            CommandDescriptor::new(CommandId::SplitRight, "Split Pane Right", "Layout")
-                .with_contexts(PANE_CONTEXTS)
-                .with_default_binding("cmd-\\", Some(CommandContext::Pane))
-                .with_default_binding("cmd-d", Some(CommandContext::Terminal))
-                .with_icon(CommandIcon::SplitRight),
-            CommandDescriptor::new(CommandId::SplitUp, "Split Pane Up", "Layout")
-                .with_contexts(PANE_CONTEXTS)
-                .with_default_binding("cmd-k up", Some(CommandContext::Pane)),
-            CommandDescriptor::new(CommandId::SplitDown, "Split Pane Down", "Layout")
-                .with_contexts(PANE_CONTEXTS)
-                .with_default_binding("cmd-shift-\\", Some(CommandContext::Pane))
-                .with_default_binding("cmd-shift-d", Some(CommandContext::Terminal))
-                .with_icon(CommandIcon::SplitDown),
-            CommandDescriptor::new(CommandId::ResetPaneSizes, "Reset Pane Sizes", "Layout")
-                .with_contexts(PANE_CONTEXTS),
-            CommandDescriptor::new(CommandId::ResizePaneLeft, "Move Divider Left", "Layout")
-                .with_contexts(PANE_CONTEXTS)
-                .with_default_binding("cmd-ctrl-left", Some(CommandContext::Pane)),
-            CommandDescriptor::new(CommandId::ResizePaneRight, "Move Divider Right", "Layout")
-                .with_contexts(PANE_CONTEXTS)
-                .with_default_binding("cmd-ctrl-right", Some(CommandContext::Pane)),
-            CommandDescriptor::new(CommandId::ResizePaneUp, "Move Divider Up", "Layout")
-                .with_contexts(PANE_CONTEXTS)
-                .with_default_binding("cmd-ctrl-up", Some(CommandContext::Pane)),
-            CommandDescriptor::new(CommandId::ResizePaneDown, "Move Divider Down", "Layout")
-                .with_contexts(PANE_CONTEXTS)
-                .with_default_binding("cmd-ctrl-down", Some(CommandContext::Pane)),
-            CommandDescriptor::new(
-                CommandId::TerminalFontIncrease,
-                "Increase Terminal Font Size",
-                "Terminal",
-            )
-            .with_contexts(&[CommandContext::Terminal, CommandContext::SshTerminal])
-            .with_default_binding("cmd-=", Some(CommandContext::Terminal))
-            .with_default_binding("cmd-+", Some(CommandContext::Terminal))
-            .with_default_binding("cmd-=", Some(CommandContext::SshTerminal))
-            .with_default_binding("cmd-+", Some(CommandContext::SshTerminal)),
-            CommandDescriptor::new(
-                CommandId::TerminalFontDecrease,
-                "Decrease Terminal Font Size",
-                "Terminal",
-            )
-            .with_contexts(&[CommandContext::Terminal, CommandContext::SshTerminal])
-            .with_default_binding("cmd--", Some(CommandContext::Terminal))
-            .with_default_binding("cmd--", Some(CommandContext::SshTerminal)),
-            CommandDescriptor::new(
-                CommandId::TerminalFontReset,
-                "Reset Terminal Font Size",
-                "Terminal",
-            )
-            .with_contexts(&[CommandContext::Terminal, CommandContext::SshTerminal])
-            .with_default_binding("cmd-0", Some(CommandContext::Terminal))
-            .with_default_binding("cmd-0", Some(CommandContext::SshTerminal)),
-            CommandDescriptor::new(CommandId::ClosePane, "Close Active Pane", "Layout")
-                .with_contexts(PANE_CONTEXTS)
-                .with_default_binding("cmd-shift-w", Some(CommandContext::Pane))
-                .with_icon(CommandIcon::Close),
-            CommandDescriptor::new(CommandId::FocusPaneLeft, "Focus Pane Left", "Layout")
-                .with_contexts(PANE_CONTEXTS)
-                .with_default_binding("cmd-alt-left", Some(CommandContext::Pane)),
-            CommandDescriptor::new(CommandId::FocusPaneRight, "Focus Pane Right", "Layout")
-                .with_contexts(PANE_CONTEXTS)
-                .with_default_binding("cmd-alt-right", Some(CommandContext::Pane)),
-            CommandDescriptor::new(CommandId::FocusPaneUp, "Focus Pane Up", "Layout")
-                .with_contexts(PANE_CONTEXTS)
-                .with_default_binding("cmd-alt-up", Some(CommandContext::Pane)),
-            CommandDescriptor::new(CommandId::FocusPaneDown, "Focus Pane Down", "Layout")
-                .with_contexts(PANE_CONTEXTS)
-                .with_default_binding("cmd-alt-down", Some(CommandContext::Pane)),
-            CommandDescriptor::new(CommandId::TogglePaneZoom, "Toggle Pane Zoom", "Layout")
-                .with_contexts(PANE_CONTEXTS)
-                .with_default_binding("cmd-shift-enter", Some(CommandContext::Pane)),
-            CommandDescriptor::new(CommandId::MovePaneLeft, "Move Pane Left", "Layout")
-                .with_contexts(PANE_CONTEXTS)
-                .with_default_binding("cmd-alt-shift-left", Some(CommandContext::Pane)),
-            CommandDescriptor::new(CommandId::MovePaneRight, "Move Pane Right", "Layout")
-                .with_contexts(PANE_CONTEXTS)
-                .with_default_binding("cmd-alt-shift-right", Some(CommandContext::Pane)),
-            CommandDescriptor::new(CommandId::MovePaneUp, "Move Pane Up", "Layout")
-                .with_contexts(PANE_CONTEXTS)
-                .with_default_binding("cmd-alt-shift-up", Some(CommandContext::Pane)),
-            CommandDescriptor::new(CommandId::MovePaneDown, "Move Pane Down", "Layout")
-                .with_contexts(PANE_CONTEXTS)
-                .with_default_binding("cmd-alt-shift-down", Some(CommandContext::Pane)),
-            CommandDescriptor::new(
-                CommandId::MovePaneToNewTab,
-                "Move Pane to New Tab",
-                "Layout",
-            )
-            .with_contexts(PANE_CONTEXTS),
-            CommandDescriptor::new(CommandId::CloseOtherPanes, "Close Other Panes", "Layout")
-                .with_contexts(PANE_CONTEXTS),
-            CommandDescriptor::new(
-                CommandId::RestartTerminalShell,
-                "Restart Terminal Shell",
-                "Terminal",
-            )
-            .with_contexts(&[CommandContext::Terminal, CommandContext::SshTerminal])
-            .with_icon(CommandIcon::Refresh),
-            CommandDescriptor::new(command_ids::SPACE_NEW, "Space: New", "Workspace")
-                .with_search_terms(&["create space", "new workspace"])
-                .with_icon(CommandIcon::Plus),
-            CommandDescriptor::new(
-                command_ids::SPACE_SWITCH,
-                "Space: Switch\u{2026}",
-                "Workspace",
-            )
-            .with_search_terms(&["change space", "go to space"])
-            .with_icon(CommandIcon::Folder)
-            .with_submenu(command_ids::SPACES_SWITCH_PAGE),
-            CommandDescriptor::new(command_ids::SPACE_JOIN, "Space: Join\u{2026}", "Workspace")
-                .with_search_terms(&["occupied space", "shared space", "take over"])
-                .with_icon(CommandIcon::Folder)
-                .with_submenu(command_ids::SPACES_JOIN_PAGE),
-            CommandDescriptor::new(command_ids::SPACE_RENAME, "Space: Rename", "Workspace")
-                .with_icon(CommandIcon::Edit),
-            CommandDescriptor::new(command_ids::SPACE_CLOSE, "Space: Close", "Workspace")
-                .with_search_terms(&["leave space", "delete space"])
-                .with_icon(CommandIcon::Close),
-            CommandDescriptor::new(
-                command_ids::SESSION_SAVE_NOW,
-                "Session: Save Now",
-                "Workspace",
-            )
-            .with_search_terms(&["persist tabs", "save workspace"]),
-            CommandDescriptor::new(
-                command_ids::TOGGLE_SESSION_RESTORE,
-                "Toggle: Session Restore (applies on next start)",
-                "Settings",
-            )
-            .with_search_terms(&["restore tabs", "reopen tabs on launch"])
-            .with_icon(CommandIcon::Check),
-            CommandDescriptor::new(command_ids::PANE_SEND_TEXT, "Send Text to Pane", "Layout")
-                .with_contexts(PANE_CONTEXTS),
-            CommandDescriptor::new(command_ids::PANE_SEND_KEY, "Send Key to Pane", "Layout")
-                .with_contexts(PANE_CONTEXTS),
-            CommandDescriptor::new(command_ids::PANE_SET_LABEL, "Set Pane Label", "Layout")
-                .with_contexts(PANE_CONTEXTS),
-            CommandDescriptor::new(command_ids::TAB_SELECT, "Select Tab", "Layout")
-                .without_palette_row(),
-            CommandDescriptor::new(command_ids::TAB_RENAME, "Rename Tab", "Layout")
-                .with_icon(CommandIcon::Edit),
-        ]);
-
-        commands = commands.into_iter().map(command_args::describe).collect();
-        for command in &mut commands {
-            let terms = match command.id {
-                CommandId::OpenProject => Some(&["open folder", "project directory"][..]),
-                CommandId::ReturnToStandalone => Some(&["close project", "standalone window"][..]),
-                CommandId::GitViewUncommittedChanges => Some(&["git status", "working tree"][..]),
-                CommandId::GitViewUnstagedChanges => {
-                    Some(&["unstaged changes", "working tree"][..])
-                }
-                CommandId::GitViewStagedChanges => Some(&["staged changes", "git index"][..]),
-                CommandId::GitToggleDiffBase => Some(&["diff base", "compare target"][..]),
-                CommandId::GitDiffBranch => {
-                    Some(&["branch diff", "default branch", "changes from main"][..])
-                }
-                CommandId::ToggleSidebar => Some(&["explorer", "file tree", "sidebar"][..]),
-                CommandId::SwitchTab => Some(&["tab picker", "go to tab"][..]),
-                CommandId::ShowStatusBarItem => Some(&["status bar", "show status item"][..]),
-                _ => None,
-            };
-            if let Some(terms) = terms {
-                command.search_terms = terms.iter().map(|term| (*term).to_string()).collect();
-            }
-        }
-        commands
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use labonair_commands_core::CommandDescriptor;
 
     #[test]
-    fn workspace_provider_owns_project_lifecycle_commands() {
-        let commands = WorkspaceCommandProvider.commands();
-        assert!(commands
+    fn workspace_surface_commands_include_project_lifecycle() {
+        assert!(crate::surface_commands::command_descriptors()
             .iter()
-            .any(|command| command.id == CommandId::OpenProject));
-        assert!(commands
-            .iter()
-            .any(|command| command.id == CommandId::ReturnToStandalone));
-        assert!(commands
-            .iter()
-            .any(|command| command.id == CommandId::SwitchTab));
-        assert!(commands
-            .iter()
-            .any(|command| command.id == CommandId::SplitRight));
-        assert!(commands
-            .iter()
-            .any(|command| command.id == CommandId::SplitLeft));
-        assert!(commands
-            .iter()
-            .any(|command| command.id == CommandId::SplitUp));
+            .any(|command| command.id == command_ids::OPEN_PROJECT));
+    }
+
+    #[test]
+    fn user_force_does_not_skip_forward_delete_confirmation() {
+        assert_eq!(
+            forward_delete_flow(Actor::User, true),
+            ForwardDeleteFlow::AskUser
+        );
+        assert_eq!(
+            forward_delete_flow(Actor::Automation, false),
+            ForwardDeleteFlow::RequireAutomationForce
+        );
+        assert_eq!(
+            forward_delete_flow(Actor::Automation, true),
+            ForwardDeleteFlow::Delete
+        );
     }
 
     #[test]
     fn workspace_split_commands_expose_all_four_directions() {
-        let commands = WorkspaceCommandProvider.commands();
+        let commands = crate::pane_commands::command_descriptors();
         for (id, title, binding, context) in [
             (
-                CommandId::SplitLeft,
+                command_ids::PANE_SPLIT_LEFT,
                 "Split Pane Left",
                 "cmd-k left",
                 CommandContext::Pane,
             ),
             (
-                CommandId::SplitRight,
+                command_ids::PANE_SPLIT_RIGHT,
                 "Split Pane Right",
                 "cmd-\\",
                 CommandContext::Pane,
             ),
             (
-                CommandId::SplitRight,
+                command_ids::PANE_SPLIT_RIGHT,
                 "Split Pane Right",
                 "cmd-d",
                 CommandContext::Terminal,
             ),
             (
-                CommandId::SplitUp,
+                command_ids::PANE_SPLIT_UP,
                 "Split Pane Up",
                 "cmd-k up",
                 CommandContext::Pane,
             ),
             (
-                CommandId::SplitDown,
+                command_ids::PANE_SPLIT_DOWN,
                 "Split Pane Down",
                 "cmd-shift-\\",
                 CommandContext::Pane,
             ),
             (
-                CommandId::SplitDown,
+                command_ids::PANE_SPLIT_DOWN,
                 "Split Pane Down",
                 "cmd-shift-d",
                 CommandContext::Terminal,
@@ -1495,16 +1281,17 @@ mod tests {
                 .find(|command| command.id == id)
                 .expect("workspace split descriptor");
             assert_eq!(command.title, title);
-            // Offered in every pane kind, not only terminals.
+            assert!(!command.contexts.is_empty());
             assert!(command.contexts.contains(&CommandContext::Editor));
             assert!(command.contexts.contains(&CommandContext::Terminal));
             assert!(command.default_bindings.iter().any(|candidate| {
                 candidate.keystrokes == binding && candidate.context == Some(context)
             }));
         }
-        let reset = commands
+        let reset = crate::pane_commands::command_descriptors();
+        let reset = reset
             .iter()
-            .find(|command| command.id == CommandId::ResetPaneSizes)
+            .find(|command| command.id == command_ids::PANE_RESET_SIZES)
             .expect("reset pane sizes descriptor");
         assert_eq!(reset.title, "Reset Pane Sizes");
         assert!(reset.contexts.contains(&CommandContext::Preview));
@@ -1513,14 +1300,14 @@ mod tests {
 
     #[test]
     fn image_viewer_commands_have_preview_scoped_default_bindings() {
-        let commands = WorkspaceCommandProvider.commands();
+        let commands = crate::tab_commands::command_descriptors();
         for (id, binding) in [
-            (CommandId::PreviewImageZoomIn, "cmd-="),
-            (CommandId::PreviewImageZoomIn, "cmd-+"),
-            (CommandId::PreviewImageZoomOut, "cmd--"),
-            (CommandId::PreviewImageResetZoom, "cmd-0"),
-            (CommandId::PreviewImageZoomToActualSize, "cmd-1"),
-            (CommandId::PreviewImageZoomToFit, "cmd-shift-0"),
+            (command_ids::PREVIEW_IMAGE_ZOOM_IN, "cmd-="),
+            (command_ids::PREVIEW_IMAGE_ZOOM_IN, "cmd-+"),
+            (command_ids::PREVIEW_IMAGE_ZOOM_OUT, "cmd--"),
+            (command_ids::PREVIEW_IMAGE_RESET_ZOOM, "cmd-0"),
+            (command_ids::PREVIEW_IMAGE_ZOOM_TO_ACTUAL_SIZE, "cmd-1"),
+            (command_ids::PREVIEW_IMAGE_ZOOM_TO_FIT, "cmd-shift-0"),
         ] {
             let descriptor = commands
                 .iter()
@@ -1537,12 +1324,12 @@ mod tests {
 
     #[test]
     fn file_compare_commands_are_editor_scoped() {
-        let commands = WorkspaceCommandProvider.commands();
+        let commands = crate::git_diff_commands::command_descriptors();
         for id in [
-            CommandId::EditorSelectForCompare,
-            CommandId::EditorCompareWithSelected,
-            CommandId::EditorDiffClipboardWithSelection,
-            CommandId::GitOpenFileDiff,
+            CommandId::new("editor::SelectForCompare"),
+            CommandId::new("editor::CompareWithSelected"),
+            CommandId::new("editor::DiffClipboardWithSelection"),
+            CommandId::new("git::OpenFileDiff"),
         ] {
             let descriptor = commands
                 .iter()
@@ -1554,16 +1341,17 @@ mod tests {
 
     #[test]
     fn diff_commands_are_scoped_to_the_diff_context() {
-        let commands = WorkspaceCommandProvider.commands();
+        let commands = crate::git_diff_commands::command_descriptors();
         for (id, binding) in [
-            (CommandId::EditorGoToHunk, Some("cmd-f8")),
-            (CommandId::EditorGoToPreviousHunk, Some("cmd-shift-f8")),
-            (CommandId::GitToggleStaged, Some("cmd-alt-y")),
-            (CommandId::GitStageAndNext, Some("cmd-y")),
-            (CommandId::GitStageAll, Some("cmd-ctrl-y")),
-            (CommandId::GitUnstageAll, Some("cmd-ctrl-shift-y")),
-            (CommandId::GitUnstageAndNext, None),
-            (CommandId::EditorToggleSplitDiff, None),
+            (CommandId::new("editor::GoToHunk"), Some("cmd-f8")),
+            (
+                CommandId::new("editor::GoToPreviousHunk"),
+                Some("cmd-shift-f8"),
+            ),
+            (CommandId::new("git::ToggleStaged"), Some("cmd-alt-y")),
+            (CommandId::new("git::StageAndNext"), Some("cmd-y")),
+            (CommandId::new("git::UnstageAndNext"), None),
+            (CommandId::new("editor::ToggleSplitDiff"), None),
         ] {
             let descriptor = commands
                 .iter()
@@ -1578,10 +1366,24 @@ mod tests {
                 }));
             }
         }
+        for (descriptor, binding) in [
+            (
+                labonair_git::command_provider::stage_all_descriptor(),
+                "cmd-ctrl-y",
+            ),
+            (
+                labonair_git::command_provider::unstage_all_descriptor(),
+                "cmd-ctrl-shift-y",
+            ),
+        ] {
+            assert!(descriptor.default_bindings.iter().any(|candidate| {
+                candidate.keystrokes == binding && candidate.context == Some(CommandContext::Diff)
+            }));
+        }
     }
 
     #[test]
-    fn editor_handler_inventory_is_unique_and_descriptor_backed() {
+    fn editor_command_inventory_is_unique_and_descriptor_backed() {
         let ids = labonair_editor::command_provider::EXECUTABLE_EDITOR_COMMAND_IDS;
         let mut unique = ids.to_vec();
         unique.sort_by_key(|id| format!("{id:?}"));
@@ -1595,20 +1397,20 @@ mod tests {
     }
 
     #[test]
-    fn open_file_is_not_a_second_workspace_descriptor() {
-        let workspace_commands = WorkspaceCommandProvider.commands();
-        let editor_commands = labonair_editor::command_provider::EditorCommandProvider.commands();
-        assert!(!workspace_commands
-            .iter()
-            .any(|command| command.id == CommandId::OpenFile));
-        assert!(editor_commands
-            .iter()
-            .any(|command| command.id == CommandId::OpenFile));
+    fn open_file_is_registered_once_from_the_editor_descriptor() {
+        let open_file = labonair_editor::command_provider::open_file_descriptor();
+        let registered: Vec<_> = crate::surface_commands::command_descriptors()
+            .into_iter()
+            .filter(|command| command.id == open_file.id)
+            .collect();
+        assert_eq!(registered.len(), 1);
+        assert_eq!(registered[0].title, open_file.title);
     }
 
     fn row(id: u64, loaded: bool, active: bool, participants: u32, joinable: bool) -> SpaceRow {
         SpaceRow {
             id,
+            public_id: format!("space:{id}"),
             name: format!("Space {id}"),
             loaded,
             active,
@@ -1620,12 +1422,16 @@ mod tests {
 
     #[test]
     fn space_and_session_ids_conform_and_are_registered() {
-        let commands = WorkspaceCommandProvider.commands();
+        let commands: Vec<CommandDescriptor> = crate::space_commands::command_descriptors()
+            .into_iter()
+            .chain(crate::close_commands::command_descriptors())
+            .collect();
         for (id, ns) in [
             (command_ids::SPACE_NEW, "space"),
             (command_ids::SPACE_SWITCH, "space"),
             (command_ids::SPACE_JOIN, "space"),
             (command_ids::SPACE_RENAME, "space"),
+            (command_ids::SPACE_REORDER, "space"),
             (command_ids::SPACE_CLOSE, "space"),
             (command_ids::SESSION_SAVE_NOW, "session"),
             (command_ids::TOGGLE_SESSION_RESTORE, "workspace"),
@@ -1647,13 +1453,6 @@ mod tests {
                 }
             );
             assert!(d.contexts.is_empty(), "{id} is global");
-        }
-        for (id, page) in [
-            (command_ids::SPACE_SWITCH, command_ids::SPACES_SWITCH_PAGE),
-            (command_ids::SPACE_JOIN, command_ids::SPACES_JOIN_PAGE),
-        ] {
-            let d = commands.iter().find(|d| d.id == id).unwrap();
-            assert_eq!(d.submenu, Some(page));
         }
     }
 
@@ -1678,27 +1477,26 @@ mod tests {
         assert_eq!(switch.items[2].subtitle.as_deref(), Some("3 tabs"));
         assert_eq!(
             switch.items[1].action,
-            WorkspacePaletteAction::SwitchSpace(2).into_submenu()
+            WorkspaceSubmenuCommand::SwitchSpace("space:2".into()).into_submenu()
         );
 
         let join = spaces_join_submenu(&rows);
         assert_eq!(join.items.len(), 1);
         assert_eq!(
             join.items[0].action,
-            WorkspacePaletteAction::JoinSpace(2).into_submenu()
+            WorkspaceSubmenuCommand::JoinSpace("space:2".into()).into_submenu()
         );
     }
 
     #[test]
     fn space_actions_round_trip() {
-        for action in [
-            WorkspacePaletteAction::SwitchSpace(7),
-            WorkspacePaletteAction::JoinSpace(9),
-        ] {
-            let SubmenuAction::Owner(raw) = action.clone().into_submenu() else {
-                panic!("owner action");
-            };
-            assert_eq!(WorkspacePaletteAction::decode(&raw), Some(action));
-        }
+        assert_eq!(
+            WorkspaceSubmenuCommand::SwitchSpace("space:7".into()).into_submenu(),
+            SubmenuAction::Run {
+                id: command_ids::SPACE_SWITCH,
+                args: serde_json::json!({"space": "space:7"}),
+                target: labonair_commands_core::CommandTarget::default(),
+            }
+        );
     }
 }

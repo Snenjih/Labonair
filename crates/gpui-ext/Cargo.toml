@@ -10,3 +10,6 @@ path = "src/gpui_ext.rs"
 
 [dependencies]
 gpui = { workspace = true }
+
+[lints]
+workspace = true

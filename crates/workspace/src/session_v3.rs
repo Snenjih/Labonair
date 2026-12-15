@@ -2,51 +2,103 @@
 // Copyright (C) 2026 Snenjih
 
 //! Session snapshot format v3: every tab is a pane group whose leaves are
-//! `{kind, state}` (R10-002, ADR 0005).
+//! `{kind, state}` (ADR 0002).
 //!
-//! This is a self-contained, pure data module. [`crate::session`] still owns
-//! the live v2 format; wave 2 switches the capture / restore wiring to the
-//! types below. Nothing here touches GPUI.
+//! This is a self-contained, pure data module; the GPUI-side capture and
+//! restore wiring lives in [`crate::session_io`].
 //!
-//! * **Wire types** — [`SessionSnapshotV3`] / [`SpacesSnapshotV3`] mirror the
-//!   v2 envelopes, but a tab is a [`PaneGroupSnapshot`] (title + a
+//! * **Wire types** — [`SessionSnapshotV3`] / [`SpacesSnapshotV3`] are the
+//!   envelopes; a tab is a [`PaneGroupSnapshot`] (title + a
 //!   [`SerializedTree`]) and a leaf is a [`SerializedPane`] (`kind` string +
 //!   opaque `state` JSON). The leaf payload is deliberately untyped on the wire
 //!   so an unknown kind, or a kind this build cannot read, never makes the
-//!   whole file unreadable; it is simply dropped at restore.
+//!   whole record unreadable; it is simply dropped at restore.
 //! * **Typed payload** — [`PaneState`] is what the workspace actually works
 //!   with; [`SerializedPane::parse`] / [`PaneState::to_wire`] convert.
-//!   Transient kinds (git graph, diffs, keymap, hosts, AI diff) have no
-//!   `PaneState` and are not persisted, as in v2.
-//! * **Migration** — [`migrate_tab`], [`migrate_session`], [`migrate_spaces`]
-//!   and [`parse_any`] turn v2 data (and the older flat shape) into v3.
+//!   Transient kinds (git graph, diffs, hosts, AI diff) have no
+//!   `PaneState` and are not persisted.
 //! * **Restore** — [`restore_tree`] rebuilds a [`WorkspaceLayout`] with fresh
 //!   pane ids, dropping unknown / invalid leaves and collapsing the tree.
 //!   [`SerializedTree::capture`] is the inverse used when saving.
-//!
-//! Space colours are not part of v3 (the Spaces rework removes them); a v2
-//! file that still carries `color` loads fine, the field is ignored.
 
+use labonair_layout::snapshot::leaf_kind;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
 use crate::context::WorkspaceIdentity;
-use crate::pane::{PaneId, SplitAxis, WorkspaceLayout};
+use crate::pane::{PaneId, WorkspaceLayout};
 use crate::pane_group::{Member, PaneAxis, PaneGroup};
 use crate::pane_kind::PaneKind;
-use crate::session::{
-    PaneSessionKind, PaneSessionSnapshot, SerializedPaneGroup, SessionSnapshot, SpacesSnapshot,
-    TabSnapshot,
+pub use labonair_layout::snapshot::{
+    first_leaf_id, node_has_leaf, surviving_flexes, PaneGroupSnapshot, SerializedNode,
+    SerializedPane, SerializedTree,
 };
+use labonair_layout::tree_sync::PaneIdMap;
 
-/// Version stamp of the v3 format (v2 is [`crate::session::SNAPSHOT_VERSION`]).
+/// Version stamp of the v3 format.
 pub const SNAPSHOT_VERSION: u32 = 3;
 
 /// Deepest tree [`restore_tree`] will follow. Real layouts nest a handful of
 /// levels; this only bounds corrupt or hostile input.
 pub const MAX_TREE_DEPTH: usize = 64;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PaneSessionSnapshot {
+    pub kind: PaneSessionKind,
+    /// Last known working directory (OSC 7) — the re-spawned shell starts here.
+    pub cwd: Option<String>,
+    /// Host id for an SSH pane.
+    pub host_id: Option<String>,
+    /// Stable UUID keying this pane's persisted scrollback file.
+    /// `None` for panes with no captured scrollback.
+    #[serde(default)]
+    pub scrollback_id: Option<String>,
+    /// Command that re-opens the pane's former foreground program (e.g.
+    /// `claude --continue`), resolved at snapshot time. Whether it is offered
+    /// or run is decided at restore time. Never set for SSH panes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resume_command: Option<String>,
+    /// The detached session host's id for this pane's session (ADR 0006).
+    /// Only meaningful with `host_kind == Detached`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_session_id: Option<u64>,
+    /// Which host the session lived in. Absent means `app`.
+    #[serde(default, skip_serializing_if = "HostKind::is_app")]
+    pub host_kind: HostKind,
+}
+
+/// Who owned a terminal pane's session when the snapshot was taken.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum HostKind {
+    /// A PTY owned by the app process.
+    #[default]
+    App,
+    /// A session of the detached session host daemon.
+    Detached,
+}
+
+impl HostKind {
+    fn is_app(&self) -> bool {
+        *self == Self::App
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PaneSessionKind {
+    Local,
+    Ssh,
+}
+
+/// Result of a restore run — how many tabs came back and which were dropped.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct RestoreResult {
+    pub restored: usize,
+    pub failed: Vec<(String, String)>,
+}
 
 // ─────────────────────────────── typed state ─────────────────────────────
 
@@ -62,17 +114,9 @@ pub struct EditorPaneState {
     /// Editor-owned view/session payload (opaque to the workspace).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub state: Option<labonair_editor::EditorSessionSnapshot>,
-    /// The tab was showing its Preview content form (ADR 0015).
+    /// The tab was showing its Preview content form.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub preview: bool,
-}
-
-/// Legacy wire payload of the removed Preview pane kind. Read only, to migrate
-/// saved sessions (ADR 0015); never written.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PreviewPaneState {
-    pub url: String,
 }
 
 /// Persisted state of an SFTP pane.
@@ -92,11 +136,6 @@ pub enum PaneState {
     Editor(EditorPaneState),
     Sftp(SftpPaneState),
 }
-
-const KIND_TERMINAL: &str = "terminal";
-const KIND_EDITOR: &str = "editor";
-const KIND_PREVIEW: &str = "preview";
-const KIND_SFTP: &str = "sftp";
 
 impl PaneState {
     pub fn kind(&self) -> PaneKind {
@@ -124,9 +163,9 @@ impl PaneState {
     /// The wire form of this state, `None` only if it cannot be encoded.
     pub fn to_wire(&self) -> Option<SerializedPane> {
         let (kind, state) = match self {
-            PaneState::Terminal(t) => (KIND_TERMINAL, serde_json::to_value(t)),
-            PaneState::Editor(e) => (KIND_EDITOR, serde_json::to_value(e)),
-            PaneState::Sftp(s) => (KIND_SFTP, serde_json::to_value(s)),
+            PaneState::Terminal(t) => (leaf_kind::TERMINAL, serde_json::to_value(t)),
+            PaneState::Editor(e) => (leaf_kind::EDITOR, serde_json::to_value(e)),
+            PaneState::Sftp(s) => (leaf_kind::SFTP, serde_json::to_value(s)),
         };
         Some(SerializedPane {
             kind: kind.to_string(),
@@ -138,83 +177,21 @@ impl PaneState {
 
 // ───────────────────────────────── wire ──────────────────────────────────
 
-/// A persisted leaf: a kind tag plus that kind's state, kept untyped on the
-/// wire (see the module docs).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct SerializedPane {
-    pub kind: String,
-    #[serde(default)]
-    pub state: Value,
-    /// Pane label; absent in older snapshots and shared records.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub label: Option<String>,
+/// Decode a wire leaf into a [`PaneState`]. `None` for an unknown kind, a
+/// payload that does not match the kind, or a state that
+/// [`PaneState::is_valid`] rejects.
+pub fn parse_pane(pane: &SerializedPane) -> Option<PaneState> {
+    let state = pane.state.clone();
+    let parsed = match pane.kind.as_str() {
+        leaf_kind::TERMINAL => PaneState::Terminal(serde_json::from_value(state).ok()?),
+        leaf_kind::EDITOR => PaneState::Editor(serde_json::from_value(state).ok()?),
+        leaf_kind::SFTP => PaneState::Sftp(serde_json::from_value(state).ok()?),
+        _ => return None,
+    };
+    parsed.is_valid().then_some(parsed)
 }
 
-impl SerializedPane {
-    /// Decode into a [`PaneState`]. `None` for an unknown kind, a payload that
-    /// does not match the kind, or a state that [`PaneState::is_valid`]
-    /// rejects.
-    pub fn parse(&self) -> Option<PaneState> {
-        let state = self.state.clone();
-        let parsed = match self.kind.as_str() {
-            KIND_TERMINAL => PaneState::Terminal(serde_json::from_value(state).ok()?),
-            KIND_EDITOR => PaneState::Editor(serde_json::from_value(state).ok()?),
-            KIND_PREVIEW => {
-                migrate_legacy_preview(serde_json::from_value::<PreviewPaneState>(state).ok()?)?
-            }
-            KIND_SFTP => PaneState::Sftp(serde_json::from_value(state).ok()?),
-            _ => return None,
-        };
-        parsed.is_valid().then_some(parsed)
-    }
-}
-
-/// A node of the persisted pane tree. Unknown node types deserialize to
-/// [`SerializedNode::Unknown`] and are dropped at restore.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "lowercase")]
-pub enum SerializedNode {
-    /// A leaf. `id` is only meaningful within this file (ids are re-minted at
-    /// restore); it keys the `active` leaf.
-    Pane {
-        id: PaneId,
-        #[serde(flatten)]
-        pane: SerializedPane,
-    },
-    /// An n-ary split sized by `flexes`.
-    Axis {
-        #[serde(default)]
-        id: PaneId,
-        axis: SplitAxis,
-        members: Vec<SerializedNode>,
-        #[serde(default)]
-        flexes: Vec<f32>,
-    },
-    #[serde(other)]
-    Unknown,
-}
-
-/// A persisted pane tree plus the active leaf (by file-local id).
-#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SerializedTree {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub root: Option<SerializedNode>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub active: Option<PaneId>,
-}
-
-/// One persisted tab: a pane group.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PaneGroupSnapshot {
-    /// User rename (`custom_title`), if set.
-    #[serde(default)]
-    pub title: Option<String>,
-    pub tree: SerializedTree,
-}
-
-/// v3 counterpart of [`SessionSnapshot`].
+/// One workspace's persisted tabs.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionSnapshotV3 {
@@ -249,7 +226,7 @@ impl SessionSnapshotV3 {
     }
 }
 
-/// One persisted Space (no colour in v3).
+/// One persisted Space.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SpaceEntryV3 {
@@ -257,7 +234,7 @@ pub struct SpaceEntryV3 {
     pub session: SessionSnapshotV3,
 }
 
-/// v3 counterpart of [`SpacesSnapshot`]: the full persisted state.
+/// The persisted state of every Space.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SpacesSnapshotV3 {
@@ -279,75 +256,25 @@ impl SpacesSnapshotV3 {
 
 // ────────────────────────────── flex helpers ─────────────────────────────
 
-/// The flexes of the members selected by `keep`, renormalised to sum 1.0.
-/// Malformed input (wrong length, non-finite / non-positive values) yields an
-/// even split of the survivors.
-fn surviving_flexes(flexes: &[f32], keep: &[bool]) -> Vec<f32> {
-    let n_keep = keep.iter().filter(|k| **k).count();
-    let well_formed =
-        flexes.len() == keep.len() && flexes.iter().all(|f| f.is_finite() && *f > 0.0);
-    let picked: Vec<f32> = if well_formed {
-        flexes
-            .iter()
-            .zip(keep)
-            .filter(|(_, k)| **k)
-            .map(|(f, _)| *f)
-            .collect()
-    } else {
-        Vec::new()
-    };
-    let sum: f32 = picked.iter().sum();
-    if picked.len() == n_keep && sum.is_finite() && sum > 0.0 {
-        picked.into_iter().map(|f| f / sum).collect()
-    } else if n_keep == 0 {
-        Vec::new()
-    } else {
-        vec![1.0 / n_keep as f32; n_keep]
-    }
-}
-
 // ─────────────────────────────── capture ─────────────────────────────────
 
-impl SerializedTree {
-    /// Capture a runtime layout. `state_of` supplies the persistable state of
-    /// each leaf; leaves it returns `None` for (transient kinds, panes that
-    /// cannot be saved) are left out and the tree collapses around them.
-    pub fn capture(
-        layout: &WorkspaceLayout,
-        state_of: impl Fn(PaneId) -> Option<PaneState>,
-    ) -> Self {
-        let root = layout
-            .group
-            .root
-            .as_ref()
-            .and_then(|m| capture_member(m, &state_of));
-        let active = layout
-            .active
-            .filter(|a| root.as_ref().is_some_and(|r| node_has_leaf(r, *a)))
-            .or_else(|| root.as_ref().and_then(first_leaf_id));
-        Self { root, active }
-    }
-
-    /// Attach each leaf's label (by file-local pane id).
-    pub(crate) fn set_labels(&mut self, label_of: impl Fn(PaneId) -> Option<String>) {
-        fn walk(node: &mut SerializedNode, label_of: &impl Fn(PaneId) -> Option<String>) {
-            match node {
-                SerializedNode::Pane { id, pane } => pane.label = label_of(*id),
-                SerializedNode::Axis { members, .. } => {
-                    members.iter_mut().for_each(|m| walk(m, label_of))
-                }
-                SerializedNode::Unknown => {}
-            }
-        }
-        if let Some(root) = &mut self.root {
-            walk(root, &label_of);
-        }
-    }
-
-    /// Number of leaves.
-    pub fn leaf_count(&self) -> usize {
-        self.root.as_ref().map_or(0, count_leaves)
-    }
+/// Capture a runtime layout. `state_of` supplies the persistable state of
+/// each leaf; leaves it returns `None` for (transient kinds, panes that
+/// cannot be saved) are left out and the tree collapses around them.
+pub fn capture_tree(
+    layout: &WorkspaceLayout,
+    state_of: impl Fn(PaneId) -> Option<PaneState>,
+) -> SerializedTree {
+    let root = layout
+        .group
+        .root
+        .as_ref()
+        .and_then(|m| capture_member(m, &state_of));
+    let active = layout
+        .active
+        .filter(|a| root.as_ref().is_some_and(|r| node_has_leaf(r, *a)))
+        .or_else(|| root.as_ref().and_then(first_leaf_id));
+    SerializedTree { root, active }
 }
 
 fn capture_member(
@@ -382,30 +309,6 @@ fn capture_member(
     }
 }
 
-fn count_leaves(n: &SerializedNode) -> usize {
-    match n {
-        SerializedNode::Pane { .. } => 1,
-        SerializedNode::Axis { members, .. } => members.iter().map(count_leaves).sum(),
-        SerializedNode::Unknown => 0,
-    }
-}
-
-fn node_has_leaf(n: &SerializedNode, target: PaneId) -> bool {
-    match n {
-        SerializedNode::Pane { id, .. } => *id == target,
-        SerializedNode::Axis { members, .. } => members.iter().any(|m| node_has_leaf(m, target)),
-        SerializedNode::Unknown => false,
-    }
-}
-
-fn first_leaf_id(n: &SerializedNode) -> Option<PaneId> {
-    match n {
-        SerializedNode::Pane { id, .. } => Some(*id),
-        SerializedNode::Axis { members, .. } => members.iter().find_map(first_leaf_id),
-        SerializedNode::Unknown => None,
-    }
-}
-
 // ─────────────────────────────── restore ─────────────────────────────────
 
 /// Result of [`restore_tree`].
@@ -413,11 +316,16 @@ fn first_leaf_id(n: &SerializedNode) -> Option<PaneId> {
 pub struct RestoredTree {
     /// The rebuilt layout with fresh ids (empty when nothing survived).
     pub layout: WorkspaceLayout,
-    /// State per restored leaf, `(new id, state)` in visual order.
+    /// State per newly created leaf, `(new id, state)` in visual order.
+    /// Leaves that were already known (see [`restore_tree_with`]) are not here.
     pub panes: Vec<(PaneId, PaneState)>,
     /// `(file-local id, new id)` for every restored leaf, in visual order.
     /// Duplicate old ids in a corrupt file simply appear twice.
     pub remap: Vec<(PaneId, PaneId)>,
+    /// Payload id <-> runtime id of every restored leaf and axis: the tab's
+    /// [`PaneIdMap`] (ids of a stored tab are shared between clients, runtime
+    /// ids are not).
+    pub map: PaneIdMap,
     /// `(new id, label)` of the labelled leaves.
     pub labels: Vec<(PaneId, String)>,
     /// Leaves / nodes discarded as unknown, invalid or too deep.
@@ -436,6 +344,9 @@ impl RestoredTree {
 }
 
 struct RestoreCtx<'a> {
+    /// Leaves and axes that already have a runtime id (and a view).
+    known: &'a PaneIdMap,
+    map: PaneIdMap,
     alloc: &'a mut dyn FnMut() -> PaneId,
     keep: &'a dyn Fn(&PaneState) -> bool,
     panes: Vec<(PaneId, PaneState)>,
@@ -444,31 +355,26 @@ struct RestoreCtx<'a> {
     dropped: usize,
 }
 
-/// ADR 0015: a saved Preview pane for a local file is restored as an Editor
-/// pane (which reopens previewable files in Preview mode). A saved URL
-/// preview has no equivalent and is dropped.
-fn migrate_legacy_preview(p: PreviewPaneState) -> Option<PaneState> {
-    let url = p.url.trim();
-    (!url.is_empty() && !url.contains("://")).then(|| {
-        PaneState::Editor(EditorPaneState {
-            path: url.to_string(),
-            cwd: None,
-            state: None,
-            preview: true,
-        })
-    })
-}
-
 fn restore_node(node: &SerializedNode, depth: usize, cx: &mut RestoreCtx<'_>) -> Option<Member> {
     if depth > MAX_TREE_DEPTH {
         cx.dropped += 1;
         return None;
     }
     match node {
-        SerializedNode::Pane { id, pane } => match pane.parse().filter(|s| (cx.keep)(s)) {
+        SerializedNode::Pane { id, pane } if cx.known.local(*id).is_some() => {
+            let local = cx.known.local(*id)?;
+            cx.remap.push((*id, local));
+            cx.map.insert(*id, local);
+            if let Some(label) = &pane.label {
+                cx.labels.push((local, label.clone()));
+            }
+            Some(Member::Pane(local))
+        }
+        SerializedNode::Pane { id, pane } => match parse_pane(pane).filter(|s| (cx.keep)(s)) {
             Some(state) => {
                 let new = (cx.alloc)();
                 cx.remap.push((*id, new));
+                cx.map.insert(*id, new);
                 cx.panes.push((new, state));
                 if let Some(label) = &pane.label {
                     cx.labels.push((new, label.clone()));
@@ -481,10 +387,10 @@ fn restore_node(node: &SerializedNode, depth: usize, cx: &mut RestoreCtx<'_>) ->
             }
         },
         SerializedNode::Axis {
+            id,
             axis,
             members,
             flexes,
-            ..
         } => {
             let kids: Vec<Option<Member>> = members
                 .iter()
@@ -496,12 +402,18 @@ fn restore_node(node: &SerializedNode, depth: usize, cx: &mut RestoreCtx<'_>) ->
             match members.len() {
                 0 => None,
                 1 => members.pop(),
-                _ => Some(Member::Axis(PaneAxis::with_flexes(
-                    (cx.alloc)(),
-                    *axis,
-                    members,
-                    flexes,
-                ))),
+                _ => {
+                    // An axis the tab already shows keeps its runtime id.
+                    // (Id 0 is "no id": local session files never had axis ids.)
+                    let known = (*id != 0).then(|| cx.known.local(*id)).flatten();
+                    let local = known.unwrap_or_else(|| (cx.alloc)());
+                    if *id != 0 {
+                        cx.map.insert(*id, local);
+                    }
+                    Some(Member::Axis(PaneAxis::with_flexes(
+                        local, *axis, members, flexes,
+                    )))
+                }
             }
         }
         SerializedNode::Unknown => {
@@ -523,7 +435,21 @@ pub fn restore_tree(
     alloc: &mut dyn FnMut() -> PaneId,
     keep: &dyn Fn(&PaneState) -> bool,
 ) -> RestoredTree {
+    restore_tree_with(tree, &PaneIdMap::default(), alloc, keep)
+}
+
+/// [`restore_tree`] for a tree a tab already follows: leaves and axes whose
+/// payload id is in `known` keep their runtime id and are neither parsed nor
+/// filtered (they have a view); only the others are created (`panes`).
+pub fn restore_tree_with(
+    tree: &SerializedTree,
+    known: &PaneIdMap,
+    alloc: &mut dyn FnMut() -> PaneId,
+    keep: &dyn Fn(&PaneState) -> bool,
+) -> RestoredTree {
     let mut cx = RestoreCtx {
+        known,
+        map: PaneIdMap::default(),
         alloc,
         keep,
         panes: Vec::new(),
@@ -537,7 +463,10 @@ pub fn restore_tree(
         active: None,
     };
     layout.group.normalize();
-    // `normalize` only splices / repairs axes; leaf ids are untouched.
+    // `normalize` may splice an axis into its parent: forget the ids it dropped.
+    let live: std::collections::HashSet<PaneId> = layout.group.all_ids().into_iter().collect();
+    cx.map.retain_locals(|local| live.contains(&local));
+    cx.map.note_tree(tree);
     let active = tree
         .active
         .and_then(|old| cx.remap.iter().find(|(o, _)| *o == old).map(|(_, n)| *n))
@@ -547,221 +476,19 @@ pub fn restore_tree(
         layout,
         panes: cx.panes,
         remap: cx.remap,
+        map: cx.map,
         labels: cx.labels,
         dropped: cx.dropped,
     }
 }
 
-// ─────────────────────────── v2 -> v3 migration ──────────────────────────
-
-fn default_terminal() -> PaneSessionSnapshot {
-    PaneSessionSnapshot {
-        kind: PaneSessionKind::Local,
-        cwd: None,
-        host_id: None,
-        scrollback_id: None,
-        resume_command: None,
-        host_session_id: None,
-        host_kind: crate::session::HostKind::App,
-    }
-}
-
-/// Convert a v2 terminal layout, pairing the `i`-th leaf (visual order) with
-/// `sessions[i]`; a leaf without a session becomes a plain local shell.
-fn convert_terminal_group(
-    g: &SerializedPaneGroup,
-    sessions: &[PaneSessionSnapshot],
-    next: &mut usize,
-) -> Option<SerializedNode> {
-    match g {
-        SerializedPaneGroup::Pane { id } => {
-            let session = sessions
-                .get(*next)
-                .cloned()
-                .unwrap_or_else(default_terminal);
-            *next += 1;
-            let pane = PaneState::Terminal(session).to_wire()?;
-            Some(SerializedNode::Pane { id: *id, pane })
-        }
-        SerializedPaneGroup::Axis {
-            id,
-            axis,
-            members,
-            flexes,
-        } => {
-            let members: Vec<SerializedNode> = members
-                .iter()
-                .filter_map(|m| convert_terminal_group(m, sessions, next))
-                .collect();
-            Some(SerializedNode::Axis {
-                id: *id,
-                axis: *axis,
-                members,
-                flexes: flexes.clone(),
-            })
-        }
-        SerializedPaneGroup::Split {
-            id,
-            axis,
-            ratio,
-            first,
-            second,
-        } => {
-            let first = convert_terminal_group(first, sessions, next)?;
-            let second = convert_terminal_group(second, sessions, next)?;
-            let r = if ratio.is_finite() {
-                ratio.clamp(0.0, 1.0)
-            } else {
-                0.5
-            };
-            Some(SerializedNode::Axis {
-                id: *id,
-                axis: *axis,
-                members: vec![first, second],
-                flexes: vec![r, 1.0 - r],
-            })
-        }
-    }
-}
-
-fn single_leaf(state: PaneState) -> Option<SerializedTree> {
-    let pane = state.to_wire()?;
-    Some(SerializedTree {
-        root: Some(SerializedNode::Pane { id: 1, pane }),
-        active: Some(1),
-    })
-}
-
-/// Migrate one v2 tab. `None` for tabs that carry nothing to restore: the
-/// legacy `Home` tab and an empty workspace tab (what `plan_restore` turns
-/// into a no-op / `Skip`).
-pub fn migrate_tab(tab: &TabSnapshot) -> Option<PaneGroupSnapshot> {
-    match tab {
-        TabSnapshot::Home => None,
-        TabSnapshot::Workspace(w) => {
-            if w.layout.leaf_count() == 0 || w.sessions.is_empty() {
-                return None;
-            }
-            let root = w
-                .layout
-                .root
-                .as_ref()
-                .and_then(|r| convert_terminal_group(r, &w.sessions, &mut 0))?;
-            let active = w.layout.active.filter(|a| node_has_leaf(&root, *a));
-            let active = active.or_else(|| first_leaf_id(&root));
-            Some(PaneGroupSnapshot {
-                title: w.title.clone(),
-                tree: SerializedTree {
-                    root: Some(root),
-                    active,
-                },
-            })
-        }
-        TabSnapshot::Editor(e) => Some(PaneGroupSnapshot {
-            title: None,
-            tree: single_leaf(PaneState::Editor(EditorPaneState {
-                path: e.path.clone(),
-                cwd: None,
-                state: e.state.clone(),
-                preview: false,
-            }))?,
-        }),
-        TabSnapshot::Preview(p) => Some(PaneGroupSnapshot {
-            title: None,
-            tree: single_leaf(migrate_legacy_preview(PreviewPaneState {
-                url: p.url.clone(),
-            })?)?,
-        }),
-        TabSnapshot::Sftp(s) => Some(PaneGroupSnapshot {
-            title: None,
-            tree: single_leaf(PaneState::Sftp(SftpPaneState {
-                host_id: s.host_id.clone(),
-                title: s.title.clone(),
-            }))?,
-        }),
-    }
-}
-
-/// Migrate a v2 session. Dropped tabs shift `active_tab_index` so it keeps
-/// pointing at the same tab (or the next surviving one if the active tab
-/// itself was dropped).
-pub fn migrate_session(s: &SessionSnapshot) -> SessionSnapshotV3 {
-    let mut tabs = Vec::new();
-    let mut active = 0;
-    for (i, tab) in s.tabs.iter().enumerate() {
-        if i == s.active_tab_index {
-            active = tabs.len();
-        }
-        if let Some(t) = migrate_tab(tab) {
-            tabs.push(t);
-        }
-    }
-    let active = active.min(tabs.len().saturating_sub(1));
-    SessionSnapshotV3 {
-        version: SNAPSHOT_VERSION,
-        saved_at: s.saved_at,
-        identity: s.identity.clone(),
-        active_tab_index: active,
-        tabs,
-    }
-}
-
-/// Migrate a v2 multi-space snapshot (space colours are discarded).
-pub fn migrate_spaces(s: &SpacesSnapshot) -> SpacesSnapshotV3 {
-    SpacesSnapshotV3 {
-        version: SNAPSHOT_VERSION,
-        active_space_index: s.active_space_index,
-        spaces: s
-            .spaces
-            .iter()
-            .map(|e| SpaceEntryV3 {
-                name: e.name.clone(),
-                session: migrate_session(&e.session),
-            })
-            .collect(),
-    }
-}
-
-/// Parse a stored session file of any supported generation into v3: a v3
-/// file as-is, a v2 [`SpacesSnapshot`] (migrated), or the pre-Spaces flat
-/// [`SessionSnapshot`] (migrated into one `Default` space, like
-/// `session::load_from`). Returns `None` for corrupt input or an unsupported
-/// version; never panics.
-pub fn parse_any(raw: &str) -> Option<SpacesSnapshotV3> {
-    let value: Value = serde_json::from_str(raw).ok()?;
-    let version = value.get("version").and_then(Value::as_u64);
-    if version == Some(u64::from(SNAPSHOT_VERSION)) {
-        return serde_json::from_value::<SpacesSnapshotV3>(value).ok();
-    }
-    if version == Some(u64::from(crate::session::SNAPSHOT_VERSION)) {
-        if let Ok(v2) = serde_json::from_value::<SpacesSnapshot>(value.clone()) {
-            return Some(migrate_spaces(&v2));
-        }
-    }
-    // Pre-Spaces flat file: has `tabs` at the top level and no `spaces`.
-    if value.get("spaces").is_none() {
-        let flat: SessionSnapshot = serde_json::from_value(value).ok()?;
-        return Some(SpacesSnapshotV3 {
-            version: SNAPSHOT_VERSION,
-            active_space_index: 0,
-            spaces: vec![SpaceEntryV3 {
-                name: "Default".to_string(),
-                session: migrate_session(&flat),
-            }],
-        });
-    }
-    None
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pane::SplitAxis;
     use crate::pane_group::SplitDirection;
     use crate::pane_ops::test_support::Rng;
-    use crate::session::{
-        EditorTabSnapshot, PreviewTabSnapshot, SerializedLayout, SftpTabSnapshot, SpaceEntry,
-        WorkspaceTabSnapshot,
-    };
+    use serde_json::Value;
 
     fn counter(start: PaneId) -> impl FnMut() -> PaneId {
         let mut n = start;
@@ -783,325 +510,59 @@ mod tests {
             scrollback_id: sb.map(Into::into),
             resume_command: None,
             host_session_id: None,
-            host_kind: crate::session::HostKind::App,
+            host_kind: HostKind::App,
         }
     }
 
-    /// The v2 fixture: `[1 | (2 / 3)]`, outer boundary 0.4, active leaf 2.
-    fn v2_split_tab() -> TabSnapshot {
-        TabSnapshot::Workspace(WorkspaceTabSnapshot {
-            title: Some("build".into()),
-            layout: SerializedLayout {
-                root: Some(SerializedPaneGroup::Axis {
-                    id: 100,
-                    axis: SplitAxis::Horizontal,
-                    members: vec![
-                        SerializedPaneGroup::Pane { id: 1 },
-                        SerializedPaneGroup::Axis {
-                            id: 101,
-                            axis: SplitAxis::Vertical,
-                            members: vec![
-                                SerializedPaneGroup::Pane { id: 2 },
-                                SerializedPaneGroup::Pane { id: 3 },
-                            ],
-                            flexes: vec![0.5, 0.5],
-                        },
-                    ],
-                    flexes: vec![0.4, 0.6],
-                }),
-                active: Some(2),
-            },
-            sessions: vec![
-                local("/a", Some("sb-a")),
-                local("/b", None),
-                local("/c", None),
-            ],
-        })
+    fn single_leaf(state: PaneState) -> SerializedTree {
+        SerializedTree {
+            root: Some(SerializedNode::Pane {
+                id: 1,
+                pane: state.to_wire().expect("persistable"),
+            }),
+            active: Some(1),
+        }
     }
 
-    fn v2_session() -> SessionSnapshot {
-        SessionSnapshot::new(
-            vec![
-                TabSnapshot::Home,
-                v2_split_tab(),
-                TabSnapshot::Editor(EditorTabSnapshot {
-                    path: "/present.rs".into(),
-                    state: None,
-                }),
-                TabSnapshot::Preview(PreviewTabSnapshot {
-                    url: "/notes/a.md".into(),
-                }),
-                TabSnapshot::Sftp(SftpTabSnapshot {
-                    host_id: "host-1".into(),
-                    title: Some("SFTP".into()),
-                }),
-            ],
-            2,
+    /// One tab `[1 | (2 / 3)]` of local terminals.
+    fn sample_snapshot() -> SpacesSnapshotV3 {
+        let mut layout = WorkspaceLayout::new(1);
+        let mut axis = counter(1000);
+        layout.split_pane(1, 2, SplitDirection::Right, &mut axis);
+        layout.split_pane(2, 3, SplitDirection::Down, &mut axis);
+        let tree = capture_tree(&layout, |_| {
+            Some(PaneState::Terminal(local("/a", Some("sb-a"))))
+        });
+        SpacesSnapshotV3::new(
+            vec![SpaceEntryV3 {
+                name: "Default".into(),
+                session: SessionSnapshotV3::new(
+                    WorkspaceIdentity::standalone(),
+                    vec![PaneGroupSnapshot {
+                        title: Some("build".into()),
+                        pinned: false,
+                        tree,
+                    }],
+                    0,
+                ),
+            }],
+            0,
         )
     }
 
     #[test]
-    fn terminal_layout_becomes_a_terminal_group() {
-        let g = migrate_tab(&v2_split_tab()).expect("migrates");
-        assert_eq!(g.title.as_deref(), Some("build"));
-        assert_eq!(g.tree.leaf_count(), 3);
-        assert_eq!(g.tree.active, Some(2));
-
-        let r = restore_tree(&g.tree, &mut counter(500), &keep_all);
-        assert_eq!(r.dropped, 0);
-        assert_eq!(r.layout.leaves().len(), 3);
-        assert_eq!(r.layout.validate_normalized(), Ok(()));
-        // Sessions pair with leaves in visual order.
-        let cwds: Vec<_> = r
-            .panes
-            .iter()
-            .map(|(_, s)| match s {
-                PaneState::Terminal(t) => (t.cwd.clone(), t.scrollback_id.clone()),
-                other => panic!("not a terminal: {other:?}"),
-            })
-            .collect();
-        assert_eq!(
-            cwds,
-            vec![
-                (Some("/a".into()), Some("sb-a".into())),
-                (Some("/b".into()), None),
-                (Some("/c".into()), None),
-            ]
-        );
-        // The active leaf follows the remap (old 2 -> second leaf).
-        assert_eq!(r.layout.active, r.new_id(2));
-        assert_eq!(r.layout.active, Some(r.layout.leaves()[1]));
-        // Outer flexes survive the round trip.
-        match &r.layout.group.root {
-            Some(Member::Axis(a)) => {
-                assert!((a.flexes[0] - 0.4).abs() < 1e-4 && (a.flexes[1] - 0.6).abs() < 1e-4)
-            }
-            other => panic!("expected axis root, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn editor_legacy_preview_and_sftp_tabs_become_single_leaves() {
-        let s = migrate_session(&v2_session());
-        // Home dropped; the active v2 tab (editor, index 2) is now index 1.
-        assert_eq!(s.tabs.len(), 4);
-        assert_eq!(s.active_tab_index, 1);
-        let kinds: Vec<PaneKind> = s
-            .tabs
-            .iter()
-            .map(|t| {
-                let r = restore_tree(&t.tree, &mut counter(900), &keep_all);
-                assert_eq!(r.panes.len().min(1), 1);
-                r.panes[0].1.kind()
-            })
-            .collect();
-        assert_eq!(
-            kinds,
-            vec![
-                PaneKind::Terminal,
-                PaneKind::Editor,
-                PaneKind::Editor,
-                PaneKind::Sftp
-            ]
-        );
-        let sftp = &s.tabs[3];
-        assert_eq!(sftp.tree.leaf_count(), 1);
-        match restore_tree(&sftp.tree, &mut counter(0), &keep_all).panes[0]
-            .1
-            .clone()
-        {
-            PaneState::Sftp(st) => {
-                assert_eq!(st.host_id, "host-1");
-                assert_eq!(st.title.as_deref(), Some("SFTP"));
-            }
-            other => panic!("{other:?}"),
-        }
-    }
-
-    #[test]
-    fn active_index_survives_a_dropped_active_tab() {
-        let mut s = v2_session();
-        s.active_tab_index = 0; // the Home tab itself
-        let m = migrate_session(&s);
-        assert_eq!(m.active_tab_index, 0);
-        s.active_tab_index = 99;
-        assert_eq!(migrate_session(&s).active_tab_index, 0);
-        assert!(migrate_session(&SessionSnapshot::new(vec![], 3))
-            .tabs
-            .is_empty());
-    }
-
-    #[test]
-    fn empty_workspace_tabs_and_missing_sessions_are_handled() {
-        let empty = TabSnapshot::Workspace(WorkspaceTabSnapshot {
-            title: None,
-            layout: SerializedLayout::default(),
-            sessions: vec![],
-        });
-        assert!(migrate_tab(&empty).is_none());
-
-        // More leaves than sessions: the extra leaf becomes a plain local shell.
-        let short = TabSnapshot::Workspace(WorkspaceTabSnapshot {
-            title: None,
-            layout: SerializedLayout {
-                root: Some(SerializedPaneGroup::Axis {
-                    id: 1,
-                    axis: SplitAxis::Vertical,
-                    members: vec![
-                        SerializedPaneGroup::Pane { id: 1 },
-                        SerializedPaneGroup::Pane { id: 2 },
-                    ],
-                    flexes: vec![0.5, 0.5],
-                }),
-                active: None,
-            },
-            sessions: vec![local("/only", None)],
-        });
-        let g = migrate_tab(&short).unwrap();
-        let r = restore_tree(&g.tree, &mut counter(0), &keep_all);
-        assert_eq!(r.panes.len(), 2);
-        assert_eq!(r.layout.active, Some(r.layout.leaves()[0]));
-        match &r.panes[1].1 {
-            PaneState::Terminal(t) => assert_eq!(t.cwd, None),
-            other => panic!("{other:?}"),
-        }
-    }
-
-    #[test]
-    fn legacy_binary_split_is_migrated_to_an_axis() {
-        let legacy = TabSnapshot::Workspace(WorkspaceTabSnapshot {
-            title: None,
-            layout: SerializedLayout {
-                root: Some(SerializedPaneGroup::Split {
-                    id: 9,
-                    axis: SplitAxis::Horizontal,
-                    ratio: 0.3,
-                    first: Box::new(SerializedPaneGroup::Pane { id: 1 }),
-                    second: Box::new(SerializedPaneGroup::Pane { id: 2 }),
-                }),
-                active: Some(2),
-            },
-            sessions: vec![local("/l", None), local("/r", None)],
-        });
-        let g = migrate_tab(&legacy).unwrap();
-        let r = restore_tree(&g.tree, &mut counter(0), &keep_all);
-        match &r.layout.group.root {
-            Some(Member::Axis(a)) => {
-                assert!((a.flexes[0] - 0.3).abs() < 1e-4);
-                assert_eq!(a.axis, SplitAxis::Horizontal);
-            }
-            other => panic!("{other:?}"),
-        }
-        assert_eq!(r.layout.active, Some(r.layout.leaves()[1]));
-    }
-
-    #[test]
-    fn single_ssh_terminal_keeps_its_host() {
-        let ssh = TabSnapshot::Workspace(WorkspaceTabSnapshot {
-            title: None,
-            layout: SerializedLayout {
-                root: Some(SerializedPaneGroup::Pane { id: 9 }),
-                active: Some(9),
-            },
-            sessions: vec![PaneSessionSnapshot {
-                kind: PaneSessionKind::Ssh,
-                cwd: Some("/srv".into()),
-                host_id: Some("host-1".into()),
-                scrollback_id: None,
-                resume_command: None,
-                host_session_id: None,
-                host_kind: crate::session::HostKind::App,
-            }],
-        });
-        let g = migrate_tab(&ssh).unwrap();
-        let r = restore_tree(&g.tree, &mut counter(0), &keep_all);
-        assert!(
-            matches!(&r.panes[0].1, PaneState::Terminal(t) if t.host_id.as_deref() == Some("host-1"))
-        );
-        // An SSH terminal with no host is invalid and is dropped.
-        let mut tree = g.tree.clone();
-        if let Some(SerializedNode::Pane { pane, .. }) = &mut tree.root {
-            pane.state["hostId"] = Value::Null;
-        }
-        assert!(restore_tree(&tree, &mut counter(0), &keep_all).is_empty());
-    }
-
-    #[test]
     fn v3_round_trips_through_json_and_is_stamped_3() {
-        let snap = SpacesSnapshotV3::new(
-            vec![SpaceEntryV3 {
-                name: "Default".into(),
-                session: SessionSnapshotV3 {
-                    version: SNAPSHOT_VERSION,
-                    saved_at: 7,
-                    identity: WorkspaceIdentity::standalone(),
-                    active_tab_index: 0,
-                    tabs: migrate_session(&v2_session()).tabs,
-                },
-            }],
-            0,
-        );
+        let snap = sample_snapshot();
         assert_eq!(snap.version, 3);
         let json = serde_json::to_string(&snap).unwrap();
         assert!(json.contains("\"kind\":\"terminal\""), "{json}");
         assert!(json.contains("\"type\":\"axis\""));
-        let back = parse_any(&json).expect("v3 parses");
+        let back: SpacesSnapshotV3 = serde_json::from_str(&json).expect("v3 parses");
         assert_eq!(back, snap);
     }
 
     #[test]
-    fn parse_any_reads_v2_spaces_and_flat_files() {
-        let v2 = SpacesSnapshot::new(
-            vec![SpaceEntry {
-                name: "Work".into(),
-                session: v2_session(),
-            }],
-            0,
-        );
-        let json = serde_json::to_string(&v2).unwrap();
-        let m = parse_any(&json).expect("v2 migrates");
-        assert_eq!(m.version, 3);
-        assert_eq!(m.spaces[0].name, "Work");
-        assert_eq!(m.spaces[0].session.tabs.len(), 4);
-
-        // Pre-Spaces flat file (no `spaces`).
-        let flat = serde_json::to_string(&v2_session()).unwrap();
-        let m = parse_any(&flat).expect("flat migrates");
-        assert_eq!(m.spaces.len(), 1);
-        assert_eq!(m.spaces[0].name, "Default");
-
-        // A hand-written v2 file with the old Home tab and an unknown field.
-        let raw = r#"{"version":2,"activeSpaceIndex":0,"spaces":[{"name":"D","color":"blue",
-            "extra":1,"session":{"version":2,"savedAt":1,"activeTabIndex":1,
-            "tabs":[{"kind":"home"},{"kind":"editor","path":"/x.rs"}]}}]}"#;
-        let m = parse_any(raw).expect("old file parses");
-        assert_eq!(m.spaces[0].session.tabs.len(), 1);
-        assert_eq!(m.spaces[0].session.active_tab_index, 0);
-    }
-
-    /// Space colours were removed (R10-002): an old v2 file that still carries
-    /// `color` must load, and v3 writes must not emit it.
-    #[test]
-    fn legacy_space_color_loads_and_is_never_written() {
-        let raw = r#"{"version":2,"activeSpaceIndex":1,"spaces":[
-            {"name":"A","color":"orange","session":{"version":2,"savedAt":1,
-                "activeTabIndex":0,"tabs":[]}},
-            {"name":"B","color":"blue","session":{"version":2,"savedAt":1,
-                "activeTabIndex":0,"tabs":[]}}]}"#;
-        let m = parse_any(raw).expect("v2 file with colours loads");
-        assert_eq!(m.version, 3);
-        assert_eq!(m.spaces.len(), 2);
-        assert_eq!(m.spaces[1].name, "B");
-        assert_eq!(m.active_space_index, 1);
-
-        let json = serde_json::to_string(&m).unwrap();
-        assert!(!json.contains("color"), "{json}");
-        let back = parse_any(&json).expect("v3 round trip");
-        assert_eq!(back, m);
-    }
-
-    #[test]
-    fn corrupt_and_unsupported_input_is_rejected_not_fatal() {
+    fn corrupt_input_is_rejected_not_fatal() {
         for raw in [
             "",
             "garbage",
@@ -1110,11 +571,28 @@ mod tests {
             "null",
             r#"{"version":3}"#,
             r#"{"version":3,"spaces":"nope"}"#,
-            r#"{"version":9,"spaces":[]}"#,
-            r#"{"version":2,"spaces":"x"}"#,
         ] {
-            assert!(parse_any(raw).is_none(), "{raw}");
+            assert!(
+                serde_json::from_str::<SpacesSnapshotV3>(raw).is_err(),
+                "{raw}"
+            );
         }
+    }
+
+    #[test]
+    fn single_ssh_terminal_keeps_its_host() {
+        let mut ssh = local("/srv", None);
+        ssh.kind = PaneSessionKind::Ssh;
+        ssh.host_id = Some("host-1".into());
+        let mut tree = single_leaf(PaneState::Terminal(ssh));
+        let r = restore_tree(&tree, &mut counter(0), &keep_all);
+        assert!(
+            matches!(&r.panes[0].1, PaneState::Terminal(t) if t.host_id.as_deref() == Some("host-1"))
+        );
+        if let Some(SerializedNode::Pane { pane, .. }) = &mut tree.root {
+            pane.state["hostId"] = Value::Null;
+        }
+        assert!(restore_tree(&tree, &mut counter(0), &keep_all).is_empty());
     }
 
     fn pane(id: PaneId, kind: &str, state: Value) -> SerializedNode {
@@ -1125,24 +603,6 @@ mod tests {
                 kind: kind.into(),
                 state,
             },
-        }
-    }
-
-    #[test]
-    fn old_session_json_with_preview_panes_restores_files_and_drops_urls() {
-        let raw = r#"{"root":{"type":"axis","axis":"horizontal","flexes":[0.5,0.25,0.25],
-            "members":[
-              {"type":"pane","id":1,"kind":"preview","state":{"url":"/tmp/pic.png"}},
-              {"type":"pane","id":2,"kind":"preview","state":{"url":"https://example.com/a.html"}},
-              {"type":"pane","id":3,"kind":"preview","state":{}}]},
-            "active":1}"#;
-        let tree: SerializedTree = serde_json::from_str(raw).expect("old tree parses");
-        let r = restore_tree(&tree, &mut counter(0), &keep_all);
-        assert_eq!(r.panes.len(), 1);
-        assert_eq!(r.dropped, 2);
-        match &r.panes[0].1 {
-            PaneState::Editor(e) => assert_eq!(e.path, "/tmp/pic.png"),
-            other => panic!("{other:?}"),
         }
     }
 
@@ -1164,7 +624,7 @@ mod tests {
                         axis: SplitAxis::Vertical,
                         members: vec![
                             pane(2, "hologram", Value::Null),
-                            pane(3, "preview", serde_json::json!({ "url": "  " })),
+                            pane(3, "editor", serde_json::json!({ "path": "  " })),
                         ],
                         flexes: vec![0.5, 0.5],
                     },
@@ -1311,7 +771,7 @@ mod tests {
             })),
             _ => None,
         };
-        let tree = SerializedTree::capture(&l, state_of);
+        let tree = capture_tree(&l, state_of);
         assert_eq!(tree.leaf_count(), 3);
         assert_eq!(tree.active, Some(2));
 
@@ -1332,7 +792,7 @@ mod tests {
             other => panic!("{other:?}"),
         }
         // Capturing an empty layout yields an empty tree.
-        let empty = SerializedTree::capture(&WorkspaceLayout::empty(), |_| None);
+        let empty = capture_tree(&WorkspaceLayout::empty(), |_| None);
         assert_eq!(empty, SerializedTree::default());
     }
 
@@ -1340,17 +800,7 @@ mod tests {
     /// restoring never panic and always return something coherent.
     #[test]
     fn mutated_files_never_panic() {
-        let v2 = SpacesSnapshot::new(
-            vec![SpaceEntry {
-                name: "D".into(),
-                session: v2_session(),
-            }],
-            0,
-        );
-        let seeds = [
-            serde_json::to_string(&v2).unwrap(),
-            serde_json::to_string(&migrate_spaces(&v2)).unwrap(),
-        ];
+        let seeds = [serde_json::to_string(&sample_snapshot()).unwrap()];
         let mut rng = Rng(0xC0FF_EE12_3457);
         for seed in &seeds {
             let bytes = seed.as_bytes();
@@ -1373,7 +823,7 @@ mod tests {
                     }
                 }
                 let raw = String::from_utf8_lossy(&b).into_owned();
-                if let Some(snap) = parse_any(&raw) {
+                if let Ok(snap) = serde_json::from_str::<SpacesSnapshotV3>(&raw) {
                     for space in &snap.spaces {
                         for tab in &space.session.tabs {
                             let r = restore_tree(&tab.tree, &mut counter(0), &keep_all);
@@ -1404,6 +854,146 @@ mod tests {
         assert_eq!(
             restored.labels,
             [(restored.panes[0].0, "build".to_string())]
+        );
+    }
+
+    fn editor_leaf(id: PaneId, path: &str) -> SerializedNode {
+        pane(id, "editor", serde_json::json!({"path": path}))
+    }
+
+    fn axis_node(id: PaneId, members: Vec<SerializedNode>) -> SerializedNode {
+        let n = members.len() as f32;
+        SerializedNode::Axis {
+            id,
+            axis: SplitAxis::Horizontal,
+            members,
+            flexes: vec![1.0 / n; n as usize],
+        }
+    }
+
+    #[test]
+    fn restore_keeps_the_payload_ids_as_the_tabs_pane_map() {
+        let tree = SerializedTree {
+            root: Some(axis_node(
+                9,
+                vec![editor_leaf(4, "/a"), editor_leaf(7, "/b")],
+            )),
+            active: None,
+        };
+        let r = restore_tree(&tree, &mut counter(100), &keep_all);
+        // Leaves 101/102 (visual order), then the axis.
+        assert_eq!((r.map.local(4), r.map.local(7)), (Some(101), Some(102)));
+        assert_eq!(r.map.local(9), Some(103));
+        assert_eq!(r.map.payload(103), Some(9));
+        // New ids are minted above everything the payload holds.
+        let mut map = r.map.clone();
+        assert_eq!(map.payload_or_mint(500), 10);
+    }
+
+    #[test]
+    fn restore_with_known_ids_creates_only_the_new_leaves() {
+        let tree = SerializedTree {
+            root: Some(axis_node(
+                9,
+                vec![editor_leaf(4, "/a"), editor_leaf(7, "/b")],
+            )),
+            active: None,
+        };
+        let first = restore_tree(&tree, &mut counter(100), &keep_all);
+        let grown = SerializedTree {
+            root: Some(axis_node(
+                9,
+                vec![
+                    editor_leaf(4, "/a"),
+                    editor_leaf(7, "/b"),
+                    editor_leaf(12, "/c"),
+                ],
+            )),
+            active: None,
+        };
+        let second = restore_tree_with(&grown, &first.map, &mut counter(200), &keep_all);
+        // Known leaves and the axis keep their runtime ids; one new pane.
+        assert_eq!(second.layout.group.panes()[..2], [101, 102]);
+        assert_eq!(second.panes.len(), 1);
+        assert_eq!(second.panes[0].0, 201);
+        assert_eq!(second.map.local(12), Some(201));
+        assert_eq!(second.map.local(9), Some(103));
+        let Some(Member::Axis(axis)) = &second.layout.group.root else {
+            panic!("axis")
+        };
+        assert_eq!(axis.id, 103);
+        assert_eq!(second.dropped, 0);
+    }
+
+    #[test]
+    fn leaves_that_could_not_be_restored_stay_out_of_the_map() {
+        let tree = SerializedTree {
+            root: Some(axis_node(
+                9,
+                vec![
+                    editor_leaf(4, "/a"),
+                    pane(5, "from-the-future", Value::Null),
+                ],
+            )),
+            active: None,
+        };
+        let r = restore_tree(&tree, &mut counter(0), &keep_all);
+        assert_eq!(r.dropped, 1);
+        assert_eq!(r.map.local(5), None);
+        // The axis collapsed into its only member, so its id is not mapped.
+        assert_eq!(r.map.local(9), None);
+        assert!(r.map.local(4).is_some());
+    }
+
+    #[test]
+    fn pane_snapshot_without_scrollback_id_defaults_to_none() {
+        let json = r#"{"kind":"local","cwd":"/x","hostId":null}"#;
+        let p: PaneSessionSnapshot = serde_json::from_str(json).unwrap();
+        assert_eq!(p.scrollback_id, None);
+        assert_eq!(p.cwd.as_deref(), Some("/x"));
+    }
+
+    #[test]
+    fn pane_snapshot_host_fields_are_optional_on_the_wire() {
+        let json = r#"{"kind":"local","cwd":"/x","hostId":null}"#;
+        let p: PaneSessionSnapshot = serde_json::from_str(json).unwrap();
+        assert_eq!(p.host_kind, HostKind::App);
+        assert_eq!(p.host_session_id, None);
+        // The default (app-bound) is not written.
+        let json = serde_json::to_string(&p).unwrap();
+        assert!(!json.contains("hostKind") && !json.contains("hostSessionId"));
+
+        let hosted = PaneSessionSnapshot {
+            host_kind: HostKind::Detached,
+            host_session_id: Some(7),
+            ..p
+        };
+        let json = serde_json::to_string(&hosted).unwrap();
+        assert!(json.contains(r#""hostKind":"detached""#));
+        assert!(json.contains(r#""hostSessionId":7"#));
+        assert_eq!(
+            serde_json::from_str::<PaneSessionSnapshot>(&json).unwrap(),
+            hosted
+        );
+    }
+
+    #[test]
+    fn pane_snapshot_resume_command_is_optional_on_the_wire() {
+        let json = r#"{"kind":"local","cwd":"/x","hostId":null}"#;
+        let p: PaneSessionSnapshot = serde_json::from_str(json).unwrap();
+        assert_eq!(p.resume_command, None);
+        // `None` is not written.
+        assert!(!serde_json::to_string(&p).unwrap().contains("resumeCommand"));
+
+        let with = PaneSessionSnapshot {
+            resume_command: Some("claude --continue".into()),
+            ..p
+        };
+        let json = serde_json::to_string(&with).unwrap();
+        assert!(json.contains(r#""resumeCommand":"claude --continue""#));
+        assert_eq!(
+            serde_json::from_str::<PaneSessionSnapshot>(&json).unwrap(),
+            with
         );
     }
 }

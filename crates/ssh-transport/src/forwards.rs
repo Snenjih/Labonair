@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Snenjih
 
-//! Port-forward engine (ADR 0016 §3): one shared SSH session per host,
+//! Port-forward engine (ADR 0009 §3): one shared SSH session per host,
 //! per-forward cancellation, Local and Dynamic (SOCKS5) forwards, health
 //! monitoring with reconnect, Remote forwards (`tcpip-forward`).
 
@@ -232,32 +232,9 @@ impl HostSessionFactory for SshSessionFactory {
         prompts: ForwardPrompts,
     ) -> BoxFuture<'a, Result<Arc<dyn ForwardSession>, String>> {
         Box::pin(async move {
-            let (address, port, username, auth, key_path) = {
-                let conn = self.hosts_db.0.lock().map_err(|e| e.to_string())?;
-                conn.query_row(
-                    "SELECT host_address, port, username, auth_method, private_key_path \
-                     FROM hosts WHERE id = ?1",
-                    rusqlite::params![host_id],
-                    |r| {
-                        Ok((
-                            r.get::<_, String>(0)?,
-                            r.get::<_, i64>(1)?,
-                            r.get::<_, String>(2)?,
-                            r.get::<_, String>(3)?,
-                            r.get::<_, Option<String>>(4)?,
-                        ))
-                    },
-                )
+            let auth = super::host_auth::resolve_host_auth(&self.hosts_db, &self.secrets, host_id)
                 .map_err(|e| e.to_string())?
-            };
-            // Stored secret (password, or key passphrase) is tried first; prompts only on miss.
-            let password = if auth == "password" || auth == "key" {
-                labonair_secrets::get_password(&self.secrets, "labonair-app", host_id)
-                    .ok()
-                    .flatten()
-            } else {
-                None
-            };
+                .ok_or_else(|| format!("Host '{host_id}' not found"))?;
             let jump =
                 super::client::resolve_jump_chain(&self.hosts_db, &self.secrets, host_id, None)
                     .map_err(|e| e.to_string())?;
@@ -265,31 +242,17 @@ impl HostSessionFactory for SshSessionFactory {
             let dispatch = RemoteForwardDispatch::default();
             let handle = super::client::establish_authenticated_session_notify(
                 &format!("forward_{host_id}"),
-                &address,
-                port,
-                &username,
-                &auth,
-                key_path.as_deref(),
-                None,
-                None,
-                if auth == "password" {
-                    password.as_deref()
-                } else {
-                    None
-                },
-                if auth == "key" {
-                    password.as_deref()
-                } else {
-                    None
-                },
+                auth.target(),
                 &self.trust_state,
                 &self.events,
-                true,
-                jump,
-                self.connect_timeout_secs,
-                Some(notify.clone()),
-                Some(dispatch.clone()),
-                Some(prompts),
+                super::client::SessionOptions {
+                    fail_fast_untrusted_host: true,
+                    jump,
+                    connect_timeout_secs: self.connect_timeout_secs,
+                    disconnect_notify: Some(notify.clone()),
+                    remote_dispatch: Some(dispatch.clone()),
+                    prompts: Some(prompts),
+                },
             )
             .await
             .map_err(|e| {

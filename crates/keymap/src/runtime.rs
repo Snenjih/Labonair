@@ -5,33 +5,20 @@
 
 use std::collections::HashMap;
 
-use labonair_command_palette_core::{
-    CommandContext, CommandDescriptor, CommandId, CommandRegistry,
-};
+use labonair_commands_core::{CommandContext, CommandDescriptor, CommandId};
 
 use crate::normalize_keystrokes;
 
-/// Resolve a persisted action name, including migration aliases, at the
-/// keymap boundary. Consumers should use the typed command identity from the
-/// result instead of maintaining their own string tables.
-///
-/// Only built-in ids resolve here; owner-defined ids (ADR 0018, e.g.
-/// `editor::*`) resolve with [`command_among`] against the live registry.
-pub fn command_for_action(name: &str) -> Option<CommandId> {
-    CommandId::from_action_name(name)
-}
-
-/// Resolve a persisted action name (current or legacy) against the registered
+/// Resolve a persisted action name against the registered
 /// descriptors, so owner-defined ids behave exactly like built-in ones.
 pub fn command_among<'a>(
     name: &str,
     descriptors: impl IntoIterator<Item = &'a CommandDescriptor>,
 ) -> Option<CommandId> {
-    let wanted = labonair_command_palette_core::canonical_action_name(name).unwrap_or(name);
     descriptors
         .into_iter()
         .map(|descriptor| descriptor.id)
-        .find(|id| id.action_name() == wanted)
+        .find(|id| id.action_name() == name)
 }
 
 /// Stable textual names for portable command contexts when a default binding
@@ -56,7 +43,7 @@ pub fn context_name(context: CommandContext) -> &'static str {
 
 /// Human-facing label for a portable context, for the keymap surface. Distinct
 /// from [`context_name`], which is the stable identifier written to and read
-/// from `keymap.json` — this one may be reworded without a migration.
+/// from `keymap.json` — this one may be reworded freely.
 pub fn context_label(context: CommandContext) -> &'static str {
     match context {
         CommandContext::Terminal => "Terminal",
@@ -77,13 +64,6 @@ pub fn context_label(context: CommandContext) -> &'static str {
 
 /// The label shown when a binding is not scoped to any context.
 pub const GLOBAL_CONTEXT_LABEL: &str = "Global";
-
-/// Convert owner-contributed command defaults into the runtime's binding
-/// values. The keymap owns precedence and user overrides, while feature
-/// modules own which commands exist and which defaults they publish.
-pub fn defaults_from_registry(registry: &CommandRegistry) -> Vec<KeymapBinding> {
-    defaults_from_descriptors(registry.iter())
-}
 
 /// Convert descriptors from a composition-layer registry into typed defaults.
 /// Accepting an iterator keeps the keymap independent from the concrete
@@ -194,14 +174,18 @@ mod tests {
     fn context_specific_binding_wins_over_global() {
         let resolved = resolve(
             [
-                KeymapBinding::global("cmd-p", CommandId::OpenCommandPalette),
-                KeymapBinding::in_context("cmd-p", CommandId::Find, CommandContext::Editor),
+                KeymapBinding::global("cmd-p", CommandId::new("command_palette::Toggle")),
+                KeymapBinding::in_context(
+                    "cmd-p",
+                    CommandId::new("search::Toggle"),
+                    CommandContext::Editor,
+                ),
             ],
             Some(CommandContext::Editor),
         );
 
         assert_eq!(resolved.len(), 1);
-        assert_eq!(resolved[0].command, CommandId::Find);
+        assert_eq!(resolved[0].command, CommandId::new("search::Toggle"));
         assert_eq!(resolved[0].context, Some(CommandContext::Editor));
     }
 
@@ -209,93 +193,85 @@ mod tests {
     fn unrelated_context_is_ignored_and_later_global_replaces_global() {
         let resolved = resolve(
             [
-                KeymapBinding::global("cmd-p", CommandId::OpenCommandPalette),
-                KeymapBinding::in_context("cmd-p", CommandId::Find, CommandContext::Editor),
-                KeymapBinding::global("shift-cmd-p", CommandId::Find),
-                KeymapBinding::global("shift-cmd-p", CommandId::OpenCommandPalette),
+                KeymapBinding::global("cmd-p", CommandId::new("command_palette::Toggle")),
+                KeymapBinding::in_context(
+                    "cmd-p",
+                    CommandId::new("search::Toggle"),
+                    CommandContext::Editor,
+                ),
+                KeymapBinding::global("shift-cmd-p", CommandId::new("search::Toggle")),
+                KeymapBinding::global("shift-cmd-p", CommandId::new("command_palette::Toggle")),
             ],
             Some(CommandContext::Terminal),
         );
 
         assert_eq!(resolved.len(), 2);
-        assert_eq!(resolved[0].command, CommandId::OpenCommandPalette);
-        assert_eq!(resolved[1].command, CommandId::OpenCommandPalette);
+        assert_eq!(
+            resolved[0].command,
+            CommandId::new("command_palette::Toggle")
+        );
+        assert_eq!(
+            resolved[1].command,
+            CommandId::new("command_palette::Toggle")
+        );
     }
 
     #[test]
     fn normalized_keystrokes_share_one_stable_slot() {
         let resolved = resolve(
             [
-                KeymapBinding::global("shift-cmd-d", CommandId::Find),
-                KeymapBinding::global("cmd-shift-d", CommandId::OpenCommandPalette),
+                KeymapBinding::global("shift-cmd-d", CommandId::new("search::Toggle")),
+                KeymapBinding::global("cmd-shift-d", CommandId::new("command_palette::Toggle")),
             ],
             None,
         );
 
         assert_eq!(resolved.len(), 1);
         assert_eq!(resolved[0].keystrokes, "cmd-shift-d");
-        assert_eq!(resolved[0].command, CommandId::OpenCommandPalette);
+        assert_eq!(
+            resolved[0].command,
+            CommandId::new("command_palette::Toggle")
+        );
     }
 
     #[test]
     fn normalized_chords_compare_each_keystroke_without_reordering_the_chord() {
         let resolved = resolve(
             [
-                KeymapBinding::global("shift-cmd-k cmd-s", CommandId::Find),
-                KeymapBinding::global("cmd-shift-k cmd-s", CommandId::OpenCommandPalette),
+                KeymapBinding::global("shift-cmd-k cmd-s", CommandId::new("search::Toggle")),
+                KeymapBinding::global(
+                    "cmd-shift-k cmd-s",
+                    CommandId::new("command_palette::Toggle"),
+                ),
             ],
             None,
         );
 
         assert_eq!(resolved.len(), 1);
         assert_eq!(resolved[0].keystrokes, "cmd-shift-k cmd-s");
-        assert_eq!(resolved[0].command, CommandId::OpenCommandPalette);
+        assert_eq!(
+            resolved[0].command,
+            CommandId::new("command_palette::Toggle")
+        );
     }
 
     #[test]
-    fn action_aliases_resolve_before_runtime_adapters() {
-        assert_eq!(
-            command_for_action("settings::OpenShortcuts"),
-            Some(CommandId::OpenKeymapJson)
-        );
-        assert_eq!(
-            command_for_action("zed::OpenKeymap"),
-            Some(CommandId::OpenKeymapJson)
-        );
-        assert_eq!(command_for_action("unknown::Action"), None);
-    }
-
-    #[test]
-    fn host_settings_alias_resolves_to_the_canonical_hosts_command() {
-        assert_eq!(
-            command_for_action("connections::OpenHostSettings"),
-            Some(CommandId::OpenHosts)
-        );
-        assert_eq!(
-            command_for_action("connections::OpenHosts"),
-            Some(CommandId::OpenHosts)
-        );
+    fn unknown_actions_do_not_resolve() {
+        assert_eq!(command_among("unknown::Action", std::iter::empty()), None);
     }
 
     #[test]
     fn owner_defaults_become_typed_runtime_bindings() {
-        let mut registry = CommandRegistry::default();
-        registry
-            .register(
-                labonair_command_palette_core::CommandDescriptor::new(
-                    CommandId::Find,
-                    "Find",
-                    "Search",
-                )
-                .with_default_binding("cmd-f", Some(CommandContext::Editor)),
-            )
-            .unwrap();
-
         assert_eq!(
-            defaults_from_registry(&registry),
+            defaults_from_descriptors([&labonair_commands_core::CommandDescriptor::new(
+                CommandId::new("search::Toggle"),
+                "Find",
+                "Search",
+            )
+            .with_default_binding("cmd-f", Some(CommandContext::Editor))]),
             vec![KeymapBinding::in_context(
                 "cmd-f",
-                CommandId::Find,
+                CommandId::new("search::Toggle"),
                 CommandContext::Editor,
             )]
         );

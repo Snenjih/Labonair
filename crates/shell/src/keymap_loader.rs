@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Snenjih
 
-//! Loads, merges, validates and live-reloads `keymap.json` (T19-008), and
+//! Loads, merges, validates and live-reloads `keymap.json`, and
 //! feeds the result into [`crate::menu::apply_keymap`] plus the
 //! `KeybindDisplay` GPUI global the command palette and panel-toggle
 //! tooltips read to show effective bindings.
@@ -10,13 +10,12 @@
 //! only adapts its immutable snapshot to GPUI bindings, display hints, and the
 //! existing filesystem watcher.
 
-use gpui::App;
-use labonair_command_palette::KeybindDisplay;
-use labonair_command_palette_runtime::RuntimeCommands;
+use gpui::{App, Task};
+use labonair_command_palette_core::KeybindDisplay;
+use labonair_commands::{Commands, Handler};
+use labonair_commands_core::{CommandDescriptor, CommandResult};
 use labonair_keymap::file::{self, EffectiveBinding, KeymapBlock, KeymapFile, ValidationIssue};
 use serde_json::Value;
-
-use crate::commands::CommandDispatcher;
 
 #[derive(Clone, Default)]
 struct ScriptKeymap(
@@ -25,6 +24,24 @@ struct ScriptKeymap(
 );
 
 impl gpui::Global for ScriptKeymap {}
+
+#[derive(Default)]
+struct KeymapReloadGeneration(u64);
+
+impl gpui::Global for KeymapReloadGeneration {}
+
+fn begin_keymap_reload(cx: &mut App) -> u64 {
+    let generation = cx
+        .try_global::<KeymapReloadGeneration>()
+        .map_or(1, |current| current.0.saturating_add(1));
+    cx.set_global(KeymapReloadGeneration(generation));
+    generation
+}
+
+fn is_current_keymap_reload(cx: &App, generation: u64) -> bool {
+    cx.try_global::<KeymapReloadGeneration>()
+        .is_some_and(|current| current.0 == generation)
+}
 
 /// Installs validated, runtime-only key bindings collected from `init.lua`.
 pub fn init_script_keymap(cx: &mut App, bindings: Vec<Value>) {
@@ -105,24 +122,14 @@ pub fn last_issues() -> Vec<ValidationIssue> {
     file::last_issues()
 }
 
-/// The merged effective keymap: shipped defaults, then the user's
-/// `keymap.json` (or the last known-good snapshot of it) on top.
-pub(crate) fn effective_bindings_for_app(
-    registry: &CommandDispatcher,
-    cx: &App,
-) -> Vec<EffectiveBinding> {
-    let script = cx
-        .try_global::<ScriptKeymap>()
-        .map_or_else(KeymapFile::default, |script| script.0.clone());
-    labonair_keymap::adapter::load_descriptors_with_script(registry.iter(), &script)
-        .effective_bindings
-}
-
 /// Derive the command-keyed display snapshot used by all UI surfaces. The map
 /// is context-agnostic by design: it picks the first effective binding for
 /// each command.
-fn display_map(effective: &[EffectiveBinding], registry: &CommandDispatcher) -> KeybindDisplay {
-    let mut by_command = registry
+fn display_map(
+    effective: &[EffectiveBinding],
+    descriptors: &[CommandDescriptor],
+) -> KeybindDisplay {
+    let mut by_command = descriptors
         .iter()
         .map(|descriptor| (descriptor.id, None))
         .collect::<std::collections::HashMap<_, _>>();
@@ -131,8 +138,8 @@ fn display_map(effective: &[EffectiveBinding], registry: &CommandDispatcher) -> 
         .iter()
         .filter(|binding| binding.mode.is_none() && binding.params.is_none())
     {
-        if let Some(command) = labonair_keymap::runtime::command_for_action(&binding.action)
-            .or_else(|| labonair_keymap::runtime::command_among(&binding.action, registry.iter()))
+        if let Some(command) =
+            labonair_keymap::runtime::command_among(&binding.action, descriptors.iter())
         {
             by_command.entry(command).and_modify(|current| {
                 if current.is_none() {
@@ -146,17 +153,15 @@ fn display_map(effective: &[EffectiveBinding], registry: &CommandDispatcher) -> 
 
 /// Load, merge, bind and publish the display global — the single entry point
 /// called at startup and on live-reload.
-pub(crate) fn reload_and_apply(cx: &mut App, registry: &CommandDispatcher) {
-    let registry = &registry.with_runtime(cx);
+pub(crate) fn reload_and_apply(cx: &mut App) -> Task<Result<(), String>> {
+    let generation = begin_keymap_reload(cx);
+    let descriptors = cx.global::<Commands>().descriptors().to_vec();
     let script_layer = cx.try_global::<ScriptKeymap>().cloned().unwrap_or_default();
     let script = script_layer.0.clone();
     for block in &script.0 {
         for (key, action) in &block.bindings {
             let Some(action) = action else { continue };
-            if labonair_keymap::runtime::command_for_action(action)
-                .or_else(|| labonair_keymap::runtime::command_among(action, registry.iter()))
-                .is_none()
-            {
+            if labonair_keymap::runtime::command_among(action, descriptors.iter()).is_none() {
                 let line = script_layer.1.get(&(key.clone(), action.clone()));
                 tracing::warn!(
                     key,
@@ -167,44 +172,99 @@ pub(crate) fn reload_and_apply(cx: &mut App, registry: &CommandDispatcher) {
             }
         }
     }
-    let snapshot = labonair_keymap::adapter::load_descriptors_with_script(registry.iter(), &script);
-    let effective = snapshot.effective_bindings;
-    crate::menu::apply_keymap(cx, &effective, registry);
-    cx.set_global(display_map(&effective, registry));
+    let user_text = cx
+        .background_executor()
+        .spawn(async move { std::fs::read_to_string(file::user_keymap_path()).ok() });
+    cx.spawn(async move |cx| {
+        let user_text = user_text.await;
+        cx.update(|cx| {
+            if !is_current_keymap_reload(cx, generation) {
+                return;
+            }
+            let snapshot = labonair_keymap::adapter::load_descriptors_with_script_source(
+                descriptors.iter(),
+                &script,
+                user_text.as_deref(),
+            );
+            let effective = snapshot.effective_bindings;
+            crate::menu::apply_keymap(cx, &effective, &descriptors);
+            cx.set_global(display_map(&effective, &descriptors));
+        })
+        .map_err(|error| error.to_string())
+    })
 }
 
-/// Start the live fs-watch on `keymap.json` (T19-008 Anweisung #6) and reload
+/// Start the live fs-watch on `keymap.json` and reload
 /// when runtime commands change. Call once at startup, after the first
 /// [`reload_and_apply`].
-pub(crate) fn watch(
-    cx: &mut App,
-    registry: CommandDispatcher,
-    on_reload: impl Fn(&mut App) + Clone + 'static,
-) {
-    let runtime_registry = registry.clone();
-    let runtime_on_reload = on_reload.clone();
-    cx.observe_global::<RuntimeCommands>(move |cx| {
-        reload_and_apply(cx, &runtime_registry);
-        runtime_on_reload(cx);
+pub(crate) fn watch(cx: &mut App) {
+    cx.observe_global::<labonair_commands::Commands>(move |cx| {
+        reload_and_apply(cx).detach_and_log_err(cx);
     })
     .detach();
-    let script_registry = registry.clone();
-    let script_on_reload = on_reload.clone();
     cx.observe_global::<ScriptKeymap>(move |cx| {
-        reload_and_apply(cx, &script_registry);
-        script_on_reload(cx);
+        reload_and_apply(cx).detach_and_log_err(cx);
     })
     .detach();
     labonair_settings::watch_file(cx, file::user_keymap_path(), move |cx| {
-        reload_and_apply(cx, &registry);
-        on_reload(cx);
+        reload_and_apply(cx).detach_and_log_err(cx);
     });
+}
+
+pub(crate) fn effective_bindings_for_app(
+    descriptors: &[CommandDescriptor],
+    cx: &App,
+    user_text: Option<&str>,
+) -> Vec<EffectiveBinding> {
+    let script = cx
+        .try_global::<ScriptKeymap>()
+        .map_or_else(KeymapFile::default, |script| script.0.clone());
+    labonair_keymap::adapter::load_descriptors_with_script_source_readonly(
+        descriptors.iter(),
+        &script,
+        user_text,
+    )
+    .effective_bindings
+}
+
+pub(crate) fn keymap_list_rows(cx: &App, user_text: Option<&str>) -> Value {
+    Value::Array(labonair_keymap::command_provider::binding_rows(
+        effective_bindings_for_app(cx.global::<Commands>().descriptors(), cx, user_text),
+    ))
+}
+
+pub(crate) fn keymap_list_handler(
+    source: impl Fn(&mut App, Option<&str>) -> CommandResult + 'static,
+) -> Handler {
+    keymap_list_handler_with_reader(source, |cx| {
+        cx.background_executor()
+            .spawn(async move { std::fs::read_to_string(file::user_keymap_path()).ok() })
+    })
+}
+
+fn keymap_list_handler_with_reader(
+    source: impl Fn(&mut App, Option<&str>) -> CommandResult + 'static,
+    read_user_keymap: impl Fn(&mut App) -> Task<Option<String>> + 'static,
+) -> Handler {
+    let source = std::rc::Rc::new(source);
+    let read_user_keymap = std::rc::Rc::new(read_user_keymap);
+    std::rc::Rc::new(move |_call, cx| {
+        let source = source.clone();
+        let user_text = read_user_keymap(cx);
+        cx.spawn(async move |cx| {
+            let user_text = user_text.await;
+            cx.update(|cx| source(cx, user_text.as_deref()))
+                .map_err(|error| labonair_commands_core::CommandError::failed(error.to_string()))?
+        })
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use labonair_command_palette::canonical_action_name;
+    use gpui::TestAppContext;
+    use labonair_commands::{dispatch, CommandServices, Commands};
+    use labonair_commands_core::{Actor, CommandId, CommandTarget};
 
     /// `effective_bindings()` always includes the shipped default asset's
     /// bindings when no user `keymap.json` exists in this process's config
@@ -212,19 +272,24 @@ mod tests {
     #[test]
     fn effective_bindings_include_defaults() {
         let default = file::parse_keymap_jsonc(file::default_asset()).unwrap();
-        let registry = crate::commands::register_builtin_commands();
+        let descriptors = crate::commands::test_command_descriptors();
         let effective =
-            labonair_keymap::adapter::load_descriptors(registry.iter()).effective_bindings;
+            labonair_keymap::adapter::load_descriptors(descriptors.iter()).effective_bindings;
         let default_actions: std::collections::BTreeSet<&str> = default
             .0
             .iter()
             .flat_map(|b| b.bindings.iter())
             .filter_map(|(_, a)| a.as_deref())
-            .filter_map(canonical_action_name)
+            .filter(|name| {
+                labonair_keymap::runtime::command_among(name, descriptors.iter()).is_some()
+            })
             .collect();
         let effective_actions: std::collections::BTreeSet<&str> = effective
             .iter()
-            .filter_map(|binding| canonical_action_name(&binding.action))
+            .map(|binding| binding.action.as_str())
+            .filter(|name| {
+                labonair_keymap::runtime::command_among(name, descriptors.iter()).is_some()
+            })
             .collect();
         for action in default_actions {
             assert!(
@@ -234,21 +299,139 @@ mod tests {
         }
     }
 
+    fn run_keymap_list(cx: &mut TestAppContext) -> Value {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        cx.update(|cx| {
+            let task = dispatch(
+                cx,
+                labonair_keymap::command_provider::LIST,
+                Value::Null,
+                Actor::User,
+                CommandTarget::default(),
+            );
+            cx.spawn(async move |_| {
+                let _ = sender.send(task.await);
+            })
+            .detach();
+        });
+        cx.run_until_parked();
+        receiver
+            .try_recv()
+            .expect("keymap list answered")
+            .expect("keymap list succeeded")
+    }
+
+    #[gpui::test]
+    fn keymap_list_reflects_a_changed_binding_without_restart(cx: &mut TestAppContext) {
+        let terminal = CommandDescriptor::new(
+            CommandId::new("tab::NewTerminal"),
+            "New Terminal",
+            "Workspace",
+        )
+        .with_access(labonair_commands_core::Access::Change)
+        .with_scope(labonair_commands_core::Scope::Window);
+        let mut commands = Commands::default();
+        commands
+            .register(
+                terminal,
+                std::rc::Rc::new(|_, _| Task::ready(Ok(Value::Null))),
+            )
+            .expect("register keymap action");
+        commands
+            .register(
+                labonair_keymap::command_provider::list_descriptor(),
+                keymap_list_handler_with_reader(
+                    |cx, user_text| Ok(keymap_list_rows(cx, user_text)),
+                    |_| Task::ready(Some("[]".to_string())),
+                ),
+            )
+            .expect("register keymap list");
+        cx.update(|cx| {
+            cx.set_global(commands);
+            cx.set_global(CommandServices::default());
+            init_script_keymap(
+                cx,
+                vec![serde_json::json!({
+                    "key": "ctrl-alt-shift-f12",
+                    "command": "tab::NewTerminal",
+                    "args": {}
+                })],
+            );
+        });
+
+        let before = run_keymap_list(cx);
+        assert!(before.as_array().expect("bindings").iter().any(|binding| {
+            binding["keystrokes"] == "ctrl-alt-shift-f12"
+                && binding["command"] == "tab::NewTerminal"
+        }));
+
+        cx.update(|cx| {
+            update_script_keymap(
+                cx,
+                vec![serde_json::json!({
+                    "key": "ctrl-alt-shift-f11",
+                    "command": "tab::NewTerminal",
+                    "args": {}
+                })],
+            );
+        });
+        let after = run_keymap_list(cx);
+        let bindings = after.as_array().expect("bindings");
+        assert!(bindings.iter().any(|binding| {
+            binding["keystrokes"] == "ctrl-alt-shift-f11"
+                && binding["command"] == "tab::NewTerminal"
+        }));
+        assert!(!bindings.iter().any(|binding| {
+            binding["keystrokes"] == "ctrl-alt-shift-f12"
+                && binding["command"] == "tab::NewTerminal"
+        }));
+    }
+
+    #[gpui::test]
+    fn older_keymap_reload_generation_is_not_current(cx: &mut TestAppContext) {
+        let (older, newer) = cx.update(|cx| {
+            let older = begin_keymap_reload(cx);
+            let newer = begin_keymap_reload(cx);
+            (older, newer)
+        });
+        cx.update(|cx| {
+            assert!(!is_current_keymap_reload(cx, older));
+            assert!(is_current_keymap_reload(cx, newer));
+        });
+    }
+
+    #[test]
+    fn default_keymaps_use_only_current_action_names() {
+        let registered: std::collections::BTreeSet<&str> =
+            crate::commands::test_command_descriptors()
+                .iter()
+                .map(|descriptor| descriptor.id.action_name())
+                .collect();
+        let default_actions = file::default_asset_actions();
+        assert!(!default_actions.is_empty());
+        for action in &default_actions {
+            assert!(
+                registered.contains(action.as_str()),
+                "default keymap uses non-current action `{action}`"
+            );
+        }
+    }
+
     #[test]
     fn display_map_omits_unshifted_defaults() {
-        let registry = crate::commands::register_builtin_commands();
+        let descriptors = labonair_workspace::command_descriptors();
         let effective =
-            labonair_keymap::adapter::load_descriptors(registry.iter()).effective_bindings;
-        let map = display_map(&effective, &registry);
-        let expected_new_terminal = if cfg!(target_os = "macos") {
-            "cmd-t"
+            labonair_keymap::adapter::load_descriptors(descriptors.iter()).effective_bindings;
+        let map = display_map(&effective, &descriptors);
+        let expected_toggle_sidebar = if cfg!(target_os = "macos") {
+            "cmd-b"
         } else {
-            "ctrl-t"
+            "ctrl-b"
         };
         assert_eq!(
             map.by_command
-                .get(&labonair_command_palette::CommandId::NewTerminalTab),
-            Some(&Some(expected_new_terminal.to_string()))
+                .get(&labonair_workspace::command_ids::SIDEBAR_TOGGLE),
+            Some(&Some(expected_toggle_sidebar.to_string()))
         );
     }
 
@@ -256,6 +439,7 @@ mod tests {
     fn script_bindings_are_installed_as_the_highest_runtime_layer(cx: &mut gpui::TestAppContext) {
         let window = cx.add_empty_window();
         window.update(|_, app| {
+            let descriptors = crate::commands::test_command_descriptors();
             init_script_keymap(
                 app,
                 vec![serde_json::json!({
@@ -264,8 +448,7 @@ mod tests {
                     "args": {}
                 })],
             );
-            let registry = crate::commands::register_builtin_commands();
-            let effective = effective_bindings_for_app(&registry, app);
+            let effective = effective_bindings_for_app(&descriptors, app, Some("[]"));
             assert!(effective.iter().any(|binding| {
                 binding.keystrokes == "ctrl-alt-1"
                     && binding.action == "tab::NewTerminal"
@@ -278,14 +461,14 @@ mod tests {
     fn script_unbinds_remove_shipped_bindings(cx: &mut gpui::TestAppContext) {
         let window = cx.add_empty_window();
         window.update(|_, app| {
+            let descriptors = crate::commands::test_command_descriptors();
             let key = if cfg!(target_os = "macos") {
                 "cmd-t"
             } else {
                 "ctrl-t"
             };
             init_script_keymap(app, vec![serde_json::json!({"key": key, "command": null})]);
-            let registry = crate::commands::register_builtin_commands();
-            let effective = effective_bindings_for_app(&registry, app);
+            let effective = effective_bindings_for_app(&descriptors, app, Some("[]"));
             assert!(!effective.iter().any(|binding| {
                 binding.keystrokes == key && binding.action == "tab::NewTerminal"
             }));

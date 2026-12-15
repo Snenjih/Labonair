@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Snenjih
 
-//! Explorer host contract and shared file-interaction value types (R07-004).
+//! Explorer host contract and shared file-interaction value types.
 //!
 //! The sidebar file explorer lives in `labonair-panel-explorer`. It needs to
 //! open files, open terminals, and open previews, and it needs to know which
@@ -34,6 +34,7 @@ type RemoteTerminalFn = Rc<dyn Fn(String, String, &mut Window, &mut App)>;
 type ActiveFilePathFn = Rc<dyn Fn(&App) -> Option<String>>;
 type FollowStateFn = Rc<dyn Fn(&App) -> bool>;
 type ToggleFollowFn = Rc<dyn Fn(&mut App)>;
+type RemoteSessionFn = Rc<dyn Fn(String, &App) -> Option<String>>;
 
 /// A future returned by the Explorer's remote-directory contract.
 pub type RemoteExplorerFuture<T> =
@@ -50,6 +51,27 @@ pub struct RemoteExplorerEntry {
     pub is_symlink: bool,
     pub symlink_target: Option<String>,
     pub permissions: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RemoteExplorerTarget {
+    pub host_id: String,
+    pub session_id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExplorerRootTarget {
+    pub path: String,
+    pub remote: Option<RemoteExplorerTarget>,
+}
+
+impl ExplorerRootTarget {
+    pub fn local(path: impl Into<String>) -> Self {
+        Self {
+            path: path.into(),
+            remote: None,
+        }
+    }
 }
 
 /// Remote filesystem operations required by the Explorer panel.
@@ -114,6 +136,7 @@ pub struct ExplorerHost {
     remote: Arc<dyn RemoteExplorerService>,
     open_remote_file: Option<OpenRemoteFileFn>,
     open_remote_terminal: Option<RemoteTerminalFn>,
+    remote_session: Option<RemoteSessionFn>,
     follow: Option<(FollowStateFn, ToggleFollowFn)>,
 }
 
@@ -152,6 +175,7 @@ impl ExplorerHost {
             remote,
             open_remote_file: None,
             open_remote_terminal: None,
+            remote_session: None,
             follow: None,
         }
     }
@@ -191,6 +215,20 @@ impl ExplorerHost {
     ) -> Self {
         self.open_remote_terminal = Some(Rc::new(open));
         self
+    }
+
+    pub fn with_remote_session(
+        mut self,
+        resolve: impl Fn(String, &App) -> Option<String> + 'static,
+    ) -> Self {
+        self.remote_session = Some(Rc::new(resolve));
+        self
+    }
+
+    pub fn remote_session_for_host(&self, host_id: &str, cx: &App) -> Option<String> {
+        self.remote_session
+            .as_ref()
+            .and_then(|resolve| resolve(host_id.to_string(), cx))
     }
 
     /// Returns `false` when the host has no remote-terminal wiring.
@@ -266,7 +304,7 @@ impl ExplorerHost {
     }
 }
 
-/// Payload of an in-tree drag (T05-002). Pure-data drag, mirroring the
+/// Payload of an in-tree drag. Pure-data drag, mirroring the
 /// reference `explorerDrag` module singleton — carries the selected paths from
 /// an explorer row to a drop target (a folder in the same tree, or a terminal
 /// pane which inserts the quoted path).

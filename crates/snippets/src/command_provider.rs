@@ -4,29 +4,22 @@
 //! Snippets-owned command metadata.
 
 use labonair_command_palette_core::{
-    CommandDescriptor, CommandIcon, CommandId, CommandProvider, CommandSubmenu, PaletteAction,
-    SubmenuAction, SubmenuDescriptor, SubmenuItem, SubmenuSnapshot,
+    CommandSubmenu, SubmenuAction, SubmenuDescriptor, SubmenuItem, SubmenuSnapshot,
+};
+use labonair_commands_core::{
+    Access, ArgKind, ArgSpec, CommandDescriptor, CommandIcon, ResultSchema, Scope,
 };
 
-/// Palette action owner name of the snippets capability.
-pub const PALETTE_OWNER: &str = "snippets";
-const RUN_SNIPPET: &str = "run-snippet";
+use crate::command_ids;
 
 /// Row action running the snippet `id` with its default execution mode.
 pub fn run_snippet_action(id: &str) -> SubmenuAction {
-    SubmenuAction::Owner(PaletteAction::new(PALETTE_OWNER, RUN_SNIPPET).with_arg(id))
+    SubmenuAction::Run {
+        id: command_ids::RUN,
+        args: serde_json::json!({"snippet": id}),
+        target: labonair_commands_core::CommandTarget::default(),
+    }
 }
-
-/// Decode a [`run_snippet_action`] into the snippet id.
-pub fn decode_run_snippet(action: &PaletteAction) -> Option<&str> {
-    action
-        .is(PALETTE_OWNER, RUN_SNIPPET)
-        .then(|| action.arg(0))
-        .flatten()
-}
-
-#[derive(Clone, Copy, Debug, Default)]
-pub struct SnippetsCommandProvider;
 
 pub fn snippets_submenu(
     rows: impl IntoIterator<Item = (String, String, String)>,
@@ -46,19 +39,56 @@ pub fn snippets_submenu(
     }
 }
 
-impl CommandProvider for SnippetsCommandProvider {
-    fn commands(&self) -> Vec<CommandDescriptor> {
-        vec![
-            CommandDescriptor::new(
-                CommandId::OpenSnippetsPanel,
-                "Open Snippets Panel",
-                "Snippets",
+pub fn command_descriptors() -> Vec<CommandDescriptor> {
+    let app_command = |id, title, access| {
+        CommandDescriptor::new(id, title, "Snippets")
+            .with_access(access)
+            .with_scope(Scope::App)
+            .with_result(ResultSchema::none())
+    };
+    let terminal_command = |id, title, access| {
+        CommandDescriptor::new(id, title, "Snippets")
+            .with_access(access)
+            .with_scope(Scope::Terminal)
+    };
+    let snippet = || ArgSpec::required("snippet", ArgKind::String, "Saved snippet id");
+    let vars = || ArgSpec::optional("vars", ArgKind::Object, "Snippet variable values");
+
+    vec![
+        terminal_command(command_ids::RUN, "Run Snippet", Access::Execute)
+            .with_arg(snippet())
+            .with_arg(vars())
+            .with_arg(
+                ArgSpec::optional("mode", ArgKind::String, "Execution mode override")
+                    .with_enum(&["terminal", "silent"]),
             )
-            .with_icon(CommandIcon::Command),
-            CommandDescriptor::new(CommandId::RunSnippet, "Run Snippet…", "Snippets")
-                .with_search_terms(&["insert snippet", "code snippet", "run code"])
-                .with_icon(CommandIcon::Command)
-                .with_submenu(CommandSubmenu::Snippets),
-        ]
-    }
+            .with_result(ResultSchema::object([("run", ResultSchema::string())])),
+        terminal_command(command_ids::INSERT, "Insert Snippet", Access::Execute)
+            .with_arg(snippet())
+            .with_arg(vars())
+            .with_result(ResultSchema::none()),
+        app_command(command_ids::DUPLICATE, "Duplicate Snippet", Access::Change)
+            .with_arg(snippet())
+            .with_result(ResultSchema::object([("snippet", ResultSchema::string())])),
+        app_command(command_ids::DELETE, "Delete Snippet", Access::Destructive)
+            .confirms()
+            .with_arg(snippet()),
+        app_command(
+            command_ids::DELETE_GROUP,
+            "Delete Snippet Group",
+            Access::Destructive,
+        )
+        .confirms()
+        .with_arg(ArgSpec::required(
+            "group",
+            ArgKind::String,
+            "Snippet group id",
+        )),
+        app_command(
+            command_ids::CANCEL_RUN,
+            "Cancel Snippet Run",
+            Access::Change,
+        )
+        .with_arg(ArgSpec::required("run", ArgKind::String, "Snippet run id")),
+    ]
 }

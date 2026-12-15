@@ -14,13 +14,17 @@ pub mod config_parser;
 pub mod contract;
 pub mod exec;
 pub mod forwards;
+pub mod host_auth;
 pub mod hosted;
 pub mod net_error;
 pub mod prompts;
 pub mod pty;
+pub mod remote_files;
 pub mod sftp;
 pub mod shell;
 pub(crate) mod shell_integration;
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_support;
 
 use std::collections::HashMap;
 use std::sync::atomic::AtomicBool;
@@ -39,8 +43,7 @@ pub struct PtyChannelState {
     pub write_half: Arc<russh::ChannelWriteHalf<russh::client::Msg>>,
 }
 
-/// Unified per-`session_id` (tab) SSH session, replacing the old
-/// synchronous-library-based `SshSessionInner`/`SftpSessionInner` split.
+/// Unified per-`session_id` (tab) SSH session shared by terminal and SFTP.
 /// `russh`'s `client::Handle` is natively `Send + Sync` with every post-auth
 /// method taking `&self` (verified against the vendored 0.62.2 source), so
 /// unlike the old blocking-transport session, no external `Mutex` is needed
@@ -91,11 +94,14 @@ macro_rules! get_session_arc {
 /// `get_session_arc!` hands back a single `Arc<RushSession>` with no double
 /// indirection.
 #[derive(Clone)]
-pub struct SshState(pub Arc<Mutex<HashMap<String, Arc<RushSession>>>>);
+pub struct SshState(
+    pub Arc<Mutex<HashMap<String, Arc<RushSession>>>>,
+    hosted::HostedSlot,
+);
 
 impl Default for SshState {
     fn default() -> Self {
-        SshState(Arc::new(Mutex::new(HashMap::new())))
+        SshState(Arc::new(Mutex::new(HashMap::new())), Default::default())
     }
 }
 

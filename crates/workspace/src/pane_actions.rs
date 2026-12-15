@@ -2,11 +2,12 @@
 // Copyright (C) 2026 Snenjih
 
 //! Pane commands on `Workspace`: split, close, focus, zoom, move
-//! (R10-002, ADR 0005). The tree maths lives in [`crate::tiling`] /
+//! (ADR 0002). The tree maths lives in [`crate::tiling`] /
 //! [`crate::pane_ops`]; this module applies it to the live pane store and
 //! reports problems through the notification center (no toasts).
 
 use gpui::{App, Context, Window};
+use labonair_commands_core::{CommandId, CommandTarget};
 use labonair_notifications::Notification;
 use labonair_settings::Settings as _;
 use labonair_theme::PaneLayout;
@@ -18,9 +19,40 @@ use crate::pane_kind::PaneKind;
 use crate::pane_ops::DropZone;
 use crate::tiling::{self, PxRect, SplitRejection, TilingMetrics, COMPACT_GAP};
 use crate::Workspace;
+use serde_json::Value;
+
+pub(crate) fn dispatch_pane_action(
+    workspace: &mut Workspace,
+    pane: PaneId,
+    command: CommandId,
+    args: Value,
+    cx: &mut App,
+) {
+    let pane = workspace.public_pane_id(pane);
+    labonair_commands::dispatch_user_to(
+        cx,
+        command,
+        args,
+        CommandTarget {
+            pane: Some(pane),
+            ..CommandTarget::default()
+        },
+    );
+}
 
 /// Fallback container when nothing was painted yet (very first frame).
 const DEFAULT_AREA: (f32, f32) = (1200.0, 800.0);
+
+/// Where and how to split: the source pane, direction, whether to fall back
+/// to another side when there is no room, the size ratio and whether the new
+/// pane takes focus.
+pub(crate) struct SplitRequest {
+    pub(crate) source: PaneId,
+    pub(crate) dir: SplitDirection,
+    pub(crate) fallback: bool,
+    pub(crate) ratio: Option<f32>,
+    pub(crate) focus: bool,
+}
 
 impl Workspace {
     /// The pane layout style and the matching tiling metrics (gap in px).
@@ -60,9 +92,13 @@ impl Workspace {
     pub(crate) fn notify_pane_problem(&self, title: &str, message: &str, cx: &mut Context<Self>) {
         labonair_notifications::notification_center(cx).update(cx, |center, cx| {
             center.push(
-                Notification::warning(title.to_string(), message.to_string())
-                    .source("workspace")
-                    .dedupe_key(format!("pane:{title}")),
+                Notification::problem_titled(
+                    &crate::problems::OPERATION_WARNING,
+                    title.to_string(),
+                    message.to_string(),
+                )
+                .source("workspace")
+                .dedupe_key(format!("pane:{title}")),
                 cx,
             );
         });
@@ -71,7 +107,8 @@ impl Workspace {
     /// Split the focused pane of the active tab. `Right`/`Down` are explicit
     /// requests that fall back to the other axis when the requested one has
     /// no room; `Left`/`Up` never fall back.
-    pub fn split_focused(
+    #[cfg(test)]
+    pub(crate) fn split_focused(
         &mut self,
         dir: SplitDirection,
         window: &mut Window,
@@ -85,7 +122,8 @@ impl Workspace {
     }
 
     /// Split `source` with a new pane of the same kind on the `dir` edge.
-    pub fn split_pane_dir(
+    #[cfg(test)]
+    fn split_pane_dir(
         &mut self,
         source: PaneId,
         dir: SplitDirection,
@@ -93,43 +131,52 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Err((title, message)) =
-            self.try_split_pane(source, dir, fallback, None, None, true, window, cx)
-        {
+        // A tab the server stores changes when its push arrives.
+        let outcome = match self.split_through_server(source, dir, fallback, cx) {
+            Some(outcome) => outcome,
+            None => self
+                .try_split_pane(
+                    SplitRequest {
+                        source,
+                        dir,
+                        fallback,
+                        ratio: None,
+                        focus: true,
+                    },
+                    None,
+                    window,
+                    cx,
+                )
+                .map(|_| ()),
+        };
+        if let Err((title, message)) = outcome {
             self.notify_pane_problem(title, &message, cx);
         }
     }
 
-    /// The split itself, returning the new pane or `(title, message)`.
-    /// Without `focus` the focused pane and active tab stay as they are.
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn try_split_pane(
-        &mut self,
+    /// Check that `source` can be split on the `dir` edge (falling back to the
+    /// other axis when `fallback`) and return the plain result on a copy of
+    /// the tab's layout with `new_id` as the new pane, plus the edge used.
+    pub(crate) fn plan_split(
+        &self,
+        tab: u64,
         source: PaneId,
         dir: SplitDirection,
         fallback: bool,
-        launch: Option<&PaneLaunch>,
-        ratio: Option<f32>,
-        focus: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Result<PaneId, (&'static str, String)> {
+        new_id: PaneId,
+        cx: &App,
+    ) -> Result<(WorkspaceLayout, SplitDirection), (&'static str, String)> {
         const CANNOT: &str = "Pane cannot be split";
-        let Some(tab) = self.tab_of_pane(source) else {
-            return Err((CANNOT, "The pane is not part of a tab.".to_string()));
-        };
-        let kind = self.pane_kind(source, cx);
-        if !kind.can_split() {
+        if !self.pane_kind(source, cx).can_split() {
             return Err((CANNOT, "This pane can be moved but not split.".to_string()));
         }
         let Some(mut candidate) = self.layouts.get(&tab).cloned() else {
             return Err((CANNOT, "The tab has no panes.".to_string()));
         };
-        let previous = candidate.active;
         let (_, metrics) = self.pane_style(cx);
         let container = self.pane_container_px();
-        let new_id = crate::pane::next_id();
         let mut alloc = crate::pane::next_id;
+        let mut used = dir;
         let mut result = tiling::try_split(
             &mut candidate,
             source,
@@ -140,7 +187,7 @@ impl Workspace {
             &metrics,
         );
         if fallback && result == Err(SplitRejection::NoRoom) {
-            let other = match dir {
+            used = match dir {
                 SplitDirection::Right | SplitDirection::Left => SplitDirection::Down,
                 _ => SplitDirection::Right,
             };
@@ -148,23 +195,46 @@ impl Workspace {
                 &mut candidate,
                 source,
                 new_id,
-                other,
+                used,
                 &mut alloc,
                 container,
                 &metrics,
             );
         }
         match result {
-            Ok(()) => {}
-            Err(SplitRejection::NoRoom) => {
-                return Err((
-                    "No room to split",
-                    "A pane needs at least 240 x 120 px. Close a pane or enlarge the window."
-                        .to_string(),
-                ));
-            }
-            Err(_) => return Err((CANNOT, "The pane cannot be split here.".to_string())),
+            Ok(()) => Ok((candidate, used)),
+            Err(SplitRejection::NoRoom) => Err((
+                "No room to split",
+                "A pane needs at least 240 x 120 px. Close a pane or enlarge the window."
+                    .to_string(),
+            )),
+            Err(_) => Err((CANNOT, "The pane cannot be split here.".to_string())),
         }
+    }
+
+    /// The split itself, returning the new pane or `(title, message)`.
+    /// Without `focus` the focused pane and active tab stay as they are.
+    pub(crate) fn try_split_pane(
+        &mut self,
+        request: SplitRequest,
+        launch: Option<&PaneLaunch>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<PaneId, (&'static str, String)> {
+        let SplitRequest {
+            source,
+            dir,
+            fallback,
+            ratio,
+            focus,
+        } = request;
+        const CANNOT: &str = "Pane cannot be split";
+        let Some(tab) = self.tab_of_pane(source) else {
+            return Err((CANNOT, "The pane is not part of a tab.".to_string()));
+        };
+        let new_id = crate::pane::next_id();
+        let (mut candidate, _) = self.plan_split(tab, source, dir, fallback, new_id, cx)?;
+        let previous = self.layouts.get(&tab).and_then(|l| l.active);
         if let Some(before) = self.layouts.get(&tab) {
             self.settle_layout(before, &mut candidate, Some(source), cx);
         }
@@ -211,21 +281,32 @@ impl Workspace {
         anchor: Option<PaneId>,
         cx: &App,
     ) {
+        let balance = self.effective_balance(before, after, anchor, cx);
+        after.group.settle(&before.group, anchor, balance);
+    }
+
+    /// Whether [`Self::settle_layout`] equalises the panes around a change:
+    /// `workspace.autobalanceSplits` is on and, for new content beside
+    /// `anchor`, no pane would fall below the minimum size. The same decision
+    /// is sent with a pane intent, so the server settles the sizes alike.
+    pub(crate) fn effective_balance(
+        &self,
+        before: &WorkspaceLayout,
+        after: &WorkspaceLayout,
+        anchor: Option<PaneId>,
+        cx: &App,
+    ) -> bool {
         let balance = labonair_settings::WorkspaceSettings::try_get(cx)
             .is_some_and(|settings| settings.autobalance_splits());
-        let mut settled = after.clone();
-        settled.group.settle(&before.group, anchor, balance);
-        if balance && anchor.is_some() {
-            let (_, metrics) = self.pane_style(cx);
-            let container = self.pane_container_px();
-            let solve =
-                |layout: &WorkspaceLayout| tiling::solve(&layout.group, container, metrics.gap);
-            if !tiling::respects_minimum(&solve(before), &solve(&settled), &metrics) {
-                after.group.settle(&before.group, anchor, false);
-                return;
-            }
+        if !balance || anchor.is_none() {
+            return balance;
         }
-        *after = settled;
+        let mut settled = after.clone();
+        settled.group.settle(&before.group, anchor, true);
+        let (_, metrics) = self.pane_style(cx);
+        let container = self.pane_container_px();
+        let solve = |layout: &WorkspaceLayout| tiling::solve(&layout.group, container, metrics.gap);
+        tiling::respects_minimum(&solve(before), &solve(&settled), &metrics)
     }
 
     /// Keep the tab's kind equal to the kind of its first pane (the tab strip
@@ -238,13 +319,18 @@ impl Workspace {
         else {
             return;
         };
-        let kind = self.pane_kind(first, cx).tab_kind();
+        let kind = self.pane_kind(first, cx);
         self.tabs
             .update(cx, |tabs, cx| tabs.set_kind(tab, kind, cx));
     }
 
     /// Make `pane` the focused pane of its tab and select that tab.
-    pub fn activate_pane(&mut self, pane: PaneId, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn activate_pane(
+        &mut self,
+        pane: PaneId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(tab) = self.tab_of_pane(pane) else {
             return;
         };
@@ -264,22 +350,15 @@ impl Workspace {
     }
 
     /// `Close Pane`: the last pane of a tab closes the tab.
-    pub fn close_pane_id(&mut self, pane: PaneId, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(tab) = self.tab_of_pane(pane) else {
-            return;
-        };
-        let count = self.layouts.get(&tab).map_or(1, |l| l.len());
-        if count <= 1 {
-            self.request_close(tab, window, cx);
-            return;
+    pub(crate) fn close_pane_id(
+        &mut self,
+        pane: PaneId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(target) = self.close_target_of_pane(pane) {
+            drop(self.request_close_target(target, window, cx));
         }
-        if self.pane_close_needs_confirmation(pane, cx) && self.confirm_close != Some(pane) {
-            self.confirm_close = Some(pane);
-            window.focus(&self.focus_handle);
-            cx.notify();
-            return;
-        }
-        self.do_close_pane(pane, window, cx);
     }
 
     /// An editor pane asks first only when it is the last view of a dirty
@@ -294,11 +373,7 @@ impl Workspace {
         let Some(slot) = self.editor_slot_of_pane(pane) else {
             return false;
         };
-        let dirty = self
-            .editors
-            .get(&slot)
-            .is_some_and(|e| e.read(cx).is_dirty());
-        dirty && !self.document_shown_elsewhere(slot, pane)
+        self.editor_unsaved(slot, cx) && !self.document_shown_elsewhere(slot, pane)
     }
 
     /// Whether another pane (in any tab) shows the document of `slot`.
@@ -315,7 +390,14 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.confirm_close = None;
+        let waited = self.forget_pending_close(crate::close_commands::CloseTarget::Pane(pane));
+        self.close_pane_now(pane, window, cx);
+        if waited {
+            self.advance_pending_close(window, cx);
+        }
+    }
+
+    fn close_pane_now(&mut self, pane: PaneId, window: &mut Window, cx: &mut Context<Self>) {
         let Some(tab) = self.tab_of_pane(pane) else {
             return;
         };
@@ -337,6 +419,10 @@ impl Workspace {
                 .find_map(|d| tiling::neighbor(&s.panes, pane, d, false))
             })
         };
+        // A tab the server stores closes the pane when the push arrives.
+        if self.close_through_server(tab, pane, preferred, cx) {
+            return;
+        }
         let before = self.layouts.get(&tab).cloned();
         let outcome = self
             .layouts
@@ -374,22 +460,21 @@ impl Workspace {
     }
 
     /// Close the focused pane of the active tab (`pane::Close`).
-    pub fn close_focused_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn close_focused_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some((_, pane)) = self.active_pane(cx) {
             self.close_pane_id(pane, window, cx);
         }
     }
 
-    /// Move focus to the spatial neighbour of the focused pane.
-    pub fn focus_pane_dir(
+    /// Move focus to the spatial neighbour of `pane` in `tab`.
+    pub(crate) fn focus_pane_dir(
         &mut self,
+        tab: u64,
+        pane: PaneId,
         dir: SplitDirection,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some((tab, pane)) = self.active_pane(cx) else {
-            return;
-        };
         let (_, metrics) = self.pane_style(cx);
         let Some(layout) = self.layouts.get(&tab) else {
             return;
@@ -400,44 +485,22 @@ impl Workspace {
         }
     }
 
-    /// Move the divider next to the focused pane one step towards `dir`.
-    pub fn resize_pane_dir(&mut self, dir: SplitDirection, cx: &mut Context<Self>) {
-        const STEP: f32 = 0.05;
-        let Some((tab, pane)) = self.active_pane(cx) else {
-            return;
-        };
-        let delta = match dir {
-            SplitDirection::Left | SplitDirection::Up => -STEP,
-            SplitDirection::Right | SplitDirection::Down => STEP,
-        };
-        if self
-            .layouts
-            .get_mut(&tab)
-            .is_some_and(|l| l.nudge(pane, dir.axis(), delta))
-        {
-            cx.notify();
-        }
-    }
-
-    /// Cycle focus through the panes of the active tab.
-    pub fn focus_pane_cycle(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((tab, pane)) = self.active_pane(cx) else {
-            return;
-        };
+    /// Cycle focus through the panes of `tab`, starting at `pane`.
+    pub(crate) fn focus_pane_cycle(
+        &mut self,
+        tab: u64,
+        pane: PaneId,
+        forward: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let order = self.tab_pane_ids(tab);
         if let Some(target) = tiling::cycle_focus(&order, pane, forward) {
             self.activate_pane(target, window, cx);
         }
     }
 
-    /// Toggle the zoom overlay of the focused pane (needs two or more panes).
-    pub fn toggle_zoom(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((tab, pane)) = self.active_pane(cx) else {
-            return;
-        };
-        self.toggle_zoom_of(tab, pane, window, cx);
-    }
-
+    /// Toggle the zoom overlay of `pane` (needs two or more panes).
     pub(crate) fn toggle_zoom_of(
         &mut self,
         tab: u64,
@@ -456,16 +519,15 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Swap the focused pane with its neighbour in `dir` (`pane::MovePane*`).
-    pub fn move_pane_dir(
+    /// Swap `pane` with its neighbour in `dir` (`pane::MovePane*`).
+    pub(crate) fn move_pane_dir(
         &mut self,
+        tab: u64,
+        pane: PaneId,
         dir: SplitDirection,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some((tab, pane)) = self.active_pane(cx) else {
-            return;
-        };
         let (_, metrics) = self.pane_style(cx);
         let Some(layout) = self.layouts.get(&tab) else {
             return;
@@ -474,6 +536,9 @@ impl Workspace {
         let Some(target) = tiling::neighbor(&solved.panes, pane, dir, false) else {
             return;
         };
+        if self.move_through_server(tab, pane, target, DropZone::Centre, cx) {
+            return;
+        }
         let mut alloc = crate::pane::next_id;
         if let Some(layout) = self.layouts.get_mut(&tab) {
             if layout.move_pane(pane, target, DropZone::Centre, &mut alloc) {
@@ -489,8 +554,7 @@ impl Workspace {
     pub(crate) fn sync_tab_dirty(&mut self, tab: u64, cx: &mut Context<Self>) {
         let dirty = self.tab_pane_ids(tab).into_iter().any(|p| {
             self.editor_slot_of_pane(p)
-                .and_then(|slot| self.editors.get(&slot))
-                .is_some_and(|e| e.read(cx).is_dirty())
+                .is_some_and(|slot| self.editor_unsaved(slot, cx))
         });
         self.tabs
             .update(cx, |tabs, cx| tabs.set_dirty(tab, dirty, cx));
@@ -501,7 +565,7 @@ impl Workspace {
     /// the tab-kind scan covers tabs that were never rendered yet. When the
     /// pane sits in a group it becomes that tab's focused pane.
     pub(crate) fn find_singleton_tab(&mut self, kind: PaneKind, cx: &gpui::App) -> Option<u64> {
-        if let Some(pane) = self.pane_meta.find_singleton(kind) {
+        if let Some(pane) = self.panes.find_singleton(kind) {
             if let Some(tab) = self.tab_of_pane(pane) {
                 if let Some(layout) = self.layouts.get_mut(&tab) {
                     layout.set_active(pane);
@@ -513,7 +577,7 @@ impl Workspace {
             .read(cx)
             .tabs()
             .iter()
-            .find(|t| PaneKind::from(t.kind) == kind)
+            .find(|t| t.kind == kind)
             .map(|t| t.id)
     }
 }

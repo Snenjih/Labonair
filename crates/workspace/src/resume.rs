@@ -1,22 +1,21 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Snenjih
 
-//! Resume-on-restore policy (Option D of ADR 0009): which command a restored
-//! terminal pane should offer or run to re-open its former foreground program.
+//! Resume-on-restore policy (ADR 0008): the command a restored terminal pane
+//! runs to re-open its former foreground program (an agent such as `claude`).
 //!
 //! The command is resolved at snapshot time and stored in the session file;
-//! `terminal.resumeOnRestore` is evaluated at restore time, so changing the
-//! setting between save and restore takes effect on the next restore.
+//! it only runs when `general.sessionRestore` brought the pane back.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 
-use labonair_settings::content::terminal::ResumeOnRestore;
 use labonair_terminal::resume::resume_command;
 
 /// Banner note for a pane whose auto-run was held back by [`AutoRunGate`].
 const HELD_NOTE: &str = "Not run automatically: another pane in this space already \
 continues the same agent in this directory.";
-const LEGACY_NOTE: &str = "Legacy process-based resume suggestions require confirmation; they are not trusted automatically.";
 
 /// What a restoring pane does with its stored resume command.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -28,28 +27,14 @@ pub(crate) enum Resume {
         command: String,
         note: Option<&'static str>,
     },
-    #[allow(dead_code)] // Constructed only after WP8 trust rules accept a report.
-    /// Type the command into the fresh shell right away.
+    /// Type the command into the restored shell right away.
     Run(String),
 }
 
-pub(crate) fn decide(mode: ResumeOnRestore, stored: Option<&str>) -> Resume {
-    let Some(command) = stored.map(str::trim).filter(|c| !c.is_empty()) else {
-        return Resume::None;
-    };
-    match mode {
-        ResumeOnRestore::Off => Resume::None,
-        ResumeOnRestore::Ask => Resume::Offer {
-            command: command.to_string(),
-            note: None,
-        },
-        // Process-name/title guesses and legacy command templates are not
-        // authenticated program reports. Keep them manually reviewable, but
-        // do not let the old `auto` setting turn them into execution grants.
-        ResumeOnRestore::Auto => Resume::Offer {
-            command: command.to_string(),
-            note: Some(LEGACY_NOTE),
-        },
+pub(crate) fn decide(stored: Option<&str>) -> Resume {
+    match stored.map(str::trim).filter(|c| !c.is_empty()) {
+        Some(command) => Resume::Run(command.to_string()),
+        None => Resume::None,
     }
 }
 
@@ -89,10 +74,10 @@ pub(crate) fn continues_latest(command: &str) -> bool {
 /// Lets at most one continue-latest auto-run through per (program, directory)
 /// within one restore. Panes of one space restore in order; the first claims
 /// the slot and the others are downgraded to a banner offer. Stopgap until
-/// WP8 (Program Resume Protocol) gives each pane its own session id.
-#[derive(Debug, Default)]
+/// the Program Resume Protocol gives each pane its own session id.
+#[derive(Debug, Default, Clone)]
 pub(crate) struct AutoRunGate {
-    claimed: BTreeSet<(String, String)>,
+    claimed: Rc<RefCell<BTreeSet<(String, String)>>>,
 }
 
 impl AutoRunGate {
@@ -106,7 +91,7 @@ impl AutoRunGate {
         let program = command.split_whitespace().next().unwrap_or_default();
         let dir = cwd.unwrap_or_default().trim();
         let key = (program.to_string(), dir.to_string());
-        if self.claimed.insert(key) {
+        if self.claimed.borrow_mut().insert(key) {
             return decision;
         }
         Resume::Offer {
@@ -136,21 +121,11 @@ mod tests {
     }
 
     #[test]
-    fn mode_decides_what_happens_to_the_stored_command() {
-        let c = Some("claude --continue");
-        assert_eq!(decide(ResumeOnRestore::Off, c), Resume::None);
-        assert_eq!(decide(ResumeOnRestore::Ask, c), offer("claude --continue"));
-        assert_eq!(
-            decide(ResumeOnRestore::Auto, c),
-            Resume::Offer {
-                command: "claude --continue".into(),
-                note: Some(LEGACY_NOTE),
-            }
-        );
-        for mode in [ResumeOnRestore::Ask, ResumeOnRestore::Auto] {
-            assert_eq!(decide(mode, None), Resume::None);
-            assert_eq!(decide(mode, Some("  ")), Resume::None);
-        }
+    fn a_stored_command_runs_and_nothing_stays_nothing() {
+        assert_eq!(decide(Some("claude --continue")), run("claude --continue"));
+        assert_eq!(decide(Some("  claude -c ")), run("claude -c"));
+        assert_eq!(decide(None), Resume::None);
+        assert_eq!(decide(Some("  ")), Resume::None);
     }
 
     #[test]

@@ -8,8 +8,6 @@ use labonair_snippets::exec::{
     ExecutionFuture, OutputStream, SnippetRunEvent, SnippetRunEventSink, SshCommandExecutor,
 };
 
-use labonair_events::EventBus;
-
 /// Tracks in-flight snippet runs so `snippet_run_cancel` can reach back into
 /// them — SSH runs by the split-off write half of their exec channel (same
 /// `Arc<ChannelWriteHalf<..>>`, no-lock-needed shape as `ssh::PtyChannelState`,
@@ -72,11 +70,10 @@ impl SshCommandExecutor for SshSnippetExecutor {
     }
 }
 
-/// Cancels a running snippet started via `snippet_run_local` or
-/// `snippet_run_ssh`. Kills the local child process or closes the SSH exec
-/// channel, whichever is registered under `run_id`. The owning command
-/// notices the resulting exit/close and emits `snippet_run_done` with
-/// `cancelled: true` so the frontend can show a distinct "Cancelled" status.
+/// Cancels a running local or SSH snippet. Kills the local child process or
+/// closes the SSH exec channel, whichever is registered under `run_id`. The
+/// owning command notices the resulting exit/close and emits `snippet_run_done`
+/// with `cancelled: true` so the UI can show a distinct "Cancelled" status.
 ///
 /// The standalone local runner owns its process registry and signals the
 /// process directly by PID. This adapter only selects the local or SSH path.
@@ -115,62 +112,6 @@ pub async fn snippet_run_cancel(run_id: String, state: &SnippetRunState) -> Resu
     Err("no running snippet with this run id".to_string())
 }
 
-/// Runs a command on an existing SSH session and streams output as Tauri events.
-/// Requires an active SSH session (opened via ssh_connect). Uses a fresh exec
-/// channel so it does not disturb the interactive PTY.
-pub async fn snippet_run_ssh(
-    run_id: String,
-    session_id: String,
-    command: String,
-    ssh_state: &labonair_ssh_transport::SshState,
-    run_state: &Arc<SnippetRunState>,
-    events: EventBus,
-) -> Result<(), String> {
-    let sink: SnippetRunEventSink = Arc::new(move |event| match event {
-        SnippetRunEvent::Output {
-            run_id,
-            data,
-            stream,
-        } => {
-            let _ = events.emit(
-                "snippet_run_output",
-                serde_json::json!({
-                    "runId": run_id,
-                    "data": data,
-                    "stream": match stream {
-                        OutputStream::Stdout => "stdout",
-                        OutputStream::Stderr => "stderr",
-                    }
-                }),
-            );
-        }
-        SnippetRunEvent::Done {
-            run_id,
-            exit_code,
-            cancelled,
-        } => {
-            let _ = events.emit(
-                "snippet_run_done",
-                serde_json::json!({
-                    "runId": run_id,
-                    "exitCode": exit_code,
-                    "cancelled": cancelled
-                }),
-            );
-        }
-    });
-
-    run_ssh_with_sink(
-        run_id,
-        session_id,
-        command,
-        ssh_state.clone(),
-        run_state.clone(),
-        sink,
-    )
-    .await
-}
-
 async fn run_ssh_with_sink(
     run_id: String,
     session_id: String,
@@ -179,8 +120,8 @@ async fn run_ssh_with_sink(
     run_state: Arc<SnippetRunState>,
     sink: SnippetRunEventSink,
 ) -> Result<(), String> {
-    if labonair_ssh_transport::hosted::for_session(&session_id).is_some() {
-        return run_hosted_with_sink(run_id, session_id, command, run_state, sink).await;
+    if ssh_state.hosted_for(&session_id).is_some() {
+        return run_hosted_with_sink(run_id, session_id, command, ssh_state, run_state, sink).await;
     }
     let session = labonair_ssh_transport::get_session_arc!(&ssh_state, &session_id);
     let channel = session
@@ -245,6 +186,7 @@ async fn run_hosted_with_sink(
     run_id: String,
     session_id: String,
     command: String,
+    ssh_state: labonair_ssh_transport::SshState,
     run_state: Arc<SnippetRunState>,
     sink: SnippetRunEventSink,
 ) -> Result<(), String> {
@@ -253,7 +195,8 @@ async fn run_hosted_with_sink(
         .write()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .insert(run_id.clone());
-    let result = labonair_ssh_transport::hosted::try_exec(&session_id, command, None).await;
+    let result =
+        labonair_ssh_transport::hosted::try_exec(&ssh_state, &session_id, command, None).await;
     run_state
         .hosted
         .write()

@@ -238,6 +238,11 @@ impl SessionSink for HostedSsh {
     }
 
     fn error(&self, kind: ErrorKind, message: &str) {
+        if kind == ErrorKind::Gone {
+            // Forget the id without telling the daemon: a restarted one may
+            // have given it to another session.
+            self.wire.store(0, Ordering::SeqCst);
+        }
         if let Some(pane) = self.pane() {
             pane.error(kind, message);
         }

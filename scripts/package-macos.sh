@@ -50,19 +50,24 @@ BUILD="$(git rev-list --count HEAD 2>/dev/null || echo 1)"
 echo "==> Labonair $VERSION (build $BUILD)"
 
 # --- release build -----------------------------------------------------------
-# `labonair-host` is the detached session host daemon (ADR 0009). The app finds
+# `labonair-host` is the detached session host daemon (ADR 0006). The app finds
 # it next to its own executable, copies it to the data dir and starts that copy.
-echo "==> cargo build --release -p labonair -p labonair-terminal-host ${CARGO_TARGET_ARGS[*]:-}"
-cargo build --release -p labonair -p labonair-terminal-host ${CARGO_TARGET_ARGS[@]+"${CARGO_TARGET_ARGS[@]}"}
+# `labonair-cli` is the thin command-line executable (ADR 0011); the PATH link
+# and the `labonair` command point at it.
+echo "==> cargo build --release -p labonair -p labonair-terminal-host -p labonair-cli ${CARGO_TARGET_ARGS[*]:-}"
+cargo build --release -p labonair -p labonair-terminal-host -p labonair-cli ${CARGO_TARGET_ARGS[@]+"${CARGO_TARGET_ARGS[@]}"}
 
 if [[ -n "$TARGET_TRIPLE" ]]; then
 	BIN="target/$TARGET_TRIPLE/release/labonair"
 	HOST_BIN="target/$TARGET_TRIPLE/release/labonair-host"
+	CLI_BIN="target/$TARGET_TRIPLE/release/labonair-cli"
 else
 	BIN="target/release/labonair"
 	HOST_BIN="target/release/labonair-host"
+	CLI_BIN="target/release/labonair-cli"
 fi
 [[ -x "$BIN" ]] || { echo "build produced no binary at $BIN" >&2; exit 1; }
+[[ -x "$CLI_BIN" ]] || { echo "build produced no binary at $CLI_BIN" >&2; exit 1; }
 [[ -x "$HOST_BIN" ]] || { echo "build produced no binary at $HOST_BIN" >&2; exit 1; }
 
 # --- assemble the bundle ----------------------------------------------------
@@ -72,6 +77,11 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 
 cp "$BIN" "$APP/Contents/MacOS/labonair"
 cp "$HOST_BIN" "$APP/Contents/MacOS/labonair-host"
+cp "$CLI_BIN" "$APP/Contents/MacOS/labonair-cli"
+# The `labonair` command that local terminals put on PATH (the GUI executable
+# in Contents/MacOS has the same name).
+mkdir -p "$APP/Contents/Resources/bin"
+ln -s ../../MacOS/labonair-cli "$APP/Contents/Resources/bin/labonair"
 cp packaging/macos/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 cp LICENSE ADDITIONAL-TERMS.md "$APP/Contents/Resources/"
 

@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Snenjih
 
-//! [`SearchOverlay`] — the `Cmd+F` search overlay (T18-002).
+//! [`SearchOverlay`] — the `Cmd+F` search overlay.
 //!
-//! Replaces the titlebar's provisional inline search (T18-001) and the
+//! Replaces the titlebar's provisional inline search and the
 //! editor's own in-buffer find bar with a single transient overlay hosted by
 //! the [`crate::modal_layer::ModalLayer`]. It is a **bare** [`ModalView`]: the
 //! layer moves keyboard focus into it but paints no scrim and does not

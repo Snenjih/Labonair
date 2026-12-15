@@ -650,10 +650,6 @@ impl ProjectSearchSession {
         self.select(index)
     }
 
-    pub fn selected_hit(&self) -> Option<&ProjectSearchHit> {
-        self.selected.and_then(|index| self.hits.get(index))
-    }
-
     pub fn begin_replace(
         &mut self,
         replacement: impl Into<String>,

@@ -1,53 +1,36 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Snenjih
 
-//! Shell-side glue that the [`CommandRegistry`](crate::commands) and the
-//! overlay layers reach through: the palette event handler, the
-//! modal-layer mirrors, the shared `AppShell` helper methods that command
-//! closures call, and the last three genuine window actions.
+//! Shell-side palette event handling, modal mirrors and native window actions.
 //!
-//! T17-007 removed the ~50-entry `.on_action(cx.listener(Self::act_*))` chain.
-//! Owner modules now contribute executable handlers through the command
-//! runtime; remaining shell adapters are dispatched by
-//! [`AppShell::dispatch_command`](crate::commands). Only
-//! `Minimize` / `Zoom` / `Toggle Full Screen` stay as real window
-//! `.on_action`s on the shell root (they only touch `Window`).
+//! Palette runs dispatch through `Commands`; previews use their separate
+//! registry. Minimize and Zoom remain native window actions on the shell root.
 
 use gpui::{App, AppContext as _, Context, DismissEvent, Window};
-use labonair_command_palette::{
-    Command as PaletteCommand, PaletteData, PaletteEvent, PaletteWorkspace,
-};
-use labonair_command_palette_core::CommandOrigin;
-use labonair_command_palette_core::{CommandSubmenu, SubmenuRegistry, SubmenuSnapshot};
+use labonair_command_palette::{DynamicRows, PaletteData, PaletteEvent};
+use labonair_command_palette_core::{CommandSubmenu, PaletteWorkspace};
+use labonair_command_palette_core::{SubmenuRegistry, SubmenuSnapshot};
+use labonair_commands::{Commands, PreviewHandlerRegistry};
+use labonair_commands_core::{CommandError, CommandId};
 use labonair_notifications::{notification_center, Notification};
 use labonair_settings::{
     EditorSettings, GeneralSettings, Settings as _, TerminalSettings, ThemeSettings,
 };
 
 use labonair_workspace::{file_finder::FileFinderView, search_overlay::SearchOverlay};
+use serde_json::Value;
 
 use crate::app_shell::AppShell;
 use crate::menu;
 use crate::modals::{CommandPaletteModal, ForwardEditorModal, ForwardPromptModal, UpdaterModal};
 
 fn register_snapshot(registry: &mut SubmenuRegistry, snapshot: SubmenuSnapshot) {
-    registry
-        .register(snapshot)
-        .expect("built-in submenu ids must be unique");
+    if let Err(error) = registry.register(snapshot) {
+        tracing::error!(%error, "duplicate built-in submenu id ignored");
+    }
 }
 
 impl AppShell {
-    // ── Genuine window actions (kept on the shell root) ────────────────────
-
-    pub(crate) fn act_toggle_fullscreen(
-        &mut self,
-        _: &menu::ToggleFullScreen,
-        window: &mut Window,
-        _: &mut Context<Self>,
-    ) {
-        window.toggle_fullscreen();
-    }
-
     pub(crate) fn act_minimize(
         &mut self,
         _: &menu::Minimize,
@@ -68,7 +51,7 @@ impl AppShell {
 
     // ── Helper methods the command closures call ──────────────────────────
 
-    /// Toggle the command palette through the modal layer (T17-005).
+    /// Toggle the command palette through the modal layer.
     pub(crate) fn toggle_command_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self
             .modal_layer
@@ -94,8 +77,30 @@ impl AppShell {
         // Panel-sourced dynamic choices (snippets / AI sessions / branches /
         // hosts / symbols / app themes) are snapshotted at open time; every
         // pref/theme-derived value the palette needs it now reads itself
-        // through `PalettePrefs` (T17-007 — no per-frame `build_palette_data`).
+        // through `PalettePrefs`; there is no per-frame `build_palette_data`.
         let data = self.build_palette_data(cx);
+        self.present_command_palette(data, page, window, cx);
+    }
+
+    pub(crate) fn show_command_palette_page(
+        &mut self,
+        page_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), CommandError> {
+        let data = self.build_palette_data(cx);
+        let page = data.resolve_page(page_id)?;
+        self.present_command_palette(data, Some(page), window, cx);
+        Ok(())
+    }
+
+    fn present_command_palette(
+        &mut self,
+        data: PaletteData,
+        page: Option<CommandSubmenu>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let palette = self.panels.command_palette.clone();
         palette.update(cx, |p, cx| p.set_data(data, cx));
         self.refresh_background_sessions(cx);
@@ -137,7 +142,7 @@ impl AppShell {
         .detach();
     }
 
-    /// `Cmd+F` — toggle the workspace's transient search overlay (T18-002).
+    /// `Cmd+F` — toggle the workspace's transient search overlay.
     pub(crate) fn toggle_search_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let workspace = self.workspace.clone();
         let theme = self.theme.clone();
@@ -171,19 +176,22 @@ impl AppShell {
     ) {
         let workspace = self.workspace.clone();
         let theme = self.theme.clone();
-        let hosts = workspace.read(cx).forward_editor_hosts(cx);
-        let saved = workspace.read(cx).saved_forwards_by_host(cx);
-        let defaults = workspace.read(cx).forward_editor_defaults(cx);
+        let forwards = workspace.read(cx).port_forwards();
+        let hosts = forwards.read(cx).editor_hosts(cx);
+        let saved = forwards.read(cx).saved_by_host(cx);
+        let defaults = forwards.read(cx).editor_defaults(cx);
         self.modal_layer.update(cx, |layer, cx| {
             layer.open_modal(window, cx, move |window, cx| {
                 let editor = cx.new(|cx| {
                     labonair_forwards_ui::ForwardEditor::new(
                         theme,
-                        hosts,
-                        host_id,
-                        quick.as_ref(),
-                        edit.as_ref(),
-                        defaults,
+                        labonair_forwards_ui::EditorInit {
+                            hosts,
+                            host_id,
+                            quick: quick.as_ref(),
+                            edit: edit.as_ref(),
+                            defaults,
+                        },
                         window,
                         cx,
                     )
@@ -193,8 +201,7 @@ impl AppShell {
                     &editor,
                     move |_, _, event: &labonair_forwards::ForwardEditorEvent, cx| {
                         if let labonair_forwards::ForwardEditorEvent::Submit { .. } = event {
-                            workspace
-                                .update(cx, |w, cx| w.submit_forward_editor(event.clone(), cx));
+                            forwards.update(cx, |f, cx| f.submit_editor(event.clone(), cx));
                         }
                         cx.emit(DismissEvent);
                     },
@@ -223,9 +230,10 @@ impl AppShell {
         }
         let workspace = self.workspace.clone();
         let theme = self.theme.clone();
-        let pending = workspace
+        let forwards = workspace.read(cx).port_forwards();
+        let pending = forwards
             .read(cx)
-            .forwards()
+            .snapshot()
             .iter()
             .find_map(|f| match &f.state {
                 labonair_ssh::ForwardState::AwaitingInput(p) if f.spec.id == forward_id => {
@@ -251,8 +259,8 @@ impl AppShell {
                             answer,
                         } = event
                         {
-                            workspace.update(cx, |w, _| {
-                                w.answer_forward_prompt(
+                            forwards.update(cx, |f, _| {
+                                f.answer_prompt(
                                     forward_id.clone(),
                                     request_id.clone(),
                                     answer.clone(),
@@ -286,7 +294,8 @@ impl AppShell {
             let dialog = modal.read(cx).inner.read(cx);
             (dialog.forward_id().clone(), dialog.request_id().clone())
         };
-        let pending = self.workspace.read(cx).forwards().iter().any(|f| {
+        let forwards = self.workspace.read(cx).port_forwards();
+        let pending = forwards.read(cx).snapshot().iter().any(|f| {
             f.spec.id == id
                 && matches!(&f.state, labonair_ssh::ForwardState::AwaitingInput(p) if p.request_id == request_id)
         });
@@ -405,7 +414,12 @@ impl AppShell {
                 subtitle: row.subtitle,
             })
             .collect();
-        let forward_rows = self.workspace.read(cx).palette_forward_rows(cx);
+        let forward_rows = self
+            .workspace
+            .read(cx)
+            .port_forwards()
+            .read(cx)
+            .palette_rows(cx);
         register_snapshot(
             &mut submenus,
             labonair_forwards::forwards_hosts_submenu(&host_choices),
@@ -431,7 +445,15 @@ impl AppShell {
         register_snapshot(&mut submenus, labonair_forwards::via_jumps_submenu());
 
         let app_theme = ThemeSettings::try_get(cx)
-            .map(|s| s.app_theme().to_string())
+            .map(|s| {
+                if labonair_theme::theme_store(cx).read(cx).mode()
+                    == labonair_theme::ThemeMode::Dark
+                {
+                    s.dark_theme().to_string()
+                } else {
+                    s.light_theme().to_string()
+                }
+            })
             .unwrap_or_else(|| "default".to_string());
         let active_theme_id = if app_theme.is_empty() {
             "default"
@@ -546,41 +568,25 @@ impl AppShell {
         );
         register_snapshot(&mut submenus, editor_themes);
 
-        PaletteData {
-            commands: self
-                .command_registry
-                .with_runtime(cx)
-                .descriptors()
-                .into_iter()
-                .filter(|command| command.appears_in_palette())
-                .map(PaletteCommand::from_descriptor)
-                .collect(),
+        crate::palette_data::build_palette_data(
+            cx.global::<Commands>().descriptors().to_vec(),
             submenus,
-            dynamic_rows: Some(labonair_command_palette::DynamicRows(std::rc::Rc::new(
+            Some(DynamicRows(std::rc::Rc::new(
                 move |submenu, carry, query| {
                     labonair_forwards::dynamic_rows(submenu, carry, query, &host_choices)
                 },
             ))),
-        }
+        )
     }
 
-    /// Forward a single palette pick to the command or dynamic-action
-    /// registry. Feature-specific behavior is contributed by the owning
-    /// module; the shell does not interpret submenu variants.
-    pub(crate) fn handle_palette_event(
-        &mut self,
-        event: PaletteEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    /// Dispatch palette commands and route live previews to their owner.
+    pub(crate) fn handle_palette_event(&mut self, event: PaletteEvent, cx: &mut Context<Self>) {
         match event {
-            PaletteEvent::Run(id) => self.dispatch_command(id, CommandOrigin::Palette, window, cx),
-            PaletteEvent::Action(action) => {
-                if !self
-                    .command_registry
-                    .dispatch_palette_action(&action, window, cx)
-                {
-                    tracing::warn!(?action, "unhandled dynamic command-palette action");
+            PaletteEvent::Run { id, args, target } => dispatch_palette_run(id, args, target, cx),
+            PaletteEvent::Preview(request) | PaletteEvent::PreviewReset(request) => {
+                let preview_handlers = cx.try_global::<PreviewHandlerRegistry>().cloned();
+                if !preview_handlers.is_some_and(|registry| registry.dispatch(&request, cx)) {
+                    tracing::warn!(?request, "unhandled command-palette preview request");
                 }
             }
             PaletteEvent::HistoryCleared(result) => {
@@ -593,13 +599,121 @@ impl AppShell {
                         cx,
                     ),
                     Err(error) => center.push(
-                        Notification::error(
-                            "Clear Command Palette History",
+                        Notification::problem(
+                            &crate::problems::CLEAR_COMMAND_PALETTE_HISTORY,
                             format!("Could not clear local history: {error}"),
                         ),
                         cx,
                     ),
                 });
+            }
+        }
+    }
+}
+
+fn dispatch_palette_run(
+    id: CommandId,
+    args: Value,
+    target: labonair_commands_core::CommandTarget,
+    cx: &mut App,
+) {
+    labonair_commands::dispatch_user_to(cx, id, args, target);
+}
+
+#[cfg(test)]
+mod tests {
+    use std::rc::Rc;
+
+    use gpui::{Task, TestAppContext};
+    use labonair_command_palette_core::SubmenuAction;
+    use labonair_commands::{CommandServices, Commands};
+    use labonair_commands_core::{
+        Access, ArgKind, ArgSpec, CommandDescriptor, CommandId, CommandTarget, Scope,
+    };
+
+    use super::*;
+
+    mod palette_fixture {
+        include!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/common/palette_fixture.rs"
+        ));
+    }
+    use palette_fixture::{static_row_command_descriptors, static_submenus};
+
+    fn assert_action_registered(
+        action: &SubmenuAction,
+        ids: &std::collections::HashSet<CommandId>,
+        page: &str,
+    ) {
+        if let SubmenuAction::Run { id, .. } = action {
+            assert!(
+                ids.contains(id),
+                "{page} has an unregistered row command {id}"
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn a_palette_row_with_invalid_arguments_reports_bad_args_in_a_notification(
+        cx: &mut TestAppContext,
+    ) {
+        let notifications = cx.update(labonair_notifications::init);
+        let id = CommandId::new("test::PaletteArguments");
+        let mut commands = Commands::default();
+        commands
+            .register(
+                CommandDescriptor::new(id, "Palette Arguments", "Test")
+                    .with_arg(ArgSpec::required("value", ArgKind::String, "Value"))
+                    .with_access(Access::Change)
+                    .with_scope(Scope::App),
+                Rc::new(|_, _| Task::ready(Ok(Value::Null))),
+            )
+            .expect("command registers");
+        cx.update(|cx| {
+            cx.set_global(commands);
+            cx.set_global(CommandServices {
+                error_sink: Some(crate::command_services::command_error_notification_sink()),
+                ..Default::default()
+            });
+            let event = PaletteEvent::Run {
+                id,
+                args: Value::Null,
+                target: CommandTarget::default(),
+            };
+            match event {
+                PaletteEvent::Run { id, args, target } => {
+                    dispatch_palette_run(id, args, target, cx)
+                }
+                _ => panic!("expected a palette run event"),
+            }
+        });
+        cx.run_until_parked();
+
+        let errors = cx.update(|cx| notifications.read(cx).snapshots());
+        assert_eq!(errors.len(), 1);
+        assert_eq!(errors[0].severity, labonair_notifications::Severity::Error);
+        assert!(errors[0].body.contains("bad_args"));
+    }
+
+    #[test]
+    fn every_static_submenu_row_carries_a_registered_command() {
+        let registered: std::collections::HashSet<_> = static_row_command_descriptors()
+            .into_iter()
+            .map(|descriptor| descriptor.id)
+            .collect();
+        let submenus = static_submenus();
+
+        for snapshot in submenus.iter() {
+            for item in &snapshot.items {
+                assert_action_registered(&item.action, &registered, &snapshot.descriptor.id);
+                if let Some(secondary) = &item.secondary {
+                    assert_action_registered(
+                        &secondary.action,
+                        &registered,
+                        &snapshot.descriptor.id,
+                    );
+                }
             }
         }
     }

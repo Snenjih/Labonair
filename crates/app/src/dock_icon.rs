@@ -3,18 +3,16 @@
 
 //! macOS Dock / cmd-tab icon.
 //!
-//! GPUI 0.2.2 exposes no runtime app-icon API, and this project runs
-//! un-bundled (`cargo run`), so the Dock and app switcher would otherwise show
-//! the generic executable icon. [`set_dock_icon`] loads the vendored PNG
-//! (copied verbatim from the reference app's `src-tauri/icons/`) into an
-//! `NSImage` and assigns it to `NSApplication.applicationIconImage` once, at
-//! startup.
+//! GPUI 0.2.2 exposes no runtime app-icon API, and this project runs un-bundled
+//! (`cargo run`), so the Dock and app switcher would otherwise show the generic
+//! executable icon. [`set_dock_icon`] loads the vendored PNG into an `NSImage`
+//! and assigns it to `NSApplication.applicationIconImage` once, at startup.
 //!
 //! A packaged `.app` build gets the same artwork from the embedded
 //! `icon.icns` (see `[package.metadata.bundle]` in `Cargo.toml`); running this
 //! there simply re-sets an identical image and is harmless.
 
-/// The vendored master icon (512×512, `reference-src/src-tauri/icons/256x256@2x.png`).
+/// The vendored master icon (512×512).
 #[cfg(target_os = "macos")]
 const ICON_PNG: &[u8] = include_bytes!("../assets/app-icon/256x256@2x.png");
 
@@ -23,7 +21,7 @@ const ICON_PNG: &[u8] = include_bytes!("../assets/app-icon/256x256@2x.png");
 /// macOS only; a no-op on other platforms. Must be called on the main thread
 /// (GPUI's `Application::run` closure is).
 #[cfg(target_os = "macos")]
-pub fn set_dock_icon() {
+pub(crate) fn set_dock_icon() {
     use objc2::MainThreadMarker;
     use objc2_app_kit::{NSApplication, NSImage};
     use objc2_foundation::NSData;

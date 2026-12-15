@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Snenjih
 
-//! Native OS notification delivery (ADR 0014). macOS uses
+//! Native OS notification delivery (ADR 0004). macOS uses
 //! `UNUserNotificationCenter`, so the notification carries the app bundle's icon
 //! and a click activates Labonair. Unbundled runs (`cargo run`) skip delivery.
 
@@ -38,7 +38,10 @@ pub fn set_os_click_handler(f: impl Fn(String) + Send + Sync + 'static) {
     }
 }
 
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(
+    not(target_os = "macos"),
+    allow(dead_code, reason = "only the macOS notification delegate calls it")
+)]
 fn dispatch_click(target: Option<&str>) {
     if let ClickRoute::Navigate(t) = route_click(target) {
         let cb = handler().lock().ok().and_then(|slot| slot.clone());
@@ -99,7 +102,10 @@ mod mac {
                     .and_then(|v| v.downcast::<NSString>().ok())
                     .map(|s| s.to_string());
                 if let Some(mtm) = MainThreadMarker::new() {
-                    #[allow(deprecated)]
+                    #[allow(
+                        deprecated,
+                        reason = "`activate` needs macOS 14; the bundle still supports older releases"
+                    )]
                     NSApplication::sharedApplication(mtm).activateIgnoringOtherApps(true);
                 }
                 dispatch_click(target.as_deref());
@@ -113,13 +119,11 @@ mod mac {
         bundle.bundleIdentifier().is_some() && bundle.bundlePath().to_string().ends_with(".app")
     }
 
-    pub fn deliver(title: &str, body: &str, target: Option<&str>) {
+    pub(super) fn deliver(title: &str, body: &str, target: Option<&str>) {
         static WARNED: AtomicBool = AtomicBool::new(false);
         if !bundled() {
             if !WARNED.swap(true, Ordering::Relaxed) {
-                eprintln!(
-                    "labonair: OS notifications need the app bundle; skipping (unbundled run)"
-                );
+                tracing::warn!("OS notifications need the app bundle; skipping (unbundled run)");
             }
             return;
         }

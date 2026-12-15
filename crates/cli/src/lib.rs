@@ -2,8 +2,14 @@
 // Copyright (C) 2026 Snenjih
 
 //! Argument dispatch and the headless local-control client for `labonair`.
+#![expect(
+    clippy::print_stdout,
+    clippy::print_stderr,
+    reason = "the `labonair` CLI reports results and errors on stdout/stderr; that output is its interface"
+)]
 
 pub mod agent_skill;
+pub mod launch;
 pub mod path_install;
 
 use labonair_control::ControlClient;
@@ -15,7 +21,7 @@ pub enum Dispatch {
     RunCli(Vec<String>),
 }
 
-/// Decides whether the shared binary should start the app or run the CLI.
+/// Decides whether the CLI should start the app or run a control command.
 pub fn dispatch<I, S>(args: I) -> Result<Dispatch, String>
 where
     I: IntoIterator<Item = S>,
@@ -182,6 +188,170 @@ impl std::fmt::Display for CliError {
     }
 }
 
+/// Control method behind `labonair wait` and `labonair run --wait`.
+pub const WAIT_METHOD: &str = "terminal.wait";
+
+fn control_method(command: &[String]) -> Result<&'static str, CliError> {
+    let method = match command {
+        [config, reload] if config == "config" && reload == "reload" => "command.run",
+        [api, list, ..] if api == "api" && list == "list" => "api.list",
+        [api, describe, _] if api == "api" && describe == "describe" => "api.describe",
+        [api, call, _] if api == "api" && call == "call" => "api.call",
+        [server, version] if server == "server" && version == "version" => "server.version",
+        [events, ..] if events == "events" => "events.subscribe",
+        [run, _, ..] if run == "do" => "command.run",
+        [run, ..] if run == "run" => "command.run",
+        [ls] if ls == "ls" => "command.run",
+        [keymap] if keymap == "keymap" => "command.run",
+        [new_tab, ..] if new_tab == "new-tab" => "command.run",
+        [split, ..] if split == "split" => "command.run",
+        [resize, ..] if resize == "resize" => "command.run",
+        [send, ..] if send == "send" => "command.run",
+        [send_key, ..] if send_key == "send-key" => "command.run",
+        [capture, ..] if capture == "capture" => "command.run",
+        [wait, ..] if wait == "wait" => WAIT_METHOD,
+        [focus, ..] if focus == "focus" => "command.run",
+        [close, ..] if close == "close" => "command.run",
+        [zoom, ..] if zoom == "zoom" => "command.run",
+        [rename, ..] if rename == "rename" => "command.run",
+        [version] if version == "version" => "server.version",
+        [resume, list] if resume == "resume" && list == "list" => "command.run",
+        [resume, clear, ..] if resume == "resume" && clear == "clear" => "command.run",
+        _ => {
+            return Err(CliError::usage(format!(
+                "unsupported command; see `labonair help`: {}",
+                command.join(" ")
+            )))
+        }
+    };
+    Ok(method)
+}
+
+fn command_request(
+    command: &[String],
+    target: serde_json::Value,
+) -> Result<Option<serde_json::Value>, CliError> {
+    let request = match command {
+        [name] if name == "ls" => {
+            Some(serde_json::json!({"command":"pane::List","args":{},"target":target}))
+        }
+        [name] if name == "keymap" => {
+            Some(serde_json::json!({"command":"keymap::List","args":{},"target":target}))
+        }
+        [name, action] if name == "config" && action == "reload" => {
+            Some(serde_json::json!({"command":"config::Reload","args":{},"target":target}))
+        }
+        [name, action] if name == "resume" && action == "list" => Some(
+            serde_json::json!({"command":"terminal::ListResumeReports","args":{},"target":target}),
+        ),
+        [name, action, session, owner_pid] if name == "resume" && action == "clear" => {
+            let session = session
+                .parse::<u64>()
+                .ok()
+                .filter(|id| *id > 0)
+                .ok_or_else(|| CliError::usage("resume clear requires a positive session id"))?;
+            let owner_pid = owner_pid
+                .parse::<u32>()
+                .ok()
+                .filter(|pid| *pid > 0)
+                .ok_or_else(|| CliError::usage("resume clear requires a positive owner PID"))?;
+            Some(
+                serde_json::json!({"command":"terminal::ClearResumeReport","args":{"session":session,"ownerPid":owner_pid},"target":target}),
+            )
+        }
+        [name, action, ..] if name == "resume" => {
+            return Err(CliError::usage(
+                "usage: labonair resume list | resume clear <session-id> <owner-pid>",
+            ));
+        }
+        [name, rest @ ..] if name == "capture" => {
+            let params = parse_capture_params(rest, target)?;
+            let args = serde_json::json!({
+                "lines": params.get("lines").cloned().unwrap_or(serde_json::json!(200)),
+                "trim": params.get("trim").cloned().unwrap_or(serde_json::json!(false)),
+            });
+            let target = params.get("target").cloned().unwrap_or_default();
+            let unwrap = params.get("unwrap").and_then(serde_json::Value::as_bool) == Some(true);
+            Some(
+                serde_json::json!({"command":"pane::Capture","args":args,"target":target,"unwrap":unwrap}),
+            )
+        }
+        [name, rest @ ..] if name == "resize" => {
+            let parsed = parse_resize_params(rest, target)?;
+            let direction = parsed
+                .get("direction")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default();
+            let command = match direction {
+                "left" => "pane::ResizeLeft",
+                "right" => "pane::ResizeRight",
+                "up" => "pane::ResizeUp",
+                "down" => "pane::ResizeDown",
+                _ => return Err(CliError::usage("resize requires one direction")),
+            };
+            let args = serde_json::json!({
+                "amount": parsed.get("amount").cloned().unwrap_or(serde_json::json!(0.1)),
+            });
+            let target = parsed.get("target").cloned().unwrap_or_default();
+            Some(serde_json::json!({"command":command,"args":args,"target":target}))
+        }
+        _ => None,
+    };
+    Ok(request)
+}
+
+fn format_cli_output(
+    json_mode: bool,
+    command_id: Option<&str>,
+    quiet_api_list: bool,
+    result: &serde_json::Value,
+) -> Result<String, CliError> {
+    if json_mode {
+        return serde_json::to_string(result)
+            .map(|line| format!("{line}\n"))
+            .map_err(|error| CliError::failed(error.to_string()));
+    }
+    if command_id == Some("pane::Capture") {
+        let text = result
+            .as_str()
+            .or_else(|| result.get("text").and_then(serde_json::Value::as_str))
+            .unwrap_or_default();
+        return Ok(format!("{text}\n"));
+    }
+    if quiet_api_list {
+        let names = result
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|method| method.get("name").and_then(serde_json::Value::as_str));
+        return Ok(names.map(|name| format!("{name}\n")).collect());
+    }
+    match result {
+        serde_json::Value::Array(items) => items
+            .iter()
+            .map(serde_json::to_string)
+            .collect::<Result<Vec<_>, _>>()
+            .map(|lines| {
+                if lines.is_empty() {
+                    String::new()
+                } else {
+                    format!("{}\n", lines.join("\n"))
+                }
+            })
+            .map_err(|error| CliError::failed(error.to_string())),
+        value => serde_json::to_string_pretty(value)
+            .map(|line| format!("{line}\n"))
+            .map_err(|error| CliError::failed(error.to_string())),
+    }
+}
+
+fn run_wait_request(pane: &str) -> (&'static str, serde_json::Value) {
+    (
+        WAIT_METHOD,
+        serde_json::json!({"target":{"pane":pane},"timeoutMs":86_400_000}),
+    )
+}
+
 fn run_inner(args: &[String]) -> Result<(), CliError> {
     let (json, command, target, instance) = parse_global_options(args)?;
     if command.is_empty() || command[0] == "help" || command[0] == "--help" || command[0] == "-h" {
@@ -224,176 +394,130 @@ fn run_inner(args: &[String]) -> Result<(), CliError> {
             .unwrap_or_else(default_settings_path);
         return check_settings(&path, json);
     }
-    let method = match command {
-        [config, reload] if config == "config" && reload == "reload" => "config.reload",
-        [api, list, ..] if api == "api" && list == "list" => "api.list",
-        [api, describe, _] if api == "api" && describe == "describe" => "api.describe",
-        [api, call, _] if api == "api" && call == "call" => "api.call",
-        [server, version] if server == "server" && version == "version" => "server.version",
-        [events, ..] if events == "events" => "events.subscribe",
-        [run, _, ..] if run == "do" => "command.run",
-        [run, ..] if run == "run" => "command.run",
-        [ls] if ls == "ls" => "pane.list",
-        [keymap] if keymap == "keymap" => "keymap.list",
-        [new_tab, ..] if new_tab == "new-tab" => "command.run",
-        [split, ..] if split == "split" => "command.run",
-        [resize, ..] if resize == "resize" => "pane.resize",
-        [send, ..] if send == "send" => "command.run",
-        [send_key, ..] if send_key == "send-key" => "command.run",
-        [capture, ..] if capture == "capture" => "pane.capture",
-        [wait, ..] if wait == "wait" => "wait",
-        [focus, ..] if focus == "focus" => "command.run",
-        [close, ..] if close == "close" => "command.run",
-        [zoom, ..] if zoom == "zoom" => "command.run",
-        [rename, ..] if rename == "rename" => "command.run",
-        [version] if version == "version" => "server.version",
-        [resume, list] if resume == "resume" && list == "list" => "resume.list",
-        [resume, clear, ..] if resume == "resume" && clear == "clear" => "resume.clear",
-        _ => {
-            return Err(CliError::usage(format!(
-                "unsupported command; see `labonair help`: {}",
-                command.join(" ")
-            )))
-        }
-    };
+    let method = control_method(command)?;
 
-    let params = match command {
-        [_, list, rest @ ..]
-            if list == "list" && command.first().is_some_and(|name| name == "api") =>
-        {
-            if !(rest.is_empty() || rest.len() == 1 && rest[0] == "-q") {
-                return Err(CliError::usage("usage: labonair api list [-q]"));
+    let params = if let Some(params) = command_request(command, target.clone())? {
+        params
+    } else {
+        match command {
+            [_, list, rest @ ..]
+                if list == "list" && command.first().is_some_and(|name| name == "api") =>
+            {
+                if !(rest.is_empty() || rest.len() == 1 && rest[0] == "-q") {
+                    return Err(CliError::usage("usage: labonair api list [-q]"));
+                }
+                serde_json::json!({})
             }
-            serde_json::json!({})
-        }
-        [_, describe, name] if describe == "describe" => serde_json::json!({"method": name}),
-        [_, call, name, rest @ ..] if call == "call" => {
-            let payload = rest
-                .first()
-                .map(|value| parse_json_arg(value))
-                .transpose()?;
-            let value = serde_json::json!({"method": name, "params": payload.unwrap_or_else(|| serde_json::json!({}))});
-            // api.call is a client convenience and is translated below.
-            value
-        }
-        [events, rest @ ..] if events == "events" => {
-            let mut names = None;
-            let mut index = 0;
-            while index < rest.len() {
-                match rest[index].as_str() {
-                    "--all" => index += 1,
-                    "--filter" => {
-                        let Some(name) = rest.get(index + 1) else {
-                            return Err(CliError::usage("--filter requires an event name"));
-                        };
-                        names.get_or_insert_with(Vec::new).push(name.clone());
-                        index += 2;
-                    }
-                    other => {
-                        return Err(CliError::usage(format!(
-                            "unexpected events option: {other}"
-                        )))
+            [_, describe, name] if describe == "describe" => serde_json::json!({"method": name}),
+            [_, call, name, rest @ ..] if call == "call" => {
+                let payload = rest
+                    .first()
+                    .map(|value| parse_json_arg(value))
+                    .transpose()?;
+                let value = serde_json::json!({"method": name, "params": payload.unwrap_or_else(|| serde_json::json!({}))});
+                // api.call is a client convenience and is translated below.
+                value
+            }
+            [events, rest @ ..] if events == "events" => {
+                let mut names = None;
+                let mut index = 0;
+                while index < rest.len() {
+                    match rest[index].as_str() {
+                        "--all" => index += 1,
+                        "--filter" => {
+                            let Some(name) = rest.get(index + 1) else {
+                                return Err(CliError::usage("--filter requires an event name"));
+                            };
+                            names.get_or_insert_with(Vec::new).push(name.clone());
+                            index += 2;
+                        }
+                        other => {
+                            return Err(CliError::usage(format!(
+                                "unexpected events option: {other}"
+                            )))
+                        }
                     }
                 }
+                serde_json::json!({"names": names})
             }
-            serde_json::json!({"names": names})
-        }
-        [name] if name == "ls" || name == "keymap" => serde_json::json!({}),
-        [name, action] if name == "resume" && action == "list" => serde_json::json!({}),
-        [name, action, session, owner_pid] if name == "resume" && action == "clear" => {
-            let session = session
-                .parse::<u64>()
-                .ok()
-                .filter(|id| *id > 0)
-                .ok_or_else(|| CliError::usage("resume clear requires a positive session id"))?;
-            let owner_pid = owner_pid
-                .parse::<u32>()
-                .ok()
-                .filter(|pid| *pid > 0)
-                .ok_or_else(|| CliError::usage("resume clear requires a positive owner PID"))?;
-            serde_json::json!({"session": session, "ownerPid": owner_pid})
-        }
-        [name, action, ..] if name == "resume" => {
-            return Err(CliError::usage(
-                "usage: labonair resume list | resume clear <session-id> <owner-pid>",
-            ));
-        }
-        [name, rest @ ..] if name == "new-tab" => {
-            let (name, args) = parse_terminal_creation(rest, false)?;
-            serde_json::json!({"command": name, "args": args, "target": target})
-        }
-        [name, rest @ ..] if name == "run" => parse_run_params(rest, target.clone())?,
-        [name, rest @ ..] if name == "split" => {
-            let (name, args) = parse_terminal_creation(rest, true)?;
-            serde_json::json!({"command": name, "args": args, "target": target})
-        }
-        [name] if name == "send" => {
-            let mut text = String::new();
-            std::io::Read::read_to_string(&mut std::io::stdin().lock(), &mut text).map_err(
-                |error| CliError::failed(format!("could not read text from stdin: {error}")),
-            )?;
-            serde_json::json!({"command": "pane::SendText", "args": {"text": text}, "target": target})
-        }
-        [name, text] if name == "send" => {
-            let text = if text == "-" {
+            [name, rest @ ..] if name == "new-tab" => {
+                let (name, args) = parse_terminal_creation(rest, false)?;
+                serde_json::json!({"command": name, "args": args, "target": target})
+            }
+            [name, rest @ ..] if name == "run" => parse_run_params(rest, target.clone())?,
+            [name, rest @ ..] if name == "split" => {
+                let (name, args) = parse_terminal_creation(rest, true)?;
+                serde_json::json!({"command": name, "args": args, "target": target})
+            }
+            [name] if name == "send" => {
                 let mut text = String::new();
                 std::io::Read::read_to_string(&mut std::io::stdin().lock(), &mut text).map_err(
                     |error| CliError::failed(format!("could not read text from stdin: {error}")),
                 )?;
-                text
-            } else {
-                text.clone()
-            };
-            serde_json::json!({"command": "pane::SendText", "args": {"text": text}, "target": target})
-        }
-        [name, keys @ ..] if name == "send-key" && !keys.is_empty() => {
-            serde_json::json!({"command": "pane::SendKey", "args": {"key": keys.join(" ")}, "target": target})
-        }
-        [name, rest @ ..] if name == "capture" => parse_capture_params(rest, target.clone())?,
-        [name, rest @ ..] if name == "wait" => parse_wait_params(rest, target.clone())?,
-        [name, rest @ ..] if name == "resize" => parse_resize_params(rest, target.clone())?,
-        [name, pane] if name == "focus" || name == "close" => {
-            let (target, action) = if pane.starts_with("tab:") {
-                let target = target_with_tab(target, pane)?;
-                let action = if name == "focus" {
-                    "tab::Focus"
-                } else {
-                    "tab::Close"
-                };
-                (target, action)
-            } else {
-                let target = target_with_pane(target, pane)?;
-                let action = if name == "focus" {
-                    "pane::Focus"
-                } else {
-                    "pane::Close"
-                };
-                (target, action)
-            };
-            serde_json::json!({"command": action, "args": {}, "target": target})
-        }
-        [name] if name == "zoom" => {
-            serde_json::json!({"command": "pane::Zoom", "args": {}, "target": target})
-        }
-        [name, flag] if name == "zoom" && (flag == "--on" || flag == "--off") => {
-            serde_json::json!({"command": "pane::Zoom", "args": {"on": flag == "--on"}, "target": target})
-        }
-        [name, label] if name == "rename" => {
-            serde_json::json!({"command": "tab::Rename", "args": {"label": label}, "target": target})
-        }
-        [name, ..] if ["focus", "close", "zoom", "rename", "send-key"].contains(&name.as_str()) => {
-            return Err(CliError::usage(format!(
-                "invalid arguments for `{name}`; see `labonair help`"
-            )))
-        }
-        [_, name, rest @ ..] => {
-            let args = parse_command_args(rest)?;
-            if !args.is_object() {
-                return Err(CliError::usage("command arguments must be a JSON object"));
+                serde_json::json!({"command": "pane::SendText", "args": {"text": text}, "target": target})
             }
-            serde_json::json!({"command": name, "args": args, "target": target})
+            [name, text] if name == "send" => {
+                let text = if text == "-" {
+                    let mut text = String::new();
+                    std::io::Read::read_to_string(&mut std::io::stdin().lock(), &mut text)
+                        .map_err(|error| {
+                            CliError::failed(format!("could not read text from stdin: {error}"))
+                        })?;
+                    text
+                } else {
+                    text.clone()
+                };
+                serde_json::json!({"command": "pane::SendText", "args": {"text": text}, "target": target})
+            }
+            [name, keys @ ..] if name == "send-key" && !keys.is_empty() => {
+                serde_json::json!({"command": "pane::SendKey", "args": {"key": keys.join(" ")}, "target": target})
+            }
+            [name, rest @ ..] if name == "wait" => parse_wait_params(rest, target.clone())?,
+            [name, pane] if name == "focus" || name == "close" => {
+                let (target, action) = if pane.starts_with("tab:") {
+                    let target = target_with_tab(target, pane)?;
+                    let action = if name == "focus" {
+                        "tab::Focus"
+                    } else {
+                        "tab::Close"
+                    };
+                    (target, action)
+                } else {
+                    let target = target_with_pane(target, pane)?;
+                    let action = if name == "focus" {
+                        "pane::Focus"
+                    } else {
+                        "pane::Close"
+                    };
+                    (target, action)
+                };
+                serde_json::json!({"command": action, "args": {}, "target": target})
+            }
+            [name] if name == "zoom" => {
+                serde_json::json!({"command": "pane::Zoom", "args": {}, "target": target})
+            }
+            [name, flag] if name == "zoom" && (flag == "--on" || flag == "--off") => {
+                serde_json::json!({"command": "pane::Zoom", "args": {"on": flag == "--on"}, "target": target})
+            }
+            [name, label] if name == "rename" => {
+                serde_json::json!({"command": "tab::Rename", "args": {"label": label}, "target": target})
+            }
+            [name, ..]
+                if ["focus", "close", "zoom", "rename", "send-key"].contains(&name.as_str()) =>
+            {
+                return Err(CliError::usage(format!(
+                    "invalid arguments for `{name}`; see `labonair help`"
+                )))
+            }
+            [_, name, rest @ ..] => {
+                let args = parse_command_args(rest)?;
+                if !args.is_object() {
+                    return Err(CliError::usage("command arguments must be a JSON object"));
+                }
+                serde_json::json!({"command": name, "args": args, "target": target})
+            }
+            _ => serde_json::json!({}),
         }
-        _ => serde_json::json!({}),
     };
 
     let wait_after_run = command.first().is_some_and(|name| name == "run")
@@ -407,6 +531,10 @@ fn run_inner(args: &[String]) -> Result<(), CliError> {
         object.remove("wait");
         object.remove("unwrap");
     }
+    let command_id = params
+        .get("command")
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned);
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -458,11 +586,9 @@ fn run_inner(args: &[String]) -> Result<(), CliError> {
                     .get("pane")
                     .and_then(serde_json::Value::as_str)
                     .ok_or_else(|| CliError::failed("run did not return a pane id"))?;
+                let (wait_method, wait_params) = run_wait_request(pane);
                 client
-                    .call(
-                        "wait",
-                        serde_json::json!({"target":{"pane":pane},"timeoutMs":86_400_000}),
-                    )
+                    .call(wait_method, wait_params)
                     .await
                     .map_err(CliError::from_control)
             } else {
@@ -481,43 +607,10 @@ fn run_inner(args: &[String]) -> Result<(), CliError> {
     let quiet_api_list = command.first().is_some_and(|name| name == "api")
         && command.get(1).is_some_and(|name| name == "list")
         && command.iter().any(|arg| arg == "-q");
-    if json {
-        println!(
-            "{}",
-            serde_json::to_string(&result).map_err(|error| CliError::failed(error.to_string()))?
-        );
-    } else if method == "pane.capture" {
-        println!(
-            "{}",
-            result
-                .as_str()
-                .or_else(|| result.get("text").and_then(serde_json::Value::as_str))
-                .unwrap_or_default()
-        );
-    } else if quiet_api_list {
-        let names = result
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|method| method.get("name").and_then(serde_json::Value::as_str))
-            .collect::<Vec<_>>();
-        for name in names {
-            println!("{name}");
-        }
-    } else {
-        match &result {
-            serde_json::Value::Array(items) => {
-                for item in items {
-                    println!("{}", item);
-                }
-            }
-            value => println!(
-                "{}",
-                serde_json::to_string_pretty(&value)
-                    .map_err(|error| CliError::failed(error.to_string()))?
-            ),
-        }
-    }
+    print!(
+        "{}",
+        format_cli_output(json, command_id.as_deref(), quiet_api_list, &result,)?
+    );
     if command.first().is_some_and(|name| name == "run") && result.get("event").is_some() {
         let code = result
             .pointer("/event/data/exit_code")
@@ -1284,10 +1377,7 @@ fn find_project_root(start: &std::path::Path) -> PathBuf {
 }
 
 fn default_settings_path() -> PathBuf {
-    dirs::config_dir()
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join("labonair")
-        .join("config.json")
+    labonair_filesystem::paths::config_dir().join(labonair_settings_json::config_file::CONFIG_FILE)
 }
 
 fn check_settings(path: &std::path::Path, json: bool) -> Result<(), CliError> {
@@ -1410,6 +1500,41 @@ const HELP: &str = "Labonair CLI\n\nUSAGE:\n  labonair ls | version\n  labonair 
 mod tests {
     use super::*;
 
+    fn cli_output_golden(name: &str, ordered: bool) -> String {
+        let outputs: serde_json::Value =
+            serde_json::from_str(include_str!("../tests/golden/control-cli-output.json"))
+                .expect("CLI output goldens");
+        let variant = match (name, ordered) {
+            ("keymap", true) => "keymap_preserved_order",
+            ("keymap", false) => "keymap_sorted",
+            ("resume_list", true) => "resume_list_preserved_order",
+            ("resume_list", false) => "resume_list_sorted",
+            ("config_reload", true) => "config_reload_preserved_order",
+            ("config_reload", false) => "config_reload_sorted",
+            _ => name,
+        };
+        outputs[variant]
+            .as_str()
+            .expect("named CLI output golden")
+            .to_owned()
+    }
+
+    fn serde_json_preserves_object_order() -> bool {
+        let object = serde_json::json!({"second": 2, "first": 1});
+        object
+            .as_object()
+            .and_then(|object| object.keys().next().map(String::as_str))
+            == Some("second")
+    }
+
+    #[test]
+    fn the_default_settings_path_is_the_apps_config_file() {
+        let path = default_settings_path();
+        assert!(path.starts_with(labonair_filesystem::paths::config_dir()));
+        #[cfg(not(target_os = "windows"))]
+        assert!(path.ends_with(".config/labonair/config.json"), "{path:?}");
+    }
+
     #[test]
     fn resume_wrap_requires_program_and_preserves_argument_vector() {
         let args = [
@@ -1526,6 +1651,85 @@ mod tests {
     }
 
     #[test]
+    fn ls_capture_resize_map_to_commands() {
+        let target = serde_json::json!({"pane":"build"});
+        assert_eq!(
+            control_method(&["ls".into()]).expect("ls method"),
+            "command.run"
+        );
+        assert_eq!(
+            command_request(&["ls".into()], target.clone()).expect("ls request"),
+            Some(serde_json::json!({"command":"pane::List","args":{},"target":{"pane":"build"}}))
+        );
+        assert_eq!(
+            command_request(
+                &["capture".into(), "--lines".into(), "10".into()],
+                target.clone(),
+            )
+            .expect("capture request"),
+            Some(
+                serde_json::json!({"command":"pane::Capture","args":{"lines":10,"trim":false},"target":{"pane":"build"},"unwrap":false})
+            )
+        );
+        assert_eq!(
+            command_request(
+                &["resize".into(), "--right".into(), "--amount=0.25".into()],
+                target,
+            )
+            .expect("resize request"),
+            Some(
+                serde_json::json!({"command":"pane::ResizeRight","args":{"amount":0.25},"target":{"pane":"build"}})
+            )
+        );
+    }
+
+    #[test]
+    fn ls_json_output_is_unchanged() {
+        let value = serde_json::json!([{"id":"pane:abcd","label":"build"}]);
+        assert_eq!(
+            format_cli_output(true, Some("pane::List"), false, &value).expect("format"),
+            cli_output_golden("ls_json", false)
+        );
+    }
+
+    #[test]
+    fn capture_text_output_is_unchanged() {
+        let value = serde_json::json!({"pane":"pane:abcd","lines":["hello"],"text":"hello"});
+        assert_eq!(
+            format_cli_output(false, Some("pane::Capture"), false, &value).expect("format"),
+            cli_output_golden("capture_text", false)
+        );
+    }
+
+    #[test]
+    fn keymap_output_is_unchanged() {
+        let value = serde_json::json!([{"keystrokes":"cmd-k","command":"palette::Toggle"}]);
+        assert_eq!(
+            format_cli_output(false, Some("keymap::List"), false, &value).expect("format"),
+            cli_output_golden("keymap", serde_json_preserves_object_order())
+        );
+    }
+
+    #[test]
+    fn resume_list_output_is_unchanged() {
+        let value = serde_json::json!([{"session":7,"ownerPid":42,"program":"cargo"}]);
+        assert_eq!(
+            format_cli_output(false, Some("terminal::ListResumeReports"), false, &value)
+                .expect("format"),
+            cli_output_golden("resume_list", serde_json_preserves_object_order())
+        );
+    }
+
+    #[test]
+    fn config_reload_output_is_unchanged() {
+        let value = serde_json::json!({"settings":"reloaded","keymap":"reloaded"});
+        assert_eq!(
+            format_cli_output(false, Some("config::Reload"), false, &value).expect("format"),
+            cli_output_golden("config_reload", serde_json_preserves_object_order())
+        );
+    }
+
+    #[test]
     fn terminal_creation_cli_maps_arguments_to_registered_commands() {
         let (command, args) = parse_terminal_creation(
             &[
@@ -1629,6 +1833,26 @@ mod tests {
             serde_json::json!({})
         )
         .is_err());
+    }
+
+    #[test]
+    fn wait_cli_uses_the_terminal_wait_method() {
+        let command = ["wait".to_owned(), "pane:abcd1234".to_owned()];
+        assert_eq!(control_method(&command).expect("method"), "terminal.wait");
+    }
+
+    #[test]
+    fn run_wait_uses_the_terminal_wait_method() {
+        let command = [
+            "run".to_owned(),
+            "--wait".to_owned(),
+            "--".to_owned(),
+            "ls".to_owned(),
+        ];
+        assert_eq!(control_method(&command).expect("method"), "command.run");
+        let (method, params) = run_wait_request("pane:abcd1234");
+        assert_eq!(method, "terminal.wait");
+        assert_eq!(params["target"]["pane"], "pane:abcd1234");
     }
 
     #[test]

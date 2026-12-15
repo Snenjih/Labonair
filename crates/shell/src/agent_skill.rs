@@ -57,7 +57,8 @@ pub(crate) fn request_setup(targets: Vec<TargetStatus>, cx: &mut App) {
 pub(crate) fn notify_error(message: String, cx: &mut App) {
     notification_center(cx).update(cx, |center, cx| {
         center.push(
-            Notification::error("Could not prepare agent skill", message).source("Labonair CLI"),
+            Notification::problem(&crate::problems::COULD_NOT_PREPARE_AGENT_SKILL, message)
+                .source("Labonair CLI"),
             cx,
         );
     });

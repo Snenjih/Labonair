@@ -1,14 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Snenjih
 
-//! `labonair-settings-content` — the fully typed settings tree (T19-001).
+//! `labonair-settings-content` — the fully typed settings tree.
 //!
 //! It has **no** GPUI, UI, or application-composition dependency
-//! (`docs/settings.md`
-//! track) — it is a pure data model that `T19-002`'s `SettingsStore` layers
-//! (default < user < project). Historical flat `Preferences` input is read
-//! only by `labonair_settings::legacy_migrations` and never becomes a runtime
-//! source of truth.
+//! (see `docs/settings.md`).
+//! It is a pure data model that `SettingsStore` layers
+//! (default < user < project).
 
 mod merge_from;
 
@@ -20,11 +18,6 @@ pub mod connections;
 pub mod editor;
 pub mod file_manager;
 pub mod general;
-// Migration-only wire types; MCP runtime configuration belongs to the
-// AI/MCP capability and is not part of SettingsContent.
-pub mod mcp;
-// Migration-only wire types; statusbar/panel layout belongs to Workspace.
-pub mod personalization;
 pub mod terminal;
 pub mod typography;
 pub mod workspace;

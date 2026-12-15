@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Snenjih
 
 //! Pure lookup of the command that re-opens a terminal's former foreground
-//! program after a session restore (Option D of ADR 0009).
+//! program after a session restore (Option D of ADR 0006).
 //!
 //! Only the process name is looked up here; whether and when to run the
 //! result is the restoring workspace's decision.

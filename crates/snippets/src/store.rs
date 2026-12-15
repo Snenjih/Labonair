@@ -41,6 +41,37 @@ fn row_to_group(row: &rusqlite::Row<'_>) -> rusqlite::Result<SnippetGroup> {
     })
 }
 
+/// Fields of a snippet to create; `default_exec_mode` defaults to
+/// `"terminal"` and `sort_order` to 0.
+#[derive(Debug, Clone, Default)]
+pub struct NewSnippet {
+    pub name: String,
+    pub command: String,
+    pub target: String,
+    pub description: Option<String>,
+    pub host_id: Option<String>,
+    pub default_exec_mode: Option<String>,
+    pub working_dir: Option<String>,
+    pub group_id: Option<String>,
+    pub tags: Option<String>,
+    pub sort_order: Option<i64>,
+}
+
+/// Fields of a snippet to change; `None` leaves a field untouched.
+#[derive(Debug, Clone, Default)]
+pub struct SnippetPatch {
+    pub name: Option<String>,
+    pub command: Option<String>,
+    pub target: Option<String>,
+    pub description: Option<String>,
+    pub host_id: Option<String>,
+    pub default_exec_mode: Option<String>,
+    pub working_dir: Option<String>,
+    pub group_id: Option<String>,
+    pub tags: Option<String>,
+    pub sort_order: Option<i64>,
+}
+
 pub async fn snippets_get_all(database: &Database) -> Result<Vec<CommandSnippet>, LabonairError> {
     let connection = database
         .0
@@ -55,20 +86,22 @@ pub async fn snippets_get_all(database: &Database) -> Result<Vec<CommandSnippet>
     Ok(snippets)
 }
 
-#[allow(clippy::too_many_arguments)]
 pub async fn snippets_create(
     database: &Database,
-    name: String,
-    command: String,
-    target: String,
-    description: Option<String>,
-    host_id: Option<String>,
-    default_exec_mode: Option<String>,
-    working_dir: Option<String>,
-    group_id: Option<String>,
-    tags: Option<String>,
-    sort_order: Option<i64>,
+    new: NewSnippet,
 ) -> Result<CommandSnippet, LabonairError> {
+    let NewSnippet {
+        name,
+        command,
+        target,
+        description,
+        host_id,
+        default_exec_mode,
+        working_dir,
+        group_id,
+        tags,
+        sort_order,
+    } = new;
     let id = uuid::Uuid::new_v4().to_string();
     let now = now_millis();
     let exec_mode = default_exec_mode.unwrap_or_else(|| "terminal".to_string());
@@ -104,21 +137,23 @@ pub async fn snippets_create(
     )?)
 }
 
-#[allow(clippy::too_many_arguments)]
 pub async fn snippets_update(
     database: &Database,
     id: String,
-    name: Option<String>,
-    command: Option<String>,
-    target: Option<String>,
-    description: Option<String>,
-    host_id: Option<String>,
-    default_exec_mode: Option<String>,
-    working_dir: Option<String>,
-    group_id: Option<String>,
-    tags: Option<String>,
-    sort_order: Option<i64>,
+    patch: SnippetPatch,
 ) -> Result<CommandSnippet, LabonairError> {
+    let SnippetPatch {
+        name,
+        command,
+        target,
+        description,
+        host_id,
+        default_exec_mode,
+        working_dir,
+        group_id,
+        tags,
+        sort_order,
+    } = patch;
     let now = now_millis();
     let connection = database
         .0
@@ -254,42 +289,6 @@ pub async fn snippet_groups_create(
     })
 }
 
-pub async fn snippet_groups_update(
-    database: &Database,
-    id: String,
-    name: Option<String>,
-    icon: Option<String>,
-    color: Option<String>,
-) -> Result<SnippetGroup, LabonairError> {
-    let connection = database
-        .0
-        .lock()
-        .map_err(|error| LabonairError::Internal(error.to_string()))?;
-    if let Some(value) = name {
-        connection.execute(
-            "UPDATE snippet_groups SET name=?1 WHERE id=?2",
-            rusqlite::params![value, id],
-        )?;
-    }
-    if icon.is_some() {
-        connection.execute(
-            "UPDATE snippet_groups SET icon=?1 WHERE id=?2",
-            rusqlite::params![icon, id],
-        )?;
-    }
-    if color.is_some() {
-        connection.execute(
-            "UPDATE snippet_groups SET color=?1 WHERE id=?2",
-            rusqlite::params![color, id],
-        )?;
-    }
-    Ok(connection.query_row(
-        "SELECT id, name, icon, color, sort_order, created_at FROM snippet_groups WHERE id=?1",
-        rusqlite::params![id],
-        row_to_group,
-    )?)
-}
-
 pub async fn snippet_groups_delete(database: &Database, id: String) -> Result<(), LabonairError> {
     let connection = database
         .0
@@ -320,16 +319,12 @@ mod tests {
         let database = Database(std::sync::Arc::new(Mutex::new(connection)));
         let snippet = snippets_create(
             &database,
-            "Deploy".to_string(),
-            "cargo build".to_string(),
-            "local".to_string(),
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
+            NewSnippet {
+                name: "Deploy".to_string(),
+                command: "cargo build".to_string(),
+                target: "local".to_string(),
+                ..Default::default()
+            },
         )
         .await
         .expect("snippet creates");

@@ -7,20 +7,22 @@
 //! `docs/modules.md` §1): the management surface is owned by the Hosts
 //! capability and the connect surface is fed to the command palette as data.
 //! The Settings window embeds [`HostManagerView`] as its full-page Hosts
-//! surface (ADR 0007, registered by [`register_settings_surfaces`]); opening
-//! an SSH/SFTP tab from within it still happens via [`HostManagerEvent`]
-//! emitted to the composition root, never by a direct call.
+//! surface (ADR 0003, registered by [`register_settings_surfaces`]). Management
+//! actions, including opening SSH/SFTP tabs, go through the shared command
+//! registry.
 
 pub mod command_provider;
+mod problems;
 
 pub(crate) mod theme {
-    pub use labonair_theme::store::*;
+    pub(crate) use labonair_theme::store::*;
 }
 
 mod hosts;
 
 pub use hosts::{
-    host_icon, ForwardAction, ForwardLive, HostManagerEvent, HostManagerView, HostStatus,
+    dispatch_host_open_command, host_icon, ForwardLive, HostManagerEvent, HostManagerServices,
+    HostManagerView, HostStatus,
 };
 
 use gpui::Entity;

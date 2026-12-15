@@ -66,6 +66,7 @@ pub enum TransferStatus {
 pub struct TransferJob {
     pub id: String,
     pub session_id: String,
+    pub host_id: String,
     pub src_path: String,
     pub dest_path: String,
     pub direction: TransferDirection,
@@ -80,6 +81,7 @@ pub struct TransferJob {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TransferRequest {
     pub session_id: String,
+    pub host_id: String,
     pub src_path: String,
     pub dest_path: String,
     pub direction: TransferDirection,
@@ -95,16 +97,6 @@ pub enum TransferResolution {
 }
 
 impl TransferResolution {
-    pub fn worker_parts(&self) -> (&'static str, Option<&str>) {
-        match self {
-            Self::Overwrite => ("overwrite", None),
-            Self::Skip => ("skip", None),
-            Self::SkipAll => ("skip_all", None),
-            Self::Rename(name) => ("rename", Some(name.as_str())),
-            Self::Abort => ("abort", None),
-        }
-    }
-
     pub fn all_policy(&self) -> Option<Self> {
         match self {
             Self::Overwrite => Some(Self::Overwrite),
@@ -134,9 +126,8 @@ pub trait TransferService: Send + Sync {
         Box::pin(async { Err("this transfer service cannot take over conflicts".into()) })
     }
 
-    /// Resolve one identified prompt. The default keeps single-process and
-    /// legacy adapters compatible while hosted implementations validate the
-    /// request ID at their boundary.
+    /// Resolve one identified prompt. The default ignores the request ID;
+    /// hosted implementations validate it at their boundary.
     fn resolve_prompt<'a>(
         &'a self,
         job_id: String,
@@ -154,19 +145,12 @@ pub enum WorkerMessage {
     Cancel(String),
     ResolveConflict {
         job_id: String,
-        resolution: String,
-        new_name: Option<String>,
+        resolution: TransferResolution,
     },
     SessionReconnected(String),
 }
 
-pub type ConflictMap = Arc<Mutex<HashMap<String, oneshot::Sender<ConflictResolution>>>>;
-
-#[derive(Debug)]
-pub struct ConflictResolution {
-    pub resolution: String,
-    pub new_name: Option<String>,
-}
+pub type ConflictMap = Arc<Mutex<HashMap<String, oneshot::Sender<TransferResolution>>>>;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct TransferStepPayload {
@@ -245,9 +229,7 @@ pub enum TransferEvent {
 }
 
 impl TransferEvent {
-    /// Decode the legacy event-bus wire shape at the capability boundary.
-    /// Producers can later publish this enum directly without changing the
-    /// registry or its UI consumers.
+    /// Decode the SSH event-bus wire shape at the capability boundary.
     pub fn from_raw(name: &str, payload: &serde_json::Value) -> Option<Self> {
         match name {
             "transfer_progress" => serde_json::from_value::<TransferJob>(payload.clone())
@@ -567,6 +549,7 @@ mod tests {
         TransferJob {
             id: id.into(),
             session_id: "session".into(),
+            host_id: "host-1".into(),
             src_path: "/source".into(),
             dest_path: "/destination".into(),
             direction: TransferDirection::Upload,

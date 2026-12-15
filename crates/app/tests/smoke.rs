@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Snenjih
 
-//! Release smoke test (T15-004).
+//! Release smoke test.
 //!
 //! Exercises the packaging-critical core paths without a display server, so it
 //! runs in CI and as the last step of `scripts/smoke-test.sh` against the same

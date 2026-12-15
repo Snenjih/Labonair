@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Snenjih
 
 //! [`ModalLayer`] + [`ModalView`] — the workspace's single modal overlay slot
-//! (T17-005).
+//!.
 //!
 //! Labonair needs exactly **one** active, focus-trapping modal at a time (no
 //! modal stack, no reopenable-picker stash, no dismiss-veto protocol).
@@ -17,7 +17,7 @@
 //! their own full-screen scrim + centered card and handle their own Esc /
 //! overlay click, so they set [`ModalView::render_bare`] to
 //! `true`: the layer hosts them for lifecycle + focus and renders them as-is.
-//! New modals (e.g. the `Cmd+F` search overlay, T18-002) can rely on the
+//! New modals (e.g. the `Cmd+F` search overlay) can rely on the
 //! default backdrop path this module provides.
 
 use gpui::{
@@ -154,11 +154,6 @@ impl ModalLayer {
         }
         cx.notify();
         true
-    }
-
-    /// Whether the layer should drop the modal when focus leaves it.
-    pub fn set_dismiss_on_focus_lost(&mut self, value: bool) {
-        self.dismiss_on_focus_lost = value;
     }
 
     /// The active modal, if it is of type `V`.

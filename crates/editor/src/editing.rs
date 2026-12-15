@@ -89,9 +89,6 @@ pub enum DeleteTarget {
     NextSubwordEnd,
 }
 
-/// Named compatibility type for a single entry in a multi-selection.
-pub type MultiSelection = Selection;
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum EditorViewEvent {
     EditApplied {

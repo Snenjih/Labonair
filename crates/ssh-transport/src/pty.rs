@@ -11,10 +11,8 @@ const SSH_BATCH_BYTES: usize = 16 * 1024;
 const SSH_BATCH_MS: Duration = Duration::from_millis(4);
 
 /// Event sent through the per-session `EventChannel<SshPtyEvent>` established by
-/// `ssh_connect`/`ssh_connect_quick`. Point-to-point delivery — replaces the
-/// old global `ssh_pty_output` broadcast event, which fanned out to every
-/// mounted SSH terminal pane regardless of which session the data belonged to
-/// (O(open sessions) wasted JS invocations per chunk). `data` is already
+/// `ssh_connect`.
+/// Delivery is point-to-point: only the owning pane sees a session's output. `data` is already
 /// UTF-8-repaired (see `flush_carry`) so, unlike local PTY's `PtyEvent`, no
 /// base64 encoding is needed here.
 #[derive(Serialize, Clone)]
@@ -57,6 +55,13 @@ pub async fn ssh_pty_resize(
         .map_err(|e| e.to_string())
 }
 
+/// Initial terminal size and block-integration flag for a new shell channel.
+pub struct ShellOptions {
+    pub cols: u32,
+    pub rows: u32,
+    pub blocks: bool,
+}
+
 /// Opens a PTY shell channel on an authenticated session and spawns a
 /// background reader task that streams output directly into the caller-
 /// supplied `on_event` channel (point-to-point — see `SshPtyEvent`'s docs).
@@ -73,17 +78,15 @@ pub async fn ssh_pty_resize(
 /// model, which no longer applies here.
 ///
 /// `cols`/`rows` set the initial terminal size to avoid a jarring resize on connect.
-#[allow(clippy::too_many_arguments)]
 pub async fn open_shell_channel(
     session: Arc<super::RushSession>,
     session_id: String,
     events: EventBus,
     state: super::SshState,
-    cols: u32,
-    rows: u32,
-    blocks: bool,
+    shell: ShellOptions,
     on_event: EventChannel<SshPtyEvent>,
 ) -> Result<(), String> {
+    let ShellOptions { cols, rows, blocks } = shell;
     let channel = session
         .handle
         .channel_open_session()
@@ -120,16 +123,7 @@ pub async fn open_shell_channel(
         });
     }
 
-    spawn_reader(
-        read_half,
-        events,
-        session_id,
-        state,
-        session.shutdown.clone(),
-        session.disconnect_reason.clone(),
-        on_event,
-        session.agent_tap.clone(),
-    );
+    spawn_reader(read_half, &session, events, session_id, state, on_event);
 
     Ok(())
 }
@@ -145,17 +139,17 @@ pub async fn open_shell_channel(
 /// otherwise idle). The timer branch is disabled via the `if
 /// !pending_output.is_empty()` guard, so an idle session with nothing
 /// buffered just blocks on `read_half.wait()` with zero polling overhead.
-#[allow(clippy::too_many_arguments)]
 fn spawn_reader(
     mut read_half: russh::ChannelReadHalf,
+    session: &super::RushSession,
     events: EventBus,
     session_id: String,
     state: super::SshState,
-    shutdown: Arc<AtomicBool>,
-    disconnect_reason_slot: Arc<Mutex<Option<String>>>,
     on_event: EventChannel<SshPtyEvent>,
-    agent_tap: tokio::sync::broadcast::Sender<String>,
 ) {
+    let shutdown: Arc<AtomicBool> = session.shutdown.clone();
+    let disconnect_reason_slot: Arc<Mutex<Option<String>>> = session.disconnect_reason.clone();
+    let agent_tap = session.agent_tap.clone();
     tokio::spawn(async move {
         // Carry buffer for incomplete multi-byte UTF-8 sequences. When a read ends
         // in the middle of a multi-byte character (e.g. a 3-byte box-drawing glyph
@@ -164,16 +158,16 @@ fn spawn_reader(
         // (e.g. Latin-1 bytes, binary) are replaced with U+FFFD via flush_carry.
         let mut carry: Vec<u8> = Vec::new();
 
-        // Output accumulator: batch small reads into fewer IPC events.
-        // Flushed when the buffer reaches SSH_BATCH_BYTES or SSH_BATCH_MS elapses,
-        // whichever comes first.
+        // Output accumulator: batch small reads into fewer events. Flushed when
+        // the buffer reaches SSH_BATCH_BYTES or SSH_BATCH_MS elapses, whichever
+        // comes first.
         let mut pending_output = String::new();
         let mut last_flush = Instant::now();
 
-        // Tracks the reason for an unexpected exit so we can notify the frontend.
-        // None means the loop ended normally (ssh_disconnect set the shutdown
-        // flag, or the frontend's Channel was dropped/closed — neither is an
-        // unexpected disconnect worth surfacing via ssh_connection_lost).
+        // Tracks the reason for an unexpected exit so it can be reported. None
+        // means the loop ended normally (ssh_disconnect set the shutdown flag,
+        // or the receiving channel was dropped/closed; neither is an unexpected
+        // disconnect worth surfacing via ssh_connection_lost).
         let mut disconnect_reason: Option<String> = None;
 
         'reader: loop {
@@ -235,7 +229,7 @@ fn spawn_reader(
                     let chunk = std::mem::take(&mut pending_output);
                     let _ = agent_tap.send(chunk.clone());
                     if !send_ssh_output(&on_event, chunk) {
-                        break 'reader; // frontend unmounted/closed the channel — not a real disconnect
+                        break 'reader; // the receiver closed the channel — not a real disconnect
                     }
                     last_flush = Instant::now();
                 }
@@ -318,8 +312,8 @@ fn flush_carry(carry: &mut Vec<u8>) -> Option<String> {
 }
 
 /// Sends a data chunk through the per-session channel. Returns `false` if the
-/// channel is closed (frontend unmounted/suspended-and-torn-down) — the caller
-/// treats that as a clean, silent exit, not an `ssh_connection_lost` event.
+/// channel is closed (the receiver is gone); the caller treats that as a clean,
+/// silent exit, not an `ssh_connection_lost` event.
 fn send_ssh_output(channel: &EventChannel<SshPtyEvent>, data: String) -> bool {
     match channel.send(SshPtyEvent::Data { data }) {
         Ok(()) => true,

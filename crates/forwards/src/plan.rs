@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Snenjih
 
 //! Pure helpers over a host's saved forwards: the saved-vs-running diff,
-//! cross-host listen-port conflicts and palette row merging (ADR 0016 §3).
+//! cross-host listen-port conflicts and palette row merging (ADR 0009 §3).
 
 use labonair_ssh::{
     ForwardId, ForwardInfo, ForwardKind, ForwardLifetime, ForwardOrigin, ForwardState,

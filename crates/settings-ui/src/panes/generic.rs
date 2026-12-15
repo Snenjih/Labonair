@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Snenjih
 
-//! Generic field renderer (T19-004): dropdown layer, `render_field`
+//! Generic field renderer: dropdown layer, `render_field`
 //! (dispatches on `FieldControl` — the renderer registry), the generated-page
 //! renderer (static section headers + trailing "Other" fallback; section
 //! navigation lives in the sidebar per `docs/settings.md`), the
@@ -50,7 +50,7 @@ fn font_list_values(value: Option<&Value>) -> Vec<String> {
     labonair_settings_content::terminal::normalize_font_fallbacks(&names)
 }
 
-/// Agent alert channels that only have a macOS adapter (ADR 0032).
+/// Agent alert channels that only have a macOS adapter.
 fn unsupported_on_this_platform(json_path: &str) -> bool {
     !cfg!(target_os = "macos")
         && (json_path == "terminal.agentAlertVolume"
@@ -119,8 +119,8 @@ impl SettingsView {
         .detach();
     }
 
-    /// The floating options list for an open `Select`/`FontFamily` dropdown
-    /// (T16-010). Rendered as a `deferred` + `anchored` layer so it is not
+    /// The floating options list for an open `Select`/`FontFamily` dropdown.
+    /// Rendered as a `deferred` + `anchored` layer so it is not
     /// clipped by the scroll area, with a transparent full-window backdrop
     /// that dismisses it. `menu.key` is a field's `json_path`.
     pub(crate) fn render_dropdown(
@@ -349,7 +349,7 @@ impl SettingsView {
                         .into_any_element()
                 }
             }
-            // T20-001: both numeric controls are the shared `NumberField`
+            // both numeric controls are the shared `NumberField`
             // primitive now — it owns the stepper chrome, the filled track and
             // the min/max/step clamping.
             FieldControl::Int { min, max, step } => {
@@ -503,7 +503,7 @@ impl SettingsView {
                     .unwrap_or_default();
                 let is_open = self.dropdown.as_ref().is_some_and(|d| d.key == json_path);
                 // A configured family that is not installed is replaced by the
-                // role default (ADR 0017); say so instead of silently
+                // role default (ADR 0010); say so instead of silently
                 // showing the typeface that is not in use.
                 let missing = font_role_of(json_path)
                     .and_then(|role| self.theme.read(cx).font_spec(role).missing_family.clone());
@@ -653,9 +653,9 @@ impl SettingsView {
             FieldControl::Slider { min, int, .. } => {
                 unit_in_control = true;
                 let current = value.as_ref().and_then(|v| v.as_f64()).unwrap_or(min);
-                let readout = slider_readout(current, int, field.meta.unit);
                 match self.slider_state(field, current, window, cx) {
                     Some(state) => {
+                        let readout = slider_readout(state.read(cx).value(), int, field.meta.unit);
                         // Keyboard focus rings the slider itself (rounded, like the
                         // switch above), not the whole row.
                         let surface = div()
@@ -693,7 +693,8 @@ impl SettingsView {
                 ColorPicker::new(&picker).into_any_element()
             }
             FieldControl::Tiles(_) => {
-                control_below = true;
+                control_below =
+                    field.meta.control_layout == crate::schema::FieldControlLayout::Automatic;
                 self.tile_group_control(field, value.clone(), field_disabled, c, cx)
             }
         };
@@ -715,7 +716,7 @@ impl SettingsView {
         };
 
         let modified_in = source.modified_in();
-        // T19-007: a search jump briefly pulses the target row so the user
+        // a search jump briefly pulses the target row so the user
         // can find it among a page's other fields.
         let highlighted = self.highlight == Some(json_path);
 
@@ -860,7 +861,6 @@ impl SettingsView {
             .into_any_element()
     }
 
-    /// The preview-tile group of a `FieldControl::Tiles` field.
     fn tile_group_control(
         &mut self,
         field: &AnyField,
@@ -886,6 +886,9 @@ impl SettingsView {
             current,
         )
         .disabled(field_disabled);
+        if field.meta.control_layout == crate::schema::FieldControlLayout::Trailing {
+            group = group.row();
+        }
         for option in options {
             group = group.tile(preview_tile(option.token, option.label, option.preview));
         }
@@ -897,8 +900,6 @@ impl SettingsView {
             .into_any_element()
     }
 
-    /// Adjacent tile groups side by side, each under its own heading and
-    /// separated by a vertical divider.
     fn render_tile_row(
         &mut self,
         fields: &[AnyField],
@@ -1335,15 +1336,13 @@ impl SettingsView {
         self.sftp_columns_write(json_path, &cols, cx);
     }
 
-    // ── T19-004: top-level render dispatch ──────────────────────────────
-
     pub(crate) fn render_body(
         &mut self,
         window: &mut Window,
         c: &Palette,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
-        // T19-007: search results occupy the main surface and use the same
+        // search results occupy the main surface and use the same
         // canonical field renderer as ordinary category pages. The sidebar
         // remains stable, so search never replaces the user's orientation.
         if !self.search.trim().is_empty() {
@@ -1507,26 +1506,28 @@ impl SettingsView {
                 font.items.insert(0, SectionItem::EditorPreview);
             }
         }
+        if self
+            .active_subpage
+            .is_some_and(|i| self.pages[self.active_area].sub_pages[i].slug == "customize-tabs")
+        {
+            if let Some(icons) = blocks.iter_mut().find(|b| b.title == Some("Tab icons")) {
+                icons.items.insert(0, SectionItem::TabPreview);
+            }
+        }
         if self.pages[self.active_area].key == "terminal" && self.active_subpage.is_none() {
             if let Some(font) = blocks.iter_mut().find(|b| b.title == Some("Font")) {
                 font.items.insert(0, SectionItem::TerminalPreview);
             }
         }
-        // The Background Hosts sub-page opens with the host's live status and
-        // session list (unix only: without a service there are no rows).
-        if self.pages[self.active_area].key == "terminal"
-            && self.active_subpage.is_some_and(|i| {
-                self.pages[self.active_area].sub_pages[i].slug == "background-hosts"
-            })
-        {
+        // The host card leads the section; its settings row follows it and
+        // session rows stay below the lifetime control.
+        if self.pages[self.active_area].key == "sessions-host" {
             let live = self.background_host_items(cx);
             if let Some(group) = blocks
                 .iter_mut()
                 .find(|b| b.title == Some(crate::background_host::SECTION))
             {
-                group
-                    .items
-                    .extend(live.into_iter().map(SectionItem::BackgroundHost));
+                crate::background_host::insert_host_items(&mut group.items, live);
             }
         }
 
@@ -1710,35 +1711,10 @@ impl SettingsView {
                 ),
                 SectionItem::TileRow(fields) => self.render_tile_row(fields, c, cx),
                 SectionItem::BackgroundHost(item) => self.render_host_item(item, c, cx),
-                SectionItem::EditorPreview => {
-                    let theme = self.theme.clone();
-                    let preview = self
-                        .editor_preview
-                        .get_or_insert_with(|| {
-                            cx.new(|_| crate::editor_preview::EditorPreview::new(theme))
-                        })
-                        .clone();
-                    div()
-                        .w_full()
-                        .p(c.space(12.0))
-                        .child(preview)
-                        .into_any_element()
-                }
                 SectionItem::About => self.render_about(c, cx),
-                SectionItem::TerminalPreview => {
-                    let theme = self.theme.clone();
-                    let preview = self
-                        .terminal_preview
-                        .get_or_insert_with(|| {
-                            cx.new(|cx| crate::terminal_preview::TerminalPreview::new(theme, cx))
-                        })
-                        .clone();
-                    div()
-                        .w_full()
-                        .p(c.space(12.0))
-                        .child(preview)
-                        .into_any_element()
-                }
+                SectionItem::EditorPreview
+                | SectionItem::TerminalPreview
+                | SectionItem::TabPreview => self.render_preview_item(item, c, cx),
             };
             group = group.row(row);
         }
@@ -1915,13 +1891,15 @@ struct SectionBlock {
 }
 
 #[derive(Clone)]
-enum SectionItem {
+pub(crate) enum SectionItem {
     Field(AnyField),
     OwnerSurface(SettingsSurfaceId),
     /// Live editor-font sample (`crate::editor_preview`).
     EditorPreview,
     /// Live terminal sample (`crate::terminal_preview`).
     TerminalPreview,
+    /// Live tab sample (`crate::tab_preview`).
+    TabPreview,
     /// The About card (`crate::about`).
     About,
     /// `(slug, title, description)` of a sub-page entry row.

@@ -12,6 +12,7 @@ pub mod markdown;
 mod multibuffer;
 pub mod preview;
 pub mod preview_mode;
+mod problems;
 mod status_item;
 mod syntax_theme;
 

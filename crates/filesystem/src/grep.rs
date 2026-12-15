@@ -234,7 +234,9 @@ pub fn fs_grep_with_options(
                 path,
                 UTF8(|line_num, text| {
                     let line_text = text.trim_end_matches('\n').to_string();
-                    let mut guard = hits_ref.lock().unwrap();
+                    let mut guard = hits_ref
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
                     if guard.len() >= cap {
                         truncated_ref.store(true, Ordering::Relaxed);
                         return Ok(false);
@@ -253,7 +255,10 @@ pub fn fs_grep_with_options(
     });
 
     let final_hits = Arc::try_unwrap(hits)
-        .map(|m| m.into_inner().unwrap())
+        .map(|m| {
+            m.into_inner()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        })
         .unwrap_or_default();
 
     Ok(GrepResponse {
@@ -428,7 +433,9 @@ pub fn fs_glob(
             if !set.is_match(&rel) {
                 return WalkState::Continue;
             }
-            let mut guard = hits.lock().unwrap();
+            let mut guard = hits
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             if guard.len() >= cap {
                 truncated.store(true, Ordering::Relaxed);
                 return WalkState::Quit;
@@ -442,7 +449,10 @@ pub fn fs_glob(
     });
 
     let final_hits = Arc::try_unwrap(hits)
-        .map(|m| m.into_inner().unwrap())
+        .map(|m| {
+            m.into_inner()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        })
         .unwrap_or_default();
 
     Ok(GlobResponse {

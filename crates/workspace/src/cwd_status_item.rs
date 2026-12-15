@@ -205,8 +205,7 @@ impl CwdStatusItem {
                 this.open_subdir_menu(clicked.full_path.clone(), event.position(), cx);
             } else {
                 let path = clicked.full_path.clone();
-                this.workspace
-                    .update(cx, |workspace, cx| workspace.send_cd(&path, cx));
+                dispatch_cd(&path, cx);
             }
         }));
         crumb
@@ -245,8 +244,7 @@ impl CwdStatusItem {
                         .on_click(move |_, _, cx| {
                             let full = full.clone();
                             view.update(cx, |this, cx| {
-                                this.workspace
-                                    .update(cx, |workspace, cx| workspace.send_cd(&full, cx));
+                                dispatch_cd(&full, cx);
                                 this.subdir_menu = None;
                                 cx.notify();
                             });
@@ -294,7 +292,6 @@ impl StatusItem for CwdStatusItem {
         let Some(cwd) = self.workspace.read(cx).active_cwd(cx) else {
             return Vec::new();
         };
-        let workspace = self.workspace.clone();
         let copy = cwd.clone();
         let current = cwd.clone();
         let new_terminal = cwd.clone();
@@ -303,18 +300,19 @@ impl StatusItem for CwdStatusItem {
                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(copy.clone()));
             }),
             StatusMenuEntry::action("cwd-open-terminal", "Open in current terminal", {
-                let workspace = workspace.clone();
                 move |_, cx| {
-                    workspace.update(cx, |workspace, cx| workspace.send_cd(&current, cx));
+                    dispatch_cd(&current, cx);
                 }
             }),
             StatusMenuEntry::action(
                 "cwd-open-new-terminal",
                 "Open in new terminal",
-                move |window, cx| {
-                    workspace.update(cx, |workspace, cx| {
-                        workspace.cd_in_new_tab(new_terminal.clone(), window, cx);
-                    });
+                move |_, cx| {
+                    labonair_commands::dispatch_user(
+                        cx,
+                        crate::command_ids::TAB_NEW_TERMINAL,
+                        serde_json::json!({"cwd": new_terminal}),
+                    );
                 },
             ),
         ]
@@ -329,6 +327,15 @@ impl StatusItem for CwdStatusItem {
             .children(self.render_subdir_menu(cx))
             .into_any_element()
     }
+}
+
+fn dispatch_cd(path: &str, cx: &mut App) {
+    let command = format!("cd {}\n", crate::shell_quote(path));
+    labonair_commands::dispatch_user(
+        cx,
+        crate::command_ids::PANE_SEND_TEXT,
+        serde_json::json!({"text": command}),
+    );
 }
 
 /// Build the Workspace CWD status-bar contribution.

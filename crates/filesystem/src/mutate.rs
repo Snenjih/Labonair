@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Snenjih
 
-// --- Blocking, in-process variants for the sidebar file explorer (T05-001). ---
 // Same semantics as the async commands below, minus the `spawn_blocking`
 // wrapper; the GPUI explorer runs these on `cx.background_executor().spawn`.
 
@@ -41,7 +40,7 @@ pub fn rename_sync(from: &str, to: &str) -> Result<(), String> {
 /// to move a path onto its own parent (no-op), or to move a directory into
 /// itself or one of its own descendants. Returns the final path.
 ///
-/// Port of the reference `useFileTree.movePath` (drag-and-drop move) — T05-002.
+/// Move a file or directory (drag and drop).
 pub fn move_into_sync(src: &str, dest_dir: &str) -> Result<String, String> {
     let src_p = super::paths::expand_home(src)?;
     let dest_p = super::paths::expand_home(dest_dir)?;
@@ -71,8 +70,7 @@ pub fn move_into_sync(src: &str, dest_dir: &str) -> Result<String, String> {
     Ok(target.to_string_lossy().into_owned())
 }
 
-/// Blocking core of [`fs_copy_into`] — used directly by the GPUI explorer's
-/// paste action (T05-002).
+/// Copy files or directories into `dest_dir` (the explorer's paste). Blocking.
 pub fn copy_into_sync(src_paths: &[String], dest_dir: &str) -> Result<Vec<String>, String> {
     let dest = super::paths::expand_home(dest_dir)?;
     if !dest.is_dir() {
@@ -131,18 +129,6 @@ pub async fn fs_create_file(path: String) -> Result<(), String> {
     .map_err(|e| e.to_string())?
 }
 
-/// Creates a temporary empty file in the system temp dir and returns its path.
-pub async fn fs_create_temp_file(prefix: String) -> Result<String, String> {
-    tokio::task::spawn_blocking(move || {
-        let dir = std::env::temp_dir();
-        let path = dir.join(format!("{}.txt", prefix));
-        std::fs::write(&path, "").map_err(|e| e.to_string())?;
-        Ok(path.to_string_lossy().into_owned())
-    })
-    .await
-    .map_err(|e| e.to_string())?
-}
-
 /// Creates a new directory. Fails if the directory already exists.
 /// Parents are created as needed — matches the common "new folder" UX
 /// where typing "a/b/c" creates the full chain.
@@ -183,16 +169,6 @@ pub async fn fs_rename(from: String, to: String) -> Result<(), String> {
     })
     .await
     .map_err(|e| e.to_string())?
-}
-
-/// Copies one or more source paths into a destination directory.
-/// Files are copied with std::fs::copy; directories are copied recursively.
-/// If a name conflict exists the copy is placed as "name (1).ext", "name (2).ext", etc.
-/// Returns the list of final destination paths.
-pub async fn fs_copy_into(src_paths: Vec<String>, dest_dir: String) -> Result<Vec<String>, String> {
-    tokio::task::spawn_blocking(move || copy_into_sync(&src_paths, &dest_dir))
-        .await
-        .map_err(|e| e.to_string())?
 }
 
 fn resolve_conflict_path(dest_dir: &std::path::Path, name: &str) -> std::path::PathBuf {
@@ -265,12 +241,9 @@ mod tests {
 
     fn scratch_dir(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
-            "labonair-mutate-{tag}-{}-{:?}",
+            "labonair-mutate-{tag}-{}-{}",
             std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
+            uuid::Uuid::new_v4()
         ));
         std::fs::create_dir_all(&dir).unwrap();
         dir

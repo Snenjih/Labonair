@@ -9,7 +9,8 @@ name = "labonair_keymap"
 path = "src/lib.rs"
 
 [dependencies]
-labonair-command-palette-core = { path = "../command-palette-core" }
+labonair-util = { path = "../util" }
+labonair-commands-core = { path = "../commands-core" }
 serde_json = { workspace = true }
 jsonc-parser = { version = "0.23", features = ["serde"] }
 labonair-filesystem = { path = "../filesystem" }
@@ -17,3 +18,6 @@ tracing = { workspace = true }
 
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }
+
+[lints]
+workspace = true

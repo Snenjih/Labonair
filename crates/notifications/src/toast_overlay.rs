@@ -33,8 +33,8 @@ fn severity_style(severity: Severity, palette: Palette) -> (IconName, gpui::Hsla
     match severity {
         Severity::Message | Severity::Info => (IconName::Info, palette.info),
         Severity::Success => (IconName::CircleCheck, palette.success),
-        Severity::Warning => (IconName::TriangleAlert, palette.warning),
-        Severity::Error => (IconName::CircleX, palette.error),
+        Severity::Warning => (IconName::Warning, palette.warning),
+        Severity::Error => (IconName::XCircle, palette.error),
     }
 }
 
@@ -111,7 +111,7 @@ fn toast_card(
             icon_button_builder(
                 SharedString::from(format!("notification-toast-{id}-dismiss")),
                 palette,
-                IconName::X,
+                IconName::Close,
             )
             .size(ButtonSize::IconXs)
             .tooltip("Dismiss notification")

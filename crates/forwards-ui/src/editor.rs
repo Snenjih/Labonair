@@ -16,8 +16,9 @@ use labonair_forwards::{
 use labonair_ssh::{ForwardKind, ForwardLifetime};
 use labonair_theme::store::ThemeStore;
 use labonair_ui_kit::{
-    button, checkbox, dialog_surface, segmented_control, text_field, text_field_surface,
-    text_input, ButtonSize, ButtonVariant, InputEvent, InputState, Palette, TextFieldState,
+    button, confirm_dialog_floating, dialog_surface, segmented_control, text_field,
+    text_field_surface, text_input, ButtonSize, ButtonVariant, ConfirmPrompt, InputEvent,
+    InputState, Palette, TextFieldState,
 };
 
 const BIND_PRESETS: [&str; 3] = ["127.0.0.1", "localhost", "0.0.0.0"];
@@ -37,7 +38,7 @@ pub struct ForwardEditor {
     /// The picker stays visible when the editor opened without a host.
     pick_host: bool,
     draft: ForwardDraft,
-    confirmed_public: bool,
+    pending_public_confirmation: Option<Action>,
     /// Saved forwards of all hosts, for the port-conflict hint.
     saved: Vec<labonair_forwards::HostForwards>,
     /// Inline errors appear after the first failed submit attempt.
@@ -51,20 +52,32 @@ pub struct ForwardEditor {
 
 impl EventEmitter<ForwardEditorEvent> for ForwardEditor {}
 
+/// What a [`ForwardEditor`] opens with: the host choices, the host (or none to
+/// pick one), and the saved forward or quick spec that prefills the draft.
+pub struct EditorInit<'a> {
+    pub hosts: Vec<(String, String)>,
+    pub host_id: Option<String>,
+    pub quick: Option<&'a QuickSpec>,
+    pub edit: Option<&'a SavedForward>,
+    pub defaults: EditorDefaults,
+}
+
 impl ForwardEditor {
     /// `hosts` are `(id, name)` pairs for the picker (shown only when
     /// `host_id` is `None`); `edit` (a saved forward) or `quick` prefills the draft.
-    #[allow(clippy::too_many_arguments)]
     pub fn new(
         theme: Entity<ThemeStore>,
-        hosts: Vec<(String, String)>,
-        host_id: Option<String>,
-        quick: Option<&QuickSpec>,
-        edit: Option<&SavedForward>,
-        defaults: EditorDefaults,
+        init: EditorInit<'_>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let EditorInit {
+            hosts,
+            host_id,
+            quick,
+            edit,
+            defaults,
+        } = init;
         let draft = match (edit, quick) {
             (Some(saved), _) => ForwardDraft::from_saved(saved),
             (None, Some(q)) => ForwardDraft::from_quick(q, &defaults),
@@ -114,7 +127,7 @@ impl ForwardEditor {
             pick_host: host_id.is_none(),
             host_id,
             draft,
-            confirmed_public: false,
+            pending_public_confirmation: None,
             saved: Vec::new(),
             show_errors: false,
             name,
@@ -146,16 +159,28 @@ impl ForwardEditor {
         &self.draft
     }
 
-    fn needs_public_confirm(&self) -> bool {
-        self.defaults.confirm_public_bind && self.draft.public_bind_warning().is_some()
+    fn needs_public_confirm(&self, action: Action) -> bool {
+        self.defaults.confirm_public_bind
+            && self.draft.public_bind_warning().is_some()
+            && action != Action::SaveOnly
     }
 
     fn submit(&mut self, action: Action, cx: &mut Context<Self>) {
-        let (Some(host_id), true) = (
-            self.host_id.clone(),
-            self.draft.validate().is_empty()
-                && (!self.needs_public_confirm() || self.confirmed_public),
-        ) else {
+        if self.host_id.is_none() || !self.draft.validate().is_empty() {
+            self.show_errors = true;
+            cx.notify();
+            return;
+        }
+        if self.needs_public_confirm(action) {
+            self.pending_public_confirmation = Some(action);
+            cx.notify();
+            return;
+        }
+        self.emit_submit(action, cx);
+    }
+
+    fn emit_submit(&mut self, action: Action, cx: &mut Context<Self>) {
+        let Some(host_id) = self.host_id.clone() else {
             self.show_errors = true;
             cx.notify();
             return;
@@ -179,6 +204,18 @@ impl ForwardEditor {
             },
         };
         cx.emit(event);
+    }
+
+    fn cancel_public_confirmation(&mut self, cx: &mut Context<Self>) {
+        self.pending_public_confirmation = None;
+        cx.notify();
+    }
+
+    fn confirm_public_bind(&mut self, cx: &mut Context<Self>) {
+        let Some(action) = self.pending_public_confirmation.take() else {
+            return;
+        };
+        self.emit_submit(action, cx);
     }
 
     fn set_kind(&mut self, key: &str, cx: &mut Context<Self>) {
@@ -233,7 +270,7 @@ impl Focusable for ForwardEditor {
 }
 
 impl Render for ForwardEditor {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = Palette::from_theme(self.theme.read(cx));
         let this = cx.entity();
         let errors = self.draft.validate();
@@ -274,7 +311,7 @@ impl Render for ForwardEditor {
                 move |k: &SharedString, _w, cx| {
                     this.update(cx, |t, cx| {
                         t.draft.listen_host = k.to_string();
-                        t.confirmed_public = false;
+                        t.pending_public_confirmation = None;
                         cx.notify();
                     })
                 }
@@ -330,7 +367,26 @@ impl Render for ForwardEditor {
                 })
         });
         let warning = self.draft.public_bind_warning();
-        let confirm = self.needs_public_confirm();
+        let public_confirmation = self.pending_public_confirmation.map(|_| {
+            let prompt = ConfirmPrompt::destructive(
+                "Expose this port forward to the network?",
+                warning.unwrap_or("This forward will be reachable from the network."),
+                "Continue",
+            );
+            let this = cx.entity();
+            let cancel = this.clone();
+            confirm_dialog_floating(
+                "forwards-public-bind-confirm",
+                c,
+                &prompt,
+                move |_, _, cx| {
+                    cancel.update(cx, |editor, cx| editor.cancel_public_confirmation(cx))
+                },
+                move |_, _, cx| this.update(cx, |editor, cx| editor.confirm_public_bind(cx)),
+                window,
+                cx,
+            )
+        });
 
         dialog_surface("forward-editor", c)
             .w(px(520.0))
@@ -423,30 +479,6 @@ impl Render for ForwardEditor {
                         .child(w),
                 )
             })
-            .when(confirm, |d| {
-                d.child(
-                    checkbox("fwd-confirm-public", c, self.confirmed_public)
-                        .label("I understand this forward is reachable from the network")
-                        .on_click({
-                            let this = this.clone();
-                            move |v: &bool, _w, cx| {
-                                let v = *v;
-                                this.update(cx, |t, cx| {
-                                    t.confirmed_public = v;
-                                    cx.notify();
-                                })
-                            }
-                        }),
-                )
-                .when(self.show_errors && !self.confirmed_public, |d| {
-                    d.child(
-                        div()
-                            .text_size(labonair_ui_kit::ui_text(cx, 12.0))
-                            .text_color(c.error)
-                            .child("Confirm the public bind to continue"),
-                    )
-                })
-            })
             .child(
                 div()
                     .font(labonair_ui_kit::code_font(cx))
@@ -454,6 +486,7 @@ impl Render for ForwardEditor {
                     .text_color(c.fg)
                     .child(self.draft.diagram()),
             )
+            .children(public_confirmation)
             .child(
                 div()
                     .flex()

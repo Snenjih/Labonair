@@ -3,9 +3,8 @@
 
 //! `Kbd` key chips and the `KeybindingHint` (label + chips) pair.
 //!
-//! Port of `reference-src/src/components/ui/kbd.tsx` (`Kbd` + `KbdGroup`):
-//! `h-5.5 min-w-5.5 rounded-lg bg-muted px-1.5 text-xs text-muted-foreground`.
-//! Keybinding hints combine a label with a row of these chips.
+//! Keybinding hint chips (`Kbd` + `KbdGroup`): a label combined with a row of
+//! these chips.
 //!
 //! Before this module the port hand-rolled the chip in
 //! `crates/command-palette/src/palette.rs` (a private `kbd` fn) and again in
@@ -61,19 +60,4 @@ pub fn keybinding_hint<S: Into<SharedString>>(
         .text_color(c.muted)
         .child(label.into())
         .child(kbd_row(keys, c))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::test_support::test_palette;
-
-    #[test]
-    fn chips_and_hints_build() {
-        let c = test_palette();
-        let _ = kbd("\u{2318}", c);
-        let _ = kbd_row(["\u{2318}", "K"], c);
-        let _ = kbd_row(Vec::<SharedString>::new(), c);
-        let _ = keybinding_hint("Open", ["\u{2318}", "P"], c);
-    }
 }

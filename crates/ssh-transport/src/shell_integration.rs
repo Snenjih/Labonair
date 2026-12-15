@@ -16,9 +16,9 @@
 // semantics to the local `fs::write` of the same script content.
 //
 // Detection reads `$SHELL` (set by sshd from the user's /etc/passwd entry)
-// rather than probing interactively — same source of truth `pty::shell_init`
-// uses locally. Unrecognized shells fall through to a plain login shell with
-// no integration, mirroring `Shell::Other` locally: cwd then falls back to
+// rather than probing interactively — the same source of truth
+// the local shell integration uses. Unrecognized shells fall through to a plain
+// login shell with no integration, as locally: cwd then falls back to
 // whatever `useExplorerTarget` already had (host default / static root)
 // instead of following `cd`.
 use labonair_terminal_integration::{BASHRC, ZLOGIN, ZPROFILE, ZSHENV, ZSHRC};

@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Snenjih
 
-//! Labonair code editor core (T06-*).
+//! Labonair code editor core.
 //!
 //! Framework-free editing model: a rope-backed [`buffer::EditorBuffer`], a
 //! [`document::Document`] wrapping it with caret / selection / undo history /
 //! dirty-baseline tracking, literal [`search`] find-replace, and lightweight
 //! [`language`] identification. The GPUI view that renders and drives this
-//! lives in `labonair-ui` (`editor.rs`). Syntax highlighting (T06-002), Vim
-//! mode (T06-003), Helix mode, and diff view (T06-004) build on top.
+//! lives in `labonair-ui` (`editor.rs`). Syntax highlighting, Vim
+//! mode, Helix mode, and diff view build on top.
 
 pub mod breadcrumbs;
 pub mod buffer;
@@ -37,9 +37,11 @@ pub mod navigation;
 pub mod policy;
 pub mod runtime;
 pub mod search;
+mod servers;
 pub mod session;
 pub mod symbols;
 pub mod syntax;
+mod trust;
 pub mod unified;
 pub mod vim;
 
@@ -63,7 +65,7 @@ pub use document::{Document, EditorEditability, Motion};
 pub use editing::{
     auto_indent, matching_bracket, EditIntent, EditorCommand, EditorCommandResult,
     EditorCommandSink, EditorSnapshotStream, EditorState, EditorViewEvent, EditorViewSnapshot,
-    MultiSelection, SnippetSession,
+    SnippetSession,
 };
 pub use emmet::{expand_emmet_abbreviation, EmmetError};
 pub use file_finder::{
@@ -130,3 +132,6 @@ pub use unified::{
     build_hunk_patch, is_whole_file_single_hunk, parse_diff_hunks, DiffHunk, FileDiff,
 };
 pub use vim::{Vim, VimKey, VimMode, VimOptions, VimResponse};
+
+pub use lsp_process::file_uri;
+pub use servers::{LanguageServers, ServerLease, ServerSpec, ServerStartError};

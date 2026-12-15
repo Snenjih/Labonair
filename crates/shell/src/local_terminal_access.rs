@@ -53,7 +53,7 @@ impl LocalTerminalAccess for TerminalRegistryAccess {
 
     fn subscribe(&self, session_id: &str) -> Result<Box<dyn LocalTerminalOutputReceiver>, String> {
         Ok(Box::new(TerminalOutputReceiver {
-            receiver: self.session(session_id)?.subscribe_agent_output()?,
+            receiver: self.session(session_id)?.subscribe_agent_output(),
         }))
     }
 }

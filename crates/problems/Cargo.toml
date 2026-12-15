@@ -1,0 +1,15 @@
+[package]
+name = "labonair-problems"
+version.workspace = true
+edition = "2021"
+license = "GPL-3.0-or-later"
+
+[lib]
+name = "labonair_problems"
+path = "src/lib.rs"
+
+[dependencies]
+labonair-notifications-core = { path = "../notifications-core" }
+
+[lints]
+workspace = true

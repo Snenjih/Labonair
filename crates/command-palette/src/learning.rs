@@ -6,7 +6,7 @@
 use std::collections::{HashMap, HashSet};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use labonair_command_palette_core::{canonical_action_name, CommandContext, CommandId};
+use labonair_commands_core::{CommandContext, CommandId};
 use serde_json::{Map, Value};
 
 use crate::smart_search::normalized_tokens;
@@ -290,14 +290,13 @@ fn context_slug(context: CommandContext) -> &'static str {
     }
 }
 
-/// Read the stored command id, rewriting legacy names (ADR 0029) to the
-/// current id so history survives renames; owner-defined ids pass through.
+/// Read the stored command id.
 fn persisted_id(value: &Value) -> Option<String> {
     let id = value.get("id")?.as_str()?;
     if id.is_empty() {
         return None;
     }
-    Some(canonical_action_name(id).unwrap_or(id).to_string())
+    Some(id.to_string())
 }
 
 fn parse_command_usage(value: &Value) -> Option<CommandUsage> {
@@ -390,13 +389,13 @@ mod tests {
     fn records_command_and_bounded_query_associations() {
         let mut profile = LearningProfile::default();
         profile.record(
-            CommandId::Find,
+            CommandId::new("search::Toggle"),
             "Find symbols",
             Some(CommandContext::Editor),
             100,
         );
         profile.record(
-            CommandId::Find,
+            CommandId::new("search::Toggle"),
             "FIND symbols!",
             Some(CommandContext::Editor),
             200,
@@ -405,7 +404,12 @@ mod tests {
         assert_eq!(profile.queries[0].query, "find symbols");
         assert_eq!(profile.queries[0].selection_count, 2);
 
-        profile.record(CommandId::Find, &"a".repeat(129), None, 300);
+        profile.record(
+            CommandId::new("search::Toggle"),
+            &"a".repeat(129),
+            None,
+            300,
+        );
         assert_eq!(
             profile
                 .commands
@@ -421,12 +425,15 @@ mod tests {
     fn uses_context_gates_exact_query_associations_and_recency() {
         let mut profile = LearningProfile::default();
         profile.record(
-            CommandId::Find,
+            CommandId::new("search::Toggle"),
             "find symbol",
             Some(CommandContext::Editor),
             0,
         );
-        let ids = [CommandId::Find, CommandId::OpenFile];
+        let ids = [
+            CommandId::new("search::Toggle"),
+            CommandId::new("editor::OpenFile"),
+        ];
         let exact = profile.boosts(
             &ids,
             &["find".into(), "symbol".into()],
@@ -439,8 +446,11 @@ mod tests {
             Some(CommandContext::Terminal),
             0,
         );
-        assert!(exact[CommandId::Find.action_name()] > 0.0);
-        assert_eq!(wrong_context[CommandId::Find.action_name()], 0.0);
+        assert!(exact[CommandId::new("search::Toggle").action_name()] > 0.0);
+        assert_eq!(
+            wrong_context[CommandId::new("search::Toggle").action_name()],
+            0.0
+        );
 
         let aged = profile.boosts(
             &ids,
@@ -448,14 +458,17 @@ mod tests {
             Some(CommandContext::Editor),
             30 * 24 * 60 * 60 * 1_000,
         );
-        assert!(aged[CommandId::Find.action_name()] < exact[CommandId::Find.action_name()]);
+        assert!(
+            aged[CommandId::new("search::Toggle").action_name()]
+                < exact[CommandId::new("search::Toggle").action_name()]
+        );
     }
 
     #[test]
     fn versioned_json_round_trips_and_unsupported_data_degrades_cleanly() {
         let mut profile = LearningProfile::default();
         profile.record(
-            CommandId::Find,
+            CommandId::new("search::Toggle"),
             "find symbol",
             Some(CommandContext::Editor),
             5,
@@ -480,22 +493,15 @@ mod tests {
     }
 
     #[test]
-    fn legacy_ids_in_history_load_as_the_new_ids() {
-        let raw = r#"{"version":1,"commands":[{"id":"editor.add-cursor","selection_count":2,"last_selected_unix_ms":5}],"queries":[{"query":"cursor","id":"editor.add-cursor","selection_count":1,"last_selected_unix_ms":5}]}"#;
-        let profile = LearningProfile::from_json(raw, 10);
-        assert_eq!(profile.commands[0].id, "editor::AddCursor");
-        assert_eq!(profile.queries[0].id, "editor::AddCursor");
-        let boosts = profile.boosts(&[CommandId::new("editor::AddCursor")], &[], None, 10);
-        assert!(boosts[CommandId::new("editor::AddCursor").action_name()] > 0.0);
-        // Writing emits the new name only.
-        assert!(!profile.to_json().unwrap().contains("editor.add-cursor"));
-    }
-
-    #[test]
     fn expires_old_records_and_bounds_query_associations() {
         let mut profile = LearningProfile::default();
         for index in 0..510 {
-            profile.record(CommandId::Find, &format!("query {index}"), None, index);
+            profile.record(
+                CommandId::new("search::Toggle"),
+                &format!("query {index}"),
+                None,
+                index,
+            );
         }
         assert_eq!(profile.queries.len(), MAX_QUERY_ASSOCIATIONS);
         profile.prune(RETENTION_MS + 1_000);
@@ -506,12 +512,12 @@ mod tests {
     #[test]
     fn drops_usage_for_ids_absent_from_the_live_registry() {
         let mut profile = LearningProfile::default();
-        profile.record(CommandId::Find, "find", None, 100);
-        profile.record(CommandId::OpenFile, "open file", None, 100);
+        profile.record(CommandId::new("search::Toggle"), "find", None, 100);
+        profile.record(CommandId::new("editor::OpenFile"), "open file", None, 100);
 
-        assert!(profile.retain_ids(&[CommandId::Find]));
+        assert!(profile.retain_ids(&[CommandId::new("search::Toggle")]));
         assert_eq!(profile.commands.len(), 1);
         assert_eq!(profile.queries.len(), 1);
-        assert!(!profile.retain_ids(&[CommandId::Find]));
+        assert!(!profile.retain_ids(&[CommandId::new("search::Toggle")]));
     }
 }

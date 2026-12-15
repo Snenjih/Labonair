@@ -3,38 +3,28 @@
 
 //! `labonair-ui-kit` — the shared design-system crate.
 //!
-//! Block A of the feature-parity audit (`vergleichsbericht-subagent-3.md`,
-//! `-4.md`): the reference app (`reference-src/src/components/ui/**`) drives one
-//! consistent visual language through a cva-based primitive set. The port had
-//! none — every view hand-rolled its own `btn` and every "field" was a
-//! focus-tracking `div`. This crate holds the shared replacements, built on
-//! `gpui-component` where it fits and on the [`theme::UiTheme`] token accessor
-//! where 1:1 reference values matter.
-//!
-//! T20-001 grew it from the four extracted primitives (`button`,
-//! `context_menu`, `icon`, `text_field` + `popover`) into the full set the
-//! views assemble from — see `docs/design-system.md` §"UI-kit requirement" for the
-//! inventory that decided which primitives exist.
+//! The shared primitives, built on `gpui-component` where it fits and on the
+//! [`theme::UiTheme`] token accessor otherwise. See `docs/design-system.md`
+//! §"UI-kit requirement" for the inventory.
 //!
 //! ## Conventions
 //!
 //! * **Tokens, never literals.** Every primitive is styled from a
-//!   [`Palette`] — a `Copy` snapshot of the `labonair-theme` tokens built once
+//!   [`Palette`]: a `Copy` snapshot of the `labonair-theme` tokens built once
 //!   per render with [`Palette::from_theme`]. No primitive may hardcode a
-//!   colour (Critical Rule 3). The two "one colour in, one line out" helpers
-//!   ([`divider`], [`indicator`]) take a bare `Hsla` instead, since a whole
-//!   palette would be noise.
-//! * **`Size` / `Variant` enums.** Sizes are named `Xs`/`Sm`/`Md` (plus the
-//!   reference's `Lg`/`Icon*` where `button.tsx` has them); variants follow the
-//!   reference's cva variant names.
-//! * **`RenderOnce`-shaped structs for >2 fields** — [`ListItem`],
+//!   colour. The two "one colour in, one line out" helpers ([`divider`],
+//!   [`indicator`]) take a bare `Hsla` instead, since a whole palette would be
+//!   noise.
+//! * **`Size` / `Variant` enums.** Sizes are named `Xs`/`Sm`/`Md` (plus
+//!   `Lg`/`Icon*` for buttons).
+//! * **`RenderOnce`-shaped structs for >2 fields**: [`ListItem`],
 //!   [`NumberField`], [`Checkbox`], [`SegmentedControl`], [`Banner`] are
 //!   builder structs implementing [`gpui::IntoElement`]; everything smaller is
 //!   a plain builder fn returning a `Div`/`Stateful<Div>` the caller keeps
 //!   chaining on.
 //! * **`disabled` dims to [`DISABLED_OPACITY`] and drops the handler**, so a
 //!   disabled control is inert, not just faint.
-//! * **State stays with the caller.** `Disclosure`, `Select`, `ToggleButton`
+//! * **State stays with the caller.** `Disclosure`, `Select`
 //!   and friends render a flag and fire `on_click`/`on_select`; they never own
 //!   the flag. This is what lets them be rebuilt every frame inside a view's
 //!   `render`.
@@ -52,6 +42,7 @@ mod animation;
 mod banner;
 mod button;
 mod checkbox;
+mod confirm;
 mod context_menu;
 mod density;
 mod dialog;
@@ -67,6 +58,8 @@ mod number_field;
 mod option_card;
 mod palette;
 mod pane_bar;
+mod pane_header;
+pub use pane_header::{HeaderAction, HeaderContribution, HeaderItem};
 mod popover;
 mod popup_presence;
 mod presence;
@@ -77,6 +70,7 @@ mod select;
 mod settings_widgets;
 mod slider;
 mod stack;
+mod state_notice;
 mod switch;
 mod tab;
 mod tab_icon;
@@ -93,6 +87,9 @@ pub use animation::{
 pub use banner::{banner, Banner, Severity};
 pub use button::{button, button_disabled, ButtonSize, ButtonVariant, DISABLED_OPACITY};
 pub use checkbox::{checkbox, Checkbox};
+pub use confirm::{
+    confirm_dialog, confirm_dialog_floating, window_overlay, ConfirmPrompt, ConfirmTone,
+};
 /// Debug-only preview helper consumed by the component gallery (now in
 /// `labonair-shell`).
 #[cfg(any(debug_assertions, feature = "gallery"))]
@@ -106,12 +103,16 @@ pub use dialog::{dialog_surface, modal_overlay, modal_overlay_with_exit};
 pub use disclosure::disclosure;
 pub use divider::{divider, Axis};
 pub use empty_state::empty_state;
+pub use gpui::SvgArtwork;
+/// Render a full-color SVG asset at its output device-pixel size.
+#[track_caller]
+pub fn svg_artwork(path: impl Into<gpui::SharedString>) -> SvgArtwork {
+    gpui::svg_artwork().path(path)
+}
 pub use icon::{
     chevron_icon_path, file_icon_path, folder_icon_path, icon_for_path, svg_path, IconName,
 };
-pub use icon_button::{
-    icon_button, icon_button_builder, icon_button_disabled, IconButtonBuilder, IconButtonShape,
-};
+pub use icon_button::{icon_button, icon_button_builder, IconButtonBuilder, IconButtonShape};
 pub use indicator::{indicator, IndicatorSize};
 pub use kbd::{kbd, kbd_row, keybinding_hint};
 pub use list::{list_header, list_separator, ListItem};
@@ -126,7 +127,8 @@ pub use popup_presence::take_popup_on_screen;
 pub use presence::{exit_duration, exit_fade, Presence, PresenceSlot, PresenceStep};
 pub use preview_tile::{
     preview_tile, preview_tile_group, selected_index, step_selection, ColorSchemeChoice,
-    InterfaceStyleChoice, PreviewKind, PreviewTile, PreviewTileGroup, TabsLocationChoice, TileMock,
+    InterfaceStyleChoice, PreviewKind, PreviewTile, PreviewTileGroup, ServerLifetimeChoice,
+    TabsLocationChoice, TileMock,
 };
 pub use search_field::{search_clear_button, search_field, search_input};
 pub use segmented::{segmented_control, SegmentSize, SegmentVariant, SegmentedControl};
@@ -139,8 +141,9 @@ pub use settings_widgets::{
     category_icon, settings_group, settings_row, slider_control, slider_row, CategoryIcon,
     SettingsGroup, SettingsRow, SETTINGS_ROW_MIN_HEIGHT,
 };
-pub use slider::{slider, SliderEvent, SliderState, SliderValue};
+pub use slider::{slider, SliderEvent, SliderScale, SliderState};
 pub use stack::{h_stack, v_stack};
+pub use state_notice::{log_excerpt, state_bar, state_screen, StateNotice};
 pub use switch::{switch, ToggleSwitch};
 pub use tab::{
     floating_tab_strip, floating_tab_strip_styled, tab_drop_marker, tab_group_gap, tab_item,
@@ -175,10 +178,10 @@ pub mod prelude {
     pub use crate::{
         banner, button, button_disabled, checkbox, chevron_icon_path, context_menu, dialog_surface,
         disclosure, divider, empty_state, fade_in, file_icon_path, folder_icon_path, h_stack,
-        icon_button, icon_button_builder, icon_button_disabled, icon_for_path, indicator, kbd,
-        kbd_row, keybinding_hint, list_header, list_separator, modal_overlay, number_field,
-        popover, popover_menu, search_clear_button, search_field, search_input, segmented_control,
-        select_popover, select_trigger, select_trigger_disabled, selected_label, slider, svg_path,
+        icon_button, icon_button_builder, icon_for_path, indicator, kbd, kbd_row, keybinding_hint,
+        list_header, list_separator, modal_overlay, number_field, popover, popover_menu,
+        search_clear_button, search_field, search_input, segmented_control, select_popover,
+        select_trigger, select_trigger_disabled, selected_label, slider, svg_path,
         text_area_surface, text_field_surface, text_field_surface_sized, text_input, tree_row,
         v_stack,
     };
@@ -186,7 +189,7 @@ pub mod prelude {
         Axis, Badge, Banner, ButtonSize, ButtonVariant, Checkbox, Density, IconButtonBuilder,
         IconButtonShape, IconName, IndicatorSize, ListItem, MenuClick, MenuItem, NumberField,
         Palette, ScrollableElement, SegmentSize, SegmentVariant, SegmentedControl, SelectOption,
-        SelectPopoverAnchor, Severity, SliderEvent, SliderState, SliderValue, Switch,
+        SelectPopoverAnchor, Severity, SliderEvent, SliderScale, SliderState, Switch,
         TextFieldSize, TextFieldState, Tooltip, TreeRow, TreeRowState, UiTheme, DISABLED_OPACITY,
     };
 }

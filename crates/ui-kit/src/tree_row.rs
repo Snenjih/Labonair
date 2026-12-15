@@ -55,6 +55,7 @@ pub struct TreeRowState {
 
 type ClickFn = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 type MouseFn = Rc<dyn Fn(&MouseDownEvent, &mut Window, &mut App)>;
+type ExtraFn = Box<dyn FnOnce(Stateful<Div>) -> Stateful<Div>>;
 
 /// A flat hierarchical row. Build with [`tree_row`].
 pub struct TreeRow {
@@ -81,8 +82,7 @@ pub struct TreeRow {
     on_click: Option<ClickFn>,
     on_chevron_click: Option<ClickFn>,
     on_secondary_down: Option<MouseFn>,
-    #[allow(clippy::type_complexity)]
-    extra: Option<Box<dyn FnOnce(Stateful<Div>) -> Stateful<Div>>>,
+    extra: Option<ExtraFn>,
 }
 
 /// The default indent, in logical pixels, applied per depth level. Callers
@@ -193,7 +193,7 @@ impl TreeRow {
     }
 
     /// Draw thin 1px vertical guides for each ancestor depth level. Overlay
-    /// geometry — does not change the row height (§10.3 / Phase 3.4).
+    /// geometry — does not change the row height.
     pub fn indent_guides(mut self, on: bool) -> Self {
         self.indent_guides = on;
         self
@@ -300,7 +300,7 @@ impl IntoElement for TreeRow {
                     .border_color(c.primary),
             );
         } else if st.selected {
-            // Ciel §8: sunken fill + semibold label, no accent tint. The fill
+            // Ciel: sunken fill + semibold label, no accent tint. The fill
             // is the fading layer added below; hover sits under it.
             let hover = c.accent;
             row = row
@@ -332,7 +332,7 @@ impl IntoElement for TreeRow {
         }
 
         // Indent guides — one 1px column per ancestor depth, as an absolute
-        // overlay so the row height is untouched (§10.3).
+        // overlay so the row height is untouched.
         if self.indent_guides && self.depth > 0 {
             for level in 0..self.depth {
                 let x = TREE_BASE_INSET + level as f32 * self.indent_step + self.indent_step / 2.0;
@@ -388,7 +388,10 @@ impl IntoElement for TreeRow {
 
         if let Some(p) = self.icon_path {
             let icon = if self.color_icon {
-                gpui::img(p).size(px(14.0)).flex_none().into_any_element()
+                crate::svg_artwork(p)
+                    .size(px(14.0))
+                    .flex_none()
+                    .into_any_element()
             } else {
                 gpui::svg()
                     .path(p)
@@ -455,49 +458,6 @@ impl IntoElement for TreeRow {
 mod tests {
     use super::*;
     use crate::test_support::test_palette;
-
-    #[test]
-    fn builds_across_every_state_channel() {
-        let c = test_palette();
-        let states = [
-            TreeRowState::default(),
-            TreeRowState {
-                selected: true,
-                ..Default::default()
-            },
-            TreeRowState {
-                marked: true,
-                focused: true,
-                ..Default::default()
-            },
-            TreeRowState {
-                active_file: true,
-                cut: true,
-                ..Default::default()
-            },
-            TreeRowState {
-                drag_source: true,
-                drop_target: true,
-                ..Default::default()
-            },
-        ];
-        for st in states {
-            let _ = tree_row("r", c, "name.rs")
-                .depth(3)
-                .indent_step(16.0)
-                .chevron(Some(IconName::ChevronRight))
-                .icon(IconName::FileCode)
-                .tooltip("/abs/name.rs")
-                .label_tint(c.warning)
-                .trailing("2")
-                .state(st)
-                .indent_guides(true)
-                .on_click(|_, _, _| {})
-                .on_secondary_down(|_, _, _| {})
-                .extra(|row| row.opacity(0.9))
-                .into_element();
-        }
-    }
 
     /// Build at every density and at a deep indent without overflowing. The row
     /// is `w_full` and ellipsises its label, so a narrow dock cannot force a

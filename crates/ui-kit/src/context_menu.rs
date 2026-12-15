@@ -3,15 +3,10 @@
 
 //! Shared right-click context-menu primitive.
 //!
-//! A port of the reference `components/ui/context-menu.tsx` (radix) look &
-//! behaviour: `min-w-[8rem]`, `rounded-md`, `bg-popover`, `border`, `p-1`,
-//! `shadow-md`; items `rounded-sm px-2 py-1.5 text-sm`, `focus:bg-accent`;
-//! destructive variant = `text-destructive`; separators; disabled items;
-//! one level of sub-menus (revealed on hover).
+//! Popover surface with items, a destructive variant, separators, disabled
+//! items and one level of sub-menus (revealed on hover).
 //!
-//! The port previously hand-rolled a bespoke `div` menu in every view
-//! (`workspace.rs`, `explorer.rs`, `sftp.rs`, …). This module is the single
-//! implementation they all now build from.
+//! This module is the single menu implementation that the views build from.
 //!
 //! Usage — the caller owns the "is this menu open?" state (an `Option<Point>`
 //! plus whatever context it needs) and rebuilds the entries each render:
@@ -531,15 +526,24 @@ fn render_item(item: MenuItem, c: Palette, depth: usize, flyouts: &FlyoutBounds)
                             }),
                     )
                 })
-                .when(toggled.is_none() && (checked || icon.is_some()), |d| {
-                    let glyph = if checked {
-                        IconName::CircleCheck
+                .when_some(
+                    if toggled.is_some() {
+                        None
+                    } else if checked {
+                        Some(IconName::CircleCheck)
                     } else {
-                        icon.unwrap()
-                    };
-                    d.child(icon_slot(glyph, text_color))
-                })
-                .child(div().flex_1().min_w_0().truncate().child(label))
+                        icon
+                    },
+                    |d, glyph| d.child(icon_slot(glyph, text_color)),
+                )
+                .child(
+                    div()
+                        .when(depth == 0, |d| d.flex_1())
+                        .when(depth > 0, |d| d.flex_shrink())
+                        .when(depth == 0, |d| d.min_w_0())
+                        .truncate()
+                        .child(label),
+                )
                 .when_some(detail, |d, text| {
                     d.child(
                         div()
@@ -588,7 +592,6 @@ fn render_item(item: MenuItem, c: Palette, depth: usize, flyouts: &FlyoutBounds)
                         });
                 }
             }
-            let _ = depth;
             row.into_any_element()
         }
         Kind::Submenu {
@@ -609,8 +612,8 @@ fn render_item(item: MenuItem, c: Palette, depth: usize, flyouts: &FlyoutBounds)
                     .id(flyout_id.clone())
                     .flex()
                     .flex_col()
-                    .min_w(c.space(160.0))
-                    .max_w(c.space(340.0))
+                    .min_w(c.space(180.0))
+                    .max_w(c.space(800.0))
                     .max_h(c.space(320.0))
                     .overflow_y_scroll()
                     .p(c.space(4.0))
@@ -730,7 +733,7 @@ fn menu_card(c: Palette, items: Vec<MenuItem>, flyouts: FlyoutBounds) -> gpui::D
 }
 
 /// The bare menu card on its own — no full-screen backdrop, no anchoring, no
-/// dismiss wiring. Used by the component gallery (T20-004) to show a context
+/// dismiss wiring. Used by the component gallery to show a context
 /// menu as a permanently-open example; not for normal call sites, which want
 /// [`context_menu`] / [`popover_menu`].
 #[cfg(any(debug_assertions, feature = "gallery"))]
@@ -775,8 +778,8 @@ pub fn context_menu_with_exit(
     // (the right-click `MouseDownEvent::position` is already window-space) and
     // keeps the same viewport margin near an edge; `deferred(..)` lifts the
     // whole overlay above every sibling so an ancestor's `overflow_hidden`
-    // cannot clip it and it always paints on top. Previously this was a plain
-    // `absolute().inset_0()` child of whatever view opened it, which made the
+    // cannot clip it and it always paints on top. A plain
+    // `absolute().inset_0()` child of whatever view opened it would make the
     // menu mispositioned (anchor is window-space, parent is not the window),
     // clipped by scrollable panels, and sometimes hidden behind later siblings.
     // `on_mouse_down_out` on the card itself is the reliable dismiss path: the
@@ -915,8 +918,9 @@ pub fn popover_menu_with_exit(
 mod tests {
     use super::*;
 
-    #[allow(clippy::type_complexity)]
-    fn action(item: &MenuItem) -> (&SharedString, bool, bool, bool, bool, &[SharedString]) {
+    type ActionView<'a> = (&'a SharedString, bool, bool, bool, bool, &'a [SharedString]);
+
+    fn action(item: &MenuItem) -> ActionView<'_> {
         match &item.kind {
             Kind::Action {
                 label,

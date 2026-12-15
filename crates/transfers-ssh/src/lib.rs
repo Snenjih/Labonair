@@ -7,16 +7,18 @@ pub mod adapter;
 
 use labonair_events::EventBus;
 use labonair_ssh_transport::net_error::is_network_error;
+use labonair_ssh_transport::remote_files::{
+    discard, part_path, promote, resolve_link, Existing, RemoteFiles,
+};
 use labonair_ssh_transport::{RushSession, SshState};
 use labonair_transfers::{
-    ConflictMap, ConflictResolution, TransferDirection, TransferJob, TransferSettings,
+    ConflictMap, TransferDirection, TransferJob, TransferResolution, TransferSettings,
     TransferStatus, TransferStepPayload, WorkerMessage,
 };
 use labonair_util::time::now_millis;
-use russh_sftp::protocol::OpenFlags;
 use std::io::Read;
 use std::sync::Arc;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
@@ -83,20 +85,8 @@ async fn compute_remote_md5(session: &RushSession, remote_path: &str) -> Option<
 const PROGRESS_EMIT_INTERVAL_MS: u128 = 100;
 
 fn expand_home(path: &str) -> String {
-    if path == "~" {
-        dirs::home_dir()
-            .map(|h| h.to_string_lossy().to_string())
-            .unwrap_or_else(|| path.to_string())
-    } else if path.starts_with("~/") {
-        dirs::home_dir()
-            .map(|mut h| {
-                h.push(&path[2..]);
-                h.to_string_lossy().to_string()
-            })
-            .unwrap_or_else(|| path.to_string())
-    } else {
-        path.to_string()
-    }
+    labonair_filesystem::paths::expand_home(path)
+        .map_or_else(|_| path.to_string(), |p| p.to_string_lossy().into_owned())
 }
 
 /// One finished job's outcome: id (for `cancel_tokens` bookkeeping), the job
@@ -155,17 +145,10 @@ pub async fn run_worker(
                     cancel_tokens.entry(id.clone()).or_default().cancel();
                     queue.retain(|j| j.id != id);
                 }
-                Ok(WorkerMessage::ResolveConflict {
-                    job_id,
-                    resolution,
-                    new_name,
-                }) => {
+                Ok(WorkerMessage::ResolveConflict { job_id, resolution }) => {
                     let mut map = conflicts.lock().await;
                     if let Some(tx) = map.remove(&job_id) {
-                        let _ = tx.send(ConflictResolution {
-                            resolution,
-                            new_name,
-                        });
+                        let _ = tx.send(resolution);
                     }
                 }
                 Ok(WorkerMessage::SessionReconnected(session_id)) => {
@@ -234,17 +217,10 @@ pub async fn run_worker(
                 Some(WorkerMessage::Cancel(id)) => {
                     cancel_tokens.entry(id).or_default().cancel();
                 }
-                Some(WorkerMessage::ResolveConflict {
-                    job_id,
-                    resolution,
-                    new_name,
-                }) => {
+                Some(WorkerMessage::ResolveConflict { job_id, resolution }) => {
                     let mut map = conflicts.lock().await;
                     if let Some(tx) = map.remove(&job_id) {
-                        let _ = tx.send(ConflictResolution {
-                            resolution,
-                            new_name,
-                        });
+                        let _ = tx.send(resolution);
                     }
                 }
                 Some(WorkerMessage::SessionReconnected(session_id)) => {
@@ -275,10 +251,10 @@ pub async fn run_worker(
                     cancel_tokens.entry(id.clone()).or_default().cancel();
                     queue.retain(|j| j.id != id);
                 }
-                Some(WorkerMessage::ResolveConflict { job_id, resolution, new_name }) => {
+                Some(WorkerMessage::ResolveConflict { job_id, resolution }) => {
                     let mut map = conflicts.lock().await;
                     if let Some(tx) = map.remove(&job_id) {
-                        let _ = tx.send(ConflictResolution { resolution, new_name });
+                        let _ = tx.send(resolution);
                     }
                 }
                 Some(WorkerMessage::SessionReconnected(session_id)) => {
@@ -340,8 +316,8 @@ fn finish_job(
                     emit_progress(events, &job);
                 }
                 Err(e) => {
-                    // Detect network-level failures and notify the frontend so
-                    // it can show the reconnect overlay (same event as pty.rs).
+                    // Detect network-level failures and report them so the UI
+                    // can show the reconnect overlay (same event as pty.rs).
                     let was_cancelled = token.is_cancelled();
                     if !was_cancelled && is_network_error(&e) {
                         if let Ok(mut map) = ssh_state.0.lock() {
@@ -367,6 +343,7 @@ fn finish_job(
                 let fresh = TransferJob {
                     id: uuid::Uuid::new_v4().to_string(),
                     session_id: job.session_id.clone(),
+                    host_id: job.host_id.clone(),
                     src_path: job.src_path.clone(),
                     dest_path: job.dest_path.clone(),
                     direction: job.direction,
@@ -396,9 +373,8 @@ fn emit_progress(events: &EventBus, job: &TransferJob) {
     let _ = events.emit("transfer_progress", job);
 }
 
-/// Emits a timestamped step for a transfer's per-job log (shown in the
-/// transfer manager popup). Mirrors the existing `log::debug!` call sites at
-/// the same granularity, just also surfaced to the frontend.
+/// Emits a timestamped step for a transfer's per-job log (shown in the transfer
+/// manager popup).
 fn emit_step(events: &EventBus, job_id: &str, message: impl Into<String>) {
     let _ = events.emit(
         "transfer_step",
@@ -408,6 +384,31 @@ fn emit_step(events: &EventBus, job_id: &str, message: impl Into<String>) {
             message: message.into(),
         },
     );
+}
+
+/// Everything a running job needs besides the job and the connection.
+#[derive(Clone, Copy)]
+struct Ctx<'a> {
+    events: &'a EventBus,
+    conflicts: &'a ConflictMap,
+    cancel: &'a CancellationToken,
+    settings: &'a TransferSettings,
+}
+
+impl Ctx<'_> {
+    fn chunk_size(&self) -> usize {
+        self.settings
+            .chunk_size
+            .load(std::sync::atomic::Ordering::Relaxed)
+            .max(4096)
+    }
+
+    fn check_cancelled(&self) -> Result<(), String> {
+        if self.cancel.is_cancelled() {
+            return Err("cancelled".to_string());
+        }
+        Ok(())
+    }
 }
 
 async fn process_job(
@@ -431,13 +432,18 @@ async fn process_job(
         &job.id,
         format!("Transfer started: {} → {}", job.src_path, job.dest_path),
     );
-    let result = match job.direction {
-        TransferDirection::Download => {
-            download_file(job, ssh_state, events, conflicts, cancel_token, settings).await
+    let ctx = Ctx {
+        events,
+        conflicts,
+        cancel: cancel_token,
+        settings,
+    };
+    let result = match get_session_and_sftp(ssh_state, &job.session_id) {
+        Ok((session, sftp)) => {
+            emit_step(events, &job.id, "SFTP session ready");
+            run_job(job, sftp.as_ref(), Some(&session), ctx).await
         }
-        TransferDirection::Upload => {
-            upload_file(job, ssh_state, events, conflicts, cancel_token, settings).await
-        }
+        Err(e) => Err(e),
     };
     match &result {
         Ok(()) => {
@@ -457,6 +463,21 @@ async fn process_job(
         }
     }
     result
+}
+
+/// `session` is only needed for the optional remote checksum.
+async fn run_job<R: RemoteFiles>(
+    job: &mut TransferJob,
+    remote: &R,
+    session: Option<&RushSession>,
+    ctx: Ctx<'_>,
+) -> Result<(), String> {
+    job.src_path = expand_home(&job.src_path);
+    job.dest_path = expand_home(&job.dest_path);
+    match job.direction {
+        TransferDirection::Download => download(job, remote, session, ctx).await,
+        TransferDirection::Upload => upload(job, remote, session, ctx).await,
+    }
 }
 
 /// Looks up the unified session and its lazily-opened SFTP subsystem for a
@@ -528,63 +549,52 @@ async fn walk_local_tree(root: &std::path::Path) -> Result<Vec<TreeEntry>, Strin
 }
 
 /// Recursively walks a remote directory over SFTP (used for folder
-/// downloads). Symlinks are recorded as their raw entry type (not followed)
-/// to keep this simple and loop-safe — unlike `list_dir_entries` in
-/// `ssh/sftp.rs`, which resolves symlink targets for the browser UI, this
-/// only needs to know what to actually copy.
-async fn walk_remote_tree(
-    sftp: &russh_sftp::client::SftpSession,
+/// downloads). Symlinked directories are descended into once per target.
+async fn walk_remote_tree<R: RemoteFiles>(
+    remote: &R,
     root: &str,
 ) -> Result<Vec<TreeEntry>, String> {
     let mut out = Vec::new();
     let mut stack: Vec<(String, String)> =
         vec![(String::new(), root.trim_end_matches('/').to_string())];
-    // Only symlinked directories can turn this walk into a graph traversal
-    // instead of a tree one (a plain directory is visited exactly once by
-    // construction) — e.g. a symlink pointing at an ancestor of itself, a
-    // common backup-layout pattern, would otherwise grow `stack` forever
-    // since each hop produces a longer-but-distinct rel_path string that a
-    // naive "seen this exact path before" check wouldn't catch. Canonicalize
-    // (real SFTP realpath, one extra round-trip) only for the symlink case —
-    // the common no-symlinks tree still pays zero extra cost — and refuse to
-    // descend into a real target already seen during this walk.
+    // Only symlinked directories can turn this walk into a cycle, so only they
+    // pay for the extra realpath round-trip.
     let mut visited_symlink_targets: std::collections::HashSet<String> =
         std::collections::HashSet::new();
     while let Some((rel_prefix, abs_path)) = stack.pop() {
-        let entries = sftp
+        let entries = remote
             .read_dir(&abs_path)
             .await
             .map_err(|e| format!("readdir({abs_path}) failed: {e}"))?;
         for entry in entries {
-            let name = entry.file_name();
-            let full_path = entry.path();
-            let mut metadata = entry.metadata();
-            let was_symlink = metadata.is_symlink();
-            // `read_dir`'s per-entry metadata is lstat-based, so a symlink
-            // pointing at a directory reports `is_dir() == false` here. Follow
-            // it with a real `stat()` to resolve the actual target type,
-            // otherwise a symlinked subdirectory silently gets skipped/mis-typed
-            // during a recursive download instead of being descended into.
+            let name = entry.name;
+            if !labonair_util::fs::is_safe_component(&name) {
+                return Err(format!(
+                    "server sent an unsafe file name in {abs_path}: {name:?}"
+                ));
+            }
+            let full_path = entry.path;
+            let mut stat = entry.stat;
+            let was_symlink = stat.is_symlink;
+            // Directory listings are lstat-based: follow the link to learn
+            // whether it points at a directory.
             if was_symlink {
-                if let Ok(resolved) = sftp.metadata(full_path.clone()).await {
-                    metadata = resolved;
+                if let Ok(Some(resolved)) = remote.stat(&full_path).await {
+                    stat = resolved;
                 }
             }
             let rel = if rel_prefix.is_empty() {
-                name.clone()
+                name
             } else {
                 format!("{rel_prefix}/{name}")
             };
-            if metadata.is_dir() {
+            if stat.is_dir {
                 if was_symlink {
-                    let canonical = sftp
-                        .canonicalize(full_path.clone())
+                    let canonical = remote
+                        .canonicalize(&full_path)
                         .await
                         .unwrap_or_else(|_| full_path.clone());
                     if !visited_symlink_targets.insert(canonical) {
-                        // Omit entirely rather than adding a doomed entry —
-                        // marking it `is_dir: false` would make the transfer
-                        // loop try (and fail) an `open()` on a directory.
                         log::warn!("[sftp/download] skipping symlink cycle at {full_path} (target already visited)");
                         continue;
                     }
@@ -599,7 +609,7 @@ async fn walk_remote_tree(
                 out.push(TreeEntry {
                     rel_path: rel,
                     is_dir: false,
-                    size: metadata.size.unwrap_or(0),
+                    size: stat.size,
                 });
             }
         }
@@ -607,149 +617,100 @@ async fn walk_remote_tree(
     Ok(out)
 }
 
-async fn download_file(
-    job: &mut TransferJob,
-    ssh_state: &SshState,
-    events: &EventBus,
-    conflicts: &ConflictMap,
-    cancel_token: &CancellationToken,
-    settings: &TransferSettings,
-) -> Result<(), String> {
-    job.src_path = expand_home(&job.src_path);
-    job.dest_path = expand_home(&job.dest_path);
+/// What to do about an existing destination.
+enum Choice {
+    Overwrite,
+    Skip,
+    Rename(String),
+}
 
-    log::debug!(
-        "[sftp/download] looking up SFTP session for session_id={}",
-        job.session_id
-    );
-    let (session, sftp) = get_session_and_sftp(ssh_state, &job.session_id)?;
-    emit_step(events, &job.id, "SFTP session ready");
-
-    log::debug!("[sftp/download] stat remote path: {}", job.src_path);
-    let meta = sftp
-        .metadata(job.src_path.clone())
-        .await
-        .map_err(|e| format!("stat({}) failed: {e}", job.src_path))?;
-
-    // A directory source needs a recursive walk + per-file copy instead of
-    // the single open/read/write loop below — dispatch early, before ever
-    // touching the local filesystem. Without this check, a directory handle
-    // would get opened below and fail on the first `read()` (SFTP servers
-    // reject reading a directory handle with SSH_FX_FAILURE), but only
-    // *after* the atomic-create step further down had already left a stray
-    // empty file behind.
-    if meta.is_dir() {
-        return download_directory(job, &sftp, events, conflicts, cancel_token, settings).await;
-    }
-
-    let file_size = meta.size.unwrap_or(0);
-    log::debug!("[sftp/download] remote file size={} bytes", file_size);
+async fn conflict_choice(job: &TransferJob, ctx: Ctx<'_>) -> Result<Choice, String> {
     emit_step(
-        events,
+        ctx.events,
         &job.id,
-        format!("Opened remote file ({} bytes)", file_size),
+        "Destination already exists — waiting for conflict resolution",
     );
-
-    // Atomic local-filesystem create — closes the TOCTOU window between the
-    // old `dest.exists()` check and the later unconditional `File::create`,
-    // where a file created concurrently in between would be silently
-    // overwritten. `create_new` is atomic on macOS/Windows/Linux alike.
-    log::debug!(
-        "[sftp/download] attempting atomic local create: {}",
-        job.dest_path
-    );
-    emit_step(
-        events,
-        &job.id,
-        format!("Creating local file: {}", job.dest_path),
-    );
-    let mut local_file = match tokio::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&job.dest_path)
-        .await
-    {
-        Ok(f) => f,
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-            log::debug!("[sftp/download] conflict detected, waiting for resolution");
-            emit_step(
-                events,
-                &job.id,
-                "Destination already exists — waiting for conflict resolution",
-            );
-            let resolution = tokio::select! {
-                _ = cancel_token.cancelled() => {
-                    conflicts.lock().await.remove(&job.id);
-                    return Err("cancelled".to_string());
-                }
-                r = ask_conflict(job, events, conflicts, settings) => r?,
-            };
-            emit_step(
-                events,
-                &job.id,
-                format!("Conflict resolved: {}", resolution.resolution),
-            );
-            match resolution.resolution.as_str() {
-                "skip" => {
-                    log::debug!("[sftp/download] skipped by user");
-                    return Ok(());
-                }
-                "rename" => {
-                    let new_name = resolution.new_name.ok_or("rename requires new_name")?;
-                    let dest = std::path::Path::new(&job.dest_path);
-                    let new_dest = dest.parent().unwrap_or(dest).join(new_name);
-                    job.dest_path = new_dest.to_string_lossy().to_string();
-                    log::debug!("[sftp/download] renamed dest to: {}", job.dest_path);
-                    tokio::fs::OpenOptions::new()
-                        .write(true)
-                        .create_new(true)
-                        .open(&job.dest_path)
-                        .await
-                        .map_err(|e| format!("create({}) failed: {e}", job.dest_path))?
-                }
-                _ => {
-                    // "overwrite" (or any other resolution) — matches the old
-                    // code's unconditional overwrite-create fallthrough.
-                    tokio::fs::OpenOptions::new()
-                        .write(true)
-                        .create(true)
-                        .truncate(true)
-                        .open(&job.dest_path)
-                        .await
-                        .map_err(|e| format!("create({}) failed: {e}", job.dest_path))?
-                }
-            }
+    let resolution = tokio::select! {
+        _ = ctx.cancel.cancelled() => {
+            ctx.conflicts.lock().await.remove(&job.id);
+            return Err("cancelled".to_string());
         }
-        Err(e) => return Err(format!("create({}) failed: {e}", job.dest_path)),
+        r = ask_conflict(job, ctx) => r?,
     };
+    emit_step(
+        ctx.events,
+        &job.id,
+        format!("Conflict resolved: {resolution:?}"),
+    );
+    match resolution {
+        TransferResolution::Overwrite => Ok(Choice::Overwrite),
+        TransferResolution::Skip | TransferResolution::SkipAll => Ok(Choice::Skip),
+        TransferResolution::Rename(name) => Ok(Choice::Rename(name)),
+        TransferResolution::Abort => Err("aborted: destination already exists".to_string()),
+    }
+}
 
-    log::debug!("[sftp/download] opening remote file: {}", job.src_path);
-    let mut remote_file = sftp
-        .open(job.src_path.clone())
-        .await
-        .map_err(|e| format!("open({}) failed: {e}", job.src_path))?;
-    job.bytes_total = file_size;
+fn sibling(path: &str, name: &str) -> String {
+    let path = std::path::Path::new(path);
+    path.parent()
+        .unwrap_or(path)
+        .join(name)
+        .to_string_lossy()
+        .into_owned()
+}
 
-    let mut written = 0usize;
-    let mut last_emit = std::time::Instant::now();
-    let mut last_bytes = 0u64;
-    // Read once per job (not per chunk) — avoids a redundant atomic load every
-    // iteration and a resized buffer mid-transfer if the setting changes
-    // while this job is running.
-    let chunk_size = settings
-        .chunk_size
-        .load(std::sync::atomic::Ordering::Relaxed)
-        .max(4096);
-    let mut chunk_buf = vec![0u8; chunk_size];
+/// Settles the destination of a single-file transfer. `None` means skip.
+async fn file_destination(
+    job: &mut TransferJob,
+    exists: bool,
+    ctx: Ctx<'_>,
+) -> Result<Option<Existing>, String> {
+    if !exists {
+        return Ok(Some(Existing::Keep));
+    }
+    match conflict_choice(job, ctx).await? {
+        Choice::Overwrite => Ok(Some(Existing::Replace)),
+        Choice::Skip => Ok(None),
+        Choice::Rename(name) => {
+            job.dest_path = sibling(&job.dest_path, &name);
+            Ok(Some(Existing::Keep))
+        }
+    }
+}
 
-    // Streams remote -> local in chunk_size pieces so a multi-GB download
-    // doesn't spike memory usage. Each chunk's read/write is raced against
-    // the cancellation token so an in-flight, stalled network read can be
-    // abandoned immediately instead of only being checked between chunks.
+/// Byte counters carried across every file of one transfer, so the progress
+/// bar covers the whole tree.
+struct Progress {
+    chunk_buf: Vec<u8>,
+    written_total: u64,
+    last_emit: std::time::Instant,
+    last_bytes: u64,
+}
+
+impl Progress {
+    fn new(chunk_size: usize) -> Self {
+        Self {
+            chunk_buf: vec![0u8; chunk_size],
+            written_total: 0,
+            last_emit: std::time::Instant::now(),
+            last_bytes: 0,
+        }
+    }
+}
+
+/// Streams `reader` into `writer` and closes the writer. Every read and write
+/// is raced against cancellation so a stalled one can be abandoned.
+async fn stream(
+    reader: &mut (impl AsyncRead + Unpin),
+    writer: &mut (impl AsyncWrite + Unpin),
+    job: &mut TransferJob,
+    progress: &mut Progress,
+    ctx: Ctx<'_>,
+) -> Result<(), String> {
     loop {
         let n = tokio::select! {
-            _ = cancel_token.cancelled() => return Err("cancelled".to_string()),
-            result = remote_file.read(&mut chunk_buf) => {
+            _ = ctx.cancel.cancelled() => return Err("cancelled".to_string()),
+            result = reader.read(&mut progress.chunk_buf) => {
                 result.map_err(|e| format!("read({}) failed: {e}", job.src_path))?
             }
         };
@@ -757,868 +718,556 @@ async fn download_file(
             break;
         }
         tokio::select! {
-            _ = cancel_token.cancelled() => return Err("cancelled".to_string()),
-            result = local_file.write_all(&chunk_buf[..n]) => {
-                result.map_err(|e| e.to_string())?;
+            _ = ctx.cancel.cancelled() => return Err("cancelled".to_string()),
+            result = writer.write_all(&progress.chunk_buf[..n]) => {
+                result.map_err(|e| format!("write({}) failed: {e}", job.dest_path))?;
             }
         }
-        written += n;
-        job.bytes_transferred = written as u64;
+        progress.written_total += n as u64;
+        job.bytes_transferred = progress.written_total;
 
-        let elapsed = last_emit.elapsed().as_millis();
+        let elapsed = progress.last_emit.elapsed().as_millis();
         if elapsed >= PROGRESS_EMIT_INTERVAL_MS {
-            let bytes_delta = job.bytes_transferred - last_bytes;
+            let bytes_delta = job.bytes_transferred - progress.last_bytes;
             job.speed_bps = bytes_delta as f64 / (elapsed as f64 / 1000.0);
-            last_bytes = job.bytes_transferred;
-            last_emit = std::time::Instant::now();
-            emit_progress(events, job);
+            progress.last_bytes = job.bytes_transferred;
+            progress.last_emit = std::time::Instant::now();
+            emit_progress(ctx.events, job);
         }
     }
-    drop(local_file);
-    log::debug!("[sftp/download] read {} bytes from remote", written);
-    emit_step(
-        events,
-        &job.id,
-        format!("Wrote {} bytes to local disk", written),
-    );
-
-    // --- Post-transfer verification ---
-    log::debug!("[sftp/download] verifying transfer id={}", job.id);
-    emit_step(events, &job.id, "Verifying transfer (size check)");
-    let local_size = tokio::fs::metadata(&job.dest_path)
+    // Drains pending write acks: a server error on the tail of an upload only
+    // surfaces here.
+    writer
+        .shutdown()
         .await
-        .map_err(|e| format!("verify metadata({}) failed: {e}", job.dest_path))?
-        .len();
-    if local_size != file_size {
-        return Err(format!(
-            "Transfer failed: Size mismatch (remote={file_size}, local={local_size})."
-        ));
-    }
+        .map_err(|e| format!("write({}) failed: {e}", job.dest_path))
+}
 
-    emit_step(events, &job.id, "Computing MD5 checksum");
+/// One file of a transfer. `checksum` is set for single-file transfers only:
+/// hashing every file of a folder would cost one exec channel per file.
+struct FileCopy<'a> {
+    source: &'a str,
+    target: &'a str,
+    size: u64,
+    existing: Existing,
+    checksum: Option<&'a RushSession>,
+}
+
+async fn verify_checksum(
+    job: &TransferJob,
+    session: &RushSession,
+    local: &str,
+    remote: &str,
+    ctx: Ctx<'_>,
+) -> Result<(), String> {
+    emit_step(ctx.events, &job.id, "Computing MD5 checksum");
     let local_hash =
-        compute_local_md5_async(std::path::PathBuf::from(&job.dest_path), chunk_size).await?;
-    match compute_remote_md5(&session, &job.src_path).await {
-        Some(remote_hash) => {
-            if local_hash != remote_hash {
-                return Err(format!(
-                    "Transfer failed: MD5 checksum mismatch (remote={remote_hash}, local={local_hash}). File is corrupted."
-                ));
-            }
-            log::debug!("[sftp/download] md5 verified ok id={}", job.id);
-            emit_step(events, &job.id, "MD5 checksum verified — match");
+        compute_local_md5_async(std::path::PathBuf::from(local), ctx.chunk_size()).await?;
+    match compute_remote_md5(session, remote).await {
+        Some(remote_hash) if remote_hash != local_hash => Err(format!(
+            "Transfer failed: MD5 checksum mismatch (remote={remote_hash}, local={local_hash}). File is corrupted."
+        )),
+        Some(_) => {
+            emit_step(ctx.events, &job.id, "MD5 checksum verified — match");
+            Ok(())
         }
         None => {
-            log::warn!(
-                "[sftp/download] md5sum unavailable on remote, relying on size check id={}",
-                job.id
-            );
             emit_step(
-                events,
+                ctx.events,
                 &job.id,
                 "md5sum unavailable on remote — relying on size check only",
             );
+            Ok(())
         }
     }
-
-    Ok(())
 }
 
-/// Recursive remote → local folder download. Dispatched from `download_file`
-/// once its `sftp.metadata` stat reveals the source is a directory. Unlike
-/// single-file transfers, folder transfers only verify file size (not MD5)
-/// per file — hashing every file over a fresh SSH exec channel would mean one
-/// network round trip per file, which doesn't scale for folders with
-/// hundreds/thousands of entries (e.g. a music library).
-async fn download_directory(
+/// Remote → local through a `.part` sibling of the target.
+async fn download_to<R: RemoteFiles>(
+    remote: &R,
+    file: FileCopy<'_>,
     job: &mut TransferJob,
-    sftp: &Arc<russh_sftp::client::SftpSession>,
-    events: &EventBus,
-    conflicts: &ConflictMap,
-    cancel_token: &CancellationToken,
-    settings: &TransferSettings,
+    progress: &mut Progress,
+    ctx: Ctx<'_>,
 ) -> Result<(), String> {
-    emit_step(
-        events,
-        &job.id,
-        format!("Scanning remote folder: {}", job.src_path),
-    );
-    let entries = walk_remote_tree(sftp, &job.src_path).await?;
-    let total_bytes: u64 = entries.iter().filter(|e| !e.is_dir).map(|e| e.size).sum();
-    job.bytes_total = total_bytes;
-    emit_step(
-        events,
-        &job.id,
-        format!("Found {} entries ({} bytes)", entries.len(), total_bytes),
-    );
+    // A symlinked target is written through, not replaced.
+    let target = match tokio::fs::symlink_metadata(file.target).await {
+        Ok(meta) if meta.is_symlink() => tokio::fs::canonicalize(file.target)
+            .await
+            .map_err(|e| format!("resolve link({}) failed: {e}", file.target))?
+            .to_string_lossy()
+            .into_owned(),
+        _ => file.target.to_string(),
+    };
+    let mut reader = remote
+        .open_read(file.source)
+        .await
+        .map_err(|e| format!("open({}) failed: {e}", file.source))?;
+    let part = part_path(&target);
+    let mut writer = tokio::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&part)
+        .await
+        .map_err(|e| format!("create({part}) failed: {e}"))?;
+    let result = async {
+        stream(&mut reader, &mut writer, job, progress, ctx).await?;
+        let local_size = tokio::fs::metadata(&part)
+            .await
+            .map_err(|e| format!("verify metadata({part}) failed: {e}"))?
+            .len();
+        if local_size != file.size {
+            return Err(format!(
+                "Transfer failed: Size mismatch (remote={}, local={local_size}).",
+                file.size
+            ));
+        }
+        if let Some(session) = file.checksum {
+            verify_checksum(job, session, &part, file.source, ctx).await?;
+        }
+        ctx.check_cancelled()?;
+        match tokio::fs::metadata(&target).await {
+            Ok(_) if file.existing == Existing::Keep => {
+                return Err(format!("{target} already exists"));
+            }
+            Ok(old) => tokio::fs::set_permissions(&part, old.permissions())
+                .await
+                .map_err(|e| format!("chmod({part}) failed: {e}"))?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("stat({target}) failed: {e}")),
+        }
+        tokio::fs::rename(&part, &target)
+            .await
+            .map_err(|e| format!("rename to {target} failed: {e}"))
+    }
+    .await;
+    if result.is_err() {
+        if let Err(e) = tokio::fs::remove_file(&part).await {
+            log::warn!("[sftp/download] could not remove partial file {part}: {e}");
+        }
+    }
+    result
+}
 
-    // Ask about the destination root only once for the whole tree — nested
-    // conflicts can only happen if the root already existed (see the "fresh
-    // copy" branch below, where nested paths can't pre-exist because their
-    // parent doesn't).
-    let mut dest_root = job.dest_path.clone();
-    if tokio::fs::metadata(&dest_root).await.is_ok() {
-        emit_step(
-            events,
-            &job.id,
-            "Destination already exists — waiting for conflict resolution",
-        );
-        let resolution = tokio::select! {
-            _ = cancel_token.cancelled() => {
-                conflicts.lock().await.remove(&job.id);
-                return Err("cancelled".to_string());
-            }
-            r = ask_conflict(job, events, conflicts, settings) => r?,
-        };
-        emit_step(
-            events,
-            &job.id,
-            format!("Conflict resolved: {}", resolution.resolution),
-        );
-        match resolution.resolution.as_str() {
-            "skip" => {
-                log::debug!("[sftp/download] folder skipped by user");
-                return Ok(());
-            }
-            "rename" => {
-                let new_name = resolution.new_name.ok_or("rename requires new_name")?;
-                let dest = std::path::Path::new(&dest_root);
-                let new_dest = dest.parent().unwrap_or(dest).join(new_name);
-                dest_root = new_dest.to_string_lossy().to_string();
-                job.dest_path = dest_root.clone();
-                log::debug!("[sftp/download] renamed dest folder to: {}", dest_root);
-            }
-            _ => {
-                // "overwrite" (or any other resolution) — merge into the
-                // existing folder; conflicting nested files get truncated
-                // below, non-conflicting ones are created normally.
-            }
+/// Local → remote through a `.part` sibling of the target.
+async fn upload_to<R: RemoteFiles>(
+    remote: &R,
+    file: FileCopy<'_>,
+    job: &mut TransferJob,
+    progress: &mut Progress,
+    ctx: Ctx<'_>,
+) -> Result<(), String> {
+    let mut reader = tokio::fs::File::open(file.source)
+        .await
+        .map_err(|e| format!("read local file({}) failed: {e}", file.source))?;
+    let target = resolve_link(remote, file.target).await?;
+    let part = part_path(&target);
+    let mut writer = remote
+        .create_new(&part)
+        .await
+        .map_err(|e| format!("create remote({}) failed: {e}", file.target))?;
+    let result = async {
+        stream(&mut reader, &mut writer, job, progress, ctx).await?;
+        let remote_size = remote
+            .stat(&part)
+            .await
+            .map_err(|e| format!("verify stat({part}) failed: {e}"))?
+            .ok_or_else(|| format!("verify stat({part}) failed: file is missing"))?
+            .size;
+        if remote_size != file.size {
+            return Err(format!(
+                "Transfer failed: Size mismatch (local={}, remote={remote_size}).",
+                file.size
+            ));
+        }
+        if let Some(session) = file.checksum {
+            verify_checksum(job, session, file.source, &part, ctx).await?;
+        }
+        ctx.check_cancelled()?;
+        promote(remote, &part, &target, file.existing).await
+    }
+    .await;
+    if result.is_err() {
+        drop(writer);
+        discard(remote, &part).await;
+    }
+    result
+}
+
+async fn download<R: RemoteFiles>(
+    job: &mut TransferJob,
+    remote: &R,
+    session: Option<&RushSession>,
+    ctx: Ctx<'_>,
+) -> Result<(), String> {
+    let stat = remote
+        .stat(&job.src_path)
+        .await
+        .map_err(|e| format!("stat({}) failed: {e}", job.src_path))?
+        .ok_or_else(|| format!("stat({}) failed: no such file", job.src_path))?;
+    if stat.is_dir {
+        return download_directory(job, remote, ctx).await;
+    }
+    job.bytes_total = stat.size;
+
+    let exists = tokio::fs::try_exists(&job.dest_path)
+        .await
+        .map_err(|e| format!("stat({}) failed: {e}", job.dest_path))?;
+    let Some(existing) = file_destination(job, exists, ctx).await? else {
+        return Ok(());
+    };
+    let (source, target) = (job.src_path.clone(), job.dest_path.clone());
+    let file = FileCopy {
+        source: &source,
+        target: &target,
+        size: stat.size,
+        existing,
+        checksum: session,
+    };
+    let mut progress = Progress::new(ctx.chunk_size());
+    download_to(remote, file, job, &mut progress, ctx).await
+}
+
+async fn upload<R: RemoteFiles>(
+    job: &mut TransferJob,
+    remote: &R,
+    session: Option<&RushSession>,
+    ctx: Ctx<'_>,
+) -> Result<(), String> {
+    let meta = tokio::fs::metadata(&job.src_path)
+        .await
+        .map_err(|e| format!("read local file({}) failed: {e}", job.src_path))?;
+    if meta.is_dir() {
+        return upload_directory(job, remote, ctx).await;
+    }
+    job.bytes_total = meta.len();
+
+    let exists = remote
+        .stat(&job.dest_path)
+        .await
+        .map_err(|e| format!("stat({}) failed: {e}", job.dest_path))?
+        .is_some();
+    let Some(existing) = file_destination(job, exists, ctx).await? else {
+        return Ok(());
+    };
+    let (source, target) = (job.src_path.clone(), job.dest_path.clone());
+    let file = FileCopy {
+        source: &source,
+        target: &target,
+        size: meta.len(),
+        existing,
+        checksum: session,
+    };
+    let mut progress = Progress::new(ctx.chunk_size());
+    upload_to(remote, file, job, &mut progress, ctx).await
+}
+
+/// Configured reaction to one failed file inside a folder transfer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FileErrorPolicy {
+    Ask,
+    Skip,
+    Abort,
+}
+
+impl FileErrorPolicy {
+    fn from_setting(value: &str) -> Self {
+        match value {
+            "skip" => Self::Skip,
+            "abort" => Self::Abort,
+            _ => Self::Ask,
+        }
+    }
+}
+
+/// Folder-transfer bookkeeping. `policy` turns into `Skip` for the rest of
+/// this transfer once the user picks "skip all".
+struct Folder {
+    policy: FileErrorPolicy,
+    progress: Progress,
+    file_count: u64,
+}
+
+impl Folder {
+    fn new(ctx: Ctx<'_>) -> Self {
+        Self {
+            policy: FileErrorPolicy::from_setting(&labonair_util::sync::lock(
+                &ctx.settings.on_folder_file_error,
+            )),
+            progress: Progress::new(ctx.chunk_size()),
+            file_count: 0,
         }
     }
 
+    /// Counts a finished file, or decides whether its failure ends the job.
+    async fn record(
+        &mut self,
+        result: Result<(), String>,
+        job: &mut TransferJob,
+        rel_path: &str,
+        ctx: Ctx<'_>,
+    ) -> Result<(), String> {
+        let Err(e) = result else {
+            self.file_count += 1;
+            return Ok(());
+        };
+        ctx.check_cancelled()?;
+        match self.policy {
+            FileErrorPolicy::Abort => return Err(e),
+            FileErrorPolicy::Skip => {}
+            FileErrorPolicy::Ask => {
+                emit_step(
+                    ctx.events,
+                    &job.id,
+                    format!("Error on {rel_path}: {e} — waiting for resolution"),
+                );
+                let resolution = tokio::select! {
+                    _ = ctx.cancel.cancelled() => {
+                        ctx.conflicts.lock().await.remove(&job.id);
+                        return Err("cancelled".to_string());
+                    }
+                    r = ask_file_error(job, ctx, rel_path, &e) => r?,
+                };
+                match resolution {
+                    TransferResolution::Skip => {}
+                    TransferResolution::SkipAll => self.policy = FileErrorPolicy::Skip,
+                    TransferResolution::Abort
+                    | TransferResolution::Overwrite
+                    | TransferResolution::Rename(_) => return Err(e),
+                }
+            }
+        }
+        job.skipped_count += 1;
+        emit_step(
+            ctx.events,
+            &job.id,
+            format!("Skipped (error): {rel_path} — {e}"),
+        );
+        Ok(())
+    }
+
+    fn summary(&self, verb: &str, job: &TransferJob) -> String {
+        let skipped = match job.skipped_count {
+            0 => String::new(),
+            n => format!(", {n} skipped"),
+        };
+        format!(
+            "{verb} {} file{} ({} bytes){skipped}",
+            self.file_count,
+            if self.file_count == 1 { "" } else { "s" },
+            self.progress.written_total,
+        )
+    }
+}
+
+/// Settles the root of a folder transfer, asked once for the whole tree:
+/// "overwrite" merges into the existing folder. `None` means skip.
+async fn folder_destination(
+    job: &mut TransferJob,
+    exists: bool,
+    ctx: Ctx<'_>,
+) -> Result<Option<String>, String> {
+    if exists {
+        match conflict_choice(job, ctx).await? {
+            Choice::Overwrite => {}
+            Choice::Skip => return Ok(None),
+            Choice::Rename(name) => job.dest_path = sibling(&job.dest_path, &name),
+        }
+    }
+    Ok(Some(job.dest_path.clone()))
+}
+
+fn join(root: &str, rel_path: &str) -> String {
+    format!("{}/{rel_path}", root.trim_end_matches('/'))
+}
+
+fn scanned(job: &mut TransferJob, entries: &[TreeEntry], ctx: Ctx<'_>) {
+    job.bytes_total = entries.iter().filter(|e| !e.is_dir).map(|e| e.size).sum();
+    emit_step(
+        ctx.events,
+        &job.id,
+        format!(
+            "Found {} entries ({} bytes)",
+            entries.len(),
+            job.bytes_total
+        ),
+    );
+}
+
+async fn download_directory<R: RemoteFiles>(
+    job: &mut TransferJob,
+    remote: &R,
+    ctx: Ctx<'_>,
+) -> Result<(), String> {
+    let entries = walk_remote_tree(remote, &job.src_path).await?;
+    scanned(job, &entries, ctx);
+
+    let exists = tokio::fs::try_exists(&job.dest_path)
+        .await
+        .map_err(|e| format!("stat({}) failed: {e}", job.dest_path))?;
+    let Some(dest_root) = folder_destination(job, exists, ctx).await? else {
+        return Ok(());
+    };
     tokio::fs::create_dir_all(&dest_root)
         .await
         .map_err(|e| format!("mkdir({dest_root}) failed: {e}"))?;
 
-    let chunk_size = settings
-        .chunk_size
-        .load(std::sync::atomic::Ordering::Relaxed)
-        .max(4096);
-    let mut chunk_buf = vec![0u8; chunk_size];
-    let mut written_total = 0u64;
-    let mut file_count = 0u64;
-    let mut last_emit = std::time::Instant::now();
-    let mut last_bytes = 0u64;
-    let on_error_policy = settings.on_folder_file_error.lock().unwrap().clone();
-    // Set for the rest of *this* transfer once the user picks "skip_all" from
-    // the file_error dialog — doesn't touch the persisted setting, just
-    // avoids re-prompting for every remaining file in this one folder.
-    let mut skip_all_remaining = false;
-
+    let mut folder = Folder::new(ctx);
     for entry in &entries {
-        if cancel_token.is_cancelled() {
-            return Err("cancelled".to_string());
-        }
-
-        let local_path = format!("{}/{}", dest_root.trim_end_matches('/'), entry.rel_path);
-        let remote_path = format!("{}/{}", job.src_path.trim_end_matches('/'), entry.rel_path);
-
+        ctx.check_cancelled()?;
+        let local_path = join(&dest_root, &entry.rel_path);
+        let remote_path = join(&job.src_path, &entry.rel_path);
         if entry.is_dir {
             tokio::fs::create_dir_all(&local_path)
                 .await
                 .map_err(|e| format!("mkdir({local_path}) failed: {e}"))?;
             continue;
         }
-
-        emit_step(events, &job.id, format!("Downloading {}", entry.rel_path));
-        let result = download_one_file(
-            sftp,
-            &remote_path,
-            &local_path,
-            entry.size,
-            job,
-            &mut chunk_buf,
-            &mut written_total,
-            cancel_token,
-            &mut last_emit,
-            &mut last_bytes,
-            events,
-        )
-        .await;
-
-        if let Err(e) = result {
-            if skip_all_remaining || on_error_policy == "skip" {
-                log::warn!(
-                    "[sftp/download] skipping failed file {}: {e}",
-                    entry.rel_path
-                );
-                emit_step(
-                    events,
-                    &job.id,
-                    format!("Skipped (error): {} — {e}", entry.rel_path),
-                );
-                job.skipped_count += 1;
-            } else if on_error_policy == "abort" {
-                return Err(e);
-            } else {
-                emit_step(
-                    events,
-                    &job.id,
-                    format!("Error on {}: {e} — waiting for resolution", entry.rel_path),
-                );
-                let resolution = tokio::select! {
-                    _ = cancel_token.cancelled() => {
-                        conflicts.lock().await.remove(&job.id);
-                        return Err("cancelled".to_string());
-                    }
-                    r = ask_file_error(job, events, conflicts, &entry.rel_path, &e) => r?,
-                };
-                match resolution.resolution.as_str() {
-                    "abort" => return Err(e),
-                    other => {
-                        if other == "skip_all" {
-                            skip_all_remaining = true;
-                        }
-                        job.skipped_count += 1;
-                        emit_step(
-                            events,
-                            &job.id,
-                            format!("Skipped (error): {} — {e}", entry.rel_path),
-                        );
-                    }
-                }
-            }
-        } else {
-            file_count += 1;
-        }
-    }
-
-    emit_step(
-        events,
-        &job.id,
-        format!(
-            "Downloaded {file_count} file{} ({written_total} bytes){}",
-            if file_count == 1 { "" } else { "s" },
-            if job.skipped_count > 0 {
-                format!(", {} skipped", job.skipped_count)
-            } else {
-                String::new()
-            },
-        ),
-    );
-    Ok(())
-}
-
-/// Streams one file remote → local, chunk by chunk, and verifies its size —
-/// shared by `download_directory`'s per-entry loop. Progress fields on `job`
-/// accumulate across the whole folder (`written_total`/`last_bytes` are
-/// carried in by the caller), not reset per file, so the transfer's overall
-/// progress bar reflects the whole tree rather than restarting per file.
-#[allow(clippy::too_many_arguments)]
-async fn download_one_file(
-    sftp: &russh_sftp::client::SftpSession,
-    remote_path: &str,
-    local_path: &str,
-    expected_size: u64,
-    job: &mut TransferJob,
-    chunk_buf: &mut [u8],
-    written_total: &mut u64,
-    cancel_token: &CancellationToken,
-    last_emit: &mut std::time::Instant,
-    last_bytes: &mut u64,
-    events: &EventBus,
-) -> Result<(), String> {
-    if let Some(parent) = std::path::Path::new(local_path).parent() {
-        tokio::fs::create_dir_all(parent)
-            .await
-            .map_err(|e| e.to_string())?;
-    }
-    let mut local_file = tokio::fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .open(local_path)
-        .await
-        .map_err(|e| format!("create({local_path}) failed: {e}"))?;
-    let mut remote_file = sftp
-        .open(remote_path)
-        .await
-        .map_err(|e| format!("open({remote_path}) failed: {e}"))?;
-
-    loop {
-        let n = tokio::select! {
-            _ = cancel_token.cancelled() => return Err("cancelled".to_string()),
-            result = remote_file.read(chunk_buf) => {
-                result.map_err(|e| format!("read({remote_path}) failed: {e}"))?
-            }
+        emit_step(
+            ctx.events,
+            &job.id,
+            format!("Downloading {}", entry.rel_path),
+        );
+        let file = FileCopy {
+            source: &remote_path,
+            target: &local_path,
+            size: entry.size,
+            existing: Existing::Replace,
+            checksum: None,
         };
-        if n == 0 {
-            break;
-        }
-        tokio::select! {
-            _ = cancel_token.cancelled() => return Err("cancelled".to_string()),
-            result = local_file.write_all(&chunk_buf[..n]) => {
-                result.map_err(|e| e.to_string())?;
-            }
-        }
-        *written_total += n as u64;
-        job.bytes_transferred = *written_total;
-
-        let elapsed = last_emit.elapsed().as_millis();
-        if elapsed >= PROGRESS_EMIT_INTERVAL_MS {
-            let bytes_delta = job.bytes_transferred - *last_bytes;
-            job.speed_bps = bytes_delta as f64 / (elapsed as f64 / 1000.0);
-            *last_bytes = job.bytes_transferred;
-            *last_emit = std::time::Instant::now();
-            emit_progress(events, job);
-        }
+        let result = download_to(remote, file, job, &mut folder.progress, ctx).await;
+        folder.record(result, job, &entry.rel_path, ctx).await?;
     }
-    drop(local_file);
-
-    let local_size = tokio::fs::metadata(local_path)
-        .await
-        .map_err(|e| format!("verify metadata({local_path}) failed: {e}"))?
-        .len();
-    if local_size != expected_size {
-        return Err(format!(
-            "Size mismatch (remote={expected_size}, local={local_size})"
-        ));
-    }
+    emit_step(ctx.events, &job.id, folder.summary("Downloaded", job));
     Ok(())
 }
 
-async fn upload_file(
-    job: &mut TransferJob,
-    ssh_state: &SshState,
-    events: &EventBus,
-    conflicts: &ConflictMap,
-    cancel_token: &CancellationToken,
-    settings: &TransferSettings,
-) -> Result<(), String> {
-    job.src_path = expand_home(&job.src_path);
-    job.dest_path = expand_home(&job.dest_path);
-
-    log::debug!("[sftp/upload] opening local file: {}", job.src_path);
-    let mut local_file = tokio::fs::File::open(&job.src_path)
-        .await
-        .map_err(|e| format!("read local file({}) failed: {e}", job.src_path))?;
-    let local_meta = local_file
-        .metadata()
-        .await
-        .map_err(|e| format!("metadata local file({}) failed: {e}", job.src_path))?;
-    if local_meta.is_dir() {
-        drop(local_file);
-        let (_session, sftp) = get_session_and_sftp(ssh_state, &job.session_id)?;
-        emit_step(events, &job.id, "SFTP session ready");
-        return upload_directory(job, &sftp, events, conflicts, cancel_token, settings).await;
-    }
-    let file_size = local_meta.len();
-    job.bytes_total = file_size;
-    log::debug!("[sftp/upload] local file size={} bytes", file_size);
-    emit_step(
-        events,
-        &job.id,
-        format!("Opened local file ({} bytes)", file_size),
-    );
-
-    log::debug!(
-        "[sftp/upload] looking up SFTP session for session_id={}",
-        job.session_id
-    );
-    let (session, sftp) = get_session_and_sftp(ssh_state, &job.session_id)?;
-    emit_step(events, &job.id, "SFTP session ready");
-
-    // Single atomic exclusive-create attempt — no prior `stat()` check —
-    // closes the stat-then-create TOCTOU window the old code had. Any
-    // failure here is treated as "destination already exists", matching the
-    // same ambiguity `ssh/sftp.rs`'s `sftp_create_file` already accepts for
-    // this exact ATOMIC CREATE|EXCLUDE mechanism.
-    log::debug!(
-        "[sftp/upload] attempting atomic remote create: {}",
-        job.dest_path
-    );
-    emit_step(
-        events,
-        &job.id,
-        format!("Creating remote file: {}", job.dest_path),
-    );
-    let mut remote_file = match sftp
-        .open_with_flags(
-            job.dest_path.clone(),
-            OpenFlags::CREATE | OpenFlags::EXCLUDE | OpenFlags::WRITE,
-        )
-        .await
-    {
-        Ok(f) => f,
-        Err(_) => {
-            log::debug!("[sftp/upload] conflict at dest: {}", job.dest_path);
-            emit_step(
-                events,
-                &job.id,
-                "Destination already exists — waiting for conflict resolution",
-            );
-            let resolution = tokio::select! {
-                _ = cancel_token.cancelled() => {
-                    conflicts.lock().await.remove(&job.id);
-                    return Err("cancelled".to_string());
-                }
-                r = ask_conflict(job, events, conflicts, settings) => r?,
-            };
-            emit_step(
-                events,
-                &job.id,
-                format!("Conflict resolved: {}", resolution.resolution),
-            );
-            match resolution.resolution.as_str() {
-                "skip" => {
-                    log::debug!("[sftp/upload] skipped by user");
-                    return Ok(());
-                }
-                "rename" => {
-                    let new_name = resolution.new_name.ok_or("rename requires new_name")?;
-                    let dest = std::path::Path::new(&job.dest_path);
-                    let new_dest = dest.parent().unwrap_or(dest).join(new_name);
-                    job.dest_path = new_dest.to_string_lossy().to_string();
-                    log::debug!("[sftp/upload] renamed dest to: {}", job.dest_path);
-                    sftp.open_with_flags(
-                        job.dest_path.clone(),
-                        OpenFlags::CREATE | OpenFlags::EXCLUDE | OpenFlags::WRITE,
-                    )
-                    .await
-                    .map_err(|e| format!("create remote({}) failed: {e}", job.dest_path))?
-                }
-                _ => {
-                    // "overwrite" (or any other resolution) — intentional
-                    // overwrite, so EXCLUDE is dropped in favor of TRUNCATE.
-                    sftp.open_with_flags(
-                        job.dest_path.clone(),
-                        OpenFlags::CREATE | OpenFlags::TRUNCATE | OpenFlags::WRITE,
-                    )
-                    .await
-                    .map_err(|e| format!("create remote({}) failed: {e}", job.dest_path))?
-                }
-            }
-        }
+/// Creates a remote directory; an existing directory is fine.
+async fn ensure_remote_dir<R: RemoteFiles>(remote: &R, path: &str) -> Result<(), String> {
+    let Err(e) = remote.mkdir(path).await else {
+        return Ok(());
     };
-
-    let mut written = 0usize;
-    let mut last_emit = std::time::Instant::now();
-    let mut last_bytes = 0u64;
-    let chunk_size = settings
-        .chunk_size
-        .load(std::sync::atomic::Ordering::Relaxed)
-        .max(4096);
-    let mut chunk_buf = vec![0u8; chunk_size];
-
-    // Streams local -> remote in chunk_size pieces instead of loading the
-    // whole local file into a `Vec<u8>` up front — keeps memory flat for
-    // multi-GB uploads. Each chunk's read/write is raced against the
-    // cancellation token, same as the download side.
-    loop {
-        let n = tokio::select! {
-            _ = cancel_token.cancelled() => return Err("cancelled".to_string()),
-            result = local_file.read(&mut chunk_buf) => {
-                result.map_err(|e| format!("read local file({}) failed: {e}", job.src_path))?
-            }
-        };
-        if n == 0 {
-            break;
-        }
-        tokio::select! {
-            _ = cancel_token.cancelled() => return Err("cancelled".to_string()),
-            result = remote_file.write_all(&chunk_buf[..n]) => {
-                result.map_err(|e| e.to_string())?;
-            }
-        }
-        written += n;
-        job.bytes_transferred = written as u64;
-
-        let elapsed = last_emit.elapsed().as_millis();
-        if elapsed >= PROGRESS_EMIT_INTERVAL_MS {
-            let bytes_delta = job.bytes_transferred - last_bytes;
-            job.speed_bps = bytes_delta as f64 / (elapsed as f64 / 1000.0);
-            last_bytes = job.bytes_transferred;
-            last_emit = std::time::Instant::now();
-            emit_progress(events, job);
-        }
+    match remote.stat(path).await {
+        Ok(Some(stat)) if stat.is_dir => Ok(()),
+        _ => Err(format!("mkdir({path}) failed: {e}")),
     }
-    // Drains pending write acks and closes the handle — without this, a
-    // mid-write server error (disk full, permission denied) on the tail end
-    // of the upload could go unnoticed.
-    remote_file.shutdown().await.map_err(|e| e.to_string())?;
-    log::debug!("[sftp/upload] wrote {} bytes to remote", written);
-    emit_step(
-        events,
-        &job.id,
-        format!("Wrote {} bytes to remote", written),
-    );
-
-    // --- Post-transfer verification ---
-    log::debug!("[sftp/upload] verifying transfer id={}", job.id);
-    emit_step(events, &job.id, "Verifying transfer (size check)");
-    let remote_size = sftp
-        .metadata(job.dest_path.clone())
-        .await
-        .map_err(|e| format!("verify stat({}) failed: {e}", job.dest_path))?
-        .size
-        .unwrap_or(0);
-    if remote_size != file_size {
-        return Err(format!(
-            "Transfer failed: Size mismatch (local={file_size}, remote={remote_size})."
-        ));
-    }
-
-    emit_step(events, &job.id, "Computing MD5 checksum");
-    let local_hash =
-        compute_local_md5_async(std::path::PathBuf::from(&job.src_path), chunk_size).await?;
-    match compute_remote_md5(&session, &job.dest_path).await {
-        Some(remote_hash) => {
-            if local_hash != remote_hash {
-                return Err(format!(
-                    "Transfer failed: MD5 checksum mismatch (local={local_hash}, remote={remote_hash}). File is corrupted."
-                ));
-            }
-            log::debug!("[sftp/upload] md5 verified ok id={}", job.id);
-            emit_step(events, &job.id, "MD5 checksum verified — match");
-        }
-        None => {
-            log::warn!(
-                "[sftp/upload] md5sum unavailable on remote, relying on size check id={}",
-                job.id
-            );
-            emit_step(
-                events,
-                &job.id,
-                "md5sum unavailable on remote — relying on size check only",
-            );
-        }
-    }
-
-    Ok(())
 }
 
-/// Recursive local → remote folder upload. Dispatched from `upload_file` once
-/// its local `metadata()` reveals the source is a directory. Mirrors
-/// `download_directory` (size-only per-file verification, one conflict
-/// prompt for the whole tree, optional skip-on-error).
-async fn upload_directory(
+async fn upload_directory<R: RemoteFiles>(
     job: &mut TransferJob,
-    sftp: &Arc<russh_sftp::client::SftpSession>,
-    events: &EventBus,
-    conflicts: &ConflictMap,
-    cancel_token: &CancellationToken,
-    settings: &TransferSettings,
+    remote: &R,
+    ctx: Ctx<'_>,
 ) -> Result<(), String> {
-    emit_step(
-        events,
-        &job.id,
-        format!("Scanning local folder: {}", job.src_path),
-    );
-    let root_path = std::path::PathBuf::from(&job.src_path);
-    let entries = walk_local_tree(&root_path).await?;
-    let total_bytes: u64 = entries.iter().filter(|e| !e.is_dir).map(|e| e.size).sum();
-    job.bytes_total = total_bytes;
-    emit_step(
-        events,
-        &job.id,
-        format!("Found {} entries ({} bytes)", entries.len(), total_bytes),
-    );
+    let entries = walk_local_tree(std::path::Path::new(&job.src_path)).await?;
+    scanned(job, &entries, ctx);
 
-    // Ask about the destination root only once for the whole tree — nested
-    // conflicts can only happen if the root already existed (see the "fresh
-    // copy" branch below, where nested paths can't pre-exist because their
-    // parent doesn't).
-    let mut dest_root = job.dest_path.clone();
-    if sftp.metadata(dest_root.clone()).await.is_ok() {
-        emit_step(
-            events,
-            &job.id,
-            "Destination already exists — waiting for conflict resolution",
-        );
-        let resolution = tokio::select! {
-            _ = cancel_token.cancelled() => {
-                conflicts.lock().await.remove(&job.id);
-                return Err("cancelled".to_string());
-            }
-            r = ask_conflict(job, events, conflicts, settings) => r?,
-        };
-        emit_step(
-            events,
-            &job.id,
-            format!("Conflict resolved: {}", resolution.resolution),
-        );
-        match resolution.resolution.as_str() {
-            "skip" => {
-                log::debug!("[sftp/upload] folder skipped by user");
-                return Ok(());
-            }
-            "rename" => {
-                let new_name = resolution.new_name.ok_or("rename requires new_name")?;
-                let dest = std::path::Path::new(&dest_root);
-                let new_dest = dest.parent().unwrap_or(dest).join(new_name);
-                dest_root = new_dest.to_string_lossy().to_string();
-                job.dest_path = dest_root.clone();
-                log::debug!("[sftp/upload] renamed dest folder to: {}", dest_root);
-            }
-            _ => {
-                // "overwrite" (or any other resolution) — merge into the
-                // existing folder; conflicting nested files get truncated
-                // below, non-conflicting ones are created normally.
-            }
-        }
-    }
+    let exists = remote
+        .stat(&job.dest_path)
+        .await
+        .map_err(|e| format!("stat({}) failed: {e}", job.dest_path))?
+        .is_some();
+    let Some(dest_root) = folder_destination(job, exists, ctx).await? else {
+        return Ok(());
+    };
+    ensure_remote_dir(remote, &dest_root).await?;
 
-    // Tolerate the root already existing (the "overwrite" merge case above).
-    let _ = sftp.create_dir(dest_root.clone()).await;
-
-    let chunk_size = settings
-        .chunk_size
-        .load(std::sync::atomic::Ordering::Relaxed)
-        .max(4096);
-    let mut chunk_buf = vec![0u8; chunk_size];
-    let mut written_total = 0u64;
-    let mut file_count = 0u64;
-    let mut last_emit = std::time::Instant::now();
-    let mut last_bytes = 0u64;
-    let on_error_policy = settings.on_folder_file_error.lock().unwrap().clone();
-    // Set for the rest of *this* transfer once the user picks "skip_all" from
-    // the file_error dialog — doesn't touch the persisted setting, just
-    // avoids re-prompting for every remaining file in this one folder.
-    let mut skip_all_remaining = false;
-
+    let mut folder = Folder::new(ctx);
     for entry in &entries {
-        if cancel_token.is_cancelled() {
-            return Err("cancelled".to_string());
-        }
-
-        let local_path = format!("{}/{}", job.src_path.trim_end_matches('/'), entry.rel_path);
-        let remote_path = format!("{}/{}", dest_root.trim_end_matches('/'), entry.rel_path);
-
+        ctx.check_cancelled()?;
+        let local_path = join(&job.src_path, &entry.rel_path);
+        let remote_path = join(&dest_root, &entry.rel_path);
         if entry.is_dir {
-            if let Err(e) = sftp.create_dir(remote_path.clone()).await {
-                if sftp.metadata(remote_path.clone()).await.is_err() {
-                    return Err(format!("mkdir({remote_path}) failed: {e}"));
-                }
-            }
+            ensure_remote_dir(remote, &remote_path).await?;
             continue;
         }
-
-        emit_step(events, &job.id, format!("Uploading {}", entry.rel_path));
-        let result = upload_one_file(
-            sftp,
-            &local_path,
-            &remote_path,
-            entry.size,
-            job,
-            &mut chunk_buf,
-            &mut written_total,
-            cancel_token,
-            &mut last_emit,
-            &mut last_bytes,
-            events,
-        )
-        .await;
-
-        if let Err(e) = result {
-            if skip_all_remaining || on_error_policy == "skip" {
-                log::warn!("[sftp/upload] skipping failed file {}: {e}", entry.rel_path);
-                emit_step(
-                    events,
-                    &job.id,
-                    format!("Skipped (error): {} — {e}", entry.rel_path),
-                );
-                job.skipped_count += 1;
-            } else if on_error_policy == "abort" {
-                return Err(e);
-            } else {
-                emit_step(
-                    events,
-                    &job.id,
-                    format!("Error on {}: {e} — waiting for resolution", entry.rel_path),
-                );
-                let resolution = tokio::select! {
-                    _ = cancel_token.cancelled() => {
-                        conflicts.lock().await.remove(&job.id);
-                        return Err("cancelled".to_string());
-                    }
-                    r = ask_file_error(job, events, conflicts, &entry.rel_path, &e) => r?,
-                };
-                match resolution.resolution.as_str() {
-                    "abort" => return Err(e),
-                    other => {
-                        if other == "skip_all" {
-                            skip_all_remaining = true;
-                        }
-                        job.skipped_count += 1;
-                        emit_step(
-                            events,
-                            &job.id,
-                            format!("Skipped (error): {} — {e}", entry.rel_path),
-                        );
-                    }
-                }
-            }
-        } else {
-            file_count += 1;
-        }
-    }
-
-    emit_step(
-        events,
-        &job.id,
-        format!(
-            "Uploaded {file_count} file{} ({written_total} bytes){}",
-            if file_count == 1 { "" } else { "s" },
-            if job.skipped_count > 0 {
-                format!(", {} skipped", job.skipped_count)
-            } else {
-                String::new()
-            },
-        ),
-    );
-    Ok(())
-}
-
-/// Streams one file local → remote, chunk by chunk, and verifies its size —
-/// shared by `upload_directory`'s per-entry loop. Progress fields on `job`
-/// accumulate across the whole folder, not reset per file, matching
-/// `download_one_file`'s approach.
-#[allow(clippy::too_many_arguments)]
-async fn upload_one_file(
-    sftp: &russh_sftp::client::SftpSession,
-    local_path: &str,
-    remote_path: &str,
-    expected_size: u64,
-    job: &mut TransferJob,
-    chunk_buf: &mut [u8],
-    written_total: &mut u64,
-    cancel_token: &CancellationToken,
-    last_emit: &mut std::time::Instant,
-    last_bytes: &mut u64,
-    events: &EventBus,
-) -> Result<(), String> {
-    let mut local_file = tokio::fs::File::open(local_path)
-        .await
-        .map_err(|e| format!("read local file({local_path}) failed: {e}"))?;
-    let mut remote_file = sftp
-        .open_with_flags(
-            remote_path,
-            OpenFlags::CREATE | OpenFlags::TRUNCATE | OpenFlags::WRITE,
-        )
-        .await
-        .map_err(|e| format!("create remote({remote_path}) failed: {e}"))?;
-
-    loop {
-        let n = tokio::select! {
-            _ = cancel_token.cancelled() => return Err("cancelled".to_string()),
-            result = local_file.read(chunk_buf) => {
-                result.map_err(|e| format!("read local file({local_path}) failed: {e}"))?
-            }
+        emit_step(ctx.events, &job.id, format!("Uploading {}", entry.rel_path));
+        let file = FileCopy {
+            source: &local_path,
+            target: &remote_path,
+            size: entry.size,
+            existing: Existing::Replace,
+            checksum: None,
         };
-        if n == 0 {
-            break;
-        }
-        tokio::select! {
-            _ = cancel_token.cancelled() => return Err("cancelled".to_string()),
-            result = remote_file.write_all(&chunk_buf[..n]) => {
-                result.map_err(|e| e.to_string())?;
-            }
-        }
-        *written_total += n as u64;
-        job.bytes_transferred = *written_total;
-
-        let elapsed = last_emit.elapsed().as_millis();
-        if elapsed >= PROGRESS_EMIT_INTERVAL_MS {
-            let bytes_delta = job.bytes_transferred - *last_bytes;
-            job.speed_bps = bytes_delta as f64 / (elapsed as f64 / 1000.0);
-            *last_bytes = job.bytes_transferred;
-            *last_emit = std::time::Instant::now();
-            emit_progress(events, job);
-        }
+        let result = upload_to(remote, file, job, &mut folder.progress, ctx).await;
+        folder.record(result, job, &entry.rel_path, ctx).await?;
     }
-    remote_file.shutdown().await.map_err(|e| e.to_string())?;
-
-    let remote_size = sftp
-        .metadata(remote_path)
-        .await
-        .map_err(|e| format!("verify stat({remote_path}) failed: {e}"))?
-        .size
-        .unwrap_or(0);
-    if remote_size != expected_size {
-        return Err(format!(
-            "Size mismatch (local={expected_size}, remote={remote_size})"
-        ));
-    }
+    emit_step(ctx.events, &job.id, folder.summary("Uploaded", job));
     Ok(())
 }
 
-async fn ask_conflict(
-    job: &TransferJob,
-    events: &EventBus,
-    conflicts: &ConflictMap,
-    settings: &TransferSettings,
-) -> Result<ConflictResolution, String> {
-    // A configured default policy short-circuits the prompt entirely — no
-    // "rename" here, since that requires a new_name nothing here can
-    // synthesize; the definitions.ts Select only ever offers ask/overwrite/skip.
-    let policy = settings.default_conflict_resolution.lock().unwrap().clone();
-    if policy == "overwrite" || policy == "skip" {
-        return Ok(ConflictResolution {
-            resolution: policy,
-            new_name: None,
-        });
-    }
-
-    let (tx, rx) = tokio::sync::oneshot::channel::<ConflictResolution>();
-    {
-        let mut map = conflicts.lock().await;
-        map.insert(job.id.clone(), tx);
-    }
-    events
-        .emit(
-            "file_conflict",
-            serde_json::json!({
-                "job_id": job.id,
-                "src_path": job.src_path,
-                "dest_path": job.dest_path,
-            }),
-        )
-        .map_err(|e| e.to_string())?;
-
-    rx.await
-        .map_err(|_| "conflict resolution channel closed".to_string())
+/// Configured answer to an existing destination.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ConflictPolicy {
+    Ask,
+    Overwrite,
+    Skip,
 }
 
-/// Prompts the frontend about a single file that failed during a folder
-/// transfer, via the `file_error` event — parallel to `ask_conflict`'s
-/// `file_conflict` event, and resolved through the same `resolve_conflict`
-/// command/channel (the resolution vocabulary is just different: "abort" |
-/// "skip" | "skip_all" instead of "overwrite" | "skip" | "rename"). Only
-/// called when `TransferSettings::on_folder_file_error` is "ask" — "skip"/
-/// "abort" are handled inline by the caller without ever reaching here.
+impl ConflictPolicy {
+    fn from_setting(value: &str) -> Self {
+        match value {
+            "overwrite" => Self::Overwrite,
+            "skip" => Self::Skip,
+            _ => Self::Ask,
+        }
+    }
+}
+
+async fn ask_conflict(job: &TransferJob, ctx: Ctx<'_>) -> Result<TransferResolution, String> {
+    let policy = ConflictPolicy::from_setting(&labonair_util::sync::lock(
+        &ctx.settings.default_conflict_resolution,
+    ));
+    match policy {
+        ConflictPolicy::Overwrite => return Ok(TransferResolution::Overwrite),
+        ConflictPolicy::Skip => return Ok(TransferResolution::Skip),
+        ConflictPolicy::Ask => {}
+    }
+    prompt(
+        job,
+        ctx,
+        "file_conflict",
+        serde_json::json!({
+            "job_id": job.id,
+            "src_path": job.src_path,
+            "dest_path": job.dest_path,
+        }),
+    )
+    .await
+}
+
+/// Parallel to [`ask_conflict`] for a failed file inside a folder transfer.
 async fn ask_file_error(
     job: &TransferJob,
-    events: &EventBus,
-    conflicts: &ConflictMap,
+    ctx: Ctx<'_>,
     rel_path: &str,
     error: &str,
-) -> Result<ConflictResolution, String> {
-    let (tx, rx) = tokio::sync::oneshot::channel::<ConflictResolution>();
-    {
-        let mut map = conflicts.lock().await;
-        map.insert(job.id.clone(), tx);
-    }
-    events
-        .emit(
-            "file_error",
-            serde_json::json!({
-                "job_id": job.id,
-                "path": rel_path,
-                "error": error,
-            }),
-        )
-        .map_err(|e| e.to_string())?;
-
-    rx.await
-        .map_err(|_| "file error resolution channel closed".to_string())
+) -> Result<TransferResolution, String> {
+    prompt(
+        job,
+        ctx,
+        "file_error",
+        serde_json::json!({
+            "job_id": job.id,
+            "path": rel_path,
+            "error": error,
+        }),
+    )
+    .await
 }
+
+/// Parks the job until a resolution arrives for it.
+async fn prompt(
+    job: &TransferJob,
+    ctx: Ctx<'_>,
+    event: &str,
+    payload: serde_json::Value,
+) -> Result<TransferResolution, String> {
+    let (tx, rx) = tokio::sync::oneshot::channel::<TransferResolution>();
+    ctx.conflicts.lock().await.insert(job.id.clone(), tx);
+    ctx.events.emit(event, payload)?;
+    rx.await
+        .map_err(|_| "resolution channel closed".to_string())
+}
+
+#[cfg(test)]
+mod tests;

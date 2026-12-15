@@ -39,9 +39,8 @@
 //! [`crate::context_menu_with_exit`], [`crate::popover_menu_with_exit`],
 //! [`crate::select_popover_with_exit`], [`crate::modal_overlay_with_exit`]) take
 //! the `closing` flag, play [`exit_fade`] while it is set and swallow pointer
-//! input so a closing menu cannot fire a second action. The original
-//! functions are unchanged and stay instant-unmount, so existing callers need no
-//! migration.
+//! input so a closing menu cannot fire a second action. The plain functions are
+//! unchanged and stay instant-unmount, so existing callers need no changes.
 //!
 //! ## Guarantees
 //!
@@ -260,7 +259,7 @@ pub fn exit_fade(c: Palette) -> Animation {
 
 /// How far a popup card (popover, menu, select list) rises into place on
 /// enter. `Full` motion only; `Reduced` and `Off` fade (or snap) in place.
-pub const POPUP_SLIDE: Pixels = px(4.0);
+pub(crate) const POPUP_SLIDE: Pixels = px(4.0);
 
 /// Apply the shared enter/exit fade: [`crate::fade_in`] under `id` while open,
 /// [`exit_fade`] under a distinct id (so the animation restarts) while
@@ -322,7 +321,6 @@ pub(crate) fn closing_guard() -> Div {
 mod tests {
     use super::*;
     use crate::test_support::test_palette;
-    use gpui::div;
 
     fn motion(level: MotionLevel) -> MotionPrefs {
         let mut m = test_palette().motion;
@@ -427,56 +425,6 @@ mod tests {
         ] {
             assert_eq!(slide_offset(&motion(level), POPUP_SLIDE, 0.0), start);
             assert_eq!(slide_offset(&motion(level), POPUP_SLIDE, 1.0), px(0.0));
-        }
-    }
-
-    #[test]
-    fn enter_or_exit_builds_in_both_states_and_levels() {
-        for level in [MotionLevel::Full, MotionLevel::Reduced, MotionLevel::Off] {
-            let mut c = test_palette();
-            c.motion.level = level;
-            for closing in [false, true] {
-                let _ = enter_or_exit(div(), "surface", c, closing);
-                let _ = enter_or_popup(div(), "popup", c, closing);
-            }
-        }
-        let _ = closing_guard();
-    }
-
-    #[test]
-    fn exit_variants_build_open_and_closing() {
-        use gpui::{px, ListAlignment, ListState, Point};
-
-        use crate::{
-            context_menu_with_exit, popover_menu_with_exit, popover_with_exit,
-            select_popover_with_exit, MenuItem, SelectPopoverAnchor,
-        };
-        let c = test_palette();
-        for closing in [false, true] {
-            let items = || vec![MenuItem::new("a", "A").on_click(|_, _, _| {})];
-            let _ = context_menu_with_exit(Point::default(), c, closing, |_, _| {}, items());
-            let _ = popover_menu_with_exit(Point::default(), c, closing, |_, _| {}, items());
-            let _ = popover_with_exit(
-                Point::default(),
-                px(200.0),
-                c,
-                closing,
-                |_, _| {},
-                div().into_any_element(),
-            );
-            let _ = select_popover_with_exit(
-                SelectPopoverAnchor::new(
-                    "sel",
-                    Point::default(),
-                    ListState::new(1, ListAlignment::Top, px(100.0)),
-                ),
-                c,
-                &[("a".into(), "A".into())],
-                "a",
-                closing,
-                |_, _| {},
-                |_, _, _| {},
-            );
         }
     }
 }

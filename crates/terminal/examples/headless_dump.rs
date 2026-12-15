@@ -1,10 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Snenjih
 
-//! Headless smoke test for the PTY → parser → cells chain (T03-001).
+//! Headless smoke test for the PTY → parser → cells chain.
 //!
 //! Spawns a shell, runs a command, and prints the resulting terminal grid to
 //! stdout — no GUI. Run with: `cargo run -p labonair-terminal --example headless_dump`
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::print_stdout,
+    reason = "example binary: stdout is its output and a panic is the failure signal"
+)]
 
 use std::time::{Duration, Instant};
 

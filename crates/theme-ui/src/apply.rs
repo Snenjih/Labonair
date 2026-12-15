@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Snenjih
 
-//! The `Settings` -> `ThemeStore` bridge (ADR 0017): colour mode, typography,
+//! The `Settings` -> `ThemeStore` bridge (ADR 0010): colour mode, typography,
 //! metrics, registry-theme activation and the palette hover-preview.
 //! [`install_settings_bridge`] is the only thing that syncs them; every writer
 //! (Settings window, palette commands, file watcher, project settings,
@@ -61,12 +61,11 @@ pub fn typography_from_settings(cx: &App) -> Typography {
 /// `system` should follow macOS "Reduce motion"
 /// (`NSWorkspace.accessibilityDisplayShouldReduceMotion`), but GPUI 0.2.2 does
 /// not expose it and reading it needs `unsafe` Objective-C FFI.
-/// TODO(R10-002): resolve `system` to `Reduced` when the OS preference is on.
-/// Owner decision pending: the only route is `objc2-app-kit`
-/// (`NSWorkspace::accessibilityDisplayShouldReduceMotion`, a safe wrapper that
-/// needs the `NSWorkspace`/`NSAccessibility` features and a macOS-only
+/// The OS preference is not read yet: `system` behaves like `full`. The only route
+/// is `objc2-app-kit` (`NSWorkspace::accessibilityDisplayShouldReduceMotion`, a safe
+/// wrapper that needs the `NSWorkspace`/`NSAccessibility` features and a macOS-only
 /// dependency edge into this crate plus a change notification for live
-/// updates); until then `system` behaves like `full`.
+/// updates).
 fn resolve_animations(configured: Animations) -> AnimationLevel {
     match configured {
         Animations::System | Animations::Full => AnimationLevel::Full,
@@ -75,7 +74,7 @@ fn resolve_animations(configured: Animations) -> AnimationLevel {
     }
 }
 
-/// Build the T20-007 [`ThemeMetrics`] from the layered `ThemeSettings`
+/// Build the [`ThemeMetrics`] from the layered `ThemeSettings`
 /// (`appearance` area). Returns `None` if the `SettingsStore` global was never
 /// installed (a headless harness) — callers then leave the store's default
 /// metrics in place.
@@ -183,9 +182,8 @@ fn apply_window_material(cx: &mut App) {
     }
 }
 
-/// Push the current [`ThemeMetrics`] (T20-007) into the [`ThemeStore`]. Called
-/// on startup and from the `SettingsStore` observer in `labonair-shell`.
-pub fn apply_theme_metrics(theme: &Entity<ThemeStore>, cx: &mut App) {
+/// Keep runtime theme metrics and open windows in sync with appearance settings.
+pub(crate) fn apply_theme_metrics(theme: &Entity<ThemeStore>, cx: &mut App) {
     if let Some(metrics) = theme_metrics_from_settings(cx) {
         theme.update(cx, |t, cx| t.set_metrics(metrics, cx));
         apply_window_material(cx);
@@ -196,7 +194,7 @@ pub fn apply_theme_metrics(theme: &Entity<ThemeStore>, cx: &mut App) {
 /// Coverage gamma for an `appearance.fontSmoothing` value. Glyph alpha `a`
 /// becomes `a^gamma`: below 1.0 thickens/darkens strokes, above 1.0 thins them.
 /// `"system"` and unknown values leave rasterisation untouched.
-pub fn smoothing_gamma(level: &str) -> f32 {
+pub(crate) fn smoothing_gamma(level: &str) -> f32 {
     match level {
         "none" => 1.5,
         "light" => 1.2,
@@ -219,7 +217,7 @@ fn apply_font_smoothing(cx: &App) {
 
 /// Install the one `Settings` -> `ThemeStore` bridge: apply the current
 /// settings now, then re-apply on every `SettingsStore` change, whoever wrote
-/// it (ADR 0017). Call once at startup after `init_fonts` and the settings
+/// it (ADR 0010). Call once at startup after `init_fonts` and the settings
 /// init; the body ([`apply_prefs_to_theme`]) is crate-private so no writer
 /// can sync the theme on its own.
 pub fn install_settings_bridge(theme: &Entity<ThemeStore>, cx: &mut App) {
@@ -233,7 +231,7 @@ pub fn install_settings_bridge(theme: &Entity<ThemeStore>, cx: &mut App) {
 
 /// Derive the whole [`ThemeStore`] state from the layered settings: colour
 /// mode, typography + metrics, editor syntax theme, the persisted registry
-/// theme/variant and the icon theme (T20-005). Idempotent — every setter
+/// theme/variant and the icon theme. Idempotent — every setter
 /// no-ops on an unchanged value, so it is cheap to run on each settings
 /// change.
 pub(crate) fn apply_prefs_to_theme(theme: &Entity<ThemeStore>, cx: &mut App) {
@@ -257,25 +255,18 @@ pub(crate) fn apply_prefs_to_theme(theme: &Entity<ThemeStore>, cx: &mut App) {
         theme.update(cx, |t, cx| t.set_editor_theme(id, cx));
     }
 
-    // Activate the persisted built-in theme id (`""` / `"default"` follows
-    // the light/dark preference). Theme catalogs are intentionally static for
-    // the current product surface; extension/download support is deferred.
-    let app_theme = appearance
-        .as_ref()
-        .map(|s| s.app_theme().to_string())
-        .unwrap_or_else(|| "default".to_string());
-    let id = if app_theme.is_empty() {
-        "default"
-    } else {
-        app_theme.as_str()
-    };
+    // Activate the theme chosen for the resolved mode (`"default"` = built-in).
+    let (light, dark) = appearance.as_ref().map_or_else(
+        || ("default".to_string(), "default".to_string()),
+        |s| (s.light_theme().to_string(), s.dark_theme().to_string()),
+    );
     if theme
-        .update(cx, |t, cx| t.set_active_theme(id, cx))
+        .update(cx, |t, cx| t.set_mode_themes(light, dark, cx))
         .is_err()
     {
         // Stale id (e.g. a deleted theme) — fall back to the built-in.
         theme.update(cx, |t, cx| {
-            let _ = t.set_active_theme("default", cx);
+            let _ = t.set_mode_themes("default", "default", cx);
         });
     }
     let variant_overrides = appearance
@@ -336,7 +327,7 @@ fn sync_gpui_component_theme(theme: &Entity<ThemeStore>, cx: &mut App) {
     // read the family straight from this global (default `.SystemUIFont`,
     // Menlo), so anything they render outside `themed_root` ignored the
     // typography settings. `font_size` is deliberately left alone: `Root`
-    // feeds it into the window's rem size (ADR 0017 §7).
+    // feeds it into the window's rem size (ADR 0010 §7).
     t.font_family = ui_family.into();
     t.mono_font_family = editor.family.into();
     t.mono_font_size = gpui::px(editor.size);
@@ -398,21 +389,26 @@ pub(crate) fn apply_stored_theme_variant(
 
 /// Live hover-preview of a theme by id (`Some`) or revert (`None`) — no
 /// persistence. Used by the command palette's Themes sub-page.
-pub fn preview_app_theme(id: Option<&str>, theme: &Entity<ThemeStore>, cx: &mut App) {
+pub(crate) fn preview_app_theme(id: Option<&str>, theme: &Entity<ThemeStore>, cx: &mut App) {
     match id {
         None => theme.update(cx, |t, cx| t.cancel_preview(cx)),
         Some(id) => theme.update(cx, |t, cx| t.preview_registry_theme(id, cx)),
     }
 }
 
-/// Activate a built-in app theme by id (`"default"` = follows system) by
-/// persisting the selection; the settings bridge applies it. Used by the palette.
-pub fn activate_app_theme(id: &str, cx: &mut App) {
+/// Persist `id` as the theme of light (`dark == false`) or dark mode.
+pub(crate) fn set_mode_theme(dark: bool, id: &str, cx: &mut App) {
     let id_owned = id.to_string();
     if cx.has_global::<SettingsStore>() {
         let _ = cx
             .global_mut::<SettingsStore>()
-            .update_user_settings(move |c| c.appearance.app_theme = Some(id_owned));
+            .update_user_settings(move |c| {
+                if dark {
+                    c.appearance.dark_theme = Some(id_owned);
+                } else {
+                    c.appearance.light_theme = Some(id_owned);
+                }
+            });
     }
 }
 

@@ -9,8 +9,8 @@ use std::ops::Range;
 
 use labonair_command_palette_core::CommandSubmenu;
 
-use crate::fuzzy::SearchMode;
 use crate::model::PaletteData;
+use labonair_util::fuzzy::SearchMode;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PaletteMode {

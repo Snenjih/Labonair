@@ -1,4 +1,4 @@
-// Labonair's built-in default keymap (macOS). Generated from the pre-T19-008
+// Labonair's built-in default keymap (macOS). Generated from the original
 // `ShortcutId` table (crates/command-palette/src/keybind.rs) crossed with
 // `CommandId::action_name()`. `crates/shell/src/menu.rs` still hardcodes a
 // handful of OS-reserved accelerators (Cmd+, / Cmd+Shift+N / Cmd+Q / Cmd+M /
@@ -33,7 +33,7 @@
       "cmd-shift-z": "view::ToggleZenMode",
       "cmd-alt-shift-m": "debug::CyclePanelDock",
       "cmd-alt-shift-z": "debug::ToggleDockZoom",
-      // Chord demo (T19-008 acceptance criterion): a two-keystroke binding
+      // Chord demo: a two-keystroke binding
       // to prove chords work end-to-end.
       "cmd-k cmd-s": "keymap::OpenKeymap"
     }
@@ -81,7 +81,7 @@
   },
   {
     // `Pane` wraps every pane of a tab's pane group, whatever its kind
-    // (R10-002, ADR 0005). Editor-context bindings (multi-cursor, indent,
+    // (ADR 0002). Editor-context bindings (multi-cursor, indent,
     // fold) are deeper and win inside editor panes.
     "context": "Pane",
     "bindings": {

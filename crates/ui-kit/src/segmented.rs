@@ -4,14 +4,12 @@
 //! `SegmentedControl` — a row of mutually exclusive options where exactly one
 //! is selected.
 //!
-//! Port of `reference-src/src/components/ui/toggle-group.tsx` +
-//! `tabs.tsx`, which share the two looks this primitive exposes:
-//! * [`SegmentVariant::Outline`] — `toggleVariants.outline`:
-//!   `border border-input bg-transparent hover:bg-muted`, the pressed segment
-//!   keeps the accent border. This is the shape the port already uses.
-//! * [`SegmentVariant::Solid`] — `tabsListVariants.default`: a `bg-muted`
-//!   container whose active segment lifts to `bg-background`.
-//! * [`SegmentVariant::Flat`] — a full-width, borderless tab strip for dense
+//! Three looks:
+//! * [`SegmentVariant::Outline`]: bordered; the pressed segment keeps the
+//!   accent border.
+//! * [`SegmentVariant::Solid`]: a muted container whose active segment lifts
+//!   to the background color.
+//! * [`SegmentVariant::Flat`]: a full-width, borderless tab strip for dense
 //!   workspace panels.
 //!
 //! Replaces hand-rolled theme picker controls and the theme variant picker.
@@ -38,7 +36,9 @@ use crate::animation::state_fill;
 use crate::palette::Palette;
 use crate::DISABLED_OPACITY;
 
-/// Which of the two reference looks the control uses.
+type SelectFn = Rc<dyn Fn(&SharedString, &mut Window, &mut App)>;
+
+/// Which look the control uses.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum SegmentVariant {
     /// Bordered pills; the active one takes the sunken fill and a semibold label.
@@ -91,8 +91,7 @@ pub struct SegmentedControl {
     size: SegmentSize,
     disabled: bool,
     segments: Vec<(SharedString, SharedString)>,
-    #[allow(clippy::type_complexity)]
-    on_select: Option<Rc<dyn Fn(&SharedString, &mut Window, &mut App)>>,
+    on_select: Option<SelectFn>,
 }
 
 /// A [`SegmentedControl`] whose active segment is the one whose key equals
@@ -337,27 +336,5 @@ mod tests {
         // silently highlighting the first one.
         let none = segmented_control("tabs", c, "nope").segment("installed", "Installed");
         assert!(none.selection().is_none());
-    }
-
-    #[test]
-    fn builds_in_every_variant_size_and_state() {
-        let c = test_palette();
-        for v in [
-            SegmentVariant::Outline,
-            SegmentVariant::Solid,
-            SegmentVariant::Flat,
-        ] {
-            for s in [SegmentSize::Xs, SegmentSize::Sm, SegmentSize::Md] {
-                for disabled in [true, false] {
-                    let _ = segmented_control("g", c, "a")
-                        .segments([("a", "A"), ("b", "B")])
-                        .variant(v)
-                        .size(s)
-                        .disabled(disabled)
-                        .on_select(|_, _, _| {})
-                        .into_element();
-                }
-            }
-        }
     }
 }

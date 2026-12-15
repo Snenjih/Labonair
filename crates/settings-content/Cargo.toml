@@ -16,3 +16,6 @@ schemars = "0.8"
 # Accepts the commented `assets/settings/default.json` (JSONC) alongside a
 # plain-JSON user settings file.
 jsonc-parser = { version = "0.23", features = ["serde"] }
+
+[lints]
+workspace = true

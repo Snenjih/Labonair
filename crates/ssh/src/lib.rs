@@ -8,11 +8,14 @@
 //! traits are split by responsibility so a consumer that only needs PTY I/O
 //! does not depend on host configuration or tunnel management.
 
-use labonair_errors::LabonairError;
+pub use labonair_errors::LabonairError;
 use serde::{Deserialize, Serialize};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
+
+/// Maximum number of jump hops in a route (ADR 0009).
+pub const MAX_JUMP_HOPS: usize = 8;
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
@@ -189,11 +192,11 @@ pub struct SshConnectRequest {
     pub keepalive_max_failures: Option<u32>,
     /// One-off jump route (outermost hop first) that REPLACES the host's
     /// stored chain for this connection; `Some(vec![])` = direct. Never
-    /// persisted (ADR 0016).
+    /// persisted (ADR 0009).
     pub route_override: Option<Vec<String>>,
     /// `SSH_AUTH_SOCK` of the connecting app, used instead of the transport
     /// process's own when set (the detached host outlives the app's
-    /// environment; ADR 0024). `None` = the transport process environment.
+    /// environment; ADR 0006). `None` = the transport process environment.
     pub auth_sock: Option<String>,
 }
 
@@ -256,6 +259,14 @@ pub trait SshRemoteCommandService: Send + Sync {
     ) -> BoxFuture<'a, Result<String, String>>;
 }
 
+/// Outcome of uploading an edited remote file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum SshRemoteSave {
+    Saved,
+    /// The server copy changed since it was downloaded; nothing was written.
+    ChangedOnServer,
+}
+
 /// Transitional remote-file lifecycle contract used by the editor bridge.
 /// The implementation owns the temporary-file mechanics; the workspace only
 /// receives paths and coordinates editor tabs. This keeps transport
@@ -274,7 +285,8 @@ pub trait SshRemoteFileService: Send + Sync {
         session_id: SshSessionId,
         remote_path: String,
         local_temp_path: String,
-    ) -> BoxFuture<'a, Result<(), String>>;
+        overwrite_changed: bool,
+    ) -> BoxFuture<'a, Result<SshRemoteSave, String>>;
 
     fn cleanup_remote_edit_temp<'a>(
         &'a self,

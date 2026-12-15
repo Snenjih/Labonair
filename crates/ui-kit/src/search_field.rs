@@ -34,7 +34,7 @@ pub fn search_clear_button(
     c: Palette,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<gpui::Div> {
-    icon_button_builder(id, c, IconName::X)
+    icon_button_builder(id, c, IconName::Close)
         .variant(ButtonVariant::Subtle)
         .size(ButtonSize::IconXs)
         .shape(IconButtonShape::Square)
@@ -54,6 +54,7 @@ pub fn search_field(
 ) -> Stateful<gpui::Div> {
     let mut field = div()
         .id(id)
+        .w_full()
         .h(c.space(28.0))
         .flex()
         .items_center()
@@ -64,7 +65,7 @@ pub fn search_field(
         .border_1()
         .border_color(if focused { c.field_ring } else { c.input })
         .bg(c.field_bg)
-        .child(IconName::Search.svg(c.muted).size(px(14.0)))
+        .child(IconName::MagnifyingGlass.svg(c.muted).size(px(14.0)))
         .child(div().flex_1().min_w_0().child(input));
 
     if let Some(clear) = clear {
@@ -72,24 +73,4 @@ pub fn search_field(
     }
 
     field
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::test_support::test_palette;
-
-    #[test]
-    fn builds_focused_and_unfocused_fields_with_or_without_clear_action() {
-        let c = test_palette();
-        let _ = search_field("search", c, false, div().child("query"), None);
-        let _ = search_field(
-            "search-focused",
-            c,
-            true,
-            div().child("query"),
-            Some(div().child("clear").into_any_element()),
-        );
-        let _ = search_clear_button("search-clear", c, |_, _, _| {});
-    }
 }

@@ -37,8 +37,7 @@ pub struct DirReadPage {
 
 /// Lists and sorts one directory's immediate children — dirs first, then
 /// files, each sorted case-insensitively — with gitignore-derived
-/// `is_ignored` flags. Shared by `fs_read_dir` and `fs_read_dir_page` so the
-/// listing/sort/ignore logic only lives in one place.
+/// `is_ignored` flags.
 pub fn list_dir_entries_sync(path: &str, show_hidden: bool) -> Result<Vec<DirEntry>, String> {
     let root = super::paths::expand_home(path)?;
     let read = std::fs::read_dir(&root).map_err(|e| {
@@ -134,8 +133,8 @@ pub fn list_dir_entries_sync(path: &str, show_hidden: bool) -> Result<Vec<DirEnt
 
 /// Lists immediate children of `path`. Dirs first, then files, each sorted
 /// case-insensitively. When `show_hidden` is false (default), dot-prefix
-/// entries are filtered. The SFTP file manager passes `true` so React can
-/// handle filtering reactively.
+/// entries are filtered. The SFTP file manager passes `true` and filters
+/// itself.
 pub async fn fs_read_dir(path: String, show_hidden: Option<bool>) -> Result<Vec<DirEntry>, String> {
     let show_hidden = show_hidden.unwrap_or(false);
     tokio::task::spawn_blocking(move || list_dir_entries_sync(&path, show_hidden))
@@ -144,7 +143,7 @@ pub async fn fs_read_dir(path: String, show_hidden: Option<bool>) -> Result<Vec<
 }
 
 /// Pure slicing logic, split out so it's unit-testable without touching the
-/// filesystem — mirrors `sftp::paginate_entries`.
+/// filesystem.
 pub fn paginate_dir_entries(
     mut entries: Vec<DirEntry>,
     offset: usize,
@@ -166,11 +165,8 @@ pub fn paginate_dir_entries(
 
 pub const DEFAULT_LOCAL_PAGE_LIMIT: usize = 500;
 
-/// Blocking, in-process directory page read for the sidebar file explorer
-/// (T05-001). Lists + sorts one directory's immediate children and returns a
-/// single `offset..offset+limit` slice. Same listing/sort/ignore logic as
-/// [`fs_read_dir_page`], minus the Tauri `spawn_blocking` wrapper — the GPUI
-/// explorer calls this from `cx.background_executor().spawn`.
+/// Blocking directory page read for the file explorer: lists and sorts one
+/// directory's immediate children and returns the `offset..offset+limit` slice.
 pub fn read_dir_page(
     path: &str,
     offset: usize,
@@ -179,34 +175,6 @@ pub fn read_dir_page(
 ) -> Result<DirReadPage, String> {
     let entries = list_dir_entries_sync(path, show_hidden)?;
     Ok(paginate_dir_entries(entries, offset, limit))
-}
-
-/// Paginated variant of `fs_read_dir`. Introduced alongside the unpaginated
-/// command (not as a replacement) so a directory with tens of thousands of
-/// entries doesn't serialize a huge array over IPC in one call — used by the
-/// sidebar explorer's local `FsProvider`, matching the SFTP remote provider's
-/// existing `sftp_read_dir_page` pagination.
-pub async fn fs_read_dir_page(
-    path: String,
-    offset: Option<usize>,
-    limit: Option<usize>,
-    show_hidden: Option<bool>,
-) -> Result<DirReadPage, String> {
-    let show_hidden = show_hidden.unwrap_or(false);
-    let offset = offset.unwrap_or(0);
-    let limit = limit.unwrap_or(DEFAULT_LOCAL_PAGE_LIMIT);
-    tokio::task::spawn_blocking(move || {
-        let entries = list_dir_entries_sync(&path, show_hidden)?;
-        Ok(paginate_dir_entries(entries, offset, limit))
-    })
-    .await
-    .map_err(|e| e.to_string())?
-}
-
-/// Returns the absolute expanded path for a given input (expands `~`).
-/// Used by the frontend to normalise the local base path before storing it.
-pub async fn fs_resolve_path(path: String) -> Result<String, String> {
-    super::paths::expand_home(&path).map(|p| p.to_string_lossy().to_string())
 }
 
 /// Lists immediate subdirectories of `path`. Kept for the CwdBreadcrumb.
@@ -258,8 +226,6 @@ mod tests {
             .collect()
     }
 
-    // --- paginate_dir_entries — mirrors ssh::sftp's paginate_entries tests ---
-
     #[test]
     fn paginate_first_page_reports_has_more() {
         let page = paginate_dir_entries(entries(10), 0, 4);
@@ -308,12 +274,9 @@ mod tests {
 
     fn scratch_dir(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
-            "labonair-tree-{tag}-{}-{:?}",
+            "labonair-tree-{tag}-{}-{}",
             std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
+            uuid::Uuid::new_v4()
         ));
         std::fs::create_dir_all(&dir).unwrap();
         dir

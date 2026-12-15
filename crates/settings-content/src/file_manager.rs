@@ -73,8 +73,7 @@ impl SftpColumn {
     }
 }
 
-/// Default visible SFTP columns, in order — matches the historical
-/// `SIZE MODIFIED · PERMS` layout of the reference browser.
+/// Default visible SFTP columns, in order.
 pub fn default_sftp_columns() -> Vec<SftpColumn> {
     vec![
         SftpColumn::Size,

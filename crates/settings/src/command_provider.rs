@@ -3,68 +3,21 @@
 
 //! Settings-owned command metadata.
 
-use gpui::App;
-
+use gpui::{App, Task};
 use labonair_command_palette_core::{
-    CommandContext, CommandDescriptor, CommandIcon, CommandId, CommandProvider, CommandSubmenu,
-    PaletteAction, SubmenuAction, SubmenuDescriptor, SubmenuItem, SubmenuSnapshot,
+    CommandSubmenu, SubmenuAction, SubmenuDescriptor, SubmenuItem, SubmenuSnapshot,
 };
-use labonair_command_palette_runtime::{CommandHandlerRegistry, PaletteActionHandlerRegistry};
+use labonair_commands::{Commands, Handler};
+use labonair_commands_core::{
+    Access, ArgKind, ArgSpec, CommandContext, CommandDescriptor, CommandError, CommandIcon,
+    CommandId, CommandRegistryError, ResultSchema, Scope,
+};
+use serde_json::Value;
 
 use crate::SettingsStore;
+use labonair_settings_content::appearance::Animations;
 use labonair_settings_content::editor::EditorModalMode;
 use labonair_settings_content::SettingsContent;
-
-#[derive(Clone, Copy, Debug, Default)]
-pub struct SettingsCommandProvider;
-
-fn toggle_editor_mode(current: EditorModalMode, target: EditorModalMode) -> EditorModalMode {
-    if current == target {
-        EditorModalMode::Normal
-    } else {
-        target
-    }
-}
-
-fn toggle_setting_bool(key: &str, cx: &mut App) {
-    if !cx.has_global::<SettingsStore>() {
-        return;
-    }
-    let _ = cx
-        .global_mut::<SettingsStore>()
-        .update_user_settings(|c| match key {
-            "zenModeShowStatusbar" => {
-                c.appearance.zen_mode_show_statusbar =
-                    Some(!c.appearance.zen_mode_show_statusbar.unwrap_or(true));
-            }
-            "editorWordWrap" => {
-                c.editor.editor_word_wrap = Some(!c.editor.editor_word_wrap.unwrap_or(false));
-            }
-            "editorLineNumbers" => {
-                c.editor.editor_line_numbers = Some(!c.editor.editor_line_numbers.unwrap_or(true));
-            }
-            "terminalCursorBlink" => {
-                c.terminal.terminal_cursor_blink =
-                    Some(!c.terminal.terminal_cursor_blink.unwrap_or(true));
-            }
-            "vimMode" | "helixMode" => {
-                let current = c.editor.editor_modal_mode.unwrap_or_else(|| {
-                    if c.editor.editor_vim_mode.unwrap_or(false) {
-                        EditorModalMode::Vim
-                    } else {
-                        EditorModalMode::Normal
-                    }
-                });
-                let target = if key == "vimMode" {
-                    EditorModalMode::Vim
-                } else {
-                    EditorModalMode::Helix
-                };
-                c.editor.editor_modal_mode = Some(toggle_editor_mode(current, target));
-            }
-            _ => {}
-        });
-}
 
 /// One boolean setting exposed as a `Toggle: …` palette row. `get` reads the
 /// merged value (defaults are always populated), `set` writes the user layer.
@@ -79,9 +32,9 @@ struct BoolToggle {
 }
 
 macro_rules! bool_toggle {
-    ($id:ident, $title:literal, $section:literal, $contexts:expr, $area:ident . $field:ident, $default:literal) => {
+    ($id:literal, $title:literal, $section:literal, $contexts:expr, $area:ident . $field:ident, $default:literal) => {
         BoolToggle {
-            id: CommandId::$id,
+            id: CommandId::new($id),
             title: $title,
             section: $section,
             contexts: $contexts,
@@ -98,9 +51,27 @@ const TERMINAL: &[CommandContext] = &[CommandContext::Terminal, CommandContext::
 /// The settings reachable from the palette without opening the Settings page.
 /// One row per entry: add a setting here (plus its `CommandId`) and the
 /// descriptor, handler and ON/OFF state follow.
-const BOOL_TOGGLES: &[BoolToggle] = &[
+const TOGGLES: &[BoolToggle] = &[
+    BoolToggle {
+        id: CommandId::new("view::ToggleZenMode"),
+        title: "Toggle: Zen Mode",
+        section: "Settings",
+        contexts: &[],
+        icon: CommandIcon::Eye,
+        get: |c| c.appearance.zen_mode_show_statusbar.unwrap_or(true),
+        set: |c, value| c.appearance.zen_mode_show_statusbar = Some(value),
+    },
+    BoolToggle {
+        id: CommandId::new("view::ToggleZenModeStatusbar"),
+        title: "Toggle: Show Status Bar",
+        section: "Settings",
+        contexts: &[],
+        icon: CommandIcon::Eye,
+        get: |c| c.appearance.zen_mode_show_statusbar.unwrap_or(true),
+        set: |c, value| c.appearance.zen_mode_show_statusbar = Some(value),
+    },
     bool_toggle!(
-        ToggleDimInactivePanes,
+        "view::ToggleDimInactivePanes",
         "Toggle: Dim Inactive Panes",
         "View",
         &[],
@@ -108,23 +79,36 @@ const BOOL_TOGGLES: &[BoolToggle] = &[
         false
     ),
     bool_toggle!(
-        TogglePaneHighlight,
+        "view::TogglePaneHighlight",
         "Toggle: Pane Highlight",
         "View",
         &[],
         appearance.pane_highlight,
         false
     ),
+    BoolToggle {
+        id: CommandId::new("view::ToggleReduceMotion"),
+        title: "Toggle: Reduce Motion",
+        section: "View",
+        contexts: &[],
+        icon: CommandIcon::Check,
+        // On = reduced or no transitions; off = full transitions.
+        get: |c| {
+            matches!(
+                c.appearance.animations,
+                Some(Animations::Reduced | Animations::Off)
+            )
+        },
+        set: |c, on| {
+            c.appearance.animations = Some(if on {
+                Animations::Off
+            } else {
+                Animations::Full
+            });
+        },
+    },
     bool_toggle!(
-        ToggleReduceMotion,
-        "Toggle: Reduce Motion",
-        "View",
-        &[],
-        appearance.reduce_motion,
-        false
-    ),
-    bool_toggle!(
-        ToggleTranslucentSurfaces,
+        "view::ToggleTranslucentSurfaces",
         "Toggle: Translucent Surfaces",
         "View",
         &[],
@@ -132,7 +116,7 @@ const BOOL_TOGGLES: &[BoolToggle] = &[
         false
     ),
     bool_toggle!(
-        ToggleRelativeLineNumbers,
+        "editor::ToggleRelativeLineNumbers",
         "Toggle: Relative Line Numbers",
         "Editor",
         EDITOR,
@@ -140,7 +124,7 @@ const BOOL_TOGGLES: &[BoolToggle] = &[
         false
     ),
     bool_toggle!(
-        ToggleIndentGuides,
+        "editor::ToggleIndentGuides",
         "Toggle: Indentation Guides",
         "Editor",
         EDITOR,
@@ -148,7 +132,7 @@ const BOOL_TOGGLES: &[BoolToggle] = &[
         true
     ),
     bool_toggle!(
-        ToggleStickyContext,
+        "editor::ToggleStickyContext",
         "Toggle: Sticky Scroll",
         "Editor",
         EDITOR,
@@ -156,7 +140,7 @@ const BOOL_TOGGLES: &[BoolToggle] = &[
         false
     ),
     bool_toggle!(
-        ToggleBracketMatching,
+        "editor::ToggleBracketMatching",
         "Toggle: Bracket Matching",
         "Editor",
         EDITOR,
@@ -164,7 +148,7 @@ const BOOL_TOGGLES: &[BoolToggle] = &[
         true
     ),
     bool_toggle!(
-        ToggleGitGutter,
+        "editor::ToggleGitGutter",
         "Toggle: Git Gutter",
         "Editor",
         EDITOR,
@@ -172,7 +156,7 @@ const BOOL_TOGGLES: &[BoolToggle] = &[
         true
     ),
     bool_toggle!(
-        ToggleGitBlame,
+        "editor::ToggleGitBlame",
         "Toggle: Git Blame",
         "Editor",
         EDITOR,
@@ -180,7 +164,7 @@ const BOOL_TOGGLES: &[BoolToggle] = &[
         false
     ),
     bool_toggle!(
-        ToggleDiagnostics,
+        "editor::ToggleDiagnostics",
         "Toggle: Diagnostics",
         "Editor",
         EDITOR,
@@ -188,7 +172,7 @@ const BOOL_TOGGLES: &[BoolToggle] = &[
         true
     ),
     bool_toggle!(
-        ToggleErrorLens,
+        "editor::ToggleErrorLens",
         "Toggle: Error Lens",
         "Editor",
         EDITOR,
@@ -196,7 +180,7 @@ const BOOL_TOGGLES: &[BoolToggle] = &[
         false
     ),
     bool_toggle!(
-        ToggleSemanticTokens,
+        "editor::ToggleSemanticTokens",
         "Toggle: Semantic Highlighting",
         "Editor",
         EDITOR,
@@ -204,7 +188,7 @@ const BOOL_TOGGLES: &[BoolToggle] = &[
         true
     ),
     bool_toggle!(
-        ToggleFormatOnSave,
+        "editor::ToggleFormatOnSave",
         "Toggle: Format on Save",
         "Editor",
         EDITOR,
@@ -212,7 +196,7 @@ const BOOL_TOGGLES: &[BoolToggle] = &[
         false
     ),
     bool_toggle!(
-        ToggleAutoSave,
+        "editor::ToggleAutoSave",
         "Toggle: Auto Save",
         "Editor",
         EDITOR,
@@ -220,7 +204,7 @@ const BOOL_TOGGLES: &[BoolToggle] = &[
         false
     ),
     bool_toggle!(
-        ToggleTrimTrailingWhitespace,
+        "editor::ToggleTrimTrailingWhitespace",
         "Toggle: Trim Trailing Whitespace",
         "Editor",
         EDITOR,
@@ -228,7 +212,7 @@ const BOOL_TOGGLES: &[BoolToggle] = &[
         false
     ),
     bool_toggle!(
-        ToggleCopyOnSelect,
+        "terminal::ToggleCopyOnSelect",
         "Toggle: Copy on Select",
         "Terminal",
         TERMINAL,
@@ -236,7 +220,7 @@ const BOOL_TOGGLES: &[BoolToggle] = &[
         false
     ),
     bool_toggle!(
-        ToggleRightClickPastes,
+        "terminal::ToggleRightClickPastes",
         "Toggle: Right-Click Pastes",
         "Terminal",
         TERMINAL,
@@ -244,7 +228,7 @@ const BOOL_TOGGLES: &[BoolToggle] = &[
         false
     ),
     bool_toggle!(
-        ToggleTerminalBell,
+        "terminal::ToggleBell",
         "Toggle: Terminal Bell",
         "Terminal",
         TERMINAL,
@@ -252,107 +236,325 @@ const BOOL_TOGGLES: &[BoolToggle] = &[
         true
     ),
     bool_toggle!(
-        ToggleConfirmCloseTerminalTab,
+        "terminal::ToggleConfirmClose",
         "Toggle: Confirm Closing Terminal Tabs",
         "Terminal",
         TERMINAL,
         terminal.confirm_close_terminal_tab,
         true
     ),
+    BoolToggle {
+        id: CommandId::new("editor::ToggleWordWrap"),
+        title: "Toggle: Editor Word Wrap",
+        section: "Settings",
+        contexts: EDITOR,
+        icon: CommandIcon::ChevronDown,
+        get: |c| c.editor.editor_word_wrap.unwrap_or(false),
+        set: |c, value| c.editor.editor_word_wrap = Some(value),
+    },
+    BoolToggle {
+        id: CommandId::new("editor::ToggleLineNumbers"),
+        title: "Toggle: Line Numbers",
+        section: "Settings",
+        contexts: EDITOR,
+        icon: CommandIcon::Check,
+        get: |c| c.editor.editor_line_numbers.unwrap_or(true),
+        set: |c, value| c.editor.editor_line_numbers = Some(value),
+    },
+    BoolToggle {
+        id: CommandId::new("terminal::ToggleCursorBlink"),
+        title: "Toggle: Terminal Cursor Blink",
+        section: "Settings",
+        contexts: &[CommandContext::Terminal],
+        icon: CommandIcon::Eye,
+        get: |c| c.terminal.terminal_cursor_blink.unwrap_or(true),
+        set: |c, value| c.terminal.terminal_cursor_blink = Some(value),
+    },
+    BoolToggle {
+        id: CommandId::new("editor::ToggleVimMode"),
+        title: "Toggle: Vim Mode",
+        section: "Settings",
+        contexts: &[],
+        icon: CommandIcon::Check,
+        get: |c| {
+            c.editor
+                .editor_modal_mode
+                .unwrap_or(EditorModalMode::Normal)
+                == EditorModalMode::Vim
+        },
+        set: |c, value| {
+            let current = c
+                .editor
+                .editor_modal_mode
+                .unwrap_or(EditorModalMode::Normal);
+            if value {
+                c.editor.editor_modal_mode = Some(EditorModalMode::Vim);
+            } else if current == EditorModalMode::Vim {
+                c.editor.editor_modal_mode = Some(EditorModalMode::Normal);
+            }
+        },
+    },
+    BoolToggle {
+        id: CommandId::new("editor::ToggleHelixMode"),
+        title: "Toggle: Helix Mode",
+        section: "Settings",
+        contexts: &[],
+        icon: CommandIcon::Check,
+        get: |c| {
+            c.editor
+                .editor_modal_mode
+                .unwrap_or(EditorModalMode::Normal)
+                == EditorModalMode::Helix
+        },
+        set: |c, value| {
+            let current = c
+                .editor
+                .editor_modal_mode
+                .unwrap_or(EditorModalMode::Normal);
+            if value {
+                c.editor.editor_modal_mode = Some(EditorModalMode::Helix);
+            } else if current == EditorModalMode::Helix {
+                c.editor.editor_modal_mode = Some(EditorModalMode::Normal);
+            }
+        },
+    },
+];
+
+#[cfg(test)]
+const FORMER_TOGGLE_IDS: [CommandId; 27] = [
+    CommandId::new("view::ToggleZenMode"),
+    CommandId::new("view::ToggleZenModeStatusbar"),
+    CommandId::new("view::ToggleDimInactivePanes"),
+    CommandId::new("view::TogglePaneHighlight"),
+    CommandId::new("view::ToggleReduceMotion"),
+    CommandId::new("view::ToggleTranslucentSurfaces"),
+    CommandId::new("editor::ToggleRelativeLineNumbers"),
+    CommandId::new("editor::ToggleIndentGuides"),
+    CommandId::new("editor::ToggleStickyContext"),
+    CommandId::new("editor::ToggleBracketMatching"),
+    CommandId::new("editor::ToggleGitGutter"),
+    CommandId::new("editor::ToggleGitBlame"),
+    CommandId::new("editor::ToggleDiagnostics"),
+    CommandId::new("editor::ToggleErrorLens"),
+    CommandId::new("editor::ToggleSemanticTokens"),
+    CommandId::new("editor::ToggleFormatOnSave"),
+    CommandId::new("editor::ToggleAutoSave"),
+    CommandId::new("editor::ToggleTrimTrailingWhitespace"),
+    CommandId::new("terminal::ToggleCopyOnSelect"),
+    CommandId::new("terminal::ToggleRightClickPastes"),
+    CommandId::new("terminal::ToggleBell"),
+    CommandId::new("terminal::ToggleConfirmClose"),
+    CommandId::new("editor::ToggleWordWrap"),
+    CommandId::new("editor::ToggleLineNumbers"),
+    CommandId::new("terminal::ToggleCursorBlink"),
+    CommandId::new("editor::ToggleVimMode"),
+    CommandId::new("editor::ToggleHelixMode"),
 ];
 
 /// Current value of a table-driven toggle (`None` for any other command), so
 /// the palette can show its ON/OFF state.
 pub fn bool_toggle_state(id: CommandId, cx: &App) -> Option<bool> {
-    let toggle = BOOL_TOGGLES.iter().find(|toggle| toggle.id == id)?;
+    let toggle = TOGGLES.iter().find(|toggle| toggle.id == id)?;
     let store = cx.try_global::<SettingsStore>()?;
     Some((toggle.get)(store.merged()))
 }
 
-fn flip_bool_toggle(toggle: &BoolToggle, cx: &mut App) {
-    if !cx.has_global::<SettingsStore>() {
-        return;
+fn toggle_descriptor(toggle: &BoolToggle) -> CommandDescriptor {
+    let descriptor = CommandDescriptor::new(toggle.id, toggle.title, toggle.section)
+        .with_contexts(toggle.contexts)
+        .with_icon(toggle.icon)
+        .with_access(Access::Change)
+        .with_scope(Scope::App)
+        .with_result(ResultSchema::none());
+    if toggle.id == CommandId::new("view::ToggleZenMode") {
+        descriptor.with_default_binding("cmd-shift-z", None)
+    } else {
+        descriptor
     }
-    let next = !(toggle.get)(cx.global::<SettingsStore>().merged());
-    let _ = cx
-        .global_mut::<SettingsStore>()
-        .update_user_settings(|c| (toggle.set)(c, next));
 }
 
-/// The enumerated settings the palette can write through
-/// `settings`/`set-choice` palette action. Returns `false` for an unknown key/value.
-pub fn set_choice(setting: &str, value: &str, cx: &mut App) -> bool {
+fn toggle_handler(toggle: &'static BoolToggle) -> Handler {
+    std::rc::Rc::new(move |_, cx| {
+        let Some(store) = cx.try_global::<SettingsStore>() else {
+            return Task::ready(Err(CommandError::unavailable("settings are not loaded")));
+        };
+        let next = !(toggle.get)(store.merged());
+        let result = cx
+            .global_mut::<SettingsStore>()
+            .update_user_settings(|content| (toggle.set)(content, next))
+            .map(|()| Value::Null)
+            .map_err(CommandError::failed);
+        Task::ready(result)
+    })
+}
+
+/// Command for changing one of the enumerated settings.
+pub const SET_CHOICE: CommandId = CommandId::new("settings::SetChoice");
+
+fn set_choice_descriptor() -> CommandDescriptor {
+    CommandDescriptor::new(SET_CHOICE, "Set Choice", "Settings")
+        .with_arg(
+            ArgSpec::required("setting", ArgKind::String, "Setting to change")
+                .with_enum(&["uiDensity", "terminalCursorStyle"])
+                .with_enum_error_prefix("unsupported setting"),
+        )
+        .with_arg(
+            ArgSpec::required("value", ArgKind::String, "Value for the setting")
+                .with_enum(&[
+                    "compact",
+                    "default",
+                    "comfortable",
+                    "block",
+                    "bar",
+                    "underline",
+                ])
+                .with_enum_error_prefix("invalid setting value"),
+        )
+        .with_access(Access::Change)
+        .with_scope(Scope::App)
+        .with_result(ResultSchema::none())
+        .without_palette_row()
+}
+
+fn set_choice_result(setting: &str, value: &str, cx: &mut App) -> Result<Value, CommandError> {
     use labonair_settings_content::terminal::CursorStyle;
 
     if !cx.has_global::<SettingsStore>() {
-        return false;
+        return Err(CommandError::unavailable("settings are not loaded"));
     }
-    let cursor = match value {
-        "block" => Some(CursorStyle::Block),
-        "bar" => Some(CursorStyle::Bar),
-        "underline" => Some(CursorStyle::Underline),
-        _ => None,
+    let update = match setting {
+        "uiDensity" => match value {
+            "compact" | "default" | "comfortable" => cx
+                .global_mut::<SettingsStore>()
+                .update_user_settings(|content| {
+                    content.appearance.ui_density = Some(value.to_owned());
+                }),
+            _ => {
+                return Err(CommandError::bad_args(format!(
+                    "invalid value `{value}` for setting `{setting}`"
+                )));
+            }
+        },
+        "terminalCursorStyle" => {
+            let style = match value {
+                "block" => CursorStyle::Block,
+                "bar" => CursorStyle::Bar,
+                "underline" => CursorStyle::Underline,
+                _ => {
+                    return Err(CommandError::bad_args(format!(
+                        "invalid value `{value}` for setting `{setting}`"
+                    )));
+                }
+            };
+            cx.global_mut::<SettingsStore>()
+                .update_user_settings(|content| {
+                    content.terminal.terminal_cursor_style = Some(style);
+                })
+        }
+        _ => {
+            return Err(CommandError::bad_args(format!(
+                "unsupported setting `{setting}`"
+            )))
+        }
     };
-    let store = cx.global_mut::<SettingsStore>();
-    if setting == "uiDensity" && matches!(value, "compact" | "default" | "comfortable") {
-        let _ = store.update_user_settings(|c| c.appearance.ui_density = Some(value.to_string()));
-        true
-    } else if let (true, Some(style)) = (setting == "terminalCursorStyle", cursor) {
-        let _ = store.update_user_settings(|c| c.terminal.terminal_cursor_style = Some(style));
-        true
-    } else {
-        false
-    }
+    update.map_err(CommandError::failed)?;
+    Ok(Value::Null)
 }
 
-fn toggle_zen_mode(cx: &mut App) {
-    toggle_setting_bool("zenModeShowStatusbar", cx);
+fn set_choice_handler() -> Handler {
+    std::rc::Rc::new(|call, cx| {
+        let setting = call.args.get("setting").and_then(Value::as_str);
+        let value = call.args.get("value").and_then(Value::as_str);
+        let result = match (setting, value) {
+            (Some(setting), Some(value)) => set_choice_result(setting, value, cx),
+            _ => Err(CommandError::bad_args("setting and value are required")),
+        };
+        Task::ready(result)
+    })
 }
 
-/// Register executable handlers for settings-owned toggle commands.
-pub fn register_handlers(registry: &mut CommandHandlerRegistry) {
-    registry
-        .register(CommandId::ToggleZenMode, |_window, cx| toggle_zen_mode(cx))
-        .expect("settings command handler must have a unique id");
-
-    for toggle in BOOL_TOGGLES {
-        registry
-            .register(toggle.id, move |_window, cx| flip_bool_toggle(toggle, cx))
-            .expect("settings command handler must have a unique id");
+fn terminal_font_descriptor(id: CommandId, title: &str, bindings: &[&str]) -> CommandDescriptor {
+    let mut descriptor = CommandDescriptor::new(id, title, "Terminal")
+        .with_contexts(TERMINAL)
+        .with_access(Access::Change)
+        .with_scope(Scope::App)
+        .with_result(ResultSchema::none());
+    for binding in bindings {
+        descriptor = descriptor
+            .with_default_binding(*binding, Some(CommandContext::Terminal))
+            .with_default_binding(*binding, Some(CommandContext::SshTerminal));
     }
-
-    for (id, key) in [
-        (CommandId::ToggleZenModeStatusbar, "zenModeShowStatusbar"),
-        (CommandId::ToggleEditorWordWrap, "editorWordWrap"),
-        (CommandId::ToggleLineNumbers, "editorLineNumbers"),
-        (CommandId::ToggleCursorBlink, "terminalCursorBlink"),
-        (CommandId::ToggleVimMode, "vimMode"),
-        (CommandId::ToggleHelixMode, "helixMode"),
-    ] {
-        registry
-            .register(id, move |_window, cx| toggle_setting_bool(key, cx))
-            .expect("settings command handler must have a unique id");
-    }
+    descriptor
 }
 
-/// Palette action owner name of this crate.
-const OWNER: &str = "settings";
-/// Kind of the action that writes one enumerated setting (`[setting, value]`).
-const SET_CHOICE: &str = "set-choice";
+fn terminal_font_descriptors() -> [(CommandDescriptor, Option<i32>); 3] {
+    [
+        (
+            terminal_font_descriptor(
+                CommandId::new("terminal::IncreaseFontSize"),
+                "Increase Terminal Font Size",
+                &["cmd-=", "cmd-+"],
+            ),
+            Some(1),
+        ),
+        (
+            terminal_font_descriptor(
+                CommandId::new("terminal::DecreaseFontSize"),
+                "Decrease Terminal Font Size",
+                &["cmd--"],
+            ),
+            Some(-1),
+        ),
+        (
+            terminal_font_descriptor(
+                CommandId::new("terminal::ResetFontSize"),
+                "Reset Terminal Font Size",
+                &["cmd-0"],
+            ),
+            None,
+        ),
+    ]
+}
 
-/// Register the dynamic palette rows owned by Settings (`set-choice`).
-pub fn register_palette_action_handlers(registry: &mut PaletteActionHandlerRegistry) {
-    registry
-        .register(OWNER, |action, _window, cx| {
-            if !action.is(OWNER, SET_CHOICE) {
-                return false;
-            }
-            match (action.arg(0), action.arg(1)) {
-                (Some(setting), Some(value)) => set_choice(setting, value, cx),
-                _ => false,
-            }
+fn set_terminal_font_size(delta: Option<i32>, cx: &mut App) -> Result<Value, CommandError> {
+    const DEFAULT: u32 = 14;
+
+    if !cx.has_global::<SettingsStore>() {
+        return Err(CommandError::unavailable("settings are not loaded"));
+    }
+    cx.global_mut::<SettingsStore>()
+        .update_user_settings(|content| {
+            let current = content.terminal.terminal_font_size.unwrap_or(DEFAULT);
+            content.terminal.terminal_font_size = Some(match delta {
+                Some(amount) => current.saturating_add_signed(amount).clamp(8, 48),
+                None => DEFAULT,
+            });
         })
-        .expect("settings palette action handler must have a unique owner");
+        .map_err(CommandError::failed)?;
+    Ok(Value::Null)
+}
+
+pub fn command_descriptors() -> Vec<CommandDescriptor> {
+    TOGGLES
+        .iter()
+        .map(toggle_descriptor)
+        .chain([set_choice_descriptor()])
+        .chain(terminal_font_descriptors().map(|(descriptor, _)| descriptor))
+        .collect()
+}
+
+pub fn register_commands(commands: &mut Commands) -> Result<(), CommandRegistryError> {
+    for toggle in TOGGLES {
+        commands.register(toggle_descriptor(toggle), toggle_handler(toggle))?;
+    }
+    commands.register(set_choice_descriptor(), set_choice_handler())?;
+    for (descriptor, delta) in terminal_font_descriptors() {
+        commands.register(
+            descriptor,
+            std::rc::Rc::new(move |_, cx| Task::ready(set_terminal_font_size(delta, cx))),
+        )?;
+    }
+    Ok(())
 }
 
 /// Rows for the Settings-owned picker sub-pages. `current` is the active wire
@@ -390,9 +592,11 @@ pub fn choice_submenu(
                 SubmenuItem::new(
                     *value,
                     *label,
-                    SubmenuAction::Owner(
-                        PaletteAction::new(OWNER, SET_CHOICE).with_args([setting, value]),
-                    ),
+                    SubmenuAction::Run {
+                        id: CommandId::new("settings::SetChoice"),
+                        args: serde_json::json!({"setting": setting, "value": value}),
+                        target: labonair_commands_core::CommandTarget::default(),
+                    },
                 )
                 .active(*value == current)
             })
@@ -400,89 +604,90 @@ pub fn choice_submenu(
     }
 }
 
-impl CommandProvider for SettingsCommandProvider {
-    fn commands(&self) -> Vec<CommandDescriptor> {
-        let commands = vec![
-            CommandDescriptor::new(CommandId::OpenSettings, "Open Settings", "Application")
-                .with_search_terms(&["preferences", "configuration", "options"])
-                .with_icon(CommandIcon::Edit),
-            CommandDescriptor::new(
-                CommandId::OpenProjectSettings,
-                "Open Project Settings (.labonair/settings.json)",
-                "Application",
-            )
-            .with_search_terms(&["project configuration", "workspace settings"])
-            .with_icon(CommandIcon::Edit),
-            CommandDescriptor::new(
-                CommandId::OpenSettingsJson,
-                "Open Settings (JSON)",
-                "Application",
-            )
-            .with_search_terms(&["settings file", "configuration file"])
-            .with_icon(CommandIcon::Edit),
-            CommandDescriptor::new(CommandId::ToggleZenMode, "Toggle: Zen Mode", "Settings")
-                .with_default_binding("cmd-shift-z", None)
-                .with_icon(CommandIcon::Eye),
-            CommandDescriptor::new(
-                CommandId::ToggleZenModeStatusbar,
-                "Toggle: Show Status Bar",
-                "Settings",
-            )
-            .with_icon(CommandIcon::Eye),
-            CommandDescriptor::new(
-                CommandId::ToggleEditorWordWrap,
-                "Toggle: Editor Word Wrap",
-                "Settings",
-            )
-            .with_contexts(&[CommandContext::Editor])
-            .with_icon(CommandIcon::ChevronDown),
-            CommandDescriptor::new(
-                CommandId::ToggleLineNumbers,
-                "Toggle: Line Numbers",
-                "Settings",
-            )
-            .with_contexts(&[CommandContext::Editor])
-            .with_icon(CommandIcon::Check),
-            CommandDescriptor::new(
-                CommandId::ToggleCursorBlink,
-                "Toggle: Terminal Cursor Blink",
-                "Settings",
-            )
-            .with_contexts(&[CommandContext::Terminal])
-            .with_icon(CommandIcon::Eye),
-            CommandDescriptor::new(CommandId::ToggleVimMode, "Toggle: Vim Mode", "Settings")
-                .with_icon(CommandIcon::Check),
-            CommandDescriptor::new(CommandId::ToggleHelixMode, "Toggle: Helix Mode", "Settings")
-                .with_icon(CommandIcon::Check),
-            CommandDescriptor::new(CommandId::ChangeUiDensity, "Change UI Density…", "View")
-                .with_icon(CommandIcon::PanelTop)
-                .with_submenu(CommandSubmenu::UiDensity),
-            CommandDescriptor::new(
-                CommandId::ChangeTerminalCursorStyle,
-                "Change Terminal Cursor Style…",
-                "Terminal",
-            )
-            .with_contexts(TERMINAL)
-            .with_icon(CommandIcon::Terminal)
-            .with_submenu(CommandSubmenu::TerminalCursorStyle),
-        ];
-        let toggles = BOOL_TOGGLES.iter().map(|toggle| {
-            CommandDescriptor::new(toggle.id, toggle.title, toggle.section)
-                .with_contexts(toggle.contexts)
-                .with_icon(toggle.icon)
-        });
-        commands.into_iter().chain(toggles).collect()
-    }
+/// `settings::Open`: the Settings window.
+pub const OPEN: CommandId = CommandId::new("settings::Open");
+/// `settings::OpenProjectJson`: the project's `.labonair/settings.json`.
+pub const OPEN_PROJECT_JSON: CommandId = CommandId::new("settings::OpenProjectJson");
+/// `settings::OpenUserJson`: the user `settings.json`.
+pub const OPEN_USER_JSON: CommandId = CommandId::new("settings::OpenUserJson");
+
+pub fn open_descriptor() -> CommandDescriptor {
+    CommandDescriptor::new(OPEN, "Open Settings", "Application")
+        .with_search_terms(&["preferences", "configuration", "options"])
+        .with_icon(CommandIcon::Edit)
+        .with_access(Access::Change)
+        .with_scope(Scope::App)
+}
+
+pub fn open_project_json_descriptor() -> CommandDescriptor {
+    CommandDescriptor::new(
+        OPEN_PROJECT_JSON,
+        "Open Project Settings (.labonair/settings.json)",
+        "Application",
+    )
+    .with_search_terms(&["project configuration", "workspace settings"])
+    .with_icon(CommandIcon::Edit)
+    .with_access(Access::Change)
+    .with_scope(Scope::App)
+}
+
+pub fn open_user_json_descriptor() -> CommandDescriptor {
+    CommandDescriptor::new(OPEN_USER_JSON, "Open Settings (JSON)", "Application")
+        .with_search_terms(&["settings file", "configuration file"])
+        .with_icon(CommandIcon::Edit)
+        .with_access(Access::Change)
+        .with_scope(Scope::App)
 }
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
+    use gpui::TestAppContext;
+    use labonair_commands_core::{Actor, CommandTarget};
+    use serde_json::json;
+
     use super::*;
+
+    fn install_commands(cx: &mut TestAppContext) -> PathBuf {
+        let directory = std::env::temp_dir().join(format!(
+            "labonair-settings-commands-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&directory).expect("create settings directory");
+        let path = directory.join(labonair_settings_json::config_file::CONFIG_FILE);
+        std::fs::write(&path, "{}\n").expect("create settings file");
+        let mut commands = Commands::default();
+        register_commands(&mut commands).expect("register settings commands");
+        cx.update(|cx| {
+            cx.set_global(SettingsStore::new(path));
+            cx.set_global(commands);
+        });
+        directory
+    }
+
+    fn invoke(cx: &mut TestAppContext, id: CommandId, args: Value) -> Result<Value, CommandError> {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        cx.update(|cx| {
+            let task =
+                labonair_commands::dispatch(cx, id, args, Actor::User, CommandTarget::default());
+            cx.spawn(async move |_| {
+                let _ = sender.send(task.await);
+            })
+            .detach();
+        });
+        cx.run_until_parked();
+        receiver.try_recv().expect("command answered")
+    }
+
+    fn remove_settings(directory: PathBuf) {
+        std::fs::remove_dir_all(directory).expect("remove settings directory");
+    }
 
     #[test]
     fn bool_toggles_are_unique_and_round_trip_through_the_content_tree() {
         let mut ids = std::collections::HashSet::new();
-        for toggle in BOOL_TOGGLES {
+        for toggle in TOGGLES {
             assert!(ids.insert(toggle.id), "{:?} listed twice", toggle.id);
             let mut content = SettingsContent::defaults();
             let before = (toggle.get)(&content);
@@ -492,9 +697,9 @@ mod tests {
     }
 
     #[test]
-    fn every_bool_toggle_has_a_descriptor() {
-        let descriptors = SettingsCommandProvider.commands();
-        for toggle in BOOL_TOGGLES {
+    fn every_toggle_has_a_command_descriptor() {
+        let descriptors = command_descriptors();
+        for toggle in TOGGLES {
             assert!(
                 descriptors.iter().any(|d| d.id == toggle.id),
                 "{:?}",
@@ -504,18 +709,164 @@ mod tests {
     }
 
     #[test]
-    fn vim_and_helix_mode_toggles_are_mutually_exclusive() {
+    fn former_toggle_id_list_matches_the_unified_table() {
+        assert_eq!(FORMER_TOGGLE_IDS.len(), TOGGLES.len());
+        for id in FORMER_TOGGLE_IDS {
+            assert!(TOGGLES.iter().any(|toggle| toggle.id == id), "{id}");
+        }
+    }
+
+    #[gpui::test]
+    fn every_former_toggle_command_flips_its_setting(cx: &mut TestAppContext) {
+        let directory = install_commands(cx);
+        for id in FORMER_TOGGLE_IDS {
+            let before = cx.update(|cx| bool_toggle_state(id, cx).expect("toggle setting loaded"));
+            assert_eq!(
+                invoke(cx, id, Value::Null).expect("toggle command succeeds"),
+                Value::Null,
+                "{id}"
+            );
+            let after = cx.update(|cx| bool_toggle_state(id, cx).expect("toggle setting loaded"));
+            assert_ne!(before, after, "{id}");
+        }
+        remove_settings(directory);
+    }
+
+    #[gpui::test]
+    fn terminal_font_commands_change_the_font_size(cx: &mut TestAppContext) {
+        let directory = install_commands(cx);
+
         assert_eq!(
-            toggle_editor_mode(EditorModalMode::Normal, EditorModalMode::Vim),
-            EditorModalMode::Vim
+            invoke(
+                cx,
+                CommandId::new("terminal::IncreaseFontSize"),
+                Value::Null
+            )
+            .expect("font increase succeeds"),
+            Value::Null
         );
         assert_eq!(
-            toggle_editor_mode(EditorModalMode::Vim, EditorModalMode::Helix),
-            EditorModalMode::Helix
+            cx.update(|cx| cx
+                .global::<SettingsStore>()
+                .merged()
+                .terminal
+                .terminal_font_size),
+            Some(15)
+        );
+
+        assert_eq!(
+            invoke(
+                cx,
+                CommandId::new("terminal::DecreaseFontSize"),
+                Value::Null
+            )
+            .expect("font decrease succeeds"),
+            Value::Null
         );
         assert_eq!(
-            toggle_editor_mode(EditorModalMode::Helix, EditorModalMode::Helix),
-            EditorModalMode::Normal
+            cx.update(|cx| cx
+                .global::<SettingsStore>()
+                .merged()
+                .terminal
+                .terminal_font_size),
+            Some(14)
         );
+
+        cx.update(|cx| {
+            cx.global_mut::<SettingsStore>()
+                .update_user_settings(|content| content.terminal.terminal_font_size = Some(30))
+                .expect("font setting updates");
+        });
+        assert_eq!(
+            invoke(cx, CommandId::new("terminal::ResetFontSize"), Value::Null)
+                .expect("font reset succeeds"),
+            Value::Null
+        );
+        assert_eq!(
+            cx.update(|cx| cx
+                .global::<SettingsStore>()
+                .merged()
+                .terminal
+                .terminal_font_size),
+            Some(14)
+        );
+
+        remove_settings(directory);
+    }
+
+    #[gpui::test]
+    fn set_choice_sets_the_terminal_cursor_style(cx: &mut TestAppContext) {
+        let directory = install_commands(cx);
+        assert_eq!(
+            invoke(
+                cx,
+                SET_CHOICE,
+                json!({"setting": "terminalCursorStyle", "value": "underline"}),
+            )
+            .expect("cursor style is supported"),
+            Value::Null
+        );
+        assert_eq!(
+            cx.update(|cx| {
+                cx.global::<SettingsStore>()
+                    .merged()
+                    .terminal
+                    .terminal_cursor_style
+            }),
+            Some(labonair_settings_content::terminal::CursorStyle::Underline)
+        );
+        remove_settings(directory);
+    }
+
+    #[gpui::test]
+    fn set_choice_with_an_unlisted_setting_is_bad_args(cx: &mut TestAppContext) {
+        let directory = install_commands(cx);
+        let error = invoke(
+            cx,
+            SET_CHOICE,
+            json!({"setting": "vimMode", "value": "true"}),
+        )
+        .expect_err("unlisted setting is rejected");
+        assert_eq!(
+            error.code,
+            labonair_commands_core::CommandErrorCode::BadArgs
+        );
+        assert_eq!(error.message, "unsupported setting `vimMode`");
+        remove_settings(directory);
+    }
+
+    #[gpui::test]
+    fn set_choice_with_an_invalid_value_is_bad_args(cx: &mut TestAppContext) {
+        let directory = install_commands(cx);
+        let error = invoke(
+            cx,
+            SET_CHOICE,
+            json!({"setting": "terminalCursorStyle", "value": "comfortable"}),
+        )
+        .expect_err("value is invalid for this setting");
+        assert_eq!(
+            error.code,
+            labonair_commands_core::CommandErrorCode::BadArgs
+        );
+        assert!(error.message.contains("invalid value"));
+        remove_settings(directory);
+    }
+
+    #[test]
+    fn reduce_motion_toggle_writes_the_animations_level() {
+        let toggle = TOGGLES
+            .iter()
+            .find(|toggle| toggle.id == CommandId::new("view::ToggleReduceMotion"))
+            .expect("reduce motion row");
+        let mut content = SettingsContent::defaults();
+        assert!(!(toggle.get)(&content));
+
+        (toggle.set)(&mut content, true);
+        assert_eq!(content.appearance.animations, Some(Animations::Off));
+        assert!((toggle.get)(&content));
+
+        (toggle.set)(&mut content, false);
+        assert_eq!(content.appearance.animations, Some(Animations::Full));
+        assert!(!(toggle.get)(&content));
     }
 }

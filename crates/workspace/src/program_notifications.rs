@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Snenjih
 
-//! Notifications requested by terminal programs (OSC 9 / OSC 777, ADR 0031),
+//! Notifications requested by terminal programs (OSC 9 / OSC 777),
 //! and the publication of notifications that point back at a pane.
 
 use std::{collections::HashSet, time::Duration};

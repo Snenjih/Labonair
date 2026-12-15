@@ -1,61 +1,52 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Snenjih
 
-//! The single home of hosted-session lifecycle rules (ADR 0026, 0027, 0009).
+//! The single home of hosted-session lifecycle rules (ADR 0008, 0007).
 //! Pure: the facts come from the caller, nothing here does I/O.
 //!
 //! | Event | Condition | Decision |
 //! |---|---|---|
-//! | Close tab/pane | explicit `Detach` (any state, no confirmation) | [`CloseAction::Detach`] |
-//! | | not hosted, or another view attached | [`CloseAction::Detach`] |
-//! | | exited, last view | [`CloseAction::EndSession`] (acknowledge) |
-//! | | live, referenced by another Space/tab | [`CloseAction::Detach`] |
+//! | Close tab/pane | exited | [`CloseAction::EndSession`] (acknowledge) |
+//! | | live, still referenced by another tab/Space (a move) | [`CloseAction::KeepReferenced`] |
 //! | | live, foreground job | [`CloseAction::EndSessionAfterConfirm`] |
 //! | | live, nothing else holds it | [`CloseAction::EndSession`] |
-//! | Close Space | another live lease remains | [`SpaceCloseAction::LeaveOnly`] (tabs detach) |
+//! | Close Space | another live lease remains | [`SpaceCloseAction::LeaveOnly`] (the Space keeps its panes) |
 //! | | no live lease remains | [`SpaceCloseAction::LeaveAndDelete`] (tabs close as above) |
-//! | Quit, crash, window close | | detach ([`QuitAction::DetachAll`]) |
+//! | Quit, crash, window close | | the app only disconnects; `general.serverLifetime` decides the server |
 //! | `Quit and Stop All Sessions` | | [`QuitAction::StopAll`] |
-//! | Quit prompt (`confirmQuitWithActiveSessions`) | setting off, or no running app-bound shell | [`QuitPrompt`] `None` (closes at once) |
-//! | | detached mode and the window holds hosted sessions | [`QuitPrompt::KeepOrStop`] (Quit / Quit and stop all / Cancel) |
-//! | | otherwise | [`QuitPrompt::Anyway`] (Quit anyway / Cancel) |
+//! | Restart for an update | as for Quit | same prompts; the app relaunches only if the quit goes through |
+//! | Quit with a remote edit the server has not accepted | any settings | prompt naming the files |
+//! | Quit prompt (`confirmQuitWithActiveSessions`) | setting off, or `serverLifetime` is `detached`, or no live session | no prompt (closes at once) |
+//! | | `tiedToApp` and the window holds a live session | prompt (Quit anyway / Cancel); the server stops with the app |
 //! | Restore a hosted pane | live session carries the pane tag | [`HostRestore::Attach`] |
 //! | | no such session | [`HostRestore::Replay`] |
-//! | Startup, unheld host session | exited | [`OrphanPlan::ack`] |
+//! | Startup, unheld host session | exited | [`SweepPlan::ack`] |
 //! | | live, owned by a persisted Space | left alone |
-//! | | live, otherwise | by `terminal.orphanSessions`: offer / open / ignore |
+//! | | live, otherwise | [`SweepPlan::end`] (no session outlives its pane) |
 //!
-//! Restore order per pane: attach if the session is alive in the daemon, else
-//! replay persisted scrollback into a fresh shell. Sessions no pane claims are
-//! offered, never silently leaked.
+//! Restore order per pane: attach if the session is alive in the server, else
+//! replay persisted scrollback into a fresh shell.
 
 use std::collections::HashSet;
 
-use labonair_settings::content::terminal::{OrphanSessions, SessionHostMode};
 use labonair_terminal::BackgroundSession;
 
-/// What is known about a hosted session when one of its views closes.
+/// What is known about a hosted session when its pane closes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct CloseFacts {
-    /// The pane's session lives in the detached host.
-    pub hosted: bool,
     /// The shell already exited (the pane shows its exit state).
     pub exited: bool,
-    /// Views attached to the session, this one included (`0` = not reported
-    /// yet, counted as just this view).
-    pub attached_count: u32,
-    /// A persisted tab of another Space (or another tab) holds the session.
+    /// A persisted tab of another Space (or another tab) holds the session:
+    /// the pane moved, it did not close.
     pub referenced_by_other_space: bool,
     /// A job other than the shell is running in it.
     pub foreground_running: bool,
-    /// The user asked to `Detach`: keep the session, whatever else is true.
-    pub explicit_detach: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CloseAction {
-    /// Close the view only; the session keeps running in the host.
-    Detach,
+    /// Another tab still holds the session (the pane moved): leave it running.
+    KeepReferenced,
     /// End the session in the host (an exited one is acknowledged).
     EndSession,
     /// As [`Self::EndSession`], but a foreground job dies with it: ask first.
@@ -63,16 +54,13 @@ pub(crate) enum CloseAction {
 }
 
 pub(crate) fn close_action(f: &CloseFacts) -> CloseAction {
-    if f.explicit_detach || !f.hosted || f.attached_count > 1 {
-        return CloseAction::Detach;
-    }
-    // Nothing left to resume: the last view leaving acknowledges it, whatever
-    // a Space still remembers (restore falls back to scrollback replay).
+    // Nothing left to resume: the pane leaving acknowledges it, whatever a
+    // Space still remembers (restore falls back to scrollback replay).
     if f.exited {
         return CloseAction::EndSession;
     }
     if f.referenced_by_other_space {
-        return CloseAction::Detach;
+        return CloseAction::KeepReferenced;
     }
     if f.foreground_running {
         CloseAction::EndSessionAfterConfirm
@@ -81,12 +69,12 @@ pub(crate) fn close_action(f: &CloseFacts) -> CloseAction {
     }
 }
 
-/// Close Space (ADR 0027): the window always leaves; the Space is deleted
-/// only when no other participant holds a live lease. Mirrors
-/// `WorkspaceStorage::leave_and_delete_if_empty`, which decides atomically.
+/// Close Space (ADR 0007): the window always leaves; the Space is deleted
+/// only when no other participant holds a live lease. The server decides
+/// atomically (`WorkspaceLeave`) and reports the outcome.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SpaceCloseAction {
-    /// The Space survives for others; this window's tabs only detach.
+    /// The Space survives for others; its panes and sessions stay.
     LeaveOnly,
     /// The Space is gone; its tabs close under [`close_action`].
     LeaveAndDelete,
@@ -102,21 +90,19 @@ impl SpaceCloseAction {
     }
 }
 
-pub(crate) fn space_close_action(other_live_lease: bool) -> SpaceCloseAction {
-    if other_live_lease {
-        SpaceCloseAction::LeaveOnly
-    } else {
-        SpaceCloseAction::LeaveAndDelete
-    }
-}
-
-/// How the app ends (ADR 0026).
+/// How the app ends (ADR 0008).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum QuitMode {
     /// Quit, crash or window close. Those paths (shell `on_window_should_close`)
-    /// only detach by construction and never call the host; the variant
-    /// documents the table row and is exercised by the test.
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// never call the host; the variant documents the table row and is
+    /// exercised by the test.
+    #[cfg_attr(
+        not(test),
+        allow(
+            dead_code,
+            reason = "only constructed by tests; documents the table row"
+        )
+    )]
     Normal,
     /// `Terminal: Quit and Stop All Sessions`.
     StopAllSessions,
@@ -124,44 +110,28 @@ pub(crate) enum QuitMode {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum QuitAction {
-    /// Sessions keep running in the host (exited ones are acknowledged).
-    DetachAll,
+    /// The app only disconnects; the server's lifetime decides.
+    Disconnect,
     /// The host stops with all its sessions.
     StopAll,
 }
 
 pub(crate) fn quit_action(mode: QuitMode) -> QuitAction {
     match mode {
-        QuitMode::Normal => QuitAction::DetachAll,
+        QuitMode::Normal => QuitAction::Disconnect,
         QuitMode::StopAllSessions => QuitAction::StopAll,
     }
 }
 
-/// Which confirmation the window-close/quit hook shows.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum QuitPrompt {
-    /// Detached mode with hosted sessions: keep them, stop them, or cancel.
-    KeepOrStop,
-    /// App-bound shells only: they end with the app.
-    Anyway,
-}
-
-/// `has_running_shells` keeps its meaning (a live app-bound shell; hosted ones
-/// never count, ADR 0009), so hosted-only windows still close without asking.
-pub fn quit_prompt_kind(
-    mode: SessionHostMode,
-    has_hosted: bool,
-    has_running_shells: bool,
+/// Whether the window-close/quit hook asks first (ADR 0007). Only when the
+/// server stops with the app (`tied_to_app`) and a live session would end with
+/// it; with a detached server quitting never ends a session.
+pub(crate) fn quit_needs_confirmation(
+    tied_to_app: bool,
+    has_live_sessions: bool,
     setting: bool,
-) -> Option<QuitPrompt> {
-    if !setting || !has_running_shells {
-        return None;
-    }
-    Some(if mode == SessionHostMode::Detached && has_hosted {
-        QuitPrompt::KeepOrStop
-    } else {
-        QuitPrompt::Anyway
-    })
+) -> bool {
+    setting && tied_to_app && has_live_sessions
 }
 
 /// Why a close asks for confirmation; picks the dialog copy.
@@ -174,22 +144,23 @@ pub(crate) enum CloseReason {
 }
 
 /// Dialog message and confirm-button label for a pending close.
-pub(crate) fn close_prompt_text(reason: &CloseReason, label: &str) -> (String, &'static str) {
+pub(crate) fn close_prompt(reason: &CloseReason, label: &str) -> labonair_ui_kit::ConfirmPrompt {
+    use labonair_ui_kit::ConfirmPrompt;
     match reason {
-        CloseReason::DirtyEditor => (
-            format!("Discard unsaved changes to \u{201c}{label}\u{201d}?"),
+        CloseReason::DirtyEditor => ConfirmPrompt::destructive(
+            format!("Discard changes to \u{201c}{label}\u{201d}?"),
+            "Your unsaved changes will be lost.",
             "Discard",
         ),
-        CloseReason::RunningJob => (
-            format!(
-                "End the running process in \u{201c}{label}\u{201d}? The session will be terminated."
-            ),
+        CloseReason::RunningJob => ConfirmPrompt::destructive(
+            format!("End the process in \u{201c}{label}\u{201d}?"),
+            "The running process is terminated and the session ends.",
             "End process",
         ),
-        CloseReason::CloseSpace(name, n) => (
+        CloseReason::CloseSpace(name, n) => ConfirmPrompt::destructive(
+            format!("Close Space \u{201c}{name}\u{201d}?"),
             format!(
-                "Close Space \u{201c}{name}\u{201d}? It is deleted when nobody else is in it; \
-                 unsaved changes in {n} {} are discarded.",
+                "It is deleted when nobody else is in it; unsaved changes in {n} {} are discarded.",
                 if *n == 1 { "tab" } else { "tabs" }
             ),
             "Close Space",
@@ -228,50 +199,35 @@ pub(crate) fn decide(
         .map_or(HostRestore::Replay, |s| HostRestore::Attach(s.id))
 }
 
-/// Sessions to offer as "recovered": nobody holds them (`attached` would mean
-/// another window or instance does) and this app has not adopted them. A
-/// session whose tag an open pane carries still counts: restore adopts at most
-/// one session per tag, any twin is a leftover.
-fn orphans<'a>(alive: &'a [BackgroundSession], adopted_ids: &[u64]) -> Vec<&'a BackgroundSession> {
-    alive
-        .iter()
-        .filter(|s| !s.attached && !adopted_ids.contains(&s.id))
-        .collect()
-}
-
 /// What startup does with the host's sessions that no open pane holds.
 #[derive(Debug, Default, PartialEq, Eq)]
-pub(crate) struct OrphanPlan {
-    /// Exited orphans: acknowledge (remove from the host).
+pub(crate) struct SweepPlan {
+    /// Exited sessions: acknowledge (remove from the host).
     pub ack: Vec<u64>,
-    /// Live orphans to offer in one notification.
-    pub offer: Vec<BackgroundSession>,
-    /// Live orphans to open as tabs right away.
-    pub open: Vec<BackgroundSession>,
+    /// Live sessions nothing holds: end them.
+    pub end: Vec<u64>,
 }
 
 /// `adopted`: host ids of the panes this app holds. `space_tags`: pane tags
-/// persisted Spaces still reference (their sessions belong to a Space, not to
-/// nobody).
-pub(crate) fn orphan_plan(
+/// persisted Spaces still reference (their sessions belong to a Space), `None`
+/// when that lookup failed, in which case no live session is ended. A
+/// session another client is attached to is theirs.
+pub(crate) fn sweep_plan(
     alive: &[BackgroundSession],
     adopted: &[u64],
-    space_tags: &HashSet<String>,
-    mode: OrphanSessions,
-) -> OrphanPlan {
-    let mut plan = OrphanPlan::default();
-    for s in orphans(alive, adopted) {
-        let owned = s.pane_tag.as_ref().is_some_and(|t| space_tags.contains(t));
+    space_tags: Option<&HashSet<String>>,
+) -> SweepPlan {
+    let mut plan = SweepPlan::default();
+    for s in alive
+        .iter()
+        .filter(|s| !s.attached && !adopted.contains(&s.id))
+    {
         if s.exited {
             plan.ack.push(s.id);
-        } else if owned {
-            continue;
-        } else {
-            match mode {
-                OrphanSessions::Ask => plan.offer.push(s.clone()),
-                OrphanSessions::Open => plan.open.push(s.clone()),
-                OrphanSessions::Ignore => {}
-            }
+        } else if space_tags
+            .is_some_and(|tags| !s.pane_tag.as_ref().is_some_and(|t| tags.contains(t)))
+        {
+            plan.end.push(s.id);
         }
     }
     plan
@@ -281,14 +237,11 @@ pub(crate) fn orphan_plan(
 mod tests {
     use super::*;
 
-    /// A live, hosted, sole-view, unreferenced, idle session.
+    /// A live, hosted, unreferenced, idle session.
     const BASE: CloseFacts = CloseFacts {
-        hosted: true,
         exited: false,
-        attached_count: 1,
         referenced_by_other_space: false,
         foreground_running: false,
-        explicit_detach: false,
     };
 
     fn with(f: impl FnOnce(&mut CloseFacts)) -> CloseAction {
@@ -300,50 +253,19 @@ mod tests {
     #[test]
     fn close_table() {
         use CloseAction::*;
-        // Sole view, nothing else references it.
         assert_eq!(with(|_| {}), EndSession);
-        assert_eq!(with(|f| f.attached_count = 0), EndSession);
         assert_eq!(
             with(|f| f.foreground_running = true),
             EndSessionAfterConfirm
         );
-        // Explicit Detach wins over every other fact, without a prompt.
-        assert_eq!(with(|f| f.explicit_detach = true), Detach);
-        assert_eq!(
-            with(|f| {
-                f.explicit_detach = true;
-                f.foreground_running = true;
-            }),
-            Detach
-        );
-        assert_eq!(
-            with(|f| {
-                f.explicit_detach = true;
-                f.exited = true;
-            }),
-            Detach
-        );
-        // Not hosted: the host has nothing to do.
-        assert_eq!(with(|f| f.hosted = false), Detach);
-        // Another window/instance is attached.
-        assert_eq!(with(|f| f.attached_count = 2), Detach);
-        assert_eq!(
-            with(|f| {
-                f.attached_count = 2;
-                f.foreground_running = true;
-            }),
-            Detach
-        );
-        // Another Space/tab references it.
-        assert_eq!(with(|f| f.referenced_by_other_space = true), Detach);
+        assert_eq!(with(|f| f.referenced_by_other_space = true), KeepReferenced);
         assert_eq!(
             with(|f| {
                 f.referenced_by_other_space = true;
                 f.foreground_running = true;
             }),
-            Detach
+            KeepReferenced
         );
-        // Exited: acknowledged by the last view, even if a Space remembers it.
         assert_eq!(with(|f| f.exited = true), EndSession);
         assert_eq!(
             with(|f| {
@@ -351,14 +273,6 @@ mod tests {
                 f.referenced_by_other_space = true;
             }),
             EndSession
-        );
-        // ... but never from under another attached view.
-        assert_eq!(
-            with(|f| {
-                f.exited = true;
-                f.attached_count = 2;
-            }),
-            Detach
         );
     }
 
@@ -374,11 +288,8 @@ mod tests {
             attached,
             attached_count: u32::from(attached),
             foreground: None,
+            restored: false,
         }
-    }
-
-    fn ids(sessions: &[BackgroundSession]) -> Vec<u64> {
-        sessions.iter().map(|s| s.id).collect()
     }
 
     fn alive() -> Vec<BackgroundSession> {
@@ -393,41 +304,28 @@ mod tests {
         ]
     }
 
-    fn plan(mode: OrphanSessions) -> OrphanPlan {
+    #[test]
+    fn sweep_ends_live_unheld_sessions_and_acks_exited_ones() {
         let spaces: HashSet<String> = ["in-space".to_string()].into_iter().collect();
-        orphan_plan(&alive(), &[3], &spaces, mode)
-    }
-
-    #[test]
-    fn ask_offers_live_orphans_and_acks_exited_ones() {
-        let p = plan(OrphanSessions::Ask);
-        assert_eq!(ids(&p.offer), [1, 6]);
-        assert_eq!(p.ack, [2]);
-        assert!(p.open.is_empty());
-    }
-
-    #[test]
-    fn open_opens_live_orphans_and_acks_exited_ones() {
-        let p = plan(OrphanSessions::Open);
-        assert_eq!(ids(&p.open), [1, 6]);
-        assert_eq!(p.ack, [2]);
-        assert!(p.offer.is_empty());
-    }
-
-    #[test]
-    fn ignore_only_acks_exited_ones() {
-        let p = plan(OrphanSessions::Ignore);
-        assert!(p.open.is_empty() && p.offer.is_empty());
+        let p = sweep_plan(&alive(), &[3], Some(&spaces));
+        assert_eq!(p.end, [1, 6]);
         assert_eq!(p.ack, [2]);
     }
 
     #[test]
-    fn nothing_to_do_without_orphans() {
-        let p = orphan_plan(&[], &[], &HashSet::new(), OrphanSessions::Ask);
-        assert_eq!(p, OrphanPlan::default());
+    fn failed_space_lookup_ends_no_session() {
+        let p = sweep_plan(&alive(), &[3], None);
+        assert!(p.end.is_empty());
+        assert_eq!(p.ack, [2]);
     }
 
-    // Restore decision and orphan filter (formerly `host_restore`).
+    #[test]
+    fn nothing_to_sweep_without_sessions() {
+        assert_eq!(
+            sweep_plan(&[], &[], Some(&HashSet::new())),
+            SweepPlan::default()
+        );
+    }
 
     fn live(id: u64, tag: Option<&str>, attached: bool) -> BackgroundSession {
         BackgroundSession {
@@ -441,6 +339,7 @@ mod tests {
             attached,
             attached_count: u32::from(attached),
             foreground: None,
+            restored: false,
         }
     }
 
@@ -493,25 +392,16 @@ mod tests {
     }
 
     #[test]
-    fn orphans_skip_adopted_and_foreign_sessions_but_keep_twins() {
-        let alive = [
-            live(1, Some("open-pane"), false),
-            live(2, Some("lost-pane"), false),
-            live(3, None, false),
-            live(4, Some("other-window"), true),
-            live(5, Some("open-pane"), false),
-        ];
-        // 5 was adopted by the pane tagged "open-pane": its twin 1 is a leftover.
-        let found = orphans(&alive, &[5]);
-        let ids: Vec<u64> = found.iter().map(|s| s.id).collect();
-        assert_eq!(ids, vec![1, 2, 3]);
-    }
-
-    #[test]
     fn space_close_and_quit_tables() {
-        assert_eq!(space_close_action(true), SpaceCloseAction::LeaveOnly);
-        assert_eq!(space_close_action(false), SpaceCloseAction::LeaveAndDelete);
-        assert_eq!(quit_action(QuitMode::Normal), QuitAction::DetachAll);
+        assert_eq!(
+            SpaceCloseAction::from_deleted(false),
+            SpaceCloseAction::LeaveOnly
+        );
+        assert_eq!(
+            SpaceCloseAction::from_deleted(true),
+            SpaceCloseAction::LeaveAndDelete
+        );
+        assert_eq!(quit_action(QuitMode::Normal), QuitAction::Disconnect);
         assert_eq!(quit_action(QuitMode::StopAllSessions), QuitAction::StopAll);
     }
 }
@@ -519,46 +409,34 @@ mod tests {
 #[cfg(test)]
 mod prompt_tests {
     use super::*;
-    use SessionHostMode::{App, Detached};
 
     #[test]
     fn quit_prompt_table() {
-        assert_eq!(quit_prompt_kind(Detached, true, true, false), None);
-        assert_eq!(quit_prompt_kind(Detached, true, false, true), None);
-        assert_eq!(
-            quit_prompt_kind(Detached, true, true, true),
-            Some(QuitPrompt::KeepOrStop)
+        assert!(quit_needs_confirmation(true, true, true));
+        assert!(!quit_needs_confirmation(true, true, false), "setting off");
+        assert!(
+            !quit_needs_confirmation(true, false, true),
+            "no live session"
         );
-        assert_eq!(
-            quit_prompt_kind(Detached, false, true, true),
-            Some(QuitPrompt::Anyway)
-        );
-        assert_eq!(
-            quit_prompt_kind(App, true, true, true),
-            Some(QuitPrompt::Anyway)
+        assert!(
+            !quit_needs_confirmation(false, true, true),
+            "detached server"
         );
     }
 
     #[test]
     fn close_copy_depends_on_reason() {
-        let (m, b) = close_prompt_text(&CloseReason::DirtyEditor, "a.rs");
-        assert_eq!(
-            (m.as_str(), b),
-            (
-                "Discard unsaved changes to \u{201c}a.rs\u{201d}?",
-                "Discard"
-            )
-        );
-        let (m, _) = close_prompt_text(&CloseReason::RunningJob, "zsh");
+        let p = close_prompt(&CloseReason::DirtyEditor, "a.rs");
+        assert_eq!(p.title.as_ref(), "Discard changes to \u{201c}a.rs\u{201d}?");
+        assert_eq!(p.confirm_label.as_ref(), "Discard");
+        let p = close_prompt(&CloseReason::RunningJob, "zsh");
         assert!(
-            m.contains("End the running process in \u{201c}zsh\u{201d}")
-                && m.contains("terminated")
+            p.title.contains("process in \u{201c}zsh\u{201d}") && p.message.contains("terminated")
         );
-        let (m, b) = close_prompt_text(&CloseReason::CloseSpace("S".into(), 1), "x");
-        assert!(
-            m.contains("Space \u{201c}S\u{201d}") && m.contains("1 tab are") && b == "Close Space"
-        );
-        let (m, _) = close_prompt_text(&CloseReason::CloseSpace("S".into(), 3), "x");
-        assert!(m.contains("3 tabs are"));
+        let p = close_prompt(&CloseReason::CloseSpace("S".into(), 1), "x");
+        assert!(p.title.contains("Space \u{201c}S\u{201d}") && p.message.contains("1 tab are"));
+        assert_eq!(p.confirm_label.as_ref(), "Close Space");
+        let p = close_prompt(&CloseReason::CloseSpace("S".into(), 3), "x");
+        assert!(p.message.contains("3 tabs are"));
     }
 }

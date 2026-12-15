@@ -10,6 +10,7 @@ path = "src/lib.rs"
 
 [dependencies]
 labonair-events = { path = "../events" }
+labonair-filesystem = { path = "../filesystem" }
 labonair-ssh-transport = { path = "../ssh-transport" }
 labonair-transfers = { path = "../transfers" }
 labonair-util = { path = "../util" }
@@ -17,8 +18,14 @@ russh = { version = "0.62.2", default-features = false, features = ["ring", "fla
 russh-sftp = { workspace = true }
 tokio = { workspace = true }
 tokio-util = "0.7"
-dirs = { workspace = true }
 log = "0.4"
 md5 = "0.7"
 serde_json = { workspace = true }
 uuid = { workspace = true }
+
+[dev-dependencies]
+labonair-ssh-transport = { path = "../ssh-transport", features = ["test-support"] }
+tokio = { workspace = true, features = ["macros", "rt"] }
+
+[lints]
+workspace = true

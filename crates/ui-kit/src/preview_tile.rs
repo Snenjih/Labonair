@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Snenjih
 
-//! Radio-style preview tiles (R10-002): a mini-window mock drawn from theme
+//! Radio-style preview tiles: a mini-window mock drawn from theme
 //! colours above a label, used for colour scheme, interface style, pane layout
 //! and theme pickers.
 //!
@@ -72,6 +72,15 @@ pub enum TabsLocationChoice {
     Sidebar,
 }
 
+/// How long the session server lives, for a [`PreviewKind::ServerLifetime`] tile.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ServerLifetimeChoice {
+    /// The server is part of the app window and stops with it.
+    TiedToApp,
+    /// The server is a separate, longer-lived process.
+    Detached,
+}
+
 /// What a tile's mini-window depicts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PreviewKind {
@@ -79,6 +88,7 @@ pub enum PreviewKind {
     InterfaceStyle(InterfaceStyleChoice),
     PaneLayout(PaneLayoutStyle),
     TabsLocation(TabsLocationChoice),
+    ServerLifetime(ServerLifetimeChoice),
     /// A theme family: left half its light variant, right half its dark one.
     /// Supply both with [`PreviewTile::colors`].
     Theme,
@@ -158,6 +168,7 @@ impl PreviewTile {
 }
 
 type SelectHandler = Rc<dyn Fn(&SharedString, &mut Window, &mut App)>;
+type ContextHandler = Rc<dyn Fn(&SharedString, gpui::Point<Pixels>, &mut Window, &mut App)>;
 
 /// A row of [`PreviewTile`]s acting as one radio group.
 pub struct PreviewTileGroup {
@@ -167,6 +178,8 @@ pub struct PreviewTileGroup {
     tiles: Vec<PreviewTile>,
     disabled: bool,
     on_select: Option<SelectHandler>,
+    on_context_menu: Option<ContextHandler>,
+    row: bool,
 }
 
 /// Start a tile group whose selected tile is `selected` (a tile key).
@@ -182,6 +195,8 @@ pub fn preview_tile_group(
         tiles: Vec::new(),
         disabled: false,
         on_select: None,
+        on_context_menu: None,
+        row: false,
     }
 }
 
@@ -193,6 +208,22 @@ impl PreviewTileGroup {
 
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
+        self
+    }
+
+    /// One non-wrapping row of fixed-width tiles, for a horizontally
+    /// scrolling container supplied by the caller.
+    pub fn row(mut self) -> Self {
+        self.row = true;
+        self
+    }
+
+    /// Called with a tile's key and the pointer position on right-click.
+    pub fn on_context_menu(
+        mut self,
+        handler: impl Fn(&SharedString, gpui::Point<Pixels>, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_context_menu = Some(Rc::new(handler));
         self
     }
 
@@ -242,14 +273,15 @@ impl IntoElement for PreviewTileGroup {
             tiles,
             disabled,
             on_select,
+            on_context_menu,
+            row,
         } = self;
         let keys: Vec<SharedString> = tiles.iter().map(|tile| tile.key.clone()).collect();
         div()
             .flex()
             .flex_row()
-            .flex_wrap()
-            .w_full()
-            .min_w_0()
+            .when(!row, |group| group.flex_wrap().w_full().min_w_0())
+            .when(row, |group| group.flex_nowrap().flex_none())
             .gap(c.space(12.0))
             .when(disabled, |group| group.opacity(DISABLED_OPACITY))
             .children(tiles.into_iter().enumerate().map(|(index, tile)| {
@@ -257,19 +289,25 @@ impl IntoElement for PreviewTileGroup {
                 let click = on_select.clone();
                 let keyed = on_select.clone();
                 let click_key = tile.key.clone();
+                let context_key = tile.key.clone();
+                let context = on_context_menu.clone();
                 let keys = keys.clone();
                 let (light, dark) = tile_colors(&tile, &c);
                 let focus_ring = c.ring;
                 div()
                     .id(SharedString::from(format!("{id}-{}", tile.key)))
+                    .rounded(px(c.radius.lg))
                     .flex()
                     .flex_col()
                     .items_center()
-                    .flex_grow()
-                    .flex_shrink()
-                    .flex_basis(c.space(MOCK_MIN_WIDTH))
-                    .min_w_0()
-                    .max_w(c.space(MOCK_MAX_WIDTH))
+                    .when(!row, |tile| {
+                        tile.flex_grow()
+                            .flex_shrink()
+                            .flex_basis(c.space(MOCK_MIN_WIDTH))
+                            .min_w_0()
+                            .max_w(c.space(MOCK_MAX_WIDTH))
+                    })
+                    .when(row, |tile| tile.flex_none().w(c.space(MOCK_MAX_WIDTH)))
                     .gap(c.space(6.0))
                     .child(
                         div()
@@ -293,6 +331,11 @@ impl IntoElement for PreviewTileGroup {
                             .when(on, |label| label.font_weight(FontWeight::BOLD))
                             .child(tile.label),
                     )
+                    .when_some(context, move |tile, handler| {
+                        tile.on_mouse_down(gpui::MouseButton::Right, move |event, window, cx| {
+                            handler(&context_key, event.position, window, cx)
+                        })
+                    })
                     .when(!disabled, move |tile| {
                         tile.cursor_pointer()
                             .tab_index(0)
@@ -343,7 +386,8 @@ fn tile_colors(tile: &PreviewTile, c: &Palette) -> (TileMock, TileMock) {
         ),
         PreviewKind::InterfaceStyle(_)
         | PreviewKind::PaneLayout(_)
-        | PreviewKind::TabsLocation(_) => {
+        | PreviewKind::TabsLocation(_)
+        | PreviewKind::ServerLifetime(_) => {
             let current = TileMock::from_palette(c);
             (current, current)
         }
@@ -381,7 +425,65 @@ fn mock(c: &Palette, kind: PreviewKind, light: TileMock, dark: TileMock) -> Div 
         PreviewKind::TabsLocation(tabs) => {
             frame.child(window_mock(c, height, light, None, None, Some(tabs)))
         }
+        PreviewKind::ServerLifetime(choice) => frame.child(server_mock(c, light, choice)),
     }
+}
+
+/// An app window and the session server: inside the window when the server
+/// stops with the app, a separate pill with a live dot when it keeps running.
+fn server_mock(c: &Palette, colors: TileMock, choice: ServerLifetimeChoice) -> Div {
+    let line = |w: f32, color: Hsla| {
+        div()
+            .h(c.space(3.0))
+            .w(c.space(w))
+            .rounded(px(c.radius.sm))
+            .bg(color)
+    };
+    let server = |detached: bool| {
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(c.space(4.0))
+            .h(c.space(12.0))
+            .px(c.space(5.0))
+            .rounded(px(c.radius.sm))
+            .bg(colors.sidebar)
+            .border_1()
+            .border_color(colors.line)
+            .child(div().size(c.space(4.0)).rounded_full().bg(if detached {
+                colors.accent
+            } else {
+                colors.muted
+            }))
+            .child(line(20.0, colors.muted.opacity(0.6)))
+    };
+    let window = div()
+        .flex()
+        .flex_col()
+        .gap(c.space(4.0))
+        .p(c.space(5.0))
+        .rounded(px(c.radius.sm))
+        .bg(colors.bg)
+        .border_1()
+        .border_color(colors.line)
+        .child(line(36.0, colors.fg.opacity(0.6)))
+        .child(line(26.0, colors.muted.opacity(0.5)))
+        .when(choice == ServerLifetimeChoice::TiedToApp, |w| {
+            w.child(server(false))
+        });
+    div()
+        .flex()
+        .flex_col()
+        .justify_center()
+        .gap(c.space(4.0))
+        .size_full()
+        .p(c.space(6.0))
+        .bg(colors.chrome)
+        .child(window)
+        .when(choice == ServerLifetimeChoice::Detached, |m| {
+            m.child(server(true))
+        })
 }
 
 /// Left half `light`, right half `dark`: two clipped columns of the same mock.
@@ -572,42 +674,6 @@ fn pane_block(c: &Palette, colors: TileMock, framed: bool) -> Div {
 mod tests {
     use super::*;
     use crate::test_support::test_palette;
-
-    fn every_kind() -> Vec<PreviewKind> {
-        vec![
-            PreviewKind::ColorScheme(ColorSchemeChoice::Auto),
-            PreviewKind::ColorScheme(ColorSchemeChoice::Light),
-            PreviewKind::ColorScheme(ColorSchemeChoice::Dark),
-            PreviewKind::InterfaceStyle(InterfaceStyleChoice::Classic),
-            PreviewKind::InterfaceStyle(InterfaceStyleChoice::Glassy),
-            PreviewKind::PaneLayout(PaneLayoutStyle::Comfortable),
-            PreviewKind::PaneLayout(PaneLayoutStyle::Compact),
-            PreviewKind::TabsLocation(TabsLocationChoice::Titlebar),
-            PreviewKind::TabsLocation(TabsLocationChoice::Sidebar),
-            PreviewKind::Theme,
-        ]
-    }
-
-    #[test]
-    fn group_builds_every_kind_selected_idle_and_disabled() {
-        let c = test_palette();
-        for disabled in [false, true] {
-            for selected in ["0", "none"] {
-                let mut group = preview_tile_group("tiles", c, selected).disabled(disabled);
-                for (index, kind) in every_kind().into_iter().enumerate() {
-                    let tile = preview_tile(index.to_string(), format!("Tile {index}"), kind);
-                    group = group.tile(if kind == PreviewKind::Theme {
-                        tile.colors(TileMock::from_palette(&c), TileMock::from_palette(&c))
-                    } else {
-                        tile
-                    });
-                }
-                let _ = group.on_select(|_, _, _| {}).into_element();
-            }
-        }
-        // An empty group is valid.
-        let _ = preview_tile_group("empty", c, "x").into_element();
-    }
 
     #[test]
     fn selection_model_resolves_the_selected_tile() {

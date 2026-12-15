@@ -11,9 +11,7 @@
 
 use std::collections::BTreeSet;
 
-use labonair_command_palette_core::{
-    compatibility_action_names, CommandContext, CommandDescriptor, CommandId,
-};
+use labonair_commands_core::{CommandContext, CommandDescriptor, CommandId};
 
 use crate::{
     adapter::KeymapSnapshot,
@@ -38,7 +36,7 @@ pub struct KeymapManagementSnapshot {
     pub rows: Vec<KeymapCommandRow>,
     pub document: KeymapDocument,
     pub issues: Vec<ValidationIssue>,
-    /// Key modes (ADR 0033), by name. Their bindings are not part of `rows`:
+    /// Key modes, by name. Their bindings are not part of `rows`:
     /// the editor shows them read-only.
     pub modes: Vec<KeymapMode>,
 }
@@ -324,11 +322,7 @@ pub fn snapshot<'a>(
                 .effective_bindings
                 .iter()
                 .filter(|binding| binding.mode.is_none())
-                .filter(|binding| {
-                    labonair_command_palette_core::canonical_action_name(&binding.action)
-                        .unwrap_or(&binding.action)
-                        == descriptor.id.action_name()
-                })
+                .filter(|binding| binding.action == descriptor.id.action_name())
                 .cloned()
                 .collect(),
         })
@@ -389,8 +383,6 @@ fn management_contexts(descriptor: &CommandDescriptor) -> Vec<CommandContext> {
 }
 
 /// Build the known-action vocabulary used by the lossless document parser.
-/// Compatibility aliases remain accepted for migration but are not added as
-/// separate management rows.
 pub fn known_actions<'a>(
     descriptors: impl IntoIterator<Item = &'a CommandDescriptor>,
 ) -> BTreeSet<&'a str> {
@@ -398,22 +390,15 @@ pub fn known_actions<'a>(
         .into_iter()
         .map(|descriptor| descriptor.id.action_name())
         .collect::<BTreeSet<_>>();
-    actions.extend(compatibility_action_names());
     actions.extend(crate::file::ARGUMENT_ACTIONS);
     actions.extend(crate::modes::MODE_ACTIONS);
     actions
 }
 
-/// Whether a binding is supplied by the user layer. Kept as a helper so the
-/// UI does not compare enum values or duplicate source semantics.
-pub fn is_user_binding(binding: &EffectiveBinding) -> bool {
-    binding.source == KeybindSource::User
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use labonair_command_palette_core::CommandContext;
+    use labonair_commands_core::CommandContext;
 
     fn document() -> KeymapDocument {
         KeymapDocument::from_source("[]", &BTreeSet::new())
@@ -421,14 +406,15 @@ mod tests {
 
     #[test]
     fn override_state_and_conflicts_track_the_user_layer() {
-        let find = CommandDescriptor::new(CommandId::Find, "Find", "Search")
+        let find = CommandDescriptor::new(CommandId::new("search::Toggle"), "Find", "Search")
             .with_default_binding("cmd-f", Some(CommandContext::Editor));
-        let settings = CommandDescriptor::new(CommandId::OpenSettings, "Settings", "Application");
+        let settings =
+            CommandDescriptor::new(CommandId::new("settings::Open"), "Settings", "Application");
         // The user rebound Find's default `cmd-f` to Settings.
         let runtime = KeymapSnapshot {
             effective_bindings: vec![EffectiveBinding {
                 keystrokes: "cmd-f".into(),
-                action: CommandId::OpenSettings.action_name().into(),
+                action: CommandId::new("settings::Open").action_name().into(),
                 arg: None,
                 params: None,
                 context: Some("Editor".into()),
@@ -444,24 +430,24 @@ mod tests {
         let find_row = snap
             .rows
             .iter()
-            .find(|row| row.command == CommandId::Find)
+            .find(|row| row.command == CommandId::new("search::Toggle"))
             .unwrap();
         let settings_row = snap
             .rows
             .iter()
-            .find(|row| row.command == CommandId::OpenSettings)
+            .find(|row| row.command == CommandId::new("settings::Open"))
             .unwrap();
         assert_eq!(row_override_state(find_row), OverrideState::Unbound);
         assert_eq!(row_override_state(settings_row), OverrideState::Customized);
 
         assert!(snap.has_conflicts());
         let conflicts = snap.conflict_commands();
-        assert!(conflicts.contains(&CommandId::Find));
-        assert!(conflicts.contains(&CommandId::OpenSettings));
+        assert!(conflicts.contains(&CommandId::new("search::Toggle")));
+        assert!(conflicts.contains(&CommandId::new("settings::Open")));
 
-        let shadowed = snap.shadowed_defaults(CommandId::Find);
+        let shadowed = snap.shadowed_defaults(CommandId::new("search::Toggle"));
         assert_eq!(shadowed.len(), 1);
-        assert_eq!(shadowed[0].taken_by, CommandId::OpenSettings);
+        assert_eq!(shadowed[0].taken_by, CommandId::new("settings::Open"));
         assert_eq!(shadowed[0].taken_by_title, "Settings");
         assert_eq!(shadowed[0].keystrokes, "cmd-f");
 
@@ -470,7 +456,7 @@ mod tests {
                 .iter()
                 .map(|row| row.command)
                 .collect::<Vec<_>>(),
-            vec![CommandId::OpenSettings]
+            vec![CommandId::new("settings::Open")]
         );
         assert_eq!(snap.search_filtered("", RowFilter::Conflicts).len(), 2);
         assert_eq!(
@@ -478,21 +464,24 @@ mod tests {
                 .iter()
                 .map(|row| row.command)
                 .collect::<Vec<_>>(),
-            vec![CommandId::Find]
+            vec![CommandId::new("search::Toggle")]
         );
     }
 
     #[test]
     fn global_and_context_binding_for_one_chord_is_not_a_conflict() {
-        let palette = CommandDescriptor::new(CommandId::OpenCommandPalette, "Palette", "Nav")
-            .with_default_binding("cmd-p", None);
-        let find = CommandDescriptor::new(CommandId::Find, "Find", "Search")
+        let palette =
+            CommandDescriptor::new(CommandId::new("command_palette::Toggle"), "Palette", "Nav")
+                .with_default_binding("cmd-p", None);
+        let find = CommandDescriptor::new(CommandId::new("search::Toggle"), "Find", "Search")
             .with_default_binding("cmd-p", Some(CommandContext::Editor));
         let runtime = KeymapSnapshot {
             effective_bindings: vec![
                 EffectiveBinding {
                     keystrokes: "cmd-p".into(),
-                    action: CommandId::OpenCommandPalette.action_name().into(),
+                    action: CommandId::new("command_palette::Toggle")
+                        .action_name()
+                        .into(),
                     arg: None,
                     params: None,
                     context: None,
@@ -503,7 +492,7 @@ mod tests {
                 },
                 EffectiveBinding {
                     keystrokes: "cmd-p".into(),
-                    action: CommandId::Find.action_name().into(),
+                    action: CommandId::new("search::Toggle").action_name().into(),
                     arg: None,
                     params: None,
                     context: Some("Editor".into()),
@@ -522,13 +511,13 @@ mod tests {
 
     #[test]
     fn snapshot_groups_effective_bindings_by_typed_command() {
-        let descriptor = CommandDescriptor::new(CommandId::Find, "Find", "Search")
+        let descriptor = CommandDescriptor::new(CommandId::new("search::Toggle"), "Find", "Search")
             .with_contexts(&[CommandContext::Editor])
             .with_default_binding("cmd-f", Some(CommandContext::Editor));
         let runtime = KeymapSnapshot {
             effective_bindings: vec![EffectiveBinding {
                 keystrokes: "cmd-f".into(),
-                action: CommandId::Find.action_name().into(),
+                action: CommandId::new("search::Toggle").action_name().into(),
                 arg: None,
                 params: None,
                 context: Some("Editor".into()),
@@ -543,7 +532,7 @@ mod tests {
         let snapshot = snapshot([&descriptor], &runtime, document());
 
         assert_eq!(snapshot.rows.len(), 1);
-        assert_eq!(snapshot.rows[0].command, CommandId::Find);
+        assert_eq!(snapshot.rows[0].command, CommandId::new("search::Toggle"));
         assert_eq!(
             snapshot.rows[0].contexts,
             vec![
@@ -555,7 +544,11 @@ mod tests {
         assert_eq!(snapshot.rows[0].effective_bindings.len(), 1);
         assert_eq!(snapshot.search("cmd-f").len(), 1);
         assert_eq!(
-            snapshot.conflict(CommandId::OpenSettings, Some("Editor"), "shift-cmd-f"),
+            snapshot.conflict(
+                CommandId::new("settings::Open"),
+                Some("Editor"),
+                "shift-cmd-f"
+            ),
             None
         );
     }
@@ -589,13 +582,14 @@ mod tests {
 
     #[test]
     fn conflict_finds_another_command_in_the_same_context() {
-        let first = CommandDescriptor::new(CommandId::Find, "Find", "Search")
+        let first = CommandDescriptor::new(CommandId::new("search::Toggle"), "Find", "Search")
             .with_default_binding("cmd-f", Some(CommandContext::Editor));
-        let second = CommandDescriptor::new(CommandId::OpenSettings, "Settings", "Application");
+        let second =
+            CommandDescriptor::new(CommandId::new("settings::Open"), "Settings", "Application");
         let runtime = KeymapSnapshot {
             effective_bindings: vec![EffectiveBinding {
                 keystrokes: "cmd-f".into(),
-                action: CommandId::Find.action_name().into(),
+                action: CommandId::new("search::Toggle").action_name().into(),
                 arg: None,
                 params: None,
                 context: Some("Editor".into()),
@@ -609,23 +603,24 @@ mod tests {
         let snapshot = snapshot([&first, &second], &runtime, document());
 
         let conflict = snapshot
-            .conflict(CommandId::OpenSettings, Some("Editor"), "cmd-f")
+            .conflict(CommandId::new("settings::Open"), Some("Editor"), "cmd-f")
             .expect("same-context binding must conflict");
-        assert_eq!(conflict.command, CommandId::Find);
+        assert_eq!(conflict.command, CommandId::new("search::Toggle"));
         assert_eq!(conflict.title, "Find");
         assert_eq!(conflict.context.as_deref(), Some("Editor"));
     }
 
     #[test]
     fn search_is_case_insensitive_and_empty_query_preserves_order() {
-        let first = CommandDescriptor::new(CommandId::Find, "Find", "Search");
-        let second = CommandDescriptor::new(CommandId::OpenSettings, "Settings", "Application");
+        let first = CommandDescriptor::new(CommandId::new("search::Toggle"), "Find", "Search");
+        let second =
+            CommandDescriptor::new(CommandId::new("settings::Open"), "Settings", "Application");
         let runtime = KeymapSnapshot::default();
         let snapshot = snapshot([&first, &second], &runtime, document());
 
         assert_eq!(
             snapshot.search("SETTINGS")[0].command,
-            CommandId::OpenSettings
+            CommandId::new("settings::Open")
         );
         assert_eq!(
             snapshot
@@ -633,13 +628,16 @@ mod tests {
                 .iter()
                 .map(|row| row.command)
                 .collect::<Vec<_>>(),
-            vec![CommandId::Find, CommandId::OpenSettings]
+            vec![
+                CommandId::new("search::Toggle"),
+                CommandId::new("settings::Open")
+            ]
         );
     }
 
     #[test]
     fn mode_bindings_are_listed_by_mode_and_kept_out_of_command_rows() {
-        let find = CommandDescriptor::new(CommandId::Find, "Find", "Search");
+        let find = CommandDescriptor::new(CommandId::new("search::Toggle"), "Find", "Search");
         let file = crate::file::parse_keymap_jsonc(
             r#"[{ "mode": "nav", "exclusive": true,
                   "bindings": { "f": "search::Toggle", "q": "keymap::ExitMode" } }]"#,
@@ -653,7 +651,10 @@ mod tests {
         let snapshot = snapshot([&find], &runtime, document());
 
         assert!(snapshot.rows[0].effective_bindings.is_empty());
-        assert_eq!(snapshot.conflict(CommandId::OpenSettings, None, "f"), None);
+        assert_eq!(
+            snapshot.conflict(CommandId::new("settings::Open"), None, "f"),
+            None
+        );
         assert_eq!(snapshot.modes.len(), 1);
         assert!(snapshot.modes[0].exclusive);
         let labels: Vec<_> = snapshot.modes[0]

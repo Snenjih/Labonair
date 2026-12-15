@@ -5,21 +5,18 @@
 
 use std::path::{Path, PathBuf};
 
-use labonair_command_palette_core::{CommandDescriptor, CommandId, CommandProvider};
+use labonair_commands_core::{Access, CommandDescriptor, CommandId, ResultSchema, Scope};
+
+/// The bundled command-line executable the PATH link points at.
+const CLI_EXECUTABLE: &str = "labonair-cli";
 
 pub const INSTALL_COMMAND: CommandId = CommandId::new("cli::InstallLabonairInPath");
 
-#[derive(Clone, Copy, Debug, Default)]
-pub struct PathInstallCommandProvider;
-
-impl CommandProvider for PathInstallCommandProvider {
-    fn commands(&self) -> Vec<CommandDescriptor> {
-        vec![CommandDescriptor::new(
-            INSTALL_COMMAND,
-            "Install Labonair in PATH",
-            "Application",
-        )]
-    }
+pub fn command_descriptor() -> CommandDescriptor {
+    CommandDescriptor::new(INSTALL_COMMAND, "Install Labonair in PATH", "Application")
+        .with_access(Access::Change)
+        .with_scope(Scope::App)
+        .with_result(ResultSchema::none())
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -30,7 +27,7 @@ pub struct PathInstallPlan {
 
 #[derive(Debug, thiserror::Error)]
 pub enum PathInstallError {
-    #[error("the running executable is not inside the packaged Labonair.app bundle")]
+    #[error("the running app is not inside the packaged Labonair.app bundle")]
     NotPackaged,
     #[error("no existing user-owned writable directory on PATH was found")]
     NoPathDirectory,
@@ -47,7 +44,8 @@ pub enum PathInstallError {
 }
 
 pub fn plan_current() -> Result<PathInstallPlan, PathInstallError> {
-    let executable = std::env::current_exe()?;
+    let app = std::env::current_exe()?;
+    let executable = app.with_file_name(CLI_EXECUTABLE);
     if !is_packaged_executable(&executable) {
         return Err(PathInstallError::NotPackaged);
     }
@@ -103,7 +101,7 @@ fn is_packaged_executable(path: &Path) -> bool {
         && components[components.len() - 4].as_os_str() == "Labonair.app"
         && components[components.len() - 3].as_os_str() == "Contents"
         && components[components.len() - 2].as_os_str() == "MacOS"
-        && components[components.len() - 1].as_os_str() == "labonair"
+        && components[components.len() - 1].as_os_str() == CLI_EXECUTABLE
 }
 
 #[cfg(unix)]
@@ -161,11 +159,8 @@ mod tests {
     struct TempDir(PathBuf);
     impl TempDir {
         fn new() -> Self {
-            let path = std::env::temp_dir().join(format!(
-                "labonair-path-install-{}-{}",
-                std::process::id(),
-                rand_suffix()
-            ));
+            let path = std::env::temp_dir()
+                .join(format!("labonair-path-install-{}", uuid::Uuid::new_v4()));
             std::fs::create_dir_all(&path).expect("create temp dir");
             Self(path)
         }
@@ -175,16 +170,10 @@ mod tests {
             let _ = std::fs::remove_dir_all(&self.0);
         }
     }
-    fn rand_suffix() -> u128 {
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos()
-    }
     fn plan(root: &Path) -> PathInstallPlan {
         let bundle = root.join("Labonair.app/Contents/MacOS");
         std::fs::create_dir_all(&bundle).expect("bundle dirs");
-        let executable = bundle.join("labonair");
+        let executable = bundle.join(CLI_EXECUTABLE);
         std::fs::write(&executable, "binary").expect("executable");
         #[cfg(unix)]
         {
@@ -234,7 +223,7 @@ mod tests {
     fn rejects_executables_outside_the_app_bundle() {
         let temp = TempDir::new();
         let plan = PathInstallPlan {
-            executable: temp.0.join("labonair"),
+            executable: temp.0.join(CLI_EXECUTABLE),
             link: temp.0.join("bin/labonair"),
         };
         assert!(matches!(install(&plan), Err(PathInstallError::NotPackaged)));

@@ -370,24 +370,28 @@ impl SshConnectionService for SshConnectionServiceAdapter {
             client::with_agent_sock(
                 auth_sock,
                 client::ssh_connect(
-                    session_id,
-                    request.host_id,
-                    request.passphrase,
-                    request.password,
-                    request.initial_cols,
-                    request.initial_rows,
-                    request.blocks,
+                    client::SavedHostConnect {
+                        session_id,
+                        host_id: request.host_id,
+                        passphrase: request.passphrase,
+                        password_override: request.password,
+                        initial_cols: request.initial_cols,
+                        initial_rows: request.initial_rows,
+                        blocks: request.blocks,
+                        connect_timeout_secs: request.connect_timeout_secs,
+                        default_keepalive_interval_secs: request.keepalive_interval_secs,
+                        default_keepalive_max_failures: request.keepalive_max_failures,
+                        prompts: Some(prompts),
+                        route_override: request.route_override,
+                    },
                     on_event,
-                    &state,
-                    &trust,
-                    &hosts_db,
-                    &secrets,
-                    event_bus,
-                    request.connect_timeout_secs,
-                    request.keepalive_interval_secs,
-                    request.keepalive_max_failures,
-                    Some(prompts),
-                    request.route_override,
+                    &client::ConnectServices {
+                        state: &state,
+                        trust_state: &trust,
+                        hosts_db: &hosts_db,
+                        secrets: &secrets,
+                        events: event_bus,
+                    },
                 ),
             )
             .await
@@ -506,7 +510,8 @@ impl SshRemoteFileService for SshRemoteServiceAdapter {
         session_id: SshSessionId,
         remote_path: String,
         local_temp_path: String,
-    ) -> BoxFuture<'a, Result<(), String>> {
+        overwrite_changed: bool,
+    ) -> BoxFuture<'a, Result<labonair_ssh::SshRemoteSave, String>> {
         let state = self.state.clone();
         let events = self.events.clone();
         Box::pin(async move {
@@ -514,6 +519,7 @@ impl SshRemoteFileService for SshRemoteServiceAdapter {
                 session_id.into(),
                 remote_path,
                 local_temp_path,
+                overwrite_changed,
                 &state,
                 events,
             )
@@ -548,14 +554,16 @@ impl SshConnectionTester for SshConnectionTesterAdapter {
         let events = self.events.clone();
         Box::pin(async move {
             client::ssh_test_connection(
-                host_id,
-                passphrase,
-                password_override,
+                client::TestConnectionRequest {
+                    host_id,
+                    passphrase,
+                    password_override,
+                    connect_timeout_secs,
+                },
                 &trust,
                 &hosts_db,
                 &secrets,
                 events,
-                connect_timeout_secs,
             )
             .await
             .map(|result| match result {

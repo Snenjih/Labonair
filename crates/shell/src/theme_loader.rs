@@ -7,7 +7,7 @@
 //! The registry and its validation (a family needs a light and a dark variant)
 //! belong to `labonair-theme`; this composition adapter owns the folder, the
 //! live-reload watch, and turns every rejected file into one notification with
-//! an "Open themes folder" action (R08-010 action ids, handled here).
+//! an "Open themes folder" action (handled here).
 
 use std::path::PathBuf;
 
@@ -31,7 +31,8 @@ fn rejection_notification(rejected: &RejectedTheme) -> Notification {
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_else(|| rejected.path.display().to_string());
-    Notification::warning(
+    Notification::problem_titled(
+        &crate::problems::OPERATION_WARNING,
         format!("Theme \u{201C}{file}\u{201D} ignored"),
         rejected.reason.to_string(),
     )

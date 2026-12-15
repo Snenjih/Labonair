@@ -9,9 +9,9 @@ use gpui::App;
 use labonair_settings::content::workspace::PaletteSearchMode as ContentSearchMode;
 use labonair_settings::{Settings as _, WorkspaceSettings};
 
-use crate::fuzzy::SearchMode;
 use crate::smart_search::PaletteMode;
-use crate::KeybindDisplay;
+use labonair_command_palette_core::KeybindDisplay;
+use labonair_util::fuzzy::SearchMode;
 
 /// Persisted → matcher mapping.
 fn from_content(mode: ContentSearchMode) -> PaletteMode {
@@ -95,7 +95,7 @@ pub(crate) fn keybind_display(cx: &App) -> KeybindDisplay {
 }
 
 /// ON/OFF state of a `Toggle: …` row, owned by the settings toggle table.
-pub(crate) fn toggle_state(id: labonair_command_palette_core::CommandId, cx: &App) -> Option<bool> {
+pub(crate) fn toggle_state(id: labonair_commands_core::CommandId, cx: &App) -> Option<bool> {
     labonair_settings::command_provider::bool_toggle_state(id, cx)
 }
 

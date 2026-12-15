@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Snenjih
 
-//! The status bar (T17-003).
+//! The status bar.
 //!
-//! Replaces the shell's former `render_bar_item` `match` cascade: this
-//! component renders **only** from the
+//! Renders **only** from the
 //! [`StatusItemRegistry`](labonair_panel::StatusItemRegistry) that
 //! `labonair_shell::register_builtin_status_items` populates on the
 //! [`Workspace`]. Each registered item is a self-describing
@@ -12,7 +11,7 @@
 //! `default_side` and its `order`, and renders its own content. Left = panel
 //! controls, right = info dropdowns (`docs/architecture.md` §7).
 //!
-//! Personalization (T18-005): every item except the structural per-dock panel-
+//! Personalization: every item except the structural per-dock panel-
 //! button groups (`not_moveable`, see [`StatusItem::hideable`] /
 //! `crate::status_placements`) gets a right-click menu — "Move left" / "Move
 //! right" / "Hide" — that calls [`Workspace::set_status_bar_placement`]. An item
@@ -37,7 +36,7 @@ use crate::status_placements::StatusBarLayoutTick;
 use crate::theme::ThemeStore;
 use crate::Workspace;
 
-/// Status-bar row height — matches the shell's former `STATUS_H`.
+/// Status-bar row height.
 const STATUS_H: f32 = 28.0;
 
 /// The per-dock panel-button groups are structural, not ordinary movable
@@ -83,7 +82,7 @@ impl StatusBar {
         .detach();
         cx.observe(&theme, |_, _, cx| cx.notify()).detach();
         // Another window persisted a placement change — reload the blob and
-        // re-render (T18-005 point 8, "two windows").
+        // re-render so windows stay in sync.
         cx.observe_global::<StatusBarLayoutTick>(|this, cx| {
             this.workspace
                 .update(cx, |w, _| w.reload_status_bar_placements());
@@ -104,8 +103,6 @@ impl StatusBar {
     /// inside it; Escape hands focus back to the workspace. GPUI 0.2.2 has no
     /// ARIA-role API, so the semantics are carried by
     /// `key_context` + tab stops + per-button tooltips-with-shortcut.
-    // TODO(a11y): replace with a real toolbar/button role + accessible-name API
-    // once GPUI exposes one.
     fn on_key_down(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         match ev.keystroke.key.as_str() {
             "right" => {
@@ -154,7 +151,7 @@ impl StatusBar {
         cx.notify();
     }
 
-    /// The right-click "move left/right/hide" menu for `id` (T18-005 point 3).
+    /// The right-click "move left/right/hide" menu for `id`.
     fn render_menu(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (id, pos) = self.menu?;
         let registry_snapshot = {
@@ -185,7 +182,7 @@ impl StatusBar {
 
         // The item's own contributed rows come first, so a widget with custom
         // actions (e.g. the CWD breadcrumb) presents *one* merged menu rather
-        // than a second, competing context menu (T20 status-bar rework).
+        // than a second, competing context menu.
         let had_extra = !extra_entries.is_empty();
         for entry in extra_entries {
             match entry {
@@ -267,9 +264,9 @@ impl StatusBar {
         ))
     }
 
-    /// Views for `side` (resolved through the registry's overrides — T18-005),
+    /// Views for `side` (resolved through the registry's overrides),
     /// sorted by `order`, with a divider inserted between two consecutive
-    /// items whose `group` differs (T18-004 point 8 — dividers only between
+    /// items whose `group` differs (dividers only between
     /// logical groups, never between every item). Hidden items are omitted.
     fn cluster(&mut self, side: StatusSide, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let registry_state: Vec<(&'static str, StatusSide, bool)> = {

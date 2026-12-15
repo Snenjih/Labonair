@@ -3,7 +3,7 @@
 
 //! The token-accessor contract the `labonair-ui-kit` primitives build against.
 //!
-//! Moved out of `labonair-ui-kit::theme` in R08-008. `ui-kit` only ever sees
+//! This crate owns the contract. `ui-kit` only ever sees
 //! [`UiTheme`]; `labonair-theme` implements it for its runtime `ThemeStore`
 //! (that `impl` lives in `labonair-theme` because of the orphan rule).
 
@@ -21,7 +21,7 @@ pub trait UiTheme {
     /// The currently active theme tokens.
     fn theme(&self) -> &Theme;
 
-    /// The active radius scale (`--radius` family), **after** the T20-007
+    /// The active radius scale (`--radius` family), **after** the
     /// `corner_radius_scale` metric. The runtime `ThemeStore` overrides this to
     /// return the scaled value; a bare `Theme` (tests) has no metric layer, so
     /// the default is the theme's own unscaled scale.
@@ -29,7 +29,7 @@ pub trait UiTheme {
         self.theme().radius
     }
 
-    /// The active metric layer (T20-007: font scales, UI density, corner-radius
+    /// The active metric layer (font scales, UI density, corner-radius
     /// scale, reduce-motion). Defaults to [`ThemeMetrics::default`] for a bare
     /// `Theme`; the runtime `ThemeStore` overrides it with the live metrics.
     fn metrics(&self) -> ThemeMetrics {
@@ -145,7 +145,7 @@ pub trait UiTheme {
 
     /// Canonical selected/active fill for list selection (Explorer rows,
     /// command-palette results, active tab, active nav item): Ciel's
-    /// `--surface-sunken` (§8) — no accent tint; hover stays neutral.
+    /// `--surface-sunken` — no accent tint; hover stays neutral.
     fn selected_fill(&self) -> Hsla {
         self.theme().surface.sunken
     }
@@ -159,7 +159,7 @@ pub trait UiTheme {
 
 /// `cx.active_theme()` — the colour+metric [`ActiveTheme`] from the
 /// [`GlobalActiveTheme`] global (installed by `labonair_theme::init_theme`).
-/// This is the T20-007 read path for `App`-level code that isn't holding the
+/// This is the read path for `App`-level code that isn't holding the
 /// `ThemeStore` entity. Panics if the global was never installed (same
 /// contract as `labonair_theme::active_theme`).
 pub trait ActiveThemeExt {

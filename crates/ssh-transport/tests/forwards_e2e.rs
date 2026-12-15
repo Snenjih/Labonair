@@ -5,6 +5,11 @@
 //! `ForwardRegistry`) against in-process russh servers: a bastion and a target
 //! reached through it (`direct-tcpip`). No mocks. HOME is redirected to a temp
 //! dir so the real `~/.ssh/known_hosts` is never read or written.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "integration test: a panic is the failure signal"
+)]
 
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
@@ -225,6 +230,7 @@ impl Handler for SrvHandler {
 // ---- fixture ---------------------------------------------------------------
 
 struct Fixture {
+    db: Database,
     reg: ForwardRegistry,
     secrets: Arc<SecretsState>,
     bastion: Srv,
@@ -272,10 +278,17 @@ impl Fixture {
             }
         }
         let secrets = Arc::new(SecretsState::in_memory());
-        labonair_secrets::store_password(&secrets, "labonair-app", "bastion", "pw").unwrap();
-        labonair_secrets::store_password(&secrets, "labonair-app", "target", target_pw).unwrap();
+        labonair_secrets::store_password(&secrets, labonair_secrets::HOST_SERVICE, "bastion", "pw")
+            .unwrap();
+        labonair_secrets::store_password(
+            &secrets,
+            labonair_secrets::HOST_SERVICE,
+            "target",
+            target_pw,
+        )
+        .unwrap();
         let factory = SshSessionFactory {
-            hosts_db: db,
+            hosts_db: db.clone(),
             secrets: secrets.clone(),
             trust_state: TrustState::default(),
             events: labonair_events::EventBus::new(),
@@ -283,6 +296,7 @@ impl Fixture {
         };
         Fixture {
             reg: ForwardRegistry::new(Arc::new(factory)),
+            db,
             secrets,
             bastion,
             target,
@@ -409,6 +423,26 @@ async fn local_forward_through_two_hops_with_host_key_prompts() {
     })
     .await
     .expect("byte counters never updated");
+    f.reg.close(id).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn forward_authenticates_with_the_hosts_credential() {
+    let f = Fixture::new("stale").await;
+    f.db.0
+        .lock()
+        .unwrap()
+        .execute_batch(
+            "INSERT INTO credentials (id, name, cred_type, has_secret, created_at) \
+             VALUES ('c', 'c', 'password', 1, 0);
+             UPDATE hosts SET credential_id = 'c' WHERE id = 'target';",
+        )
+        .unwrap();
+    labonair_secrets::store_password(&f.secrets, labonair_secrets::CREDENTIAL_SERVICE, "c", "pw")
+        .unwrap();
+    let id = f.open("c1", ForwardKind::Local, 0, true).await;
+    let prompts = f.activate(&id).await;
+    assert_eq!(hostkey_hops(&prompts).len(), prompts.len(), "{prompts:?}");
     f.reg.close(id).await.unwrap();
 }
 

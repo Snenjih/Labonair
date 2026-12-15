@@ -6,8 +6,8 @@
 //! and its own persistence record.
 //!
 //! Panels live in one ordered list with at most one active entry. Toggle
-//! buttons for them live in the status bar (`docs/architecture.md` §7,
-//! T18-003); the shell drives zoom/close and the resize handle from this
+//! buttons for them live in the status bar (`docs/architecture.md` §7);
+//! the shell drives zoom/close and the resize handle from this
 //! state.
 //!
 //! The `Dock` is a plain struct owned by [`crate::Workspace`]; the shell reads
@@ -96,11 +96,11 @@ impl Dock {
         self.open
     }
 
-    pub fn set_open(&mut self, open: bool) {
+    pub(crate) fn set_open(&mut self, open: bool) {
         self.open = open;
     }
 
-    pub fn toggle_open(&mut self) {
+    pub(crate) fn toggle_open(&mut self) {
         self.open = !self.open;
     }
 
@@ -131,7 +131,7 @@ impl Dock {
     /// Add `panel` to the tail of this dock (no-op if a panel with the same
     /// [`persistent_name`](labonair_panel::PanelHandle::persistent_name) is
     /// already present). The first panel added becomes the active one.
-    pub fn add_panel(&mut self, panel: AnyPanelHandle) {
+    pub(crate) fn add_panel(&mut self, panel: AnyPanelHandle) {
         if self.has_panel(panel.persistent_name()) {
             return;
         }
@@ -142,7 +142,7 @@ impl Dock {
     /// Remove the panel named `name`, fixing up the active index. Returns the
     /// removed handle so a caller ([`crate::Workspace::move_panel`]) can move it
     /// to another dock.
-    pub fn remove_panel(&mut self, name: &str) -> Option<AnyPanelHandle> {
+    pub(crate) fn remove_panel(&mut self, name: &str) -> Option<AnyPanelHandle> {
         let removed_at = self.index_of(name)?;
         let removed = self.panels.remove(removed_at);
         let last = self.panels.len().checked_sub(1);
@@ -171,7 +171,7 @@ impl Dock {
 
     /// Make `name` the active panel. Returns `false` if this dock has no such
     /// panel (the active index is then left unchanged).
-    pub fn activate_panel(&mut self, name: &str) -> bool {
+    pub(crate) fn activate_panel(&mut self, name: &str) -> bool {
         let found = self.index_of(name);
         if found.is_some() {
             self.active = found;
@@ -182,7 +182,8 @@ impl Dock {
     /// Status-bar-toggle semantics: clicking the already-active panel of an
     /// open dock closes the dock; anything else activates `name` and opens the
     /// dock.
-    pub fn toggle_panel(&mut self, name: &str) {
+    #[cfg(test)]
+    pub(crate) fn toggle_panel(&mut self, name: &str) {
         if self.open && self.active_name() == Some(name) {
             self.open = false;
         } else if self.activate_panel(name) {
@@ -193,7 +194,7 @@ impl Dock {
     /// Resize the dock, clamping to `[max(min_size, active_floor), max_size]`.
     /// `active_floor` is the active panel's own `min_size`, resolved by the
     /// caller (it has the `App` the handle needs).
-    pub fn set_size(&mut self, size: Pixels, active_floor: Option<Pixels>) {
+    pub(crate) fn set_size(&mut self, size: Pixels, active_floor: Option<Pixels>) {
         let base = min_size(self.position);
         let floor = active_floor.map_or(base, |own| own.max(base));
         self.size = size.max(floor).min(max_size(self.position));
@@ -202,7 +203,7 @@ impl Dock {
     /// Reorder the panels to match `order` (stable; names not in `order` keep
     /// their relative order and move to the tail, names in `order` but absent
     /// here are ignored). Used when restoring a persisted [`DockData`].
-    pub fn apply_order(&mut self, order: &[String]) {
+    pub(crate) fn apply_order(&mut self, order: &[String]) {
         let rank = |name: &str| order.iter().position(|n| n == name).unwrap_or(usize::MAX);
         let active_name = self.active_name();
         self.panels
@@ -214,7 +215,7 @@ impl Dock {
 
     /// Apply the persisted scalar state (open / size / zoom / active panel).
     /// Panel membership + order must already have been applied.
-    pub fn apply_scalars(&mut self, data: &DockData) {
+    pub(crate) fn apply_scalars(&mut self, data: &DockData) {
         self.open = data.open;
         self.zoomed = data.zoomed;
         self.set_size(px(data.size), None);

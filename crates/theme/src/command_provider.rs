@@ -4,40 +4,44 @@
 //! Theme-owned command metadata.
 
 use labonair_command_palette_core::{
-    CommandContext, CommandDescriptor, CommandIcon, CommandId, CommandProvider, CommandSubmenu,
-    PaletteAction, SubmenuAction, SubmenuDescriptor, SubmenuItem, SubmenuSnapshot,
+    CommandSubmenu, SubmenuAction, SubmenuDescriptor, SubmenuItem, SubmenuSnapshot,
+};
+use labonair_commands_core::{
+    Access, ArgKind, ArgSpec, CommandContext, CommandDescriptor, CommandIcon, CommandId,
+    PreviewRequest, ResultSchema, Scope,
 };
 
-/// Palette action owner name of the theme capability.
-pub const PALETTE_OWNER: &str = "themes";
-pub const SET_COLOR_MODE: &str = "set-color-mode";
-pub const SET_EDITOR_THEME: &str = "set-editor-theme";
-pub const SET_APP_THEME: &str = "set-app-theme";
-pub const SET_ICON_THEME: &str = "set-icon-theme";
-/// Live preview. No args reverts every preview; `[kind, id]` previews one
-/// theme where `kind` is [`PREVIEW_APP`] or [`PREVIEW_ICON`].
-pub const PREVIEW: &str = "preview";
+use crate::command_ids;
+
 pub const PREVIEW_APP: &str = "app";
 pub const PREVIEW_ICON: &str = "icon";
 
-fn set_action(kind: &'static str, id: &str) -> SubmenuAction {
-    SubmenuAction::Owner(PaletteAction::new(PALETTE_OWNER, kind).with_arg(id))
+fn set_action(command: CommandId, argument: &str, value: &str) -> SubmenuAction {
+    SubmenuAction::Run {
+        id: command,
+        args: serde_json::json!({(argument): value}),
+        target: labonair_commands_core::CommandTarget::default(),
+    }
 }
 
-/// The "revert all previews" action shared by both theme pages.
-fn preview_reset() -> PaletteAction {
-    PaletteAction::new(PALETTE_OWNER, PREVIEW)
+fn preview_reset() -> PreviewRequest {
+    PreviewRequest {
+        owner: "theme",
+        kind: "reset",
+        args: Vec::new(),
+    }
 }
 
-fn preview_action(preview_kind: &str, id: &str) -> PaletteAction {
-    PaletteAction::new(PALETTE_OWNER, PREVIEW).with_args([preview_kind, id])
+fn preview_action(preview_kind: &'static str, id: &str) -> PreviewRequest {
+    PreviewRequest {
+        owner: "theme",
+        kind: preview_kind,
+        args: vec![id.to_string()],
+    }
 }
 
 use crate::EditorThemeId;
 use crate::{IconThemeRegistry, ThemePreference, ThemeRegistry};
-
-#[derive(Clone, Copy, Debug, Default)]
-pub struct ThemeCommandProvider;
 
 /// Return the deterministic color-theme catalog owned by `labonair-theme`.
 /// The family-level `default` entry follows the system light/dark mode.
@@ -73,7 +77,12 @@ pub fn color_mode_submenu(active: ThemePreference) -> SubmenuSnapshot {
         ]
         .into_iter()
         .map(|(mode, id, title)| {
-            SubmenuItem::new(id, title, set_action(SET_COLOR_MODE, id)).active(mode == active)
+            SubmenuItem::new(
+                id,
+                title,
+                set_action(CommandId::new("view::ChangeColorMode"), "mode", id),
+            )
+            .active(mode == active)
         })
         .collect(),
     }
@@ -96,7 +105,7 @@ pub fn editor_themes_submenu(
                 SubmenuItem::new(
                     id.slug(),
                     theme_label(id.slug()),
-                    set_action(SET_EDITOR_THEME, id.slug()),
+                    set_action(CommandId::new("view::ChangeEditorTheme"), "slug", id.slug()),
                 )
                 .active(active)
             })
@@ -115,9 +124,13 @@ pub fn app_themes_submenu(
         items: rows
             .into_iter()
             .map(|(id, title, active)| {
-                SubmenuItem::new(id.clone(), title, set_action(SET_APP_THEME, &id))
-                    .active(active)
-                    .with_preview(preview_action(PREVIEW_APP, &id))
+                SubmenuItem::new(
+                    id.clone(),
+                    title,
+                    set_action(CommandId::new("view::ChangeAppTheme"), "id", &id),
+                )
+                .active(active)
+                .with_preview(preview_action(PREVIEW_APP, &id))
             })
             .collect(),
     }
@@ -138,10 +151,14 @@ pub fn icon_themes_submenu(
         items: rows
             .into_iter()
             .map(|(id, title, subtitle, active)| {
-                SubmenuItem::new(id.clone(), title, set_action(SET_ICON_THEME, &id))
-                    .with_subtitle_opt(subtitle)
-                    .active(active)
-                    .with_preview(preview_action(PREVIEW_ICON, &id))
+                SubmenuItem::new(
+                    id.clone(),
+                    title,
+                    set_action(CommandId::new("view::ChangeIconTheme"), "id", &id),
+                )
+                .with_subtitle_opt(subtitle)
+                .active(active)
+                .with_preview(preview_action(PREVIEW_ICON, &id))
             })
             .collect(),
     }
@@ -160,32 +177,159 @@ fn theme_label(slug: &str) -> String {
         .join(" ")
 }
 
-impl CommandProvider for ThemeCommandProvider {
-    fn commands(&self) -> Vec<CommandDescriptor> {
-        vec![
-            CommandDescriptor::new(CommandId::ChangeAppTheme, "Change App Theme…", "View")
-                .with_search_terms(&["appearance", "colors", "color scheme"])
-                .with_icon(CommandIcon::Sparkles)
-                .with_submenu(CommandSubmenu::Themes),
-            CommandDescriptor::new(CommandId::ChangeIconTheme, "Change Icon Theme…", "View")
-                .with_search_terms(&["icon set", "icons"])
-                .with_icon(CommandIcon::Palette)
-                .with_submenu(CommandSubmenu::IconThemes),
-            CommandDescriptor::new(CommandId::ChangeColorMode, "Change Color Mode…", "View")
-                .with_search_terms(&["light mode", "dark mode", "system theme"])
-                .with_icon(CommandIcon::ChevronDown)
-                .with_submenu(CommandSubmenu::ColorMode),
-            CommandDescriptor::new(CommandId::ChangeEditorTheme, "Change Editor Theme…", "View")
-                .with_contexts(&[CommandContext::Editor])
-                .with_icon(CommandIcon::Sparkles)
-                .with_submenu(CommandSubmenu::EditorTheme),
-        ]
-    }
+pub fn change_app_theme_descriptor() -> CommandDescriptor {
+    CommandDescriptor::new(
+        CommandId::new("view::ChangeAppTheme"),
+        "Change App Theme",
+        "View",
+    )
+    .with_search_terms(&["appearance", "colors", "color scheme"])
+    .with_icon(CommandIcon::Sparkles)
+    .with_arg(ArgSpec::required(
+        "id",
+        ArgKind::String,
+        "Registered app theme id",
+    ))
+    .with_access(Access::Change)
+    .with_scope(Scope::App)
+    .with_result(ResultSchema::none())
+}
+
+pub fn change_icon_theme_descriptor() -> CommandDescriptor {
+    CommandDescriptor::new(
+        CommandId::new("view::ChangeIconTheme"),
+        "Change Icon Theme",
+        "View",
+    )
+    .with_search_terms(&["icon set", "icons"])
+    .with_icon(CommandIcon::Palette)
+    .with_arg(ArgSpec::required(
+        "id",
+        ArgKind::String,
+        "Registered icon theme id",
+    ))
+    .with_access(Access::Change)
+    .with_scope(Scope::App)
+    .with_result(ResultSchema::none())
+}
+
+pub fn change_color_mode_descriptor() -> CommandDescriptor {
+    CommandDescriptor::new(
+        CommandId::new("view::ChangeColorMode"),
+        "Change Color Mode",
+        "View",
+    )
+    .with_search_terms(&["light mode", "dark mode", "system theme"])
+    .with_icon(CommandIcon::ChevronDown)
+    .with_arg(
+        ArgSpec::required("mode", ArgKind::String, "Color mode")
+            .with_enum(&["system", "light", "dark"]),
+    )
+    .with_access(Access::Change)
+    .with_scope(Scope::App)
+    .with_result(ResultSchema::none())
+}
+
+pub fn change_editor_theme_descriptor() -> CommandDescriptor {
+    CommandDescriptor::new(
+        CommandId::new("view::ChangeEditorTheme"),
+        "Change Editor Theme",
+        "View",
+    )
+    .with_icon(CommandIcon::Sparkles)
+    .with_contexts(&[CommandContext::Editor])
+    .with_arg(ArgSpec::required(
+        "slug",
+        ArgKind::String,
+        "Registered editor theme slug",
+    ))
+    .with_access(Access::Change)
+    .with_scope(Scope::App)
+    .with_result(ResultSchema::none())
+}
+
+pub fn install_descriptor() -> CommandDescriptor {
+    CommandDescriptor::new(command_ids::INSTALL, "Install Theme", "Themes")
+        .with_arg(ArgSpec::required(
+            "id",
+            ArgKind::String,
+            "Registered theme family id",
+        ))
+        .with_arg(
+            ArgSpec::optional(
+                "mode",
+                ArgKind::String,
+                "Select this copy for light or dark mode",
+            )
+            .with_enum(&["light", "dark"]),
+        )
+        .with_access(Access::Change)
+        .with_scope(Scope::App)
+        .with_result(ResultSchema::object([("id", ResultSchema::string())]))
+}
+
+pub fn uninstall_descriptor() -> CommandDescriptor {
+    CommandDescriptor::new(command_ids::UNINSTALL, "Uninstall Theme", "Themes")
+        .with_arg(ArgSpec::required(
+            "id",
+            ArgKind::String,
+            "Installed custom theme family id",
+        ))
+        .with_access(Access::Destructive)
+        .with_scope(Scope::App)
+        .confirms()
+        .with_result(ResultSchema::none())
+}
+
+pub fn create_descriptor() -> CommandDescriptor {
+    CommandDescriptor::new(command_ids::CREATE, "Create Theme", "Themes")
+        .with_arg(ArgSpec::required(
+            "name",
+            ArgKind::String,
+            "Theme family name",
+        ))
+        .with_arg(ArgSpec::required(
+            "base",
+            ArgKind::String,
+            "Registered theme family id to copy",
+        ))
+        .with_arg(
+            ArgSpec::optional(
+                "mode",
+                ArgKind::String,
+                "Select the new family for light or dark mode",
+            )
+            .with_enum(&["light", "dark"]),
+        )
+        .with_access(Access::Change)
+        .with_scope(Scope::App)
+        .with_result(ResultSchema::object([("id", ResultSchema::string())]))
+}
+
+pub fn reload_descriptor() -> CommandDescriptor {
+    CommandDescriptor::new(command_ids::RELOAD, "Reload Themes", "Themes")
+        .with_access(Access::Change)
+        .with_scope(Scope::App)
+        .with_result(ResultSchema::none())
+}
+
+pub fn command_descriptors() -> Vec<CommandDescriptor> {
+    vec![
+        change_app_theme_descriptor(),
+        change_icon_theme_descriptor(),
+        change_color_mode_descriptor(),
+        change_editor_theme_descriptor(),
+        install_descriptor(),
+        uninstall_descriptor(),
+        create_descriptor(),
+        reload_descriptor(),
+    ]
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{app_theme_choices, icon_theme_choices};
+    use super::{app_theme_choices, command_descriptors, icon_theme_choices};
+    use labonair_commands_core::{Access, CommandContext, CommandId, Scope};
 
     #[test]
     fn app_theme_choices_are_static_and_include_embedded_variants() {
@@ -209,6 +353,45 @@ mod tests {
                     "Material Icon Theme".to_string()
                 )
             ]
+        );
+    }
+
+    #[test]
+    fn theme_commands_are_classified_and_require_palette_arguments() {
+        let commands = command_descriptors();
+        assert_eq!(commands.len(), 8);
+        assert!(commands[..4].iter().all(|command| {
+            command.access == Access::Change
+                && command.scope == Scope::App
+                && !command.appears_in_palette()
+        }));
+        assert_eq!(
+            commands[..4]
+                .iter()
+                .map(|command| command.id)
+                .collect::<Vec<_>>(),
+            vec![
+                CommandId::new("view::ChangeAppTheme"),
+                CommandId::new("view::ChangeIconTheme"),
+                CommandId::new("view::ChangeColorMode"),
+                CommandId::new("view::ChangeEditorTheme"),
+            ]
+        );
+        let editor_theme = commands
+            .iter()
+            .find(|command| command.id == CommandId::new("view::ChangeEditorTheme"))
+            .expect("editor-theme command exists");
+        assert_eq!(editor_theme.contexts, [CommandContext::Editor]);
+        assert_eq!(commands[4].access, Access::Change);
+        assert_eq!(commands[4].scope, Scope::App);
+        assert_eq!(commands[5].access, Access::Destructive);
+        assert!(commands[5].confirms);
+        assert_eq!(
+            commands[6].result,
+            labonair_commands_core::ResultSchema::object([(
+                "id",
+                labonair_commands_core::ResultSchema::string()
+            )])
         );
     }
 }

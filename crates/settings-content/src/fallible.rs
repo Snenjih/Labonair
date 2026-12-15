@@ -30,21 +30,7 @@ pub fn parse(json: &str) -> (SettingsContent, Vec<FieldError>) {
         Ok(None) => serde_json::Value::Object(Default::default()),
         Err(_) => serde_json::Value::Object(Default::default()),
     };
-    let mut obj = value.as_object().cloned().unwrap_or_default();
-    if let Some(legacy) = obj
-        .get("automation")
-        .and_then(serde_json::Value::as_object)
-        .and_then(|automation| automation.get("controlSocket"))
-        .filter(|value| matches!(value.as_str(), Some("off" | "on")))
-        .cloned()
-    {
-        let general = obj
-            .entry("general")
-            .or_insert_with(|| serde_json::Value::Object(Default::default()));
-        if let Some(general) = general.as_object_mut() {
-            general.entry("controlSocket").or_insert(legacy);
-        }
-    }
+    let obj = value.as_object().cloned().unwrap_or_default();
     let mut errors = Vec::new();
 
     macro_rules! area {

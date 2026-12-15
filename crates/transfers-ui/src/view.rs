@@ -1,25 +1,21 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Snenjih
 
-//! Transfer queue UI (T08-002).
+//! Transfer queue UI.
 //!
-//! Ported from `reference-src/src/modules/sftp/store/transferStore.ts` +
-//! `reference-src/src/modules/header/components/TransferDropdown.tsx`. The React
-//! version is a Zustand store fed by four Tauri events (`transfer_progress`,
-//! `transfer_step`, `file_conflict`, `file_error`) plus a header popover that
-//! lists jobs with a live progress bar, a per-job step log, a cancel button and
-//! two modal dialogs (conflict / file-error).
+//! Lists transfer jobs with a live progress bar, a per-job step log, a cancel
+//! button and two modal dialogs (conflict / file error).
 //!
 //! The UI receives a typed event source and sends actions through an injected
 //! [`labonair_transfers::TransferService`]. Lifecycle state is owned by the
 //! UI-free [`labonair_transfers::TransferRegistry`], not by Workspace.
 //!
-//! Deviations from the reference:
 //! * The popover is anchored to the status-bar item; it is not rendered as a
 //!   workspace overlay.
-//! * The conflict modal's "Rename" uses an auto-generated `name_1.ext` seed
-//!   (editable) instead of a free-form field with the original name.
+//! * The conflict modal's "Rename" starts from an auto-generated, editable
+//!   `name_1.ext` seed.
 
+use labonair_util::size::format_bytes;
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -49,7 +45,7 @@ const SHOW_QUEUE_ACTION: &str = "transfers.show-queue";
 
 /// Percent complete, 0–100. `bytes_total == 0` (folder scan not finished, or
 /// an empty file) reads as 0 while running and 100 once complete.
-pub fn percent(job: &TransferJob) -> u8 {
+pub(crate) fn percent(job: &TransferJob) -> u8 {
     if matches!(job.status, TransferStatus::Completed) {
         return 100;
     }
@@ -59,40 +55,24 @@ pub fn percent(job: &TransferJob) -> u8 {
     ((job.bytes_transferred.min(job.bytes_total) * 100) / job.bytes_total) as u8
 }
 
-/// Human-readable byte size — mirrors the reference `formatBytes`.
-pub fn format_bytes(bytes: u64) -> String {
-    const KB: f64 = 1024.0;
-    let b = bytes as f64;
-    if bytes < 1024 {
-        format!("{bytes} B")
-    } else if b < KB * KB {
-        format!("{:.1} KB", b / KB)
-    } else if b < KB * KB * KB {
-        format!("{:.1} MB", b / (KB * KB))
-    } else {
-        format!("{:.2} GB", b / (KB * KB * KB))
-    }
-}
-
 /// Last path segment of a `/`-joined path.
-pub fn base_name(path: &str) -> &str {
+pub(crate) fn base_name(path: &str) -> &str {
     path.rsplit('/')
         .next()
         .filter(|s| !s.is_empty())
         .unwrap_or(path)
 }
 
-/// Auto-generated rename seed: `report.tar.gz` → `report_1.tar.gz`,
-/// `notes` → `notes_1`. Mirrors the reference's "pick a new name" intent
-/// (`Datei_1.ext`).
-pub fn suggested_rename(name: &str) -> String {
+/// Auto-generated rename seed: `report.tar.gz` → `report_1.tar.gz`, `notes` →
+/// `notes_1`.
+pub(crate) fn suggested_rename(name: &str) -> String {
     match name.find('.') {
         Some(0) | None => format!("{name}_1"),
         Some(i) => format!("{}_1{}", &name[..i], &name[i..]),
     }
 }
 
-pub fn status_label(status: &TransferStatus) -> &'static str {
+pub(crate) fn status_label(status: &TransferStatus) -> &'static str {
     match status {
         TransferStatus::Queued => "queued",
         TransferStatus::Running => "running",
@@ -121,7 +101,7 @@ enum Modal {
 
 /// Emitted so the composition root can refresh the SFTP pane that just
 /// received a file. `transfers-ui` does not depend on `labonair-workspace`
-/// (R08-001); the shell subscribes to this event and calls
+///; the shell subscribes to this event and calls
 /// `Workspace::refresh_sftp_after_transfer`.
 pub enum TransferUiEvent {
     Completed {
@@ -245,7 +225,7 @@ impl TransfersView {
 
     // ── event intake ───────────────────────────────────────────────────────
 
-    pub fn apply(&mut self, event: TransferEvent, cx: &mut Context<Self>) -> RegistryUpdate {
+    pub(crate) fn apply(&mut self, event: TransferEvent, cx: &mut Context<Self>) -> RegistryUpdate {
         let was_empty = self.registry.snapshot().is_empty();
         let terminal_notification = match &event {
             TransferEvent::Progress(job) if !self.open && !was_empty => {
@@ -287,8 +267,8 @@ impl TransfersView {
                             .toast_for(std::time::Duration::from_secs(8)),
                         ),
                         TransferStatus::Failed(error) => Some(
-                            Notification::error(
-                                "Transfer failed",
+                            Notification::problem(
+                                &crate::problems::TRANSFER_FAILED,
                                 format!("Could not transfer {label}."),
                             )
                             .source("transfers")
@@ -409,12 +389,12 @@ impl TransfersView {
     // ── actions ────────────────────────────────────────────────────────────
 
     /// Open the queue panel (called when a new transfer is enqueued).
-    pub fn reveal(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn reveal(&mut self, cx: &mut Context<Self>) {
         self.open = true;
         cx.notify();
     }
 
-    pub fn toggle(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn toggle(&mut self, cx: &mut Context<Self>) {
         self.open = !self.open;
         cx.notify();
     }
@@ -428,17 +408,41 @@ impl TransfersView {
     }
 
     /// Number of jobs still queued or running — the `transfers` statusbar
-    /// item (T18-004) is only visible/active while this is non-zero.
+    /// item is only visible/active while this is non-zero.
     pub fn active_count(&self) -> usize {
         self.registry.active_count()
     }
 
-    pub fn cancel(&mut self, id: String, cx: &mut Context<Self>) {
-        let service = self.service.clone();
-        self.tokio.spawn(async move {
-            let _ = service.cancel(id).await;
-        });
-        cx.notify();
+    pub(crate) fn command_snapshot(&self, id: &str) -> Option<TransferSnapshot> {
+        self.registry
+            .snapshot()
+            .into_iter()
+            .find(|record| record.job.id == id)
+    }
+
+    pub(crate) fn command_active_ids(&self) -> Vec<String> {
+        self.registry
+            .snapshot()
+            .into_iter()
+            .filter(|record| is_active(&record.job.status))
+            .map(|record| record.job.id)
+            .collect()
+    }
+
+    pub(crate) fn command_service(&self) -> Arc<dyn TransferService> {
+        self.service.clone()
+    }
+
+    pub(crate) fn command_clear_completed(&mut self, cx: &mut Context<Self>) {
+        self.clear_completed(cx);
+    }
+
+    pub(crate) fn cancel(&mut self, id: String, cx: &mut Context<Self>) {
+        labonair_commands::dispatch_user(
+            cx,
+            crate::command_provider::CANCEL,
+            serde_json::json!({"id": id}),
+        );
     }
 
     fn take_over_conflict(&mut self, id: String, cx: &mut Context<Self>) {
@@ -451,7 +455,7 @@ impl TransfersView {
         cx.notify();
     }
 
-    pub fn clear_completed(&mut self, cx: &mut Context<Self>) {
+    fn clear_completed(&mut self, cx: &mut Context<Self>) {
         self.registry.clear_completed();
         let kept: HashSet<String> = self
             .registry
@@ -682,7 +686,13 @@ impl TransfersView {
                     ButtonSize::Xs,
                 )
                 .child("Clear completed")
-                .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| this.clear_completed(cx))),
+                .on_click(cx.listener(|_, _: &ClickEvent, _w, cx| {
+                    labonair_commands::dispatch_user(
+                        cx,
+                        crate::command_provider::CLEAR_COMPLETED,
+                        serde_json::Value::Null,
+                    )
+                })),
             );
 
         let mut list = div()
@@ -744,7 +754,7 @@ impl TransfersView {
         let active = is_active(&job.status);
         let pending_decision = record.conflict.is_some() || record.file_error.is_some();
         let can_take_over = pending_decision && self.recoverable_jobs.contains(&job.id);
-        // T20-003: migrated to the shared `ListItem` primitive — the status
+        // Built on the shared `ListItem` primitive — the status
         // dot is the shared `Indicator`, and the log-toggle/cancel actions
         // are shared `button()`s collected into `ListItem::trailing`. The
         // row itself has no click handler (only the trailing buttons do), so
@@ -1135,7 +1145,7 @@ impl TransfersView {
 }
 
 /// Thin wrapper over the shared `button()` primitive — mirrors
-/// `panel-snippets`'s `btn()` (T20-003). `primary` maps to `Default`, every
+/// `panel-snippets`'s `btn()`. `primary` maps to `Default`, every
 /// other modal action to `Outline`.
 fn btn(
     id: &'static str,
@@ -1161,6 +1171,7 @@ mod tests {
         TransferJob {
             id: "j".into(),
             session_id: "s".into(),
+            host_id: "host-1".into(),
             src_path: "/a/b.txt".into(),
             dest_path: "/c/b.txt".into(),
             direction: TransferDirection::Upload,
@@ -1181,13 +1192,6 @@ mod tests {
     }
 
     #[test]
-    fn format_bytes_scales() {
-        assert_eq!(format_bytes(512), "512 B");
-        assert_eq!(format_bytes(2048), "2.0 KB");
-        assert_eq!(format_bytes(5 * 1024 * 1024), "5.0 MB");
-    }
-
-    #[test]
     fn base_name_last_segment() {
         assert_eq!(base_name("/a/b/c.txt"), "c.txt");
         assert_eq!(base_name("/a/b"), "b");
@@ -1204,7 +1208,7 @@ mod tests {
     #[test]
     fn typed_event_decoder_is_available_in_the_core_contract() {
         let j = serde_json::json!({
-            "id": "1", "session_id": "s", "src_path": "/a", "dest_path": "/b",
+            "id": "1", "session_id": "s", "host_id": "h", "src_path": "/a", "dest_path": "/b",
             "direction": "download", "status": "running", "bytes_total": 10,
             "bytes_transferred": 5, "speed_bps": 0.0, "skipped_count": 0
         });
@@ -1229,7 +1233,6 @@ mod tests {
 
     #[test]
     fn completion_event_maps_only_completed_updates() {
-        // R08-001: the SFTP-refresh signal is derived here, with no Workspace
         // entity involved. The shell subscribes to the emitted event.
         let event = completion_event(&RegistryUpdate::Completed {
             session_id: "s1".into(),

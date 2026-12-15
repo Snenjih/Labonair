@@ -20,7 +20,8 @@ use gpui::{
     StatefulInteractiveElement, Styled, StyledText, Subscription, Window,
 };
 
-use labonair_command_palette_core::{CommandContext, CommandId, CommandSubmenu, PaletteAction};
+use labonair_command_palette_core::CommandSubmenu;
+use labonair_commands_core::{CommandContext, CommandId, PreviewRequest};
 use labonair_ui_kit::{
     button, empty_state, list_header, list_separator, modal_overlay, search_input, text_field,
     ButtonSize, ButtonVariant, IconName, InputEvent, InputState, ListItem, MotionExt, Palette,
@@ -28,7 +29,7 @@ use labonair_ui_kit::{
 };
 
 use crate::learning::{self, LearningProfile};
-use crate::model::{PaletteData, PaletteEvent, PaletteWorkspace};
+use crate::model::{PaletteData, PaletteEvent};
 use crate::persistence::{self, PersistOperation, PersistOutput, PersistenceQueue};
 use crate::recent;
 use crate::rows::{
@@ -36,6 +37,7 @@ use crate::rows::{
 };
 use crate::settings_read::{self as prefs, Position};
 use crate::smart_search::{PaletteMode, SearchIndex};
+use labonair_command_palette_core::PaletteWorkspace;
 
 /// Inputs the cached rows depend on. When none changed, a render, key press or
 /// click reuses the previous build instead of re-ranking every command.
@@ -43,7 +45,7 @@ use crate::smart_search::{PaletteMode, SearchIndex};
 struct RowsKey {
     page: Option<CommandSubmenu>,
     query: String,
-    carry: Option<String>,
+    carry: Option<Vec<String>>,
     mode: PaletteMode,
     context: Option<CommandContext>,
     show_recent: bool,
@@ -87,7 +89,7 @@ pub struct CommandPalette<W, Th> {
     query: String,
     query_input: Option<Entity<InputState>>,
     /// Previous pick of a multi-step flow (see `SubmenuAction::Drill`).
-    carry: Option<String>,
+    carry: Option<Vec<String>>,
     _query_input_subscription: Option<Subscription>,
     selected: usize,
     data: PaletteData,
@@ -107,8 +109,8 @@ pub struct CommandPalette<W, Th> {
     persistence: PersistenceQueue,
     rows_cache: RefCell<Option<(RowsKey, Rc<PageRows>)>>,
     /// Revert action of the page whose row preview is currently applied.
-    preview_reset: Option<PaletteAction>,
-    last_preview: Option<PaletteAction>,
+    preview_reset: Option<PreviewRequest>,
+    last_preview: Option<PreviewRequest>,
     list_scroll: ScrollHandle,
     scroll_to_selected: bool,
     focus: FocusHandle,
@@ -413,7 +415,7 @@ where
                             .get(page)
                             .and_then(|s| s.descriptor.preview_reset.clone())
                     });
-                    cx.emit(PaletteEvent::Action(preview));
+                    cx.emit(PaletteEvent::Preview(preview));
                 }
             }
             None => self.end_preview(cx),
@@ -423,7 +425,7 @@ where
     fn end_preview(&mut self, cx: &mut Context<Self>) {
         self.last_preview = None;
         if let Some(reset) = self.preview_reset.take() {
-            cx.emit(PaletteEvent::Action(reset));
+            cx.emit(PaletteEvent::PreviewReset(reset));
         }
     }
 
@@ -582,41 +584,21 @@ where
 
     fn dispatch(&mut self, key: RowKey, window: &mut Window, cx: &mut Context<Self>) {
         match key {
-            RowKey::Navigate(page) => {
-                // Sub-page commands count as "used" too (MRU), only from Root.
+            RowKey::Run { id, args, target } => {
                 if self.page().is_none() {
-                    if let Some(id) = self
-                        .data
-                        .commands
-                        .iter()
-                        .find(|c| c.sub_page == Some(page))
-                        .map(|c| c.id)
-                    {
+                    if id != crate::command_provider::CLEAR_HISTORY_COMMAND_ID {
                         self.push_recent(id, cx);
-                        self.record_usage(id, self.query.clone(), self.active_context(cx), cx);
                     }
-                }
-                self.navigate(page, window, cx);
-            }
-            RowKey::Command(id) => {
-                if id != crate::command_provider::CLEAR_HISTORY_COMMAND_ID {
-                    self.push_recent(id, cx);
-                }
-                if self.page().is_none() {
                     self.record_usage(id, self.query.clone(), self.active_context(cx), cx);
                 }
                 self.close(cx);
-                cx.emit(PaletteEvent::Run(id));
+                cx.emit(PaletteEvent::Run { id, args, target });
             }
             RowKey::Drill { submenu, carry } => {
                 self.navigate(submenu, window, cx);
                 // `navigate` clears per-page state, so set the carry after it.
                 self.carry = Some(carry);
                 cx.notify();
-            }
-            RowKey::Action(action) => {
-                self.close(cx);
-                cx.emit(PaletteEvent::Action(action));
             }
         }
     }
@@ -1074,11 +1056,13 @@ fn key_glyphs(keys: &[String], k: f32, c: Palette) -> gpui::Div {
 mod tests {
     use super::*;
     use labonair_command_palette_core::{
-        CommandDescriptor, SubmenuAction, SubmenuDescriptor, SubmenuItem, SubmenuRegistry,
+        SubmenuAction, SubmenuDescriptor, SubmenuItem, SubmenuRegistry, SubmenuSecondary,
         SubmenuSnapshot,
     };
+    use labonair_commands_core::CommandDescriptor;
 
-    use crate::model::{Command, PaletteTabRow};
+    use crate::model::Command;
+    use labonair_command_palette_core::PaletteTabRow;
 
     #[test]
     fn overlay_position_top_high_center() {
@@ -1105,20 +1089,53 @@ mod tests {
         submenus
             .register(SubmenuSnapshot {
                 descriptor: SubmenuDescriptor::new("t", "Theme", CommandSubmenu::ColorMode)
-                    .with_preview_reset(PaletteAction::new("themes", "preview")),
-                items: vec![SubmenuItem::new(
-                    "dark",
-                    "Dark",
-                    SubmenuAction::Owner(PaletteAction::new("themes", "set").with_arg("dark")),
-                )
-                .with_preview(PaletteAction::new("themes", "preview").with_arg("dark"))],
+                    .with_preview_reset(PreviewRequest {
+                        owner: "theme",
+                        kind: "reset",
+                        args: Vec::new(),
+                    }),
+                items: vec![
+                    SubmenuItem::new(
+                        "dark",
+                        "Dark",
+                        SubmenuAction::Run {
+                            id: CommandId::new("view::ChangeColorMode"),
+                            args: serde_json::json!({"mode": "dark"}),
+                            target: labonair_commands_core::CommandTarget::default(),
+                        },
+                    )
+                    .with_preview(PreviewRequest {
+                        owner: "theme",
+                        kind: "app",
+                        args: vec!["dark".to_string()],
+                    })
+                    .with_secondary(SubmenuSecondary {
+                        label: "New SFTP tab".to_string(),
+                        action: SubmenuAction::Run {
+                            id: CommandId::new("tab::NewSftp"),
+                            args: serde_json::json!({"host": "host-1"}),
+                            target: labonair_commands_core::CommandTarget::default(),
+                        },
+                    }),
+                    SubmenuItem::new(
+                        "light",
+                        "Light",
+                        SubmenuAction::Run {
+                            id: CommandId::new("view::ChangeColorMode"),
+                            args: serde_json::json!({"mode": "light"}),
+                            target: labonair_commands_core::CommandTarget::default(),
+                        },
+                    )
+                    .with_preview(PreviewRequest {
+                        owner: "theme",
+                        kind: "app",
+                        args: vec!["light".to_string()],
+                    }),
+                ],
             })
             .unwrap();
         PaletteData {
-            commands: vec![Command::from_descriptor(
-                CommandDescriptor::new(CommandId::NewTerminalTab, "Color Mode", "Theme")
-                    .with_submenu(CommandSubmenu::ColorMode),
-            )],
+            commands: Vec::new(),
             submenus,
             dynamic_rows: None,
         }
@@ -1162,13 +1179,9 @@ mod tests {
         (palette, events, cx)
     }
 
-    /// Navigating may emit live previews, but never a pick (`Run` or a
-    /// non-preview owner action).
+    /// Navigating may emit live previews, but never a command.
     fn only_previews(events: &Rc<RefCell<Vec<String>>>) -> bool {
-        events
-            .borrow()
-            .iter()
-            .all(|e| e.contains("kind: \"preview\""))
+        events.borrow().iter().all(|e| e.contains("Preview"))
     }
 
     #[gpui::test]
@@ -1179,21 +1192,15 @@ mod tests {
             p.learning_loaded = true;
             p.pending_learning.clear();
         });
-        let initial_count = palette.read_with(cx, |p, _| p.learning.to_json().unwrap());
-        assert!(initial_count.contains("\"commands\":[]"));
         events.borrow_mut().clear();
         cx.simulate_click(gpui::point(px(900.0), px(140.0)), gpui::Modifiers::none());
         cx.run_until_parked();
         let (open, pages) = palette.read_with(cx, |p, _| (p.open, p.pages.clone()));
         assert!(open && pages == [CommandSubmenu::ColorMode]);
         assert!(only_previews(&events), "{:?}", events.borrow());
-        let click_count = palette.read_with(cx, |p, _| {
-            serde_json::from_str::<serde_json::Value>(&p.learning.to_json().unwrap()).unwrap()
-                ["commands"][0]["selection_count"]
-                .as_u64()
-                .unwrap()
-        });
-        assert_eq!(click_count, 1);
+        assert!(palette
+            .read_with(cx, |p, _| p.learning.to_json().unwrap())
+            .contains("\"commands\":[]"));
 
         // Enter on the root row navigates too (and its key-up must not close).
         palette.update_in(cx, |p, w, cx| p.open(w, cx));
@@ -1207,17 +1214,13 @@ mod tests {
         let (open, pages) = palette.read_with(cx, |p, _| (p.open, p.pages.clone()));
         assert!(open && pages == [CommandSubmenu::ColorMode]);
         assert!(only_previews(&events), "{:?}", events.borrow());
-        let enter_count = palette.read_with(cx, |p, _| {
-            serde_json::from_str::<serde_json::Value>(&p.learning.to_json().unwrap()).unwrap()
-                ["commands"][0]["selection_count"]
-                .as_u64()
-                .unwrap()
-        });
-        assert_eq!(enter_count, 2);
+        assert!(palette
+            .read_with(cx, |p, _| p.learning.to_json().unwrap())
+            .contains("\"commands\":[]"));
     }
 
     #[gpui::test]
-    fn highlighting_previews_and_leaving_reverts_once(cx: &mut gpui::TestAppContext) {
+    fn focus_change_emits_preview_and_leaving_the_page_emits_reset(cx: &mut gpui::TestAppContext) {
         let (palette, events, cx) = setup(cx);
         events.borrow_mut().clear();
         palette.update_in(cx, |p, w, cx| p.navigate(CommandSubmenu::ColorMode, w, cx));
@@ -1225,15 +1228,168 @@ mod tests {
         // Entering the page highlights the first row: one preview, no reset.
         assert_eq!(events.borrow().len(), 1, "{:?}", events.borrow());
         assert!(events.borrow()[0].contains("\"dark\""));
+        palette.update(cx, |p, cx| {
+            p.move_selection(1, 2, cx);
+            p.sync_preview(cx);
+        });
+        assert_eq!(events.borrow().len(), 2, "{:?}", events.borrow());
+        assert!(events.borrow()[1].contains("light"));
         // Re-syncing an unchanged highlight does not re-emit.
         palette.update(cx, |p, cx| p.sync_preview(cx));
-        assert_eq!(events.borrow().len(), 1);
+        assert_eq!(events.borrow().len(), 2);
         // Going back reverts exactly once via the page's reset action.
         palette.update_in(cx, |p, w, cx| p.go_back(w, cx));
         cx.run_until_parked();
-        assert_eq!(events.borrow().len(), 2, "{:?}", events.borrow());
+        assert_eq!(events.borrow().len(), 3, "{:?}", events.borrow());
+        assert!(events.borrow()[2].contains("PreviewReset"));
         palette.update(cx, |p, cx| p.close(cx));
-        assert_eq!(events.borrow().len(), 2, "no second revert on close");
+        assert_eq!(events.borrow().len(), 3, "no second revert on close");
+    }
+
+    #[gpui::test]
+    fn activating_a_row_emits_run_with_its_arguments(cx: &mut gpui::TestAppContext) {
+        let (palette, events, cx) = setup(cx);
+        palette.update_in(cx, |p, w, cx| p.navigate(CommandSubmenu::ColorMode, w, cx));
+        events.borrow_mut().clear();
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        let emitted = events.borrow();
+        let run = emitted
+            .iter()
+            .find(|event| event.contains("PaletteEvent::Run") || event.contains("Run {"))
+            .expect("row activation emits Run");
+        assert!(run.contains("view::ChangeColorMode"), "{run}");
+        assert!(run.contains("dark"), "{run}");
+    }
+
+    #[gpui::test]
+    fn activating_a_targeted_row_preserves_its_command_target(cx: &mut gpui::TestAppContext) {
+        let (palette, events, cx) = setup(cx);
+        let mut submenus = SubmenuRegistry::default();
+        submenus
+            .register(SubmenuSnapshot {
+                descriptor: SubmenuDescriptor::new(
+                    "editor.go-to-line",
+                    "Go to Line",
+                    CommandSubmenu::Outline,
+                ),
+                items: vec![SubmenuItem::new(
+                    "source:3",
+                    "Source line",
+                    SubmenuAction::Run {
+                        id: CommandId::new("editor::GoToLine"),
+                        args: serde_json::json!({"line": 3}),
+                        target: labonair_commands_core::CommandTarget {
+                            tab: Some("tab:source".to_string()),
+                            ..labonair_commands_core::CommandTarget::default()
+                        },
+                    },
+                )],
+            })
+            .unwrap();
+        palette.update(cx, |p, cx| {
+            p.set_data(
+                PaletteData {
+                    commands: Vec::new(),
+                    submenus,
+                    dynamic_rows: None,
+                },
+                cx,
+            );
+        });
+        palette.update_in(cx, |p, w, cx| p.navigate(CommandSubmenu::Outline, w, cx));
+        events.borrow_mut().clear();
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        let emitted = events.borrow();
+        let run = emitted
+            .iter()
+            .find(|event| event.contains("PaletteEvent::Run") || event.contains("Run {"))
+            .expect("targeted row emits Run");
+        assert!(run.contains("editor::GoToLine"), "{run}");
+        assert!(run.contains("tab:source"), "{run}");
+    }
+
+    #[gpui::test]
+    fn confirming_a_row_emits_run_and_no_further_preview(cx: &mut gpui::TestAppContext) {
+        let (palette, events, cx) = setup(cx);
+        palette.update_in(cx, |p, w, cx| p.navigate(CommandSubmenu::ColorMode, w, cx));
+        events.borrow_mut().clear();
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        palette.update(cx, |p, cx| p.sync_preview(cx));
+        let emitted = events.borrow();
+        let run_index = emitted
+            .iter()
+            .position(|event| event.contains("Run {"))
+            .expect("confirmation emits Run");
+        assert!(emitted[run_index].contains("view::ChangeColorMode"));
+        assert!(emitted[run_index + 1..]
+            .iter()
+            .all(|event| !event.contains("Preview")));
+    }
+
+    #[gpui::test]
+    fn secondary_action_runs_the_other_command(cx: &mut gpui::TestAppContext) {
+        let (palette, events, cx) = setup(cx);
+        palette.update_in(cx, |p, w, cx| p.navigate(CommandSubmenu::ColorMode, w, cx));
+        events.borrow_mut().clear();
+        cx.simulate_keystrokes("shift-enter");
+        cx.run_until_parked();
+        let emitted = events.borrow();
+        let run = emitted
+            .iter()
+            .find(|event| event.contains("Run {"))
+            .expect("secondary action emits Run");
+        assert!(run.contains("tab::NewSftp"), "{run}");
+        assert!(run.contains("host-1"), "{run}");
+    }
+
+    #[gpui::test]
+    fn recents_store_action_names_of_root_commands_only(cx: &mut gpui::TestAppContext) {
+        let (palette, _, cx) = setup(cx);
+        let root_id = CommandId::new("view::ChangeColorMode");
+        palette.update_in(cx, |p, w, cx| {
+            p.dispatch(
+                RowKey::Run {
+                    id: root_id,
+                    args: serde_json::json!({"mode": "dark"}),
+                    target: labonair_commands_core::CommandTarget::default(),
+                },
+                w,
+                cx,
+            );
+        });
+        assert_eq!(
+            palette.read_with(cx, |p, _| p
+                .recent
+                .iter()
+                .map(|id| id.action_name())
+                .collect::<Vec<_>>()),
+            ["view::ChangeColorMode"]
+        );
+
+        palette.update_in(cx, |p, w, cx| {
+            p.open(w, cx);
+            p.navigate(CommandSubmenu::ColorMode, w, cx);
+            p.dispatch(
+                RowKey::Run {
+                    id: CommandId::new("view::ChangeColorMode"),
+                    args: serde_json::json!({"mode": "light"}),
+                    target: labonair_commands_core::CommandTarget::default(),
+                },
+                w,
+                cx,
+            );
+        });
+        assert_eq!(
+            palette.read_with(cx, |p, _| p
+                .recent
+                .iter()
+                .map(|id| id.action_name())
+                .collect::<Vec<_>>()),
+            ["view::ChangeColorMode"]
+        );
     }
 
     /// Rows keep their full height when the list overflows; flex must not
@@ -1242,24 +1398,24 @@ mod tests {
     fn rows_keep_their_height_in_an_overflowing_list(cx: &mut gpui::TestAppContext) {
         let (palette, _events, cx) = setup(cx);
         let ids = [
-            CommandId::NewTerminalTab,
-            CommandId::SplitRight,
-            CommandId::GoToSymbol,
-            CommandId::SwitchTab,
-            CommandId::Find,
-            CommandId::MovePaneLeft,
-            CommandId::MovePaneRight,
-            CommandId::MovePaneUp,
-            CommandId::MovePaneDown,
-            CommandId::TogglePaneZoom,
-            CommandId::CloseOtherPanes,
-            CommandId::SelectTab1,
-            CommandId::SelectTab2,
-            CommandId::SelectTab3,
-            CommandId::SelectTab4,
-            CommandId::SelectTab5,
-            CommandId::SelectTab6,
-            CommandId::SelectTab7,
+            CommandId::new("tab::NewTerminal"),
+            CommandId::new("pane::SplitRight"),
+            CommandId::new("editor::GoToSymbol"),
+            CommandId::new("tab::Switch"),
+            CommandId::new("search::Toggle"),
+            CommandId::new("pane::MoveLeft"),
+            CommandId::new("pane::MoveRight"),
+            CommandId::new("pane::MoveUp"),
+            CommandId::new("pane::MoveDown"),
+            CommandId::new("pane::ToggleZoom"),
+            CommandId::new("pane::Focus"),
+            CommandId::new("tab::Select1"),
+            CommandId::new("tab::Select2"),
+            CommandId::new("tab::Select3"),
+            CommandId::new("tab::Select4"),
+            CommandId::new("tab::Select5"),
+            CommandId::new("tab::Select6"),
+            CommandId::new("tab::Select7"),
         ];
         let commands = ids
             .iter()

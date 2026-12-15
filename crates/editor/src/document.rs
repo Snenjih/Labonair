@@ -5,7 +5,7 @@
 //! history, and the on-disk baseline used for dirty-state tracking.
 //!
 //! All document edits go through [`Transaction`] and [`EditorBuffer`]. The
-//! public `cursor`/`anchor` fields remain as a compatibility view for the
+//! public `cursor`/`anchor` fields remain as a primary-selection view for the
 //! existing GPUI adapter, while transaction selections are the durable
 //! undo/redo state.
 
@@ -22,8 +22,7 @@ use crate::history::History;
 use crate::language::Language;
 use crate::lifecycle::{
     FileCapabilities, FileFormat, FileIdentity, FileLifecycle, FileLifecycleError,
-    FileLifecycleEvent, FileSessionMetadata, FileSnapshot, FileState, LineEnding, ReloadDecision,
-    SaveIntent,
+    FileLifecycleEvent, FileSnapshot, FileState, LineEnding, ReloadDecision, SaveIntent,
 };
 use crate::search::{self, map_range_through_edits, ProjectSearchQuery, SearchError, SearchQuery};
 
@@ -65,7 +64,7 @@ pub struct Document {
     lifecycle: FileLifecycle,
     history: History,
     /// Canonical selection state. The public cursor/anchor fields below are
-    /// kept as a one-selection compatibility view for the existing adapters.
+    /// a one-selection view of the primary selection.
     selections: SelectionSet,
     selection_undo: Vec<SelectionSet>,
     selection_redo: Vec<SelectionSet>,
@@ -116,6 +115,14 @@ impl Default for Document {
     }
 }
 
+/// A fresh lifecycle always accepts these transitions; if that ever breaks,
+/// log it and keep the lifecycle in its last valid state instead of panicking.
+fn log_transition<T>(result: Result<T, crate::lifecycle::FileLifecycleError>) {
+    if let Err(error) = result {
+        tracing::error!(%error, "invalid file lifecycle transition");
+    }
+}
+
 impl Document {
     pub fn empty() -> Self {
         Self {
@@ -140,7 +147,7 @@ impl Document {
     pub fn loading(path: PathBuf) -> Self {
         let language = Language::from_path(&path);
         let mut lifecycle = FileLifecycle::new();
-        lifecycle.begin_loading().expect("New -> Loading is valid");
+        log_transition(lifecycle.begin_loading());
         Self {
             buffer: EditorBuffer::default(),
             cursor: Position::default(),
@@ -178,10 +185,8 @@ impl Document {
         let content = snapshot.text.clone();
         let language = Language::from_path(&path);
         let mut lifecycle = FileLifecycle::new();
-        lifecycle.begin_loading().expect("New -> Loading is valid");
-        lifecycle
-            .accept_loaded(snapshot)
-            .expect("Loading -> Clean/ReadOnly is valid");
+        log_transition(lifecycle.begin_loading());
+        log_transition(lifecycle.accept_loaded(snapshot));
         Self {
             buffer: EditorBuffer::from_text(&content),
             cursor: Position::default(),
@@ -209,13 +214,11 @@ impl Document {
     ) -> Self {
         let language = Language::from_path(&path);
         let mut lifecycle = FileLifecycle::new();
-        lifecycle.begin_loading().expect("New -> Loading is valid");
+        log_transition(lifecycle.begin_loading());
         if let Some(identity) = identity {
-            lifecycle
-                .accept_uneditable(state, identity, capabilities)
-                .expect("loading can enter a terminal non-editable state");
+            log_transition(lifecycle.accept_uneditable(state, identity, capabilities));
         } else {
-            lifecycle.fail(state).expect("loading can fail");
+            log_transition(lifecycle.fail(state));
         }
         Self {
             buffer: EditorBuffer::default(),
@@ -301,10 +304,6 @@ impl Document {
         }
         self.temporary_read_only = !self.temporary_read_only;
         true
-    }
-
-    pub fn session_file_metadata(&self) -> Option<FileSessionMetadata> {
-        self.lifecycle.session_metadata()
     }
 
     pub fn file_format(&self) -> Option<FileFormat> {
@@ -413,13 +412,13 @@ impl Document {
     }
 
     /// Return the canonical selection set, including all secondary cursors.
-    /// Single-selection callers continue to observe the compatibility cursor
+    /// Single-selection callers continue to observe the primary cursor
     /// and anchor fields, including when Vim updates those fields directly.
     pub fn selection_set(&self) -> SelectionSet {
         if self.selections.len() > 1 {
             self.selections.clone()
         } else {
-            self.compatibility_selection_set()
+            self.cursor_selection_set()
         }
     }
 
@@ -511,7 +510,7 @@ impl Document {
         let previous = self.selection_set();
         self.anchor = Some(Position::default());
         self.cursor = self.buffer.end();
-        self.selections = self.compatibility_selection_set();
+        self.selections = self.cursor_selection_set();
         let next = self.selection_set();
         self.record_selection_change(previous, &next);
         self.history.break_coalescing();
@@ -595,8 +594,8 @@ impl Document {
         }
     }
 
-    /// Convert the compatibility cursor/anchor view into transaction anchors.
-    fn compatibility_selection_set(&self) -> SelectionSet {
+    /// Convert the cursor/anchor view into transaction anchors.
+    fn cursor_selection_set(&self) -> SelectionSet {
         let head = self.buffer.position_to_byte(self.cursor);
         let anchor = self
             .anchor
@@ -604,7 +603,7 @@ impl Document {
         selection_set_from_offsets(anchor, head)
     }
 
-    /// Restore the compatibility cursor/anchor view from a transaction
+    /// Restore the cursor/anchor view from a transaction
     /// selection after its transaction has been applied.
     fn restore_selection(&mut self, selections: &SelectionSet) {
         self.selections = selections.clone();
@@ -1115,7 +1114,7 @@ impl Document {
         if !extend {
             self.anchor = None;
         }
-        self.selections = self.compatibility_selection_set();
+        self.selections = self.cursor_selection_set();
         let next_selection = self.selection_set();
         self.record_selection_change(previous_selection, &next_selection);
     }
@@ -1130,7 +1129,7 @@ impl Document {
         if !extend {
             self.anchor = None;
         }
-        self.selections = self.compatibility_selection_set();
+        self.selections = self.cursor_selection_set();
         let next_selection = self.selection_set();
         self.record_selection_change(previous_selection, &next_selection);
     }

@@ -84,8 +84,8 @@ fn notification_row(
     let (icon, icon_color) = match snapshot.severity {
         Severity::Message | Severity::Info => (IconName::Info, palette.info),
         Severity::Success => (IconName::CircleCheck, palette.success),
-        Severity::Warning => (IconName::TriangleAlert, palette.warning),
-        Severity::Error => (IconName::CircleX, palette.error),
+        Severity::Warning => (IconName::Warning, palette.warning),
+        Severity::Error => (IconName::XCircle, palette.error),
     };
     let leading = div()
         .size(px(24.0))
@@ -374,7 +374,7 @@ impl StatusItem for NotificationsStatusItem {
                 )
                 .child(
                     div().flex().items_center().gap_1().children([
-                        icon_button_builder("bar-notif-search", palette, IconName::Search)
+                        icon_button_builder("bar-notif-search", palette, IconName::MagnifyingGlass)
                             .size(ButtonSize::IconXs)
                             .selected(self.search_open)
                             .tooltip("Search notifications")

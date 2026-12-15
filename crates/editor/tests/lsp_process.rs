@@ -32,6 +32,8 @@ fn config_with(args: Vec<String>) -> LocalLanguageServerConfig {
             shutdown: Duration::from_secs(1),
         },
         max_frame_bytes: 1024 * 1024,
+        additional_languages: Vec::new(),
+        initialization_options: serde_json::Value::Null,
     }
 }
 

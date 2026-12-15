@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Snenjih
 
-//! `SettingField`-equivalent registry (T19-004), replacing the old
-//! hand-maintained `FIELDS: &[FieldDef]` table (T16-007's `fields.rs`, 131
-//! entries chronically drifting against ~170 `Preferences` fields).
+//! Field registry: one declarative entry per generated field, so
+//! the entries cannot drift from the typed settings tree.
 //!
 //! The `SettingField<T>` and `SettingFieldRenderer` registry is scoped to what
 //! Labonair needs (`docs/settings.md` §4 Controls): every entry below is
@@ -12,8 +11,8 @@
 //! `field!` macro from the field's own Rust type via `serde_json`
 //! (`Serialize`/`DeserializeOwned`, already derived on every `SettingsContent`
 //! leaf type) — nothing here hand-parses a value, so a field can never drift
-//! from its struct definition the way the old string-keyed `Preferences`
-//! table could. Adding a new `bool` setting is exactly one `field!` line; no
+//! from its struct definition, unlike a string-keyed table. Adding a new `bool`
+//! setting is exactly one `field!` line; no
 //! bespoke widget code is written for a type this module already covers
 //! (`docs/settings.md` §4 Controls).
 //!
@@ -24,7 +23,8 @@
 
 use labonair_settings_content::SettingsContent;
 use labonair_ui_kit::{
-    ColorSchemeChoice, InterfaceStyleChoice, PaneLayoutStyle, PreviewKind, TabsLocationChoice,
+    ColorSchemeChoice, InterfaceStyleChoice, PaneLayoutStyle, PreviewKind, ServerLifetimeChoice,
+    TabsLocationChoice,
 };
 use serde_json::Value;
 
@@ -32,11 +32,18 @@ use serde_json::Value;
 /// (`docs/settings.md` §2 Field rules: "title, description, and where
 /// applicable unit, range, placeholder, requires_restart").
 #[derive(Clone, Copy)]
-pub struct SettingsFieldMetadata {
+pub(crate) struct SettingsFieldMetadata {
     pub title: &'static str,
     pub description: &'static str,
     pub unit: Option<&'static str>,
     pub hint: Option<&'static str>,
+    pub control_layout: FieldControlLayout,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FieldControlLayout {
+    Automatic,
+    Trailing,
 }
 
 /// The renderer-registry key: which Rust-type-shaped widget a field gets
@@ -44,7 +51,7 @@ pub struct SettingsFieldMetadata {
 /// `(serialized token, human label)` — labels are never the raw Rust variant
 /// name (the project's warning).
 #[derive(Clone, Copy)]
-pub enum FieldControl {
+pub(crate) enum FieldControl {
     Switch,
     Int {
         min: i64,
@@ -69,13 +76,13 @@ pub enum FieldControl {
     /// A short closed choice shown as a segmented control (`(token, label)`
     /// pairs, like [`Self::Select`]).
     Segmented(&'static [(&'static str, &'static str)]),
-    /// A bounded number shown as a slider with a value read-out. `step` and the
-    /// range are plain `f64`; `int` fields round to whole numbers.
+    /// An equally spaced bounded slider; integer fields round to whole numbers.
     Slider {
         min: f64,
         max: f64,
-        step: f64,
+        intervals: usize,
         int: bool,
+        ticks: bool,
     },
     /// A closed choice shown as radio-style preview tiles (Apple-style).
     Tiles(&'static [TileOption]),
@@ -91,7 +98,7 @@ pub enum FieldControl {
 /// value (for the interface-style bool: `"classic"` = `false`,
 /// `"glassy"` = `true`, see [`tile_token`]).
 #[derive(Clone, Copy)]
-pub struct TileOption {
+pub(crate) struct TileOption {
     pub token: &'static str,
     pub label: &'static str,
     pub preview: PreviewKind,
@@ -99,7 +106,7 @@ pub struct TileOption {
 
 /// The tile token a stored value selects. Strings select their own token; the
 /// `translucentSurfaces` bool selects `glassy` (true) or `classic` (false).
-pub fn tile_token(value: &Value) -> Option<&str> {
+pub(crate) fn tile_token(value: &Value) -> Option<&str> {
     match value {
         Value::String(token) => Some(token.as_str()),
         Value::Bool(true) => Some("glassy"),
@@ -110,7 +117,7 @@ pub fn tile_token(value: &Value) -> Option<&str> {
 
 /// The inverse of [`tile_token`] for a field whose stored type is a bool
 /// (interface style) or a string (everything else), decided by `current`.
-pub fn tile_value(current: Option<&Value>, token: &str) -> Value {
+pub(crate) fn tile_value(current: Option<&Value>, token: &str) -> Value {
     if matches!(current, Some(Value::Bool(_))) || matches!(token, "classic" | "glassy") {
         Value::Bool(token == "glassy")
     } else {
@@ -133,6 +140,19 @@ const COLOR_SCHEME_TILES: &[TileOption] = &[
         token: "dark",
         label: "Dark",
         preview: PreviewKind::ColorScheme(ColorSchemeChoice::Dark),
+    },
+];
+
+const SERVER_LIFETIME_TILES: &[TileOption] = &[
+    TileOption {
+        token: "tiedToApp",
+        label: "Stop with the app",
+        preview: PreviewKind::ServerLifetime(ServerLifetimeChoice::TiedToApp),
+    },
+    TileOption {
+        token: "detached",
+        label: "Keep running in the background",
+        preview: PreviewKind::ServerLifetime(ServerLifetimeChoice::Detached),
     },
 ];
 
@@ -183,7 +203,7 @@ const TAB_LOCATION_TILES: &[TileOption] = &[
 /// pointers), so the whole struct is too — cheap to copy out of the
 /// `Vec<AnyField>` wherever a render closure needs to outlive the borrow.
 #[derive(Clone, Copy)]
-pub struct AnyField {
+pub(crate) struct AnyField {
     /// Dot-separated path matching `SettingsStore::source_of`'s convention,
     /// e.g. `"terminal.terminalFontSize"` (rule 7: stable deep-link slugs).
     pub json_path: &'static str,
@@ -191,8 +211,7 @@ pub struct AnyField {
     pub meta: SettingsFieldMetadata,
     pub get: fn(&SettingsContent) -> Option<Value>,
     /// Returns `false` (rejecting the write) if `v` doesn't deserialize into
-    /// the field's real type — the same "wrong-typed value is rejected, not
-    /// stored" guarantee the old `PreferencesStore::set_value` had.
+    /// the field's real type.
     pub set: fn(&mut SettingsContent, Value) -> bool,
     /// Removes the field from a sparse layer. This is distinct from writing
     /// the default value: the layered store must be able to fall through to a
@@ -203,7 +222,7 @@ pub struct AnyField {
 impl AnyField {
     /// The area this field belongs to — the first `json_path` segment,
     /// matching a `labonair_settings_content::areas::AreaMeta::target_module`.
-    pub fn area(&self) -> &'static str {
+    pub(crate) fn area(&self) -> &'static str {
         self.json_path.split('.').next().unwrap_or("")
     }
 }
@@ -215,18 +234,19 @@ macro_rules! meta {
             description: $desc,
             unit: None,
             hint: None,
+            control_layout: FieldControlLayout::Automatic,
         }
     };
 }
 
 /// Add the small amount of context that makes numeric and delayed settings
-/// readable without turning the registry into a second schema. The base
-/// `field!` form remains the default for ordinary values.
+/// readable without turning the registry into a second schema.
 macro_rules! field_with_details {
-    ($area:ident.$field:ident, $json:literal, $control:expr, $title:expr, $desc:expr, $unit:expr, $hint:expr) => {{
+    ($area:ident.$field:ident, $json:literal, $control:expr, $title:expr, $desc:expr, $unit:expr, $hint:expr $(, $layout:expr)?) => {{
         let mut field = field!($area.$field, $json, $control, $title, $desc);
         field.meta.unit = Some($unit);
         field.meta.hint = Some($hint);
+        $(field.meta.control_layout = $layout;)?
         field
     }};
 }
@@ -310,7 +330,7 @@ macro_rules! agent_alert_field {
     };
 }
 
-/// The five typography settings of one role (ADR 0017). Every role gets the
+/// The five typography settings of one role (ADR 0010). Every role gets the
 /// same fields, in the same order, with the same controls; only the area, the
 /// copy and the numeric bounds differ. Keep new typography settings here so no
 /// role can gain one the others lack.
@@ -393,12 +413,14 @@ macro_rules! typography_fields {
     };
 }
 
+mod appearance_fields;
+
 /// Every `SettingsContent` value that is currently exposed as a Settings UI
-/// row. Compatibility-only data owned by another capability (for example
-/// saved hosts and keymap migration data) deliberately has no row here.
+/// row. Data owned by another capability (for example
+/// saved hosts) deliberately has no row here.
 /// Order is declaration order within each Settings area; page layout
 /// (`pages.rs`) decides on-screen placement, not this list.
-pub fn all_fields() -> Vec<AnyField> {
+pub(crate) fn all_fields() -> Vec<AnyField> {
     use FieldControl::{
         Color, Float, FontFamilyList, Int, Segmented, Select, SftpColumns, Slider, Switch, Text,
         Tiles,
@@ -438,7 +460,7 @@ pub fn all_fields() -> Vec<AnyField> {
             "sessionRestore",
             Switch,
             "Session restore",
-            "Reopen all tabs, SSH connections, SFTP paths and editor files on the next launch."
+            "Bring back tabs, SSH connections, SFTP paths and editor files on the next launch, and recreate terminal sessions (with scrollback) and resume agents such as claude or codex after the session server restarts."
         ),
         field!(
             general.control_socket,
@@ -446,6 +468,16 @@ pub fn all_fields() -> Vec<AnyField> {
             Select(&[("off", "Off"), ("on", "On")]),
             "Local control socket",
             "Allow same-user local CLI and automation clients to control this app."
+        ),
+        field_with_details!(
+            general.server_lifetime,
+            "serverLifetime",
+            Tiles(SERVER_LIFETIME_TILES),
+            "Server lifetime",
+            "Whether the Labonair server stops when the last app window closes. Sessions always live in the server either way.",
+            "",
+            "Applies the next time the app starts.",
+            FieldControlLayout::Trailing
         ),
         // ── appearance ──────────────────────────────────────────────────
         // Active app-theme selection and variant overrides remain persisted
@@ -487,7 +519,7 @@ pub fn all_fields() -> Vec<AnyField> {
         field_with_details!(
             appearance.pane_highlight_opacity,
             "paneHighlightOpacity",
-            Slider { min: 0.0, max: 100.0, step: 1.0, int: true },
+            Slider { min: 0.0, max: 100.0, intervals: 100, int: true, ticks: false },
             "Highlight opacity",
             "How opaque the active pane outline is.",
             "%",
@@ -520,7 +552,7 @@ pub fn all_fields() -> Vec<AnyField> {
         field!(
             appearance.corner_radius_scale,
             "cornerRadiusScale",
-            Slider { min: 0.5, max: 2.0, step: 0.05, int: false },
+            Slider { min: 0.5, max: 2.0, intervals: 30, int: false, ticks: false },
             "Corner radius scale",
             "Multiplier applied to the active theme's rounded corners (1.0 = unchanged)."
         ),
@@ -534,7 +566,7 @@ pub fn all_fields() -> Vec<AnyField> {
         field_with_details!(
             appearance.glass_transparency,
             "glassTransparency",
-            Slider { min: 0.0, max: 100.0, step: 1.0, int: true },
+            Slider { min: 0.0, max: 100.0, intervals: 100, int: true, ticks: false },
             "Glass transparency",
             "How see-through Glassy surfaces are.",
             "%",
@@ -543,7 +575,7 @@ pub fn all_fields() -> Vec<AnyField> {
         field_with_details!(
             appearance.glass_blur,
             "glassBlur",
-            Slider { min: 0.0, max: 100.0, step: 1.0, int: true },
+            Slider { min: 0.0, max: 100.0, intervals: 100, int: true, ticks: false },
             "Glass blur",
             "How strongly the desktop behind Glassy surfaces is blurred.",
             "%",
@@ -562,13 +594,6 @@ pub fn all_fields() -> Vec<AnyField> {
             Switch,
             "Fill available space",
             "Tabs share the whole tab strip equally. Off sizes each tab to its title, up to a maximum."
-        ),
-        field!(
-            appearance.tab_bar_background,
-            "tabBarBackground",
-            Switch,
-            "Tab bar background",
-            "Draw the backdrop strip behind the row of tabs. The tabs keep their own backgrounds either way."
         ),
         field!(
             appearance.tab_shape,
@@ -607,13 +632,6 @@ pub fn all_fields() -> Vec<AnyField> {
             "Lines of history kept per terminal.",
             "lines",
             "Higher values use more memory."
-        ),
-        field!(
-            terminal.session_scrollback_lines,
-            "sessionScrollbackLines",
-            Int { min: 0, max: 100_000, step: 500 },
-            "Persisted scrollback lines",
-            "Rows of history saved per pane on quit and replayed on the next launch (0 = all)."
         ),
         field_with_details!(
             terminal.scrollback_max_size_mb,
@@ -738,29 +756,11 @@ pub fn all_fields() -> Vec<AnyField> {
         field_with_details!(
             terminal.terminal_opacity,
             "terminalOpacity",
-            Slider { min: 20.0, max: 100.0, step: 5.0, int: true },
+            Slider { min: 20.0, max: 100.0, intervals: 16, int: true, ticks: false },
             "Background opacity",
             "Terminal background opacity (100 = opaque).",
             "%",
             "Applies to terminal background surfaces."
-        ),
-        field_with_details!(
-            terminal.terminal_padding_x,
-            "terminalPaddingX",
-            Int { min: -1, max: 64, step: 1 },
-            "Horizontal padding",
-            "Space left and right of the terminal text, scaled with the UI density.",
-            "px",
-            "-1 is automatic: the pane layout decides."
-        ),
-        field_with_details!(
-            terminal.terminal_padding_y,
-            "terminalPaddingY",
-            Int { min: -1, max: 64, step: 1 },
-            "Vertical padding",
-            "Space above and below the terminal text, scaled with the UI density.",
-            "px",
-            "-1 is automatic: the pane layout decides."
         ),
         field_with_details!(
             terminal.terminal_minimum_contrast,
@@ -784,32 +784,6 @@ pub fn all_fields() -> Vec<AnyField> {
             Text,
             "Shell arguments",
             "Extra arguments appended to the shell, space-separated."
-        ),
-        field_with_details!(
-            terminal.session_host,
-            "sessionHost",
-            Segmented(&[
-                ("app", "Tied to the app"),
-                ("detached", "Keep running in the background")
-            ]),
-            "Session host",
-            "Whether new terminal, SSH and SFTP sessions end with the app or keep running in a background host and can be re-attached.",
-            "",
-            "Only applies to newly opened sessions; existing sessions keep their mode."
-        ),
-        field!(
-            terminal.resume_on_restore,
-            "resumeOnRestore",
-            Segmented(&[("off", "Off"), ("ask", "Ask"), ("auto", "Automatic")]),
-            "Resume on restore",
-            "Re-run the program that was in the foreground (for example claude or codex) when a terminal is restored. Ask shows a one-click banner in the pane."
-        ),
-        field!(
-            terminal.orphan_sessions,
-            "orphanSessions",
-            Segmented(&[("ask", "Ask"), ("open", "Open"), ("ignore", "Ignore")]),
-            "Background sessions at startup",
-            "What to do with sessions in the background host that no open terminal holds. Ask shows one notification to open or manage them; Open adds them as tabs; Ignore leaves them. Ended sessions are always cleared."
         ),
         field!(
             terminal.agent_integrations,
@@ -886,42 +860,14 @@ pub fn all_fields() -> Vec<AnyField> {
             "Finished: tab badge",
             "Mark the tab when an agent finishes its work."
         ),
-        {
-            // Shows the legacy switch while the new key is unset; Reset
-            // removes both.
-            let mut field = agent_alert_field!(
-                done,
-                "done",
-                notification,
-                "notification",
-                "Finished: notification",
-                "Notify when an agent finishes its work."
-            );
-            field.get = |c| {
-                c.terminal
-                    .agent_status_alerts
-                    .as_ref()
-                    .and_then(|a| a.done.as_ref())
-                    .and_then(|a| a.notification)
-                    .or(c.terminal.agent_integration_notify)
-                    .map(Value::Bool)
-            };
-            field.clear = |c| {
-                c.terminal.agent_integration_notify = None;
-                if let Some(alerts) = &mut c.terminal.agent_status_alerts {
-                    if let Some(done) = &mut alerts.done {
-                        done.notification = None;
-                        if *done == Default::default() {
-                            alerts.done = None;
-                        }
-                    }
-                    if *alerts == Default::default() {
-                        c.terminal.agent_status_alerts = None;
-                    }
-                }
-            };
-            field
-        },
+        agent_alert_field!(
+            done,
+            "done",
+            notification,
+            "notification",
+            "Finished: notification",
+            "Notify when an agent finishes its work."
+        ),
         agent_alert_field!(
             done,
             "done",
@@ -1520,14 +1466,14 @@ pub fn all_fields() -> Vec<AnyField> {
             "editorSelectionsMenu",
             Switch,
             "Selections menu",
-            "Show selection and multi-cursor actions in the editor toolbar."
+            "Show selection and multi-cursor actions in the editor pane header."
         ),
         field!(
             editor.editor_toolbar_breadcrumbs,
             "editorToolbarBreadcrumbs",
             Switch,
             "Breadcrumbs",
-            "Show the file path and current symbol in the editor toolbar."
+            "Show the file path and current symbol in the editor pane header."
         ),
         field!(
             editor.editor_toolbar_quick_actions,
@@ -2085,6 +2031,7 @@ pub fn all_fields() -> Vec<AnyField> {
             "Ask for confirmation before a forward listens on a non-loopback address."
         ),
     ];
+    fields.extend(appearance_fields::fields());
     fields.extend(typography_fields!(
         appearance,
         family: (app_font_family, "appFontFamily"),
@@ -2126,7 +2073,7 @@ pub fn all_fields() -> Vec<AnyField> {
         .filter(|f| {
             !matches!(
                 f.json_path,
-                "terminal.sessionHost" | "terminal.detachedScrollbackLines"
+                "general.serverLifetime" | "terminal.detachedScrollbackLines"
             )
         })
         .collect();
@@ -2152,19 +2099,6 @@ mod tests {
                 "field `{}` has unknown area `{}`",
                 f.json_path,
                 f.area()
-            );
-        }
-    }
-
-    #[test]
-    fn json_paths_are_unique() {
-        let fields = all_fields();
-        let mut seen = HashSet::new();
-        for f in &fields {
-            assert!(
-                seen.insert(f.json_path),
-                "duplicate json_path `{}`",
-                f.json_path
             );
         }
     }
@@ -2694,8 +2628,7 @@ mod tests {
         assert_eq!(content.terminal.agent_status_alerts, None);
 
         let done = find("terminal.agentStatusAlerts.done.notification");
-        content.terminal.agent_integration_notify = Some(false);
-        assert_eq!((done.get)(&content), Some(Value::Bool(false)));
+        assert_eq!((done.get)(&content), None);
         assert!((done.set)(&mut content, Value::Bool(true)));
         assert_eq!((done.get)(&content), Some(Value::Bool(true)));
         (done.clear)(&mut content);
@@ -2713,7 +2646,7 @@ mod tests {
     }
 
     #[test]
-    fn terminal_padding_and_minimum_contrast_are_bounded_number_rows() {
+    fn pane_padding_and_minimum_contrast_are_bounded_number_rows() {
         let fields = all_fields();
         let find = |path: &str| {
             fields
@@ -2723,7 +2656,7 @@ mod tests {
                 .unwrap()
         };
         let mut content = SettingsContent::defaults();
-        for path in ["terminal.terminalPaddingX", "terminal.terminalPaddingY"] {
+        for path in ["appearance.panePaddingX", "appearance.panePaddingY"] {
             let padding = find(path);
             assert!(matches!(
                 padding.control,
@@ -2819,3 +2752,7 @@ mod tests {
         assert_eq!((personalize.get)(&content), Some(Value::Bool(false)));
     }
 }
+
+#[cfg(test)]
+#[path = "schema/field_registry_tests.rs"]
+mod field_registry_tests;

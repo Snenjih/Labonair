@@ -3,7 +3,7 @@
 
 //! `AREAS` — the single place a new top-level settings category is
 //! registered (`docs/settings.md` §3). No UI here, only data;
-//! `T19-004` (the disclosure-nav renderer) and `T19-007` (search) consume
+//! the settings UI (disclosure-nav renderer and search) consumes
 //! this list.
 
 /// Whether a category's page is mechanically generated from a
@@ -19,7 +19,7 @@ pub enum AreaKind {
 /// One top-level settings category.
 #[derive(Clone, Copy, Debug)]
 pub struct AreaMeta {
-    /// Stable identifier for this category (used by deep links, `T19-007`
+    /// Stable identifier for this category (used by deep links,
     /// search, and this module's own consistency test).
     pub key: &'static str,
     pub title: &'static str,

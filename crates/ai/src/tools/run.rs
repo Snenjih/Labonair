@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Snenjih
 
-//! Agent tool-execution loop + approval orchestration (T11-004).
+//! Agent tool-execution loop + approval orchestration.
 //!
 //! After a model turn produces tool calls, [`ToolTurn::begin`] auto-executes
 //! the read-only ones and holds the mutating ones for user approval. The UI

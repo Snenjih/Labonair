@@ -2,8 +2,7 @@
 // Copyright (C) 2026 Snenjih
 
 //! Small pure helpers for the Settings UI. The `Settings` -> `ThemeStore`
-//! bridge that used to live here moved to `labonair-theme-ui` in R08-005 so
-//! the Settings UI stays a values-only editor.
+//! bridge lives in `labonair-theme-ui`, so the Settings UI stays a values-only editor.
 
 pub(crate) fn char_of(ks: &gpui::Keystroke) -> Option<String> {
     ks.key_char

@@ -6,3 +6,9 @@ license = "GPL-3.0-or-later"
 
 [dependencies]
 rusqlite = { workspace = true }
+
+[dev-dependencies]
+uuid = { workspace = true }
+
+[lints]
+workspace = true

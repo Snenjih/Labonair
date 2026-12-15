@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Snenjih
 
-//! `keymap.json` — parsing, layered merging and validation (T19-008).
+//! `keymap.json` — parsing, layered merging and validation.
 //!
 //! Pure data/logic, decoupled from the palette view's `CommandId`
 //! on purpose (see `docs/architecture.md` §2 dependency rules: this crate must
@@ -23,17 +23,15 @@
 //! A binding may also carry one string argument, written as a two-element
 //! array: `"cmd-l": ["terminal::SendKeystroke", "ctrl-l"]`. Only the actions in
 //! [`ARGUMENT_ACTIONS`] take one. Commands take an argument object instead,
-//! `["namespace::Action", { ... }]`, checked against their schema (ADR 0034).
+//! `["namespace::Action", { ... }]`, checked against their schema (ADR 0005).
 //!
 //! A block with `"mode": "<name>"` only applies while that key mode is active,
-//! and may set `"exclusive": true` to swallow unbound keys (ADR 0033).
+//! and may set `"exclusive": true` to swallow unbound keys.
 //!
 //! Chords need no bespoke parser: a keystrokes string is just passed through
 //! space-joined to `gpui::KeyBinding::new`/`load`, which already splits it.
 
-use labonair_command_palette_core::{
-    canonical_action_name, is_runtime_action_name, ArgSchema, CommandDescriptor,
-};
+use labonair_commands_core::{is_runtime_action_name, ArgSchema, CommandDescriptor};
 use serde_json::Value;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -74,10 +72,10 @@ pub struct KeymapBlock {
     /// String argument of an argument-taking action, keyed by the binding's
     /// keystrokes (as written).
     pub args: BTreeMap<String, String>,
-    /// Typed command arguments (`["ns::Action", {...}]`, ADR 0034), keyed
+    /// Typed command arguments (`["ns::Action", {...}]`, ADR 0005), keyed
     /// like [`Self::args`].
     pub params: BTreeMap<String, Value>,
-    /// Key mode the bindings belong to (ADR 0033); `None` = normal keymap.
+    /// Key mode the bindings belong to; `None` = normal keymap.
     pub mode: Option<String>,
     /// Whether the block's mode swallows unbound keys; `None` = not stated.
     pub exclusive: Option<bool>,
@@ -93,8 +91,7 @@ pub struct KeymapFile(pub Vec<KeymapBlock>);
 pub enum KeybindSource {
     Default,
     /// Reserved for a future VS Code / JetBrains preset layer
-    /// (`BaseKeymap`, not implemented by this task — see the task's
-    /// `## Notizen`).
+    /// (`BaseKeymap`, not implemented yet).
     BaseKeymap,
     User,
     /// Runtime-only bindings contributed by the active user `init.lua`.
@@ -169,7 +166,8 @@ impl KeymapDocument {
 /// runtime will keep using its last valid layer until the next valid reload.
 pub fn save_user_keymap_document(source: &str) -> Result<PathBuf, String> {
     let path = ensure_user_keymap_file()?;
-    std::fs::write(&path, source).map_err(|error| error.to_string())?;
+    labonair_util::fs::atomic_write(&path, source.as_bytes(), None)
+        .map_err(|error| error.to_string())?;
     Ok(path)
 }
 
@@ -246,8 +244,7 @@ pub fn append_user_binding_override(
 /// in `context`, leaving all other source text (comments, unrelated bindings)
 /// untouched. This is the keymap surface's "Reset to default".
 ///
-/// Matching is by resolved command identity, so a user file that used a
-/// migration alias is still reset by its canonical command. A `"<chord>": null`
+/// Matching is by resolved command identity. A `"<chord>": null`
 /// entry is removed when its chord matches one of `default_keystrokes`, which
 /// is how an explicit user unbind of a shipped default is undone. A block that
 /// would be left with no bindings is removed whole.
@@ -274,12 +271,6 @@ pub fn remove_user_binding_override(
         return Ok(source.to_string());
     };
 
-    let canonical = |name: &str| -> String {
-        labonair_command_palette_core::canonical_action_name(name)
-            .unwrap_or(name)
-            .to_owned()
-    };
-    let target = canonical(action);
     let wanted_context = context.map(str::to_string);
     let wanted_context = normalize_context(&wanted_context);
     let default_norm: Vec<String> = default_keystrokes
@@ -325,13 +316,11 @@ pub fn remove_user_binding_override(
             .filter(|prop| {
                 let chord = prop.name.as_str();
                 match &prop.value {
-                    jsonc_parser::ast::Value::StringLit(lit) => {
-                        canonical(lit.value.as_ref()) == target
-                    }
+                    jsonc_parser::ast::Value::StringLit(lit) => lit.value.as_ref() == action,
                     jsonc_parser::ast::Value::Array(items) => matches!(
                         items.elements.first(),
                         Some(jsonc_parser::ast::Value::StringLit(lit))
-                            if canonical(lit.value.as_ref()) == target
+                            if lit.value.as_ref() == action
                     ),
                     jsonc_parser::ast::Value::NullKeyword(_) => {
                         default_norm.contains(&normalize_chord(chord))
@@ -803,8 +792,7 @@ pub fn validate_arguments<'a>(
     for block in &file.0 {
         for (keystrokes, action) in &block.bindings {
             let Some(action) = action else { continue };
-            let name = canonical_action_name(action).unwrap_or(action);
-            let Some(schema) = schemas.get(name) else {
+            let Some(schema) = schemas.get(action.as_str()) else {
                 continue;
             };
             // A string argument on a command is already reported.
@@ -836,6 +824,22 @@ pub fn default_asset() -> &'static str {
     }
 }
 
+/// Every command action name the shipped default keymaps bind (all
+/// platforms), without the argument actions and key-mode actions.
+pub fn default_asset_actions() -> BTreeSet<String> {
+    [
+        include_str!("../assets/keymaps/default-macos.json"),
+        include_str!("../assets/keymaps/default-linux.json"),
+    ]
+    .into_iter()
+    .filter_map(|text| parse_keymap_jsonc(text).ok())
+    .flat_map(|file| file.0)
+    .flat_map(|block| block.bindings)
+    .filter_map(|(_, action)| action)
+    .filter(|action| !ARGUMENT_ACTIONS.contains(&action.as_str()))
+    .collect()
+}
+
 /// Where the user's `keymap.json` lives (`~/.config/labonair/keymap.json`).
 pub fn user_keymap_path() -> PathBuf {
     labonair_filesystem::paths::config_dir().join("keymap.json")
@@ -843,7 +847,7 @@ pub fn user_keymap_path() -> PathBuf {
 
 /// Create the user `keymap.json` with an empty-array scaffold if it doesn't
 /// exist yet (never overwrites an existing file), and return its path. Used
-/// by the "Open Keymap (JSON)" command (T19-008), mirroring
+/// by the "Open Keymap (JSON)" command, mirroring
 /// [`crate::ensure_user_settings_file`].
 pub fn ensure_user_keymap_file() -> Result<PathBuf, String> {
     let path = user_keymap_path();
@@ -885,9 +889,8 @@ pub fn effective_bindings(known_actions: &BTreeSet<&'static str>) -> Vec<Effecti
 }
 
 /// Load the effective file bindings while incorporating defaults contributed
-/// by owner command providers. The built-in JSON remains a migration-stable
-/// compatibility layer; provider defaults are applied after it and before the
-/// user layer.
+/// by owner command providers. The built-in JSON is the base layer; provider
+/// defaults are applied after it and before the user layer.
 pub fn effective_bindings_with_defaults(
     known_actions: &BTreeSet<&'static str>,
     owner_defaults: &[crate::runtime::KeymapBinding],
@@ -908,6 +911,63 @@ pub fn effective_bindings_with_script(
     descriptors: &[CommandDescriptor],
     script: &KeymapFile,
 ) -> Vec<EffectiveBinding> {
+    let user_text = std::fs::read_to_string(user_keymap_path()).ok();
+    effective_bindings_with_script_source(
+        known_actions,
+        owner_defaults,
+        descriptors,
+        script,
+        user_text.as_deref(),
+    )
+}
+
+/// Merge already-read user keymap text with built-in, owner, and script layers.
+/// The caller can read the file away from the foreground thread and pass its
+/// result here for validation and recovery.
+pub fn effective_bindings_with_script_source(
+    known_actions: &BTreeSet<&'static str>,
+    owner_defaults: &[crate::runtime::KeymapBinding],
+    descriptors: &[CommandDescriptor],
+    script: &KeymapFile,
+    user_text: Option<&str>,
+) -> Vec<EffectiveBinding> {
+    effective_bindings_with_script_source_state(
+        known_actions,
+        owner_defaults,
+        descriptors,
+        script,
+        user_text,
+        true,
+    )
+}
+
+/// Merge already-read user text without changing the last successful reload
+/// state. Query paths use this while reloads own recovery-state updates.
+pub fn effective_bindings_with_script_source_readonly(
+    known_actions: &BTreeSet<&'static str>,
+    owner_defaults: &[crate::runtime::KeymapBinding],
+    descriptors: &[CommandDescriptor],
+    script: &KeymapFile,
+    user_text: Option<&str>,
+) -> Vec<EffectiveBinding> {
+    effective_bindings_with_script_source_state(
+        known_actions,
+        owner_defaults,
+        descriptors,
+        script,
+        user_text,
+        false,
+    )
+}
+
+fn effective_bindings_with_script_source_state(
+    known_actions: &BTreeSet<&'static str>,
+    owner_defaults: &[crate::runtime::KeymapBinding],
+    descriptors: &[CommandDescriptor],
+    script: &KeymapFile,
+    user_text: Option<&str>,
+    remember: bool,
+) -> Vec<EffectiveBinding> {
     let default = match parse_keymap_jsonc(default_asset()) {
         Ok(file) => file,
         Err(error) => {
@@ -916,7 +976,7 @@ pub fn effective_bindings_with_script(
         }
     };
     let owner_default_file = owner_defaults_file(owner_defaults);
-    let user = load_user_keymap(known_actions, descriptors);
+    let user = load_user_keymap_source(known_actions, descriptors, user_text, remember);
     merge_keymaps(&[
         (KeybindSource::Default, &default),
         (KeybindSource::Default, &owner_default_file),
@@ -947,18 +1007,22 @@ fn owner_defaults_file(bindings: &[crate::runtime::KeymapBinding]) -> KeymapFile
     )
 }
 
-fn load_user_keymap(
+fn load_user_keymap_source(
     known_actions: &BTreeSet<&'static str>,
     descriptors: &[CommandDescriptor],
+    text: Option<&str>,
+    remember: bool,
 ) -> KeymapFile {
     let path = user_keymap_path();
-    let Ok(text) = std::fs::read_to_string(&path) else {
-        LAST_ISSUES.with(|issues| issues.borrow_mut().clear());
-        LAST_GOOD_USER.with(|file| *file.borrow_mut() = KeymapFile::default());
+    let Some(text) = text else {
+        if remember {
+            LAST_ISSUES.with(|issues| issues.borrow_mut().clear());
+            LAST_GOOD_USER.with(|file| *file.borrow_mut() = KeymapFile::default());
+        }
         return KeymapFile::default();
     };
 
-    let mut document = KeymapDocument::from_source(text, known_actions);
+    let mut document = KeymapDocument::from_source(text.to_owned(), known_actions);
     document.check_arguments(descriptors);
     match document.parsed {
         Ok(file) => {
@@ -971,11 +1035,15 @@ fn load_user_keymap(
                     path = %path.display(),
                     "keymap.json has validation errors — keeping the last good keymap"
                 );
-                LAST_ISSUES.with(|current| *current.borrow_mut() = document.issues);
+                if remember {
+                    LAST_ISSUES.with(|current| *current.borrow_mut() = document.issues);
+                }
                 LAST_GOOD_USER.with(|previous| previous.borrow().clone())
             } else {
-                LAST_ISSUES.with(|current| *current.borrow_mut() = document.issues);
-                LAST_GOOD_USER.with(|previous| *previous.borrow_mut() = file.clone());
+                if remember {
+                    LAST_ISSUES.with(|current| *current.borrow_mut() = document.issues);
+                    LAST_GOOD_USER.with(|previous| *previous.borrow_mut() = file.clone());
+                }
                 file
             }
         }
@@ -985,7 +1053,9 @@ fn load_user_keymap(
                 error = %error,
                 "keymap.json is not valid JSON/JSONC — keeping the last good keymap"
             );
-            LAST_ISSUES.with(|current| *current.borrow_mut() = document.issues);
+            if remember {
+                LAST_ISSUES.with(|current| *current.borrow_mut() = document.issues);
+            }
             LAST_GOOD_USER.with(|previous| previous.borrow().clone())
         }
     }
@@ -995,13 +1065,6 @@ fn load_user_keymap(
 mod tests {
     use super::*;
     use gpui::{KeyBindingContextPredicate, KeyContext, Keystroke};
-
-    #[test]
-    fn bindings_to_removed_commands_stay_valid() {
-        let known = labonair_command_palette_core::compatibility_action_names();
-        let text = r#"[{"bindings": {"cmd-alt-h": "view::ToggleZenModeHeader"}}]"#;
-        assert!(KeymapDocument::from_source(text, &known).is_valid());
-    }
 
     #[test]
     fn chord_keystrokes_all_parse_individually() {
@@ -1078,13 +1141,24 @@ mod tests {
     }
 
     #[test]
-    fn unknown_action_reports_correct_line() {
-        let text = "[\n  { \"bindings\": { \"cmd-t\": \"bogus::Action\" } }\n]\n";
+    fn a_binding_to_an_unknown_core_command_is_an_error() {
+        let text = "[\n  { \"bindings\": { \"cmd-t\": \"tab::Missing\" } }\n]\n";
         let file = parse_keymap_jsonc(text).unwrap();
         let known: BTreeSet<&str> = BTreeSet::new();
         let issues = validate_keymap(&file, &known, text);
         assert_eq!(issues.len(), 1);
         assert_eq!(issues[0].severity, Severity::Error);
+        assert_eq!(issues[0].line, 2);
+    }
+
+    #[test]
+    fn a_binding_to_an_unknown_runtime_command_is_a_warning() {
+        let text = "[\n  { \"bindings\": { \"cmd-t\": \"user::Missing\" } }\n]\n";
+        let file = parse_keymap_jsonc(text).unwrap();
+        let known: BTreeSet<&str> = BTreeSet::new();
+        let issues = validate_keymap(&file, &known, text);
+        assert_eq!(issues.len(), 1);
+        assert_eq!(issues[0].severity, Severity::Warning);
         assert_eq!(issues[0].line, 2);
     }
 
@@ -1164,7 +1238,7 @@ mod tests {
 
     #[test]
     fn command_argument_objects_are_validated_against_the_schema() {
-        use labonair_command_palette_core::{ArgKind, ArgSpec, CommandId};
+        use labonair_commands_core::{ArgKind, ArgSpec, CommandId};
 
         let descriptor = CommandDescriptor::new(CommandId::new("user::Say"), "Say", "User")
             .with_arg(ArgSpec::required("text", ArgKind::String, "Text"));
@@ -1378,8 +1452,8 @@ mod tests {
     fn owner_defaults_materialize_as_a_default_file_layer() {
         let file = owner_defaults_file(&[crate::runtime::KeymapBinding::in_context(
             "cmd-f",
-            labonair_command_palette_core::CommandId::Find,
-            labonair_command_palette_core::CommandContext::Editor,
+            labonair_commands_core::CommandId::new("search::Toggle"),
+            labonair_commands_core::CommandContext::Editor,
         )]);
 
         assert_eq!(file.0[0].context.as_deref(), Some("Editor"));
@@ -1500,69 +1574,6 @@ mod tests {
                 .unwrap();
         assert!(!updated.contains("cmd-f"));
         assert!(parse_keymap_jsonc(&updated).is_ok());
-    }
-
-    #[test]
-    fn remove_user_binding_override_matches_migration_aliases() {
-        let canonical = labonair_command_palette_core::CommandId::OpenKeymapJson.action_name();
-        let source = "[{ \"bindings\": { \"cmd-k cmd-s\": \"zed::OpenKeymap\" } }]";
-        let updated = remove_user_binding_override(source, None, canonical, &[]).unwrap();
-        assert!(!updated.contains("zed::OpenKeymap"));
-    }
-
-    #[test]
-    fn user_keymap_with_legacy_names_loads_and_binds_to_the_new_ids() {
-        use labonair_command_palette_core::{
-            compatibility_action_names, known_action_names, CommandId,
-        };
-        let source = r#"[{ "context": "Editor", "bindings": {
-            "cmd-alt-up": "editor.add-cursor-above",
-            "cmd-k cmd-s": "zed::OpenKeymap",
-            "cmd-1": "image_viewer::ZoomToFit",
-            "cmd-2": "connections::OpenHosts",
-            "cmd-3": "diff::CopySelection"
-        } }]"#;
-        let mut known = known_action_names();
-        known.extend(compatibility_action_names());
-        let file = parse_keymap_jsonc(source).unwrap();
-        assert!(validate_keymap(&file, &known, source).is_empty());
-        let effective = merge_keymaps(&[(KeybindSource::User, &file)]);
-        let bound: Vec<_> = effective
-            .iter()
-            .map(|b| labonair_command_palette_core::canonical_action_name(&b.action))
-            .collect();
-        assert_eq!(
-            bound,
-            vec![
-                Some("editor::AddCursorAbove"),
-                Some(CommandId::OpenKeymapJson.action_name()),
-                Some(CommandId::PreviewImageZoomToFit.action_name()),
-                Some(CommandId::OpenHosts.action_name()),
-                Some(CommandId::GitCopySelection.action_name()),
-            ]
-        );
-    }
-
-    #[test]
-    fn default_keymaps_use_only_current_action_names() {
-        let known = labonair_command_palette_core::known_action_names();
-        for text in [
-            include_str!("../assets/keymaps/default-macos.json"),
-            include_str!("../assets/keymaps/default-linux.json"),
-        ] {
-            let file = parse_keymap_jsonc(text).unwrap();
-            for action in file
-                .0
-                .iter()
-                .flat_map(|b| b.bindings.iter())
-                .filter_map(|(_, a)| a.as_deref())
-            {
-                assert!(
-                    known.contains(action) || ARGUMENT_ACTIONS.contains(&action),
-                    "default keymap uses non-current action `{action}`"
-                );
-            }
-        }
     }
 
     #[test]

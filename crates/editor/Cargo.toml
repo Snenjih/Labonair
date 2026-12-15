@@ -9,11 +9,14 @@ name = "labonair-editor-lsp-fixture"
 path = "src/bin/lsp_fixture.rs"
 
 [dependencies]
+labonair-util = { path = "../util" }
+tracing = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 tokio = { workspace = true }
 # gpui not needed by the core editing model; the GPUI view lives in labonair-ui.
 labonair-command-palette-core = { path = "../command-palette-core" }
+labonair-commands-core = { path = "../commands-core" }
 
 # The editor's canonical text store. Ropey's cheap structural clones allow
 # immutable snapshots and transaction history without full-document copies.
@@ -45,3 +48,6 @@ tree-sitter-cpp = "0.23"
 tree-sitter-java = "0.23"
 tree-sitter-yaml = "0.7"
 tree-sitter-html = "0.23"
+
+[lints]
+workspace = true

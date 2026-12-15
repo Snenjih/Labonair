@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Snenjih
 
-//! App-wide error catalog (T15-002).
+//! App-wide error catalog.
 //!
 //! [`LabonairError`] is the single structured error type application modules surface
 //! to the UI layer. Every variant carries a human-readable detail string and,
@@ -36,7 +36,6 @@ pub enum LabonairError {
     #[error("Internal error: {0}")]
     Internal(String),
 
-    // --- catalog additions (T15-002) ---
     /// A required session / connection is not established (or was already
     /// removed). Distinct from [`LabonairError::NetworkError`]: nothing failed
     /// on the wire, there simply is no live session to use.

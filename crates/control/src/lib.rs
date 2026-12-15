@@ -4,6 +4,7 @@
 //! Same-user local control protocol and private Unix socket transport.
 
 use labonair_automation_core::AutomationEvent;
+use labonair_commands_core::CommandTarget;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -14,6 +15,9 @@ use std::pin::Pin;
 use std::sync::{Arc, RwLock};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
 use tokio_util::sync::CancellationToken;
+
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_support;
 
 pub const PROTOCOL_VERSION: u16 = 1;
 pub const MAX_FRAME_BYTES: usize = 1024 * 1024;
@@ -161,10 +165,83 @@ pub struct MethodDescriptor {
 type HandlerFuture = Pin<Box<dyn Future<Output = Result<Value, ErrorObject>> + Send>>;
 type Handler = Arc<dyn Fn(Value) -> HandlerFuture + Send + Sync>;
 
+pub type ControlFuture = HandlerFuture;
+
+/// Timeout of `command.run` when the request carries no `timeoutMs`.
+pub const DEFAULT_RUN_TIMEOUT_MS: u64 = 30_000;
+/// Largest `timeoutMs` a `command.run` request may ask for.
+pub const MAX_RUN_TIMEOUT_MS: u64 = 600_000;
+
+/// The ways a control method reaches the running app. The composition root
+/// implements it; owners register their methods against it.
+pub trait ControlDispatch: Send + Sync + 'static {
+    /// Runs one registered command against `target` through its owner handler.
+    /// The app answers with the `timeout` code once `timeout_ms` has passed;
+    /// owner work already started keeps running.
+    fn run(
+        &self,
+        command: String,
+        args: Value,
+        target: CommandTarget,
+        timeout_ms: u64,
+    ) -> ControlFuture;
+    /// Returns current command descriptors in the public `command.list` shape.
+    fn describe(&self) -> ControlFuture;
+}
+
+pub type Dispatch = Arc<dyn ControlDispatch>;
+
+/// Parses the optional `target` object of a request.
+pub fn target_from_params(params: &Value) -> Result<CommandTarget, ErrorObject> {
+    let target_value = params
+        .get("target")
+        .cloned()
+        .unwrap_or_else(|| serde_json::json!({}));
+    if !target_value.is_object() {
+        return Err(invalid_params("`target` must be an object"));
+    }
+    if target_value.as_object().is_some_and(|target| {
+        target
+            .keys()
+            .any(|key| !["space", "tab", "pane"].contains(&key.as_str()))
+    }) {
+        return Err(invalid_params(
+            "target accepts only `space`, `tab`, and `pane`",
+        ));
+    }
+    let target_field = |key: &str| -> Result<Option<String>, ErrorObject> {
+        match target_value.get(key) {
+            None => Ok(None),
+            Some(Value::String(value)) => Ok(Some(value.clone())),
+            Some(_) => Err(invalid_params(format!("target `{key}` must be a string"))),
+        }
+    };
+    Ok(CommandTarget {
+        space: target_field("space")?,
+        tab: target_field("tab")?,
+        pane: target_field("pane")?,
+    })
+}
+
+/// Rejects any request parameter outside `allowed`.
+pub fn reject_unknown_params(params: &Value, allowed: &[&str]) -> Result<(), ErrorObject> {
+    if params
+        .as_object()
+        .is_some_and(|object| object.keys().any(|key| !allowed.contains(&key.as_str())))
+    {
+        return Err(invalid_params(format!(
+            "parameters accept only: {}",
+            allowed.join(", ")
+        )));
+    }
+    Ok(())
+}
+
 #[derive(Clone, Default)]
 pub struct ControlService {
     events: labonair_automation_core::EventHub,
     methods: Arc<RwLock<BTreeMap<String, (MethodDescriptor, Handler)>>>,
+    dispatch: Arc<RwLock<Option<Dispatch>>>,
 }
 
 impl ControlService {
@@ -172,7 +249,14 @@ impl ControlService {
         Self {
             events,
             methods: Arc::default(),
+            dispatch: Arc::default(),
         }
+    }
+
+    /// Connects the owner command dispatcher used by the built-in command methods.
+    pub fn set_dispatch(&self, dispatch: Dispatch) -> Result<(), String> {
+        *self.dispatch.write().map_err(|error| error.to_string())? = Some(dispatch);
+        Ok(())
     }
 
     pub fn register<F, Fut>(&self, descriptor: MethodDescriptor, handler: F) -> Result<(), String>
@@ -186,7 +270,12 @@ impl ControlService {
         }
         if matches!(
             name.as_str(),
-            "api.list" | "api.describe" | "server.version" | "events.subscribe"
+            "api.list"
+                | "api.describe"
+                | "server.version"
+                | "events.subscribe"
+                | "command.list"
+                | "command.run"
         ) {
             return Err(format!("control method is reserved: {name}"));
         }
@@ -197,6 +286,20 @@ impl ControlService {
         }
         methods.insert(name, (descriptor, handler));
         Ok(())
+    }
+
+    /// Answers one request as a connected client would receive it.
+    pub async fn call(&self, method: &str, params: Value) -> Result<Value, ErrorObject> {
+        let request = Request {
+            id: Value::Null,
+            method: method.to_owned(),
+            params,
+        };
+        let response = self.dispatch(request, &mut None).await;
+        match response.error {
+            Some(error) => Err(error),
+            None => Ok(response.result.unwrap_or(Value::Null)),
+        }
     }
 
     pub fn descriptors(&self) -> Result<Vec<MethodDescriptor>, String> {
@@ -369,6 +472,29 @@ impl ControlService {
                     ))),
                 }
             }
+            "command.list" => {
+                let result = if !request.params.is_object() {
+                    Err(invalid_params("command.list params must be an object"))
+                } else {
+                    reject_unknown_params(&request.params, &[]).and_then(|()| {
+                        self.dispatch
+                            .read()
+                            .map_err(|error| internal_error(error.to_string()))?
+                            .as_ref()
+                            .cloned()
+                            .ok_or_else(|| ErrorObject {
+                                code: "unavailable".into(),
+                                message: "the app command dispatcher is unavailable".into(),
+                                data: None,
+                            })
+                    })
+                };
+                match result {
+                    Ok(dispatch) => dispatch.describe().await,
+                    Err(error) => Err(error),
+                }
+            }
+            "command.run" => self.run_command(request.params).await,
             method => {
                 let handler = self.methods.read().ok().and_then(|methods| {
                     methods.get(method).map(|(_, handler)| Arc::clone(handler))
@@ -383,14 +509,65 @@ impl ControlService {
                 }
             }
         };
-        match result {
+        let response = match result {
             Ok(result) => Response {
-                id,
+                id: id.clone(),
                 result: Some(result),
                 error: None,
             },
             Err(error) => error_response(id, error),
+        };
+        if encode_line(&ServerMessage::Response(response.clone())).is_ok() {
+            response
+        } else {
+            error_response(
+                response.id,
+                ErrorObject {
+                    code: "failed".into(),
+                    message: "result exceeds the frame limit".into(),
+                    data: None,
+                },
+            )
         }
+    }
+
+    async fn run_command(&self, params: Value) -> Result<Value, ErrorObject> {
+        reject_unknown_params(&params, &["command", "args", "target", "timeoutMs"])?;
+        let command = params
+            .get("command")
+            .and_then(Value::as_str)
+            .filter(|command| !command.is_empty())
+            .ok_or_else(|| invalid_params("command.run requires a non-empty `command` string"))?;
+        let args = params.get("args").cloned().unwrap_or_else(empty_object);
+        if !args.is_object() {
+            return Err(invalid_params("command.run `args` must be an object"));
+        }
+        let timeout_ms = match params.get("timeoutMs") {
+            None => DEFAULT_RUN_TIMEOUT_MS,
+            Some(value) => value
+                .as_u64()
+                .filter(|ms| (1..=MAX_RUN_TIMEOUT_MS).contains(ms))
+                .ok_or_else(|| {
+                    invalid_params(format!(
+                        "command.run `timeoutMs` must be an integer from 1 to {MAX_RUN_TIMEOUT_MS}"
+                    ))
+                })?,
+        };
+        let target = target_from_params(&params)?;
+        let dispatch = self
+            .dispatch
+            .read()
+            .map_err(|error| internal_error(error.to_string()))?
+            .as_ref()
+            .cloned()
+            .ok_or_else(|| ErrorObject {
+                code: "unavailable".into(),
+                message: "the app command dispatcher is unavailable".into(),
+                data: None,
+            })?;
+        dispatch
+            .run(command.to_owned(), args, target, timeout_ms)
+            .await
     }
 }
 
@@ -497,6 +674,20 @@ fn builtin_descriptors() -> Vec<MethodDescriptor> {
             serde_json::json!({"type":"object","properties":{"names":{"type":["array","null"],"items":{"type":"string"}},"capacity":{"type":"integer","minimum":1,"maximum":4096}}}),
             serde_json::json!({"type":"object","properties":{"subscribed":{"const":true},"names":{"type":["array","null"]},"capacity":{"type":"integer"}},"required":["subscribed","names","capacity"]}),
             serde_json::json!({"names":["terminal.exited"]}),
+        ),
+        (
+            "command.list",
+            "List registered commands and their schemas.",
+            serde_json::json!({"type":"object","additionalProperties":false}),
+            serde_json::json!({"type":"array","items":{"type":"object","required":["command","title","section","contexts","args","result","access","scope","targetRequired","confirms","palette"]}}),
+            serde_json::json!({}),
+        ),
+        (
+            "command.run",
+            "Run a registered command through its owner handler.",
+            serde_json::json!({"type":"object","required":["command"],"properties":{"command":{"type":"string","minLength":1},"args":{"type":"object"},"timeoutMs":{"type":"integer","minimum":1,"maximum":MAX_RUN_TIMEOUT_MS},"target":{"type":"object","properties":{"space":{"type":"string"},"tab":{"type":"string"},"pane":{"type":"string"}},"additionalProperties":false}},"additionalProperties":false}),
+            serde_json::json!({"type":["object","array","string","number","boolean","null"]}),
+            serde_json::json!({"command":"tab::NewTerminal","args":{}}),
         ),
     ]
     .into_iter()
@@ -723,6 +914,7 @@ compile_error!("labonair-control currently requires Unix domain sockets");
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Mutex;
 
     fn descriptor(name: &str) -> MethodDescriptor {
         MethodDescriptor {
@@ -732,6 +924,196 @@ mod tests {
             result_schema: serde_json::json!({"type":"object"}),
             example: serde_json::json!({}),
         }
+    }
+
+    #[derive(Clone)]
+    struct TestDispatch {
+        result: Value,
+        rows: Value,
+        calls: Arc<Mutex<Vec<Value>>>,
+    }
+
+    impl ControlDispatch for TestDispatch {
+        fn run(
+            &self,
+            command: String,
+            args: Value,
+            target: CommandTarget,
+            timeout_ms: u64,
+        ) -> ControlFuture {
+            self.calls.lock().expect("calls").push(serde_json::json!({
+                "command": command,
+                "args": args,
+                "space": target.space,
+                "tab": target.tab,
+                "pane": target.pane,
+                "timeoutMs": timeout_ms,
+            }));
+            let result = self.result.clone();
+            Box::pin(async move { Ok(result) })
+        }
+
+        fn describe(&self) -> ControlFuture {
+            let rows = self.rows.clone();
+            Box::pin(async move { Ok(rows) })
+        }
+    }
+
+    fn test_service(result: Value, rows: Value) -> (ControlService, Arc<TestDispatch>) {
+        let service = ControlService::default();
+        let dispatch = Arc::new(TestDispatch {
+            result,
+            rows,
+            calls: Arc::default(),
+        });
+        service
+            .set_dispatch(dispatch.clone() as Dispatch)
+            .expect("set dispatch");
+        (service, dispatch)
+    }
+
+    #[tokio::test]
+    async fn an_old_named_method_is_method_not_found() {
+        let service = ControlService::default();
+        let error = service
+            .call("pane.get", serde_json::json!({"target":{"pane":"p"}}))
+            .await
+            .expect_err("removed method");
+        assert_eq!(error.code, "method_not_found");
+    }
+
+    #[tokio::test]
+    async fn command_run_returns_the_command_result() {
+        let expected = serde_json::json!({"pane":"pane:abcd"});
+        let (service, dispatch) = test_service(expected.clone(), serde_json::json!([]));
+        let result = service
+            .call(
+                "command.run",
+                serde_json::json!({"command":"pane::Get","target":{"pane":"build"}}),
+            )
+            .await
+            .expect("run command");
+        assert_eq!(result, expected);
+        assert_eq!(
+            dispatch.calls.lock().expect("calls").as_slice(),
+            &[serde_json::json!({
+                "command":"pane::Get",
+                "args":{},
+                "space":null,
+                "tab":null,
+                "pane":"build",
+                "timeoutMs":DEFAULT_RUN_TIMEOUT_MS,
+            })]
+        );
+    }
+
+    #[tokio::test]
+    async fn command_run_requires_a_command_and_object_arguments() {
+        let (service, dispatch) = test_service(Value::Null, serde_json::json!([]));
+        for params in [
+            serde_json::json!({}),
+            serde_json::json!({"command":"pane::List","args":[]}),
+        ] {
+            let error = service
+                .call("command.run", params)
+                .await
+                .expect_err("invalid command.run params");
+            assert_eq!(error.code, "invalid_params");
+        }
+        assert!(service
+            .call("command.run", serde_json::json!({"command":"pane::List"}))
+            .await
+            .is_ok());
+        let calls = dispatch.calls.lock().expect("calls");
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0]["args"], serde_json::json!({}));
+    }
+
+    #[tokio::test]
+    async fn command_run_rejects_a_timeout_outside_1_to_600000() {
+        let (service, dispatch) = test_service(Value::Null, serde_json::json!([]));
+        for timeout in [
+            serde_json::json!(0),
+            serde_json::json!(600_001),
+            serde_json::json!(-1),
+            serde_json::json!("5"),
+            serde_json::json!(1.5),
+        ] {
+            let error = service
+                .call(
+                    "command.run",
+                    serde_json::json!({"command":"pane::List","timeoutMs":timeout}),
+                )
+                .await
+                .expect_err("invalid timeout");
+            assert_eq!(error.code, "invalid_params");
+        }
+        assert!(dispatch.calls.lock().expect("calls").is_empty());
+        for (timeout, expected) in [(1, 1), (600_000, 600_000), (0, DEFAULT_RUN_TIMEOUT_MS)] {
+            let mut params = serde_json::json!({"command":"pane::List"});
+            if timeout != 0 {
+                params["timeoutMs"] = serde_json::json!(timeout);
+            }
+            assert!(service.call("command.run", params).await.is_ok());
+            assert_eq!(
+                dispatch.calls.lock().expect("calls").last().expect("call")["timeoutMs"],
+                expected
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn command_run_rejects_unknown_params() {
+        let (service, dispatch) = test_service(Value::Null, serde_json::json!([]));
+        let error = service
+            .call(
+                "command.run",
+                serde_json::json!({"command":"pane::List","unknown":true}),
+            )
+            .await
+            .expect_err("unknown parameter");
+        assert_eq!(error.code, "invalid_params");
+        assert!(dispatch.calls.lock().expect("calls").is_empty());
+    }
+
+    #[tokio::test]
+    async fn command_list_rows_contain_access_scope_and_result() {
+        let rows = serde_json::json!([{
+            "command":"pane::List",
+            "title":"List Panes",
+            "section":"Workspace",
+            "contexts":["Workspace"],
+            "args":{"type":"object"},
+            "result":{"type":"array"},
+            "access":"Read",
+            "scope":"App",
+            "targetRequired":false,
+            "confirms":false,
+            "palette":true
+        }]);
+        let (service, _) = test_service(Value::Null, rows.clone());
+        let result = service
+            .call("command.list", serde_json::json!({}))
+            .await
+            .expect("list commands");
+        assert_eq!(result, rows);
+        assert_eq!(result[0]["access"], "Read");
+        assert_eq!(result[0]["scope"], "App");
+        assert_eq!(result[0]["result"], serde_json::json!({"type":"array"}));
+    }
+
+    #[tokio::test]
+    async fn command_run_result_over_the_frame_limit_is_failed() {
+        let (service, _) = test_service(
+            Value::String("x".repeat(MAX_FRAME_BYTES)),
+            serde_json::json!([]),
+        );
+        let error = service
+            .call("command.run", serde_json::json!({"command":"test::Large"}))
+            .await
+            .expect_err("large response");
+        assert_eq!(error.code, "failed");
+        assert_eq!(error.message, "result exceeds the frame limit");
     }
 
     #[test]

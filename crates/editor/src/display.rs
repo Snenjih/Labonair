@@ -162,10 +162,6 @@ impl FoldRange {
             end_line,
         })
     }
-
-    pub fn contains_line(self, line: usize) -> bool {
-        line >= self.start_line && line <= self.end_line
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -411,11 +407,6 @@ impl DisplaySnapshot {
             line_starts: Arc::clone(&self.line_starts),
             config: self.config,
         }
-    }
-
-    pub fn max_scroll_row(&self) -> usize {
-        self.total_rows
-            .saturating_sub(self.viewport.height_rows.max(1))
     }
 
     pub fn logical_line_to_visual_row(&self, line: usize) -> usize {

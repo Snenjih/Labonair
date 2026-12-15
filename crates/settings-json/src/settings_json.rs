@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Snenjih
 
-//! Surgical edits to a `settings.json` text (T19-005).
+//! Surgical edits to a `settings.json` text.
 //!
 //! Given the old and the new value of a settings tree, [`update_value_in_json_text`]
 //! produces the smallest text edits that turn the file into the new tree while
@@ -11,6 +11,8 @@
 //! ([`scan`]) that records the byte span of every object member, so each edit
 //! is expressed as "replace this span" or "insert before this member". Only
 //! object paths are supported: arrays are always replaced as a whole value.
+
+pub mod config_file;
 
 use serde::Serialize;
 use serde_json::Value;
@@ -235,7 +237,7 @@ fn column_of(text: &str, offset: usize) -> usize {
 /// Pretty-print `value` with `indent_size` spaces per level; every line after
 /// the first is additionally shifted right by `indent_prefix_len` spaces.
 pub fn to_pretty_json(
-    value: &impl Serialize,
+    value: &serde_json::Value,
     indent_size: usize,
     indent_prefix_len: usize,
 ) -> String {
@@ -245,10 +247,11 @@ pub fn to_pretty_json(
         &mut buffer,
         serde_json::ser::PrettyFormatter::with_indent(indent.as_bytes()),
     );
-    value
-        .serialize(&mut serializer)
-        .expect("serde_json values always serialize");
-    let pretty = String::from_utf8(buffer).expect("serde_json emits UTF-8");
+    // A `Value` always serializes; fall back to compact JSON rather than panic.
+    if value.serialize(&mut serializer).is_err() {
+        return value.to_string();
+    }
+    let pretty = String::from_utf8_lossy(&buffer).into_owned();
     pretty.replace('\n', &format!("\n{}", " ".repeat(indent_prefix_len)))
 }
 
@@ -360,7 +363,7 @@ fn set_value(
     if let Shape::Object(members) = &at.node.shape {
         if let Some(first) = members.first() {
             let anchor = first.key_start;
-            let key = serde_json::to_string(missing_key).expect("string key");
+            let key = Value::String(missing_key.to_string()).to_string();
             let entry_value = nest(remaining, Some(value));
             let multiline = text[..anchor].contains('\n');
             let inserted = if multiline {
@@ -372,7 +375,7 @@ fn set_value(
                     " ".repeat(column)
                 )
             } else {
-                let compact = serde_json::to_string(&entry_value).expect("json value");
+                let compact = entry_value.to_string();
                 format!("{key}: {compact}, ")
             };
             return (anchor..anchor, inserted);

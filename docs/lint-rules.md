@@ -1,0 +1,92 @@
+# Lint rules
+
+Each rule exists because the problem happened once. When a fix introduces a new class of guard, add a row here. Gate: `scripts/check.sh`.
+
+## Clippy (`[workspace.lints]` in `Cargo.toml`, `clippy.toml`)
+
+| Rule | Prevents |
+|---|---|
+| `unwrap_used`, `expect_used` | Panics on predictable runtime errors (allowed in tests) |
+| `print_stdout`, `print_stderr` | Ad-hoc output that bypasses the Problem registry, Notifications and `tracing` |
+| `dbg_macro`, `todo`, `unimplemented` | Unfinished code reaching production (`unimplemented!` stubs in trait impls) |
+| `allow_attributes_without_reason` | Silent `#[allow]`: every allow states why |
+| `too_many_arguments` | Argument lists that should be a typed struct |
+| rustc `unused_must_use` | Dropped `Result`s and futures |
+| rustc `unreachable_pub` | `pub` items that no other crate can reach, hiding dead code from the compiler |
+
+## Repo guards (`scripts/lint-repo.py`)
+
+| Id | Prevents |
+|---|---|
+| R1 | Dead relative Markdown links |
+| R2 | `ADR NNNN` citations of deleted ADRs |
+| R3 | ADR history chatter (`Superseded`, `Amended`, `Update`), wrong title/status format |
+| R4 | Task ids, phases and deleted specs cited in comments (history belongs to git) |
+| R5 | `TODO`/`FIXME`/`XXX`/`HACK` markers; open work lives in `docs/tasks/` |
+| R6 | Legacy/compat/migration wording and code before the first release (ADR 0014) |
+| R7 | Crate roots without a `//!` doc |
+| R8 | Backticked repo paths in docs that do not exist |
+| R9 | `docs/*.md` not indexed in `docs/README.md` |
+| R10 | Tracked build/OS artifacts (`.DS_Store`, `__pycache__`) |
+| R11 | Side writers of `config.json` that bypass the comment-preserving writer and drop settings |
+| R12 | Hand-rolled temp-then-rename writes with colliding temp names |
+| R13 | Feature crates running and parsing git themselves (quoted non-ASCII names lost) |
+| R14 | A setting default written twice (content defaults and an accessor literal) and drifting |
+| R15 | Services reached through process globals instead of being injected |
+| R16 | Parallel tests sharing a temp directory because its name came from the clock |
+| R17 | Comments narrating the predecessor app instead of this one |
+| R18 | Views formatting the same byte size differently |
+| R19 | Large files growing further (limit 2000 lines; baselined files may only shrink) |
+| R20 | `process::exit` outside a binary's `main.rs`, skipping the quit confirmation and `on_app_quit` |
+| R21 | Views phrasing the same relative time differently |
+| R22 | MCP agent input (commands, keystrokes) reaching the logs |
+| R23 | Hand-built dialogs with a destructive button instead of `labonair_ui_kit::confirm_dialog` ([ADR 0016](adr/0016-confirmation-dialog.md)) |
+| R24 | Wire types changing without a reviewed `API_REVISION` (`crates/terminal-host/api-revision.lock`; updating it needs a raised revision or `--no-wire-change`, [ADR 0006](adr/0006-session-host.md)) |
+
+`scripts/lint-repo.py --self-test` (in `scripts/check.sh`) feeds every pattern rule a bad sample, so a broken pattern cannot pass silently. A new rule needs samples there.
+
+## Other guards
+
+| Guard | Prevents |
+|---|---|
+| `dispatch_tests::automation_to_a_blocked_host_is_denied`, `host_id_argument_of_a_blocked_host_is_denied` and `host_ids_argument_with_one_blocked_host_is_denied` in `crates/commands/src/dispatch_tests.rs` | Automation reaching a blocked SSH host through a command target or typed host argument |
+| `settings-ui` field-placement, lifetime-row and host-card ordering tests | Background-host scrollback returning to the Session host group, lifetime choices separating from their explanation, or live sessions appearing above the lifetime setting |
+| `labonair-ui-kit` slider scale tests | Slider endpoints, equal stop spacing, or value selection drifting away from thumb positions |
+| `cargo machete` (pinned 0.9.2, in `scripts/check.sh`) | Cargo dependencies nothing uses |
+| `scripts/check-crate-deps.sh` | Dependency-graph violations (`scripts/crate-graph.toml`) |
+| `crates/shell/tests/typography_guard.rs` | Hard-coded text sizes and font families outside ui-kit |
+| `crates/shell/tests/no_pictograph_icons.rs` | Emoji/pictograph icons in any crate |
+| commented-config tests in `background`, `workspace` status placements and `mcp-core` preferences | A `config.json` writer dropping comments or other settings |
+| `crates/transfers-ssh/src/tests.rs` | Transfers truncating a target before success, unknown resolutions overwriting, failed creates reported as conflicts |
+| `crates/ssh-transport/src/remote_files.rs` tests | Remote edits overwriting a changed server copy; losing the old file when the final rename fails |
+| `crates/ssh-transport/src/client.rs` known_hosts tests | A changed host key shown as an unknown host; an unreadable `known_hosts` trusted as empty; replacing a port-specific key deleting the port-22 entry |
+| `crates/ssh-transport/src/host_auth.rs` tests, `crates/ssh-transport/tests/forwards_e2e.rs` | Entry points resolving a host's credential, secret or keep-alive differently |
+| `detect_preview_url_ignores_a_scheme_without_a_host` in `crates/workspace/src/views/terminal.rs` | Terminal output containing a bare `http://` crashing the app |
+| `crates/workspace/src/workspace_tests.rs` | Closed panes leaving per-pane state behind; a lost trailing dock-layout save; a failed Space lookup ending hosted sessions; restore or host restart blocking the UI thread on a stalled host; closing a remote edit the server never accepted, or quitting over one, without asking; creating a terminal or SSH pane blocking the UI thread; a pane closed before its session exists leaving one behind; SSH prompts, forward prompts or a project search outliving or answering for the wrong owner; inline name fields committing on Escape or losing Enter |
+| `crates/workspace/src/workspace_tests.rs` language-server tests, `crates/editor/src/servers.rs` tests | Language servers unreachable from the app, outliving their documents, restarting after a crash, missing refreshed diagnostics, or started from inside a project or for a remote copy |
+| `crates/panel-explorer/src/panel_explorer.rs` subfolder decoration test | Repository-relative Git paths joined to an opened subfolder |
+| Chart-token mapping tests in `crates/panel-git-graph/src/panel_git_graph.rs` | Git graph lanes and author avatars bypassing the active theme's chart colors |
+| `editor_syntax_colors_follow_the_app_theme_by_default` in `crates/settings-content/src/editor.rs` | The default editor syntax scheme ignoring active app theme colors |
+| `crates/panel-explorer/src/panel_explorer.rs` hidden-files test | The hidden-files default setting having no effect |
+| `control_methods` tests in `workspace`, `terminal`, `settings`, `keymap`, `command-palette`, `notifications`; `crates/scripting/src/host_calls.rs` tests | Untested public automation methods and script host calls accumulating in composition roots |
+| `scripts/crate-graph.toml` (no `labonair-workspace`/`labonair-shell` edge to `labonair-ai`) | The parked AI frontend being fed live terminal contents |
+| `labonair_layout::snapshot::leaf_kind` constants and the single `PaneKind` enum (compiler exhaustiveness) | A second tab-kind enum or misspelled leaf tags drifting between layout and workspace |
+| `every_setting_has_a_declared_default` in `crates/settings/src/concrete.rs` | A setting without a declared default silently reading as `false`/`0` |
+| `#[deny(clippy::wildcard_enum_match_arm)]` on the frame dispatch in `crates/terminal-host/src/client.rs` | A new protocol reply silently dropped, leaving its caller to time out |
+| `scripts/check_crate_deps.py` palette-view rule | Feature crates depending on the command palette UI crate |
+| `registry_is_complete_and_well_formed` in `crates/shell/src/commands.rs` | Malformed command ids, debug-only commands in release builds, or destructive commands without confirmation (except the explicitly covered local resume-record clear) |
+| `no_command_accepts_secrets_or_policy_switches` in `crates/shell/src/commands.rs` | Command arguments or results exposing secrets or security-policy switches |
+| `restart_asks_the_composition_root_instead_of_exiting` in `crates/updater-ui/src/lib.rs`, quit tests in `crates/workspace/src/workspace_tests.rs` | An update restart bypassing the quit confirmation |
+| Trust tests in `crates/editor/src/servers.rs` and `crates/workspace/src/workspace_tests.rs` | A server starting without the required answer; an unreadable trust file permitting servers or being overwritten |
+| `saving_again_retries_a_failed_upload` in `crates/workspace/src/workspace_tests.rs` | A failed remote-edit upload that saving cannot retry |
+| `crates/ssh-transport/src/host_auth.rs` key-path test, `crates/cli/src/lib.rs` settings-path test | A `~` key path read literally; the CLI checking a settings file the app does not use |
+| Hostile-name tests in `crates/util/src/fs.rs` and `crates/transfers-ssh/src/tests.rs` | A server-supplied file name escaping the target directory |
+| `command_run_rejects_unknown_params_and_non_object_arguments` in `crates/control/src/lib.rs` | The command protocol accepting params outside its schema |
+| `a_stale_trust_refusal_keeps_the_newer_server` in `crates/editor-ui/src/editor/language_services/local_server.rs` | A stale trust check detaching the newer language server |
+| `concurrent_writes_keep_every_entry` in `crates/secrets/src/lib.rs` | Concurrent secret writes dropping entries |
+| `a_theme_without_pane_tokens_colours_its_panes_from_its_own_base`, `bundled_themes_load_without_warnings_and_have_both_modes` in `crates/theme/src/registry.rs` | A theme showing panes in the default theme's colours; a bundled theme with ignored tokens or a missing mode |
+| `registered_header_entries_join_the_panes_own_and_terminals_fill_with_their_surface` in `crates/workspace/src/workspace_tests.rs` | Terminal padding painted in a colour other than the terminal background |
+| `crates/terminal-host/tests/link.rs` | A started host over a hung one; an observer that starts or replaces a host; endless crash restarts; a requested stop or another window's replacement read as a crash; a busy or newer host replaced; a connection that ignores pings staying "connected" |
+| `host_control_status_reads_unresponsive_link_without_waiting_for_handshake` in `crates/terminal/tests/daemon_host.rs` | Settings and status surfaces re-probing an unresponsive host and timing out before showing management actions |
+| `the_handshake_stays_readable_across_revisions` in `crates/terminal-host/src/protocol.rs` | A required handshake field making peers of another revision unreadable instead of incompatible |
+| `cli_wait_method_is_a_registered_control_method` in `crates/shell/src/bootstrap.rs`, `wait_cli_uses_the_terminal_wait_method` and `run_wait_uses_the_terminal_wait_method` in `crates/cli/src/lib.rs` | A CLI subcommand calling a control method name the app never registered (`method_not_found`) |

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Snenjih
 
-//! App-side proxies of the daemon's SSH / SFTP / transfer services (ADR 0009).
+//! App-side proxies of the daemon's SSH / SFTP / transfer services (ADR 0006).
 //!
 //! [`DaemonServices`] implements the UI-free service traits (`SshConnectionService`,
 //! `SshPtyService`, `SshRemoteCommandService`, `SshRemoteFileService`,
@@ -12,23 +12,20 @@
 //!
 //! * Calls never block the client's reader: every request is answered
 //!   out of order (an `SshConnect` waits minutes for a host-key decision).
-//! * [`router::RoutedServices`] picks app or daemon per SSH connection when
-//!   it is made and keeps a session -> host map so later calls, and transfer
-//!   jobs (which belong to the host of their SSH session), follow it.
+//! * [`DaemonServices`] is the app's single entry to these services: new
+//!   connections and forwards start the host when it is missing, every other
+//!   call uses the running host and fails when there is none.
 //! * Credentials are resolved from the app's own hosts database and secret
 //!   store ([`snapshot::build`]) and sent with the connect request.
 //!
 //! GPUI-free. Unix only, like the client.
 
 mod hosted;
-pub mod router;
 pub mod snapshot;
 
 use std::collections::HashMap;
-use std::path::Path;
-use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use base64::Engine as _;
 use labonair_errors::LabonairError;
@@ -45,16 +42,14 @@ use labonair_transfers::{TransferPromptId, TransferRequest, TransferResolution, 
 use labonair_util::sync::lock;
 
 use self::hosted::HostedSsh;
-use crate::client::{HostClient, SessionSink};
+use crate::client::{ClientError, HostClient, SessionSink};
 use crate::protocol::{
-    RpcCall, RpcValue, SessionId, SshConnectParams, SshHostSnapshot, SshSessionInfo,
-    TransferConfig, WireColors, WireError, FORWARDS_PROTO, FORWARD_CHANGED, FORWARD_REMOVED,
-    FORWARD_RESET,
+    RpcCall, RpcValue, SessionId, SshConnectParams, SshHostSnapshot, TransferConfig, WireColors,
+    WireError, FORWARD_CHANGED, FORWARD_REMOVED, FORWARD_RESET,
 };
-use crate::spawn::shared_client;
+use crate::spawn::{shared_client, shared_handle};
 
-/// Bound for the few calls that are not async (restore on the UI thread).
-const BLOCKING_TIMEOUT: Duration = Duration::from_secs(5);
+const NOT_CONNECTED: &str = "The background session host is not connected.";
 
 /// Rows of the app's hosts database and secret store for one host.
 /// The optional list is a one-off jump route replacing the stored chain.
@@ -73,15 +68,47 @@ pub struct ProxyContext {
     pub connected: Arc<dyn Fn(&str) + Send + Sync>,
 }
 
-/// The daemon's SSH / SFTP / transfer services as seen from the app. Cheap to
-/// clone; all clones share the connection and the session table.
+/// How the services reach the daemon (replaced in tests).
+#[derive(Clone)]
+pub struct DaemonAccess {
+    /// The client of the daemon, connected or not. Never blocks.
+    pub handle: Arc<dyn Fn() -> HostClient + Send + Sync>,
+    /// Connect to the daemon; with `true` start it when missing. May block.
+    pub connect: Arc<dyn Fn(bool) -> Result<HostClient, String> + Send + Sync>,
+    /// `terminal.detachedScrollbackLines`, read per session.
+    pub scrollback_lines: Arc<dyn Fn() -> u32 + Send + Sync>,
+}
+
+/// Daemon access on the shared connection of `data_dir`.
+pub fn shared_access(
+    data_dir: PathBuf,
+    scrollback_lines: Arc<dyn Fn() -> u32 + Send + Sync>,
+) -> DaemonAccess {
+    DaemonAccess {
+        handle: {
+            let (data_dir, lines) = (data_dir.clone(), Arc::clone(&scrollback_lines));
+            Arc::new(move || shared_handle(&data_dir, lines()))
+        },
+        connect: {
+            let lines = Arc::clone(&scrollback_lines);
+            Arc::new(move |start| shared_client(&data_dir, lines(), start))
+        },
+        scrollback_lines,
+    }
+}
+
+/// All SSH, SFTP and transfer services of the app, over the host server. Cheap
+/// to clone; all clones share the connection and the session table.
 #[derive(Clone)]
 pub struct DaemonServices {
     inner: Arc<Inner>,
 }
 
 struct Inner {
-    client: HostClient,
+    access: DaemonAccess,
+    /// Set once the app uses the daemon: a pane, a started host or a rejoined
+    /// one. Until then calls on existing things fail without touching it.
+    client: OnceLock<HostClient>,
     ctx: ProxyContext,
     /// By SSH session id (the app's tab id).
     sessions: Mutex<HashMap<String, Arc<HostedSsh>>>,
@@ -89,17 +116,12 @@ struct Inner {
     /// Last forward auto-reconnect policy; re-sent whenever the connection is
     /// (re)established.
     policy: Mutex<Option<bool>>,
-    /// `terminal.detachedScrollbackLines` as of the latest `shared()` call
-    /// (made per connect with the live setting); sent per session.
-    scrollback: AtomicU32,
 }
 
 /// The daemon's forwards as last pushed to this client (origin `Daemon`).
 struct ForwardCache {
     map: Mutex<HashMap<ForwardId, ForwardInfo>>,
     revision: tokio::sync::watch::Sender<u64>,
-    /// Extra change hooks (the router's merged revision).
-    listeners: Mutex<Vec<Arc<dyn Fn() + Send + Sync>>>,
 }
 
 impl ForwardCache {
@@ -107,16 +129,11 @@ impl ForwardCache {
         Arc::new(Self {
             map: Mutex::new(HashMap::new()),
             revision: tokio::sync::watch::channel(0).0,
-            listeners: Mutex::new(Vec::new()),
         })
     }
 
     fn bump(&self) {
         self.revision.send_modify(|rev| *rev += 1);
-        let listeners = lock(&self.listeners).clone();
-        for listener in listeners {
-            listener();
-        }
     }
 
     /// Apply one forward bus event; `false` when `name` is not one.
@@ -151,85 +168,75 @@ impl ForwardCache {
     }
 }
 
-static CONTEXT: Mutex<Option<ProxyContext>> = Mutex::new(None);
-static SHARED: Mutex<Option<DaemonServices>> = Mutex::new(None);
-
-/// Install the application context once, at composition. Needed before
-/// [`DaemonServices::shared`].
-pub fn install_context(ctx: ProxyContext) {
-    *lock(&CONTEXT) = Some(ctx);
-}
-
 impl DaemonServices {
-    /// Proxies over `client`. Subscribes to the daemon's service events: the
-    /// daemon replays its current state first (live SSH sessions, transfer
-    /// jobs), then streams live events onto `ctx.bus`.
-    pub fn new(client: HostClient, ctx: ProxyContext) -> Self {
-        let bus = ctx.bus.clone();
-        let forwards = ForwardCache::new();
-        let cache = Arc::clone(&forwards);
-        client.subscribe_events(Arc::new(move |name, payload| {
-            if !cache.apply(&name, &payload) {
-                let _ = bus.emit(&name, payload);
-            }
-        }));
+    /// Never connects.
+    pub fn new(access: DaemonAccess, ctx: ProxyContext) -> Self {
         Self {
             inner: Arc::new(Inner {
-                client,
+                access,
+                client: OnceLock::new(),
                 ctx,
                 sessions: Mutex::new(HashMap::new()),
-                forwards,
+                forwards: ForwardCache::new(),
                 policy: Mutex::new(None),
-                scrollback: AtomicU32::new(0),
             }),
         }
     }
 
-    /// Identity of this proxy instance (the router links to each one once).
-    pub(crate) fn instance_id(&self) -> usize {
-        Arc::as_ptr(&self.inner) as usize
-    }
-
-    /// Call `hook` whenever the cached daemon forwards change.
-    pub(crate) fn on_forwards_changed(&self, hook: Arc<dyn Fn() + Send + Sync>) {
-        lock(&self.inner.forwards.listeners).push(hook);
-    }
-
-    /// The process-wide instance, if one was created (never connects).
-    pub fn peek() -> Option<Self> {
-        lock(&SHARED).clone()
-    }
-
-    /// The process-wide instance on the shared daemon connection. With `start`
-    /// a missing daemon is started; without it only a running one is used
-    /// (restore). Blocks while the daemon starts: call off the UI thread or
-    /// accept the bounded wait.
-    pub fn shared(data_dir: &Path, scrollback_lines: u32, start: bool) -> Result<Self, String> {
-        let client = shared_client(data_dir, scrollback_lines, start)?;
-        let mut slot = lock(&SHARED);
-        if let Some(existing) = slot.as_ref() {
-            if existing.inner.client.data_dir() == client.data_dir() {
-                existing
-                    .inner
-                    .scrollback
-                    .store(scrollback_lines, Ordering::Relaxed);
-                return Ok(existing.clone());
-            }
-        }
-        let ctx = lock(&CONTEXT)
-            .clone()
-            .ok_or_else(|| "the session host proxies are not configured".to_string())?;
-        let services = Self::new(client, ctx);
-        services
-            .inner
-            .scrollback
-            .store(scrollback_lines, Ordering::Relaxed);
-        *slot = Some(services.clone());
-        Ok(services)
-    }
-
+    /// The daemon's client, from now on in use. Subscribes to the daemon's
+    /// service events: the daemon replays its current state first (live SSH
+    /// sessions, transfer jobs), then streams live events onto the app's bus.
     pub fn client(&self) -> &HostClient {
-        &self.inner.client
+        self.inner.client.get_or_init(|| {
+            let client = (self.inner.access.handle)();
+            let services = self.clone();
+            client.set_on_connect(Arc::new(move || services.send_policy()));
+            let bus = self.inner.ctx.bus.clone();
+            let cache = Arc::clone(&self.inner.forwards);
+            client.subscribe_events(Arc::new(move |name, payload| {
+                if !cache.apply(&name, &payload) {
+                    let _ = bus.emit(&name, payload);
+                }
+            }));
+            client
+        })
+    }
+
+    fn in_use(&self) -> bool {
+        self.inner.client.get().is_some()
+    }
+
+    fn engage(&self) {
+        self.client();
+        self.send_policy();
+    }
+
+    /// At startup: join a daemon that is already running (never start one) so
+    /// its live SSH sessions and transfer jobs replay onto the event bus and
+    /// show up in the transfers panel. Blocks briefly; call off the UI thread.
+    pub fn attach_running_daemon(&self) {
+        match (self.inner.access.connect)(false) {
+            Ok(_) => self.engage(),
+            Err(error) => tracing::debug!(%error, "no background session host to rejoin"),
+        }
+    }
+
+    /// For something new (a session or a forward): the daemon is started when
+    /// it is missing. Fails with the reason the host could not be used.
+    async fn start(&self) -> Result<(), String> {
+        let connect = Arc::clone(&self.inner.access.connect);
+        let reason = match tokio::task::spawn_blocking(move || connect(true)).await {
+            Ok(Ok(_)) => {
+                self.engage();
+                return Ok(());
+            }
+            Ok(Err(error)) => error,
+            Err(error) => error.to_string(),
+        };
+        tracing::warn!(%reason, "background session host unavailable");
+        Err(format!(
+            "The background session host is unavailable: {reason}"
+        ))
     }
 
     fn session(&self, ssh_id: &str) -> Option<Arc<HostedSsh>> {
@@ -237,12 +244,13 @@ impl DaemonServices {
     }
 
     fn session_entry(&self, ssh_id: &str) -> Arc<HostedSsh> {
+        let client = self.client();
         Arc::clone(
             lock(&self.inner.sessions)
                 .entry(ssh_id.to_string())
                 .or_insert_with(|| {
                     HostedSsh::new(
-                        self.inner.client.clone(),
+                        client.clone(),
                         self.inner.ctx.bus.clone(),
                         ssh_id.to_string(),
                     )
@@ -256,22 +264,24 @@ impl DaemonServices {
         lock(&self.inner.sessions).contains_key(ssh_id)
     }
 
-    /// Reopen a dropped connection (the daemon may still be there) and give it
-    /// the current forward policy again.
+    /// Reopen a dropped connection (the daemon may still be there). The
+    /// forward policy follows from the connect hook.
     fn ensure_connected(&self) {
-        if !self.inner.client.is_connected() && self.inner.client.reconnect().is_ok() {
-            self.send_policy();
+        if !self.client().is_connected() {
+            let _ = self.client().observe();
         }
     }
 
     /// Fire-and-forget push of the stored policy; skipped without a connection
-    /// or against a daemon that predates forwards.
+    /// (an incompatible daemon refuses it).
     fn send_policy(&self) {
         let Some(auto_reconnect) = *lock(&self.inner.policy) else {
             return;
         };
-        let client = &self.inner.client;
-        if !client.is_connected() || client.daemon_proto_version() < FORWARDS_PROTO {
+        let Some(client) = self.inner.client.get() else {
+            return;
+        };
+        if !client.is_connected() {
             return;
         }
         let client = client.clone();
@@ -284,8 +294,13 @@ impl DaemonServices {
     }
 
     async fn call(&self, call: RpcCall) -> Result<RpcValue, WireError> {
+        if !self.in_use() {
+            return Err(WireError::from_labonair(&LabonairError::NotConnected(
+                NOT_CONNECTED.into(),
+            )));
+        }
         self.ensure_connected();
-        self.inner.client.rpc(call).await
+        self.client().rpc(call).await
     }
 
     async fn unit(&self, call: RpcCall) -> Result<(), WireError> {
@@ -293,11 +308,6 @@ impl DaemonServices {
     }
 
     // ── Hosted terminal panes ────────────────────────────────────────────────
-
-    /// Whether the daemon forwards program notifications itself (ADR 0031).
-    pub fn forwards_notifications(&self) -> bool {
-        self.inner.client.forwards_notifications()
-    }
 
     /// A terminal pane will show the SSH session `ssh_id`: from now on its
     /// output, steal / loss notices go to `pane` (not to the connect call's
@@ -315,7 +325,8 @@ impl DaemonServices {
     }
 
     /// Show a session that is already alive in the daemon (restore after an
-    /// app restart): register the pane and attach it.
+    /// app restart): register the pane for it. The caller attaches `wire` on
+    /// [`Self::client`]. Never blocks.
     pub fn adopt(
         &self,
         ssh_id: &str,
@@ -323,15 +334,22 @@ impl DaemonServices {
         pane_tag: &str,
         size: (u16, u16),
         pane: Arc<dyn SessionSink>,
-    ) -> Result<(), String> {
+    ) {
         let hosted = self.session_entry(ssh_id);
         hosted.bind_pane(pane, Some(pane_tag.to_string()), None, size);
         hosted.reopen();
         hosted.set_wire(wire);
-        self.inner
-            .client
-            .attach(wire, size.0, size.1)
-            .map_err(|e| e.to_string())
+    }
+
+    /// Drop the pane of `ssh_id` without touching its daemon session (the
+    /// adopt did not succeed).
+    pub fn forget_pane(&self, ssh_id: &str) {
+        let Some(session) = lock(&self.inner.sessions).remove(ssh_id) else {
+            return;
+        };
+        if let Some(wire) = session.clear_wire() {
+            self.client().unregister(wire);
+        }
     }
 
     /// The wire id of the daemon session behind `ssh_id`, once connected.
@@ -347,7 +365,7 @@ impl DaemonServices {
     /// User input of the pane (the hot path: no RPC).
     pub fn input(&self, ssh_id: &str, bytes: &[u8]) {
         if let Some(wire) = self.wire_id(ssh_id) {
-            self.inner.client.input(wire, bytes);
+            self.client().input(wire, bytes);
         }
     }
 
@@ -355,7 +373,7 @@ impl DaemonServices {
         if let Some(session) = self.session(ssh_id) {
             session.set_size(cols, rows);
             if let Some(wire) = session.wire() {
-                self.inner.client.resize(wire, cols, rows);
+                self.client().resize(wire, cols, rows);
             }
         }
     }
@@ -365,26 +383,18 @@ impl DaemonServices {
         let wire = self
             .wire_id(ssh_id)
             .ok_or_else(|| "the session is not connected yet".to_string())?;
-        self.inner
-            .client
+        self.client()
             .request_resize_control(wire)
             .map_err(|e| e.to_string())
     }
 
     /// Attach again after the pane was stolen or the host connection dropped.
-    pub fn reattach(&self, ssh_id: &str) -> Result<(), String> {
-        let session = self
-            .session(ssh_id)
-            .ok_or_else(|| "the session is gone".to_string())?;
-        let wire = session
-            .wire()
-            .ok_or_else(|| "the session is not connected yet".to_string())?;
-        self.inner.client.reconnect().map_err(|e| e.to_string())?;
+    pub fn reattach(&self, ssh_id: &str) -> Result<(), ClientError> {
+        let session = self.session(ssh_id).ok_or(ClientError::SessionGone)?;
+        self.client().reach()?;
+        let wire = session.wire().ok_or(ClientError::SessionGone)?;
         let (cols, rows) = session.size();
-        self.inner
-            .client
-            .attach(wire, cols, rows)
-            .map_err(|e| e.to_string())
+        self.client().resume(wire, cols, rows)
     }
 
     /// The tab was closed: end the session (acknowledge it when the connection
@@ -396,9 +406,9 @@ impl DaemonServices {
         let lost = session.is_lost();
         if let Some(wire) = session.clear_wire() {
             if lost {
-                self.inner.client.ack(wire);
+                self.client().ack(wire);
             } else {
-                self.inner.client.kill(wire);
+                self.client().kill(wire);
             }
         }
     }
@@ -407,26 +417,11 @@ impl DaemonServices {
     pub fn detach_pane(&self, ssh_id: &str) {
         if let Some(session) = self.session(ssh_id) {
             if let Some(wire) = session.clear_wire() {
-                self.inner.client.detach(wire);
+                self.client().detach(wire);
             }
         }
     }
-
-    /// SSH sessions alive in the daemon (restore, recovery). Blocking.
-    pub fn list_ssh_sessions_blocking(&self) -> Result<Vec<SshSessionInfo>, String> {
-        match self
-            .inner
-            .client
-            .rpc_blocking(RpcCall::ListSshSessions, BLOCKING_TIMEOUT)
-        {
-            Ok(RpcValue::SshSessions(sessions)) => Ok(sessions),
-            Ok(_) => Err("unexpected reply".into()),
-            Err(error) => Err(error.message),
-        }
-    }
 }
-
-const RESTART_FOR_FORWARDS: &str = "Restart the background host to use port forwards";
 
 fn unexpected() -> WireError {
     WireError::plain("unexpected reply from the background session host")
@@ -454,6 +449,7 @@ impl SshConnectionService for DaemonServices {
         events: SharedSshEventSink,
     ) -> BoxFuture<'a, Result<(), LabonairError>> {
         Box::pin(async move {
+            self.start().await.map_err(LabonairError::NotConnected)?;
             let ssh_id = request.session_id.as_str().to_string();
             let host = (self.inner.ctx.hosts)(&request.host_id, request.route_override.as_deref())
                 .map_err(LabonairError::Internal)?;
@@ -491,7 +487,7 @@ impl SshConnectionService for DaemonServices {
                 host,
                 pane_tag: session.pane_tag(),
                 colors: session.colors(),
-                scrollback: Some(self.inner.scrollback.load(Ordering::Relaxed)).filter(|n| *n > 0),
+                scrollback: Some((self.inner.access.scrollback_lines)()).filter(|n| *n > 0),
                 // Read now, per connection: the daemon may have been started
                 // with a different (or no) agent.
                 auth_sock: request
@@ -512,13 +508,13 @@ impl SshConnectionService for DaemonServices {
             };
             if session.is_closed() {
                 // The tab went away while the connect was running.
-                self.inner.client.kill(wire);
+                self.client().kill(wire);
                 lock(&self.inner.sessions).remove(&ssh_id);
                 return Err(LabonairError::Internal("the session was closed".into()));
             }
             session.set_wire(wire);
             let (cols, rows) = session.size();
-            let _ = self.inner.client.attach(wire, cols, rows);
+            let _ = self.client().attach(wire, cols, rows);
             (self.inner.ctx.connected)(&request.host_id);
             Ok(())
         })
@@ -581,7 +577,7 @@ impl SshPtyService for DaemonServices {
     ) -> BoxFuture<'a, Result<(), String>> {
         Box::pin(async move {
             if let Some(wire) = self.wire_id(session_id.as_str()) {
-                self.inner.client.input(wire, data.as_bytes());
+                self.client().input(wire, data.as_bytes());
                 return Ok(());
             }
             self.unit(RpcCall::SshPtyWrite {
@@ -672,15 +668,22 @@ impl SshRemoteFileService for DaemonServices {
         session_id: SshSessionId,
         remote_path: String,
         local_temp_path: String,
-    ) -> BoxFuture<'a, Result<(), String>> {
+        overwrite_changed: bool,
+    ) -> BoxFuture<'a, Result<labonair_ssh::SshRemoteSave, String>> {
         Box::pin(async move {
-            self.unit(RpcCall::SshSaveRemoteEdit {
-                session_id: session_id.as_str().to_string(),
-                remote_path,
-                local_temp_path,
-            })
-            .await
-            .map_err(plain)
+            match self
+                .call(RpcCall::SshSaveRemoteEdit {
+                    session_id: session_id.as_str().to_string(),
+                    remote_path,
+                    local_temp_path,
+                    overwrite_changed,
+                })
+                .await
+                .map_err(plain)?
+            {
+                RpcValue::RemoteSave(outcome) => Ok(outcome),
+                other => Err(format!("unexpected reply: {other:?}")),
+            }
         })
     }
 
@@ -697,12 +700,7 @@ impl SshRemoteFileService for DaemonServices {
 }
 
 impl DaemonServices {
-    /// A forward call, refused against a daemon that predates forwards.
     async fn forward_call(&self, call: RpcCall) -> Result<RpcValue, String> {
-        self.ensure_connected();
-        if self.inner.client.daemon_proto_version() < FORWARDS_PROTO {
-            return Err(RESTART_FOR_FORWARDS.into());
-        }
         self.call(call).await.map_err(plain)
     }
 
@@ -723,6 +721,7 @@ impl SshForwardService for DaemonServices {
 
     fn open<'a>(&'a self, request: ForwardOpenRequest) -> BoxFuture<'a, Result<ForwardId, String>> {
         Box::pin(async move {
+            self.start().await?;
             let host = self.host_snapshot(&request.spec.host_id)?;
             match self
                 .forward_call(RpcCall::SshForwardOpen { request, host })
@@ -757,6 +756,7 @@ impl SshForwardService for DaemonServices {
 
     fn attach_host<'a>(&'a self, host_id: String) -> BoxFuture<'a, Result<(), String>> {
         Box::pin(async move {
+            self.start().await?;
             let host = self.host_snapshot(&host_id)?;
             self.forward_unit(RpcCall::SshForwardAttachHost { host_id, host })
                 .await
@@ -764,7 +764,14 @@ impl SshForwardService for DaemonServices {
     }
 
     fn detach_host<'a>(&'a self, host_id: String) -> BoxFuture<'a, Result<(), String>> {
-        Box::pin(self.forward_unit(RpcCall::SshForwardDetachHost { host_id }))
+        Box::pin(async move {
+            // Without a daemon there is nothing attached to release.
+            if !self.in_use() {
+                return Ok(());
+            }
+            self.forward_unit(RpcCall::SshForwardDetachHost { host_id })
+                .await
+        })
     }
 
     /// From the event-updated cache; empty against a daemon without forwards.
@@ -917,6 +924,7 @@ impl TransferService for DaemonServices {
             match self
                 .call(RpcCall::TransferEnqueue {
                     session_id: request.session_id,
+                    host_id: request.host_id,
                     src_path: request.src_path,
                     dest_path: request.dest_path,
                     direction: request.direction,

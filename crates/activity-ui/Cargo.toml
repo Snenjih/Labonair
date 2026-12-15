@@ -17,3 +17,6 @@ labonair-ui-kit = { path = "../ui-kit" }
 
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }
+
+[lints]
+workspace = true

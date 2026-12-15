@@ -1,38 +1,29 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Snenjih
 
-//! Open submenu model (ADR 0018).
-//!
-//! A submenu is a palette page whose rows an owner publishes as an immutable
-//! [`SubmenuSnapshot`]. Everything the palette needs to *present* the page
-//! (title, icon, placeholder, empty state, live-preview hooks) travels in the
-//! [`SubmenuDescriptor`], and everything a row *does* travels as an opaque
-//! [`PaletteAction`] the owning crate decodes. The palette therefore has no
-//! per-page or per-action knowledge: adding a picker never touches this crate
-//! or the palette view.
+//! Owner-published palette pages and their executable rows.
 
 use std::collections::HashMap;
 
-use crate::{CommandIcon, CommandId, CommandRegistryError};
+use labonair_commands_core::{CommandIcon, CommandId, CommandTarget, PreviewRequest};
+use serde_json::Value;
 
-/// Identity of a submenu page. Open like [`CommandId`]: owners may define their
-/// own with [`CommandSubmenu::new`]; the constants are the pre-ADR-0018
-/// built-ins (removal: when the owning crate defines its own constant).
+/// Identity of a palette page.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct CommandSubmenu(&'static str);
 
-#[allow(non_upper_case_globals)]
+#[allow(
+    non_upper_case_globals,
+    reason = "built-in submenu ids are associated consts named after their CamelCase menus"
+)]
 impl CommandSubmenu {
     pub const fn new(id: &'static str) -> Self {
         Self(id)
     }
-
     pub const fn id(self) -> &'static str {
         self.0
     }
-
     pub const Tabs: Self = Self("tabs");
-    /// Hosts group embedded in the root list (never a page of its own).
     pub const RecentHosts: Self = Self("recent-hosts");
     pub const SftpHosts: Self = Self("sftp-hosts");
     pub const ColorMode: Self = Self("color-mode");
@@ -49,93 +40,29 @@ impl CommandSubmenu {
     pub const TerminalCursorStyle: Self = Self("terminal-cursor-style");
     pub const EditorLanguage: Self = Self("editor-language");
     pub const Terminals: Self = Self("terminals");
-    /// Host picker of `Port Forwards: New…`; drills into [`Self::ForwardsQuick`].
     pub const ForwardsHosts: Self = Self("forwards-hosts");
-    /// Second step of `Port Forwards: New…`: rows come from the dynamic-row
-    /// hook (editor row + parsed quick spec), keyed by the carried host id.
     pub const ForwardsQuick: Self = Self("forwards-quick");
     pub const ForwardsSaved: Self = Self("forwards-saved");
     pub const ForwardsActive: Self = Self("forwards-active");
-    /// Host picker of `Jump Hosts: Edit Route…`.
     pub const RouteHosts: Self = Self("route-hosts");
-    /// Target picker of `Open SSH via…`; drills into [`Self::ViaJumps`].
     pub const ViaTargets: Self = Self("via-targets");
-    /// Jump picker of `Open SSH via…` (rows keyed by the carried target id).
     pub const ViaJumps: Self = Self("via-jumps");
-}
-
-/// An action addressed to the capability that owns it. The palette never
-/// interprets it: it closes (or previews) and hands the value to the
-/// composition root, which routes it by [`PaletteAction::owner`].
-///
-/// `kind` names the operation inside the owner and `args` carries its string
-/// payload; the owner crate exposes typed constructors/decoders so call sites
-/// stay checked (see `labonair-forwards::palette`).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PaletteAction {
-    owner: &'static str,
-    kind: &'static str,
-    args: Vec<String>,
-}
-
-impl PaletteAction {
-    pub fn new(owner: &'static str, kind: &'static str) -> Self {
-        Self {
-            owner,
-            kind,
-            args: Vec::new(),
-        }
-    }
-
-    pub fn with_arg(mut self, arg: impl Into<String>) -> Self {
-        self.args.push(arg.into());
-        self
-    }
-
-    pub fn with_args<I, S>(mut self, args: I) -> Self
-    where
-        I: IntoIterator<Item = S>,
-        S: Into<String>,
-    {
-        self.args.extend(args.into_iter().map(Into::into));
-        self
-    }
-
-    pub fn owner(&self) -> &'static str {
-        self.owner
-    }
-
-    pub fn kind(&self) -> &'static str {
-        self.kind
-    }
-
-    pub fn args(&self) -> &[String] {
-        &self.args
-    }
-
-    pub fn arg(&self, index: usize) -> Option<&str> {
-        self.args.get(index).map(String::as_str)
-    }
-
-    pub fn is(&self, owner: &str, kind: &str) -> bool {
-        self.owner == owner && self.kind == kind
-    }
 }
 
 /// What activating a submenu row does.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SubmenuAction {
-    /// Run a registered command (counts towards recents).
-    RunCommand(CommandId),
-    /// Multi-step pick: the palette navigates to `submenu` and remembers
-    /// `carry` (the previous pick) for the dynamic-row hook. Palette-internal;
-    /// never reaches an owner handler.
+    /// Run a registered command with validated JSON arguments.
+    Run {
+        id: CommandId,
+        args: Value,
+        target: CommandTarget,
+    },
+    /// Navigate to `submenu` while carrying earlier picks for dynamic rows.
     Drill {
         submenu: CommandSubmenu,
-        carry: String,
+        carry: Vec<String>,
     },
-    /// Owner-defined action, closed over and routed to its owner.
-    Owner(PaletteAction),
 }
 
 /// Presentation metadata and live-preview hooks of a submenu page.
@@ -145,6 +72,9 @@ pub struct SubmenuDescriptor {
     /// Breadcrumb label and section heading of the page.
     pub title: String,
     pub submenu: CommandSubmenu,
+    pub section: String,
+    pub aliases: Vec<String>,
+    pub search_terms: Vec<String>,
     pub icon: CommandIcon,
     /// Search-input placeholder; defaults to `Search {title}…`.
     pub placeholder: Option<String>,
@@ -152,7 +82,7 @@ pub struct SubmenuDescriptor {
     pub empty_hint: Option<String>,
     /// Emitted when the page is left or the palette closes while a row
     /// preview is active, so the owner can revert the preview.
-    pub preview_reset: Option<PaletteAction>,
+    pub preview_reset: Option<PreviewRequest>,
     /// Noun shown on the root command that opens this page (`"3 open"`).
     pub count_label: Option<String>,
 }
@@ -163,6 +93,9 @@ impl SubmenuDescriptor {
             id: id.into(),
             title: title.into(),
             submenu,
+            section: "Commands".to_string(),
+            aliases: Vec::new(),
+            search_terms: Vec::new(),
             icon: CommandIcon::Command,
             placeholder: None,
             empty_hint: None,
@@ -173,6 +106,21 @@ impl SubmenuDescriptor {
 
     pub fn with_icon(mut self, icon: CommandIcon) -> Self {
         self.icon = icon;
+        self
+    }
+
+    pub fn with_section(mut self, section: impl Into<String>) -> Self {
+        self.section = section.into();
+        self
+    }
+
+    pub fn with_aliases(mut self, aliases: &[&str]) -> Self {
+        self.aliases = aliases.iter().map(|alias| (*alias).to_string()).collect();
+        self
+    }
+
+    pub fn with_search_terms(mut self, terms: &[&str]) -> Self {
+        self.search_terms = terms.iter().map(|term| (*term).to_string()).collect();
         self
     }
 
@@ -191,7 +139,7 @@ impl SubmenuDescriptor {
         self
     }
 
-    pub fn with_preview_reset(mut self, reset: PaletteAction) -> Self {
+    pub fn with_preview_reset(mut self, reset: PreviewRequest) -> Self {
         self.preview_reset = Some(reset);
         self
     }
@@ -214,7 +162,7 @@ pub struct SubmenuItem {
     pub action: SubmenuAction,
     pub secondary: Option<SubmenuSecondary>,
     /// Emitted while this row is highlighted (live preview).
-    pub preview: Option<PaletteAction>,
+    pub preview: Option<PreviewRequest>,
     /// Optional group heading overriding the page title for this row.
     pub section: Option<String>,
     /// Optional icon overriding the page icon for this row.
@@ -259,7 +207,7 @@ impl SubmenuItem {
         self
     }
 
-    pub fn with_preview(mut self, preview: PaletteAction) -> Self {
+    pub fn with_preview(mut self, preview: PreviewRequest) -> Self {
         self.preview = Some(preview);
         self
     }
@@ -287,6 +235,23 @@ pub struct SubmenuSnapshot {
     pub items: Vec<SubmenuItem>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SubmenuRegistryError(String);
+
+impl std::fmt::Display for SubmenuRegistryError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "submenu {:?} was registered more than once", self.0)
+    }
+}
+
+impl std::error::Error for SubmenuRegistryError {}
+
+impl SubmenuRegistryError {
+    pub fn id(&self) -> &str {
+        &self.0
+    }
+}
+
 /// Module-owned source for a dynamic submenu. The provider controls loading
 /// and snapshots; the palette only renders and navigates the returned rows.
 pub trait SubmenuProvider {
@@ -294,7 +259,7 @@ pub trait SubmenuProvider {
 }
 
 /// Registry of all runtime-backed submenu rows. It is deliberately separate
-/// from [`crate::CommandRegistry`]: commands describe the root palette, while
+/// from the command descriptor snapshot: commands describe the root palette, while
 /// this registry owns the volatile rows shown after a command opens a submenu.
 ///
 /// Lookups are O(1) by id and by submenu page.
@@ -306,11 +271,9 @@ pub struct SubmenuRegistry {
 }
 
 impl SubmenuRegistry {
-    pub fn register(&mut self, snapshot: SubmenuSnapshot) -> Result<(), CommandRegistryError> {
+    pub fn register(&mut self, snapshot: SubmenuSnapshot) -> Result<(), SubmenuRegistryError> {
         if self.ids.contains_key(&snapshot.descriptor.id) {
-            return Err(CommandRegistryError::DuplicateSubmenu(
-                snapshot.descriptor.id,
-            ));
+            return Err(SubmenuRegistryError(snapshot.descriptor.id));
         }
         let index = self.snapshots.len();
         self.ids.insert(snapshot.descriptor.id.clone(), index);
@@ -325,7 +288,7 @@ impl SubmenuRegistry {
     pub fn register_provider<P: SubmenuProvider>(
         &mut self,
         provider: &P,
-    ) -> Result<(), CommandRegistryError> {
+    ) -> Result<(), SubmenuRegistryError> {
         self.register(provider.snapshot())
     }
 

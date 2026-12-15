@@ -11,5 +11,9 @@ path = "src/lib.rs"
 [dependencies]
 labonair-ssh = { path = "../ssh" }
 labonair-command-palette-core = { path = "../command-palette-core" }
+labonair-commands-core = { path = "../commands-core" }
 serde = { workspace = true }
 serde_json = { workspace = true }
+
+[lints]
+workspace = true

@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Snenjih
 
-//! Key modes (ADR 0033): action names, the `EnterMode` argument and labels.
+//! Key modes: action names, the `EnterMode` argument and labels.
 //! UI-free; the running mode stack lives in `labonair-keymap-ui`.
 
-use labonair_command_palette_core::CommandDescriptor;
+use labonair_commands_core::CommandDescriptor;
 use serde_json::Value;
 
 use crate::file::{EffectiveBinding, TERMINAL_SEND_KEYSTROKE, TERMINAL_SEND_TEXT};
@@ -80,11 +80,9 @@ pub fn binding_label<'a>(
             None => "Send keystroke".to_string(),
         },
         action => {
-            let wanted =
-                labonair_command_palette_core::canonical_action_name(action).unwrap_or(action);
             let title = descriptors
                 .into_iter()
-                .find(|descriptor| descriptor.id.action_name() == wanted)
+                .find(|descriptor| descriptor.id.action_name() == action)
                 .map_or_else(|| action.to_string(), |d| d.title.clone());
             match &binding.params {
                 Some(params) => format!("{title} {params}"),

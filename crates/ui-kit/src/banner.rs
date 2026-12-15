@@ -3,16 +3,8 @@
 
 //! `Banner` — a full-width info / warning / error strip.
 //!
-//! Port of `reference-src/src/components/ui/alert.tsx` (`alertVariants`):
-//! `border-<sev>/50 bg-<sev>/10 text-<sev>` with a leading severity icon. The
-//! default variant uses the neutral card surface.
-//! Replaces the two hand-rolled strips in `crates/settings-ui/src/view.rs`
-//! (the JSON syntax-error and schema-validation banners — which hardcoded
-//! `gpui::red()` / `gpui::yellow()` instead of the theme's status tokens, a
-//! Critical Rule 3 violation this primitive fixes). The remaining strips of
-//! the same shape — `crates/workspace/src/views/editor.rs`'s external-change
-//! banner and `crates/panel-explorer/src/panel_explorer.rs`'s clipboard strip
-//! — move over in T20-002.
+//! Severity tint (`border-<sev>/50 bg-<sev>/10 text-<sev>`) with a leading
+//! severity icon. The default variant uses the neutral card surface.
 //!
 //! ```ignore
 //! banner(Severity::Error, c)
@@ -45,7 +37,7 @@ impl Severity {
             Severity::Info => Some(IconName::Info),
             Severity::Success => Some(IconName::CircleCheck),
             Severity::Warning => Some(IconName::Warning),
-            Severity::Error => Some(IconName::CircleX),
+            Severity::Error => Some(IconName::XCircle),
         }
     }
 
@@ -148,21 +140,6 @@ impl IntoElement for Banner {
 mod tests {
     use super::*;
     use crate::test_support::test_palette;
-
-    #[test]
-    fn builds_every_severity() {
-        let c = test_palette();
-        for sev in [
-            Severity::Note,
-            Severity::Info,
-            Severity::Success,
-            Severity::Warning,
-            Severity::Error,
-        ] {
-            let _ = banner(sev, c).child("message").into_element();
-            let _ = banner(sev, c).stacked(true).child("line").into_element();
-        }
-    }
 
     #[test]
     fn severity_colors_come_from_the_status_tokens() {

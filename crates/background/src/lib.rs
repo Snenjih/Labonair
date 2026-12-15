@@ -1,17 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Snenjih
 
-//! Background-image layer (T02-006).
+//! Background-image layer.
 //!
-//! Full parity with the reference `backgrounds` feature: the user imports an
-//! image, picks it, and tunes opacity / blur / fit / tint; the image is then
-//! painted behind the app and/or the terminal.
+//! The user imports an image, picks it, and tunes opacity / blur / fit / tint;
+//! the image is then painted behind the app and/or the terminal.
 //!
 //! [`BackgroundStore`] is a GPUI entity that owns the persisted
 //! [`BackgroundSettings`] plus a
 //! single decoded, downscaled and pre-blurred [`gpui::Image`]. The image is
 //! rebuilt only when the selected file or the blur radius changes — never per
-//! frame (see the task's performance warning) — and GPUI's own asset cache
+//! frame — and GPUI's own asset cache
 //! keeps the GPU texture around after that.
 //!
 //! The image sits in an absolutely-positioned, non-interactive overlay beneath
@@ -31,10 +30,11 @@ use std::sync::{
     atomic::{AtomicU64, Ordering},
     Arc, Mutex,
 };
+use std::time::Instant;
 
 use gpui::{
     div, img, prelude::*, AnyElement, Context, Entity, EventEmitter, Global, Image, ImageFormat,
-    ObjectFit, PathPromptOptions, Styled,
+    ObjectFit, Styled, Task, Timer,
 };
 use image::ImageEncoder;
 
@@ -43,7 +43,7 @@ pub use storage::{
     background_delete, background_import, background_settings_load, background_settings_save,
     backgrounds_dir, backgrounds_list, BackgroundInfo, BackgroundSettings,
 };
-pub use storage::{background_read_data_url, BackgroundFit, BackgroundTarget};
+pub use storage::{BackgroundFit, BackgroundTarget};
 
 /// The presentation contract Workspace/Terminal consume instead of this
 /// crate: `LayerScope` plus the injected [`BackgroundHost`] built by
@@ -53,7 +53,7 @@ pub use labonair_background_host::{BackgroundHost, BackgroundPulse, LayerScope};
 
 /// Contribute the Background-owned image editor to Settings navigation.
 ///
-/// The surface is inline (ADR 0006): the Settings window embeds the owner's
+/// The surface is inline (ADR 0003): the Settings window embeds the owner's
 /// [`BackgroundSettingsView`] in the Themes page. `open_backgrounds` is the
 /// fallback entry point for hosts that cannot embed (the composition root
 /// opens Settings on the Themes page).
@@ -103,13 +103,14 @@ pub enum BackgroundEvent {
 /// downscaled once at load time so a 6000px wallpaper doesn't cost a huge GPU
 /// texture for a dimmed background.
 const MAX_DIM: u32 = 2560;
+const BLUR_PREVIEW_INTERVAL: std::time::Duration = std::time::Duration::from_millis(100);
+const SLIDER_COMMIT_DELAY: std::time::Duration = std::time::Duration::from_millis(180);
 
 /// Exponent of the slider-to-opacity curve (`rendered = slider^GAMMA`).
 ///
-/// The reference halved the slider (`BG_OPACITY_RENDER_FACTOR = 0.5`) because
-/// its chrome was transparent. Here the image sits *under* translucent chrome
+/// The image sits *under* translucent chrome
 /// fills (about 0.78 alpha, see `VibrancyLayer::opacity_in`), so only a fraction
-/// of the image reaches the eye; halving it made the default 30% a ghost (~3%
+/// of the image reaches the eye; halving the slider would make the default 30% a ghost (~3%
 /// of the image). A gamma below 1 lifts the low end so 30% renders at ~0.49
 /// while 0% stays 0 and 100% stays fully opaque; legibility is the chrome
 /// alpha's job, not the slider's.
@@ -158,6 +159,10 @@ pub struct BackgroundStore {
     image_epoch: u64,
     save_sequence: Arc<AtomicU64>,
     save_lock: Arc<Mutex<()>>,
+    slider_commit: Task<()>,
+    last_blur_preview: Option<Instant>,
+    blur_preview_pending: bool,
+    blur_preview: Task<()>,
     /// The UI foreground colour, pushed by the shell, that the tint is
     /// clamped against (see [`readable_tint_opacity`]).
     text_color: Option<gpui::Hsla>,
@@ -183,6 +188,10 @@ impl BackgroundStore {
             image_epoch: 0,
             save_sequence: Arc::new(AtomicU64::new(0)),
             save_lock: Arc::new(Mutex::new(())),
+            slider_commit: Task::ready(()),
+            last_blur_preview: None,
+            blur_preview_pending: false,
+            blur_preview: Task::ready(()),
             text_color: None,
         }
     }
@@ -237,10 +246,22 @@ impl BackgroundStore {
         self.apply(cx);
     }
 
+    /// Apply a dragged opacity value immediately and persist it after the drag pauses.
+    pub fn set_opacity_live(&mut self, value: u8, cx: &mut Context<Self>) {
+        self.settings.background_opacity = value.min(100);
+        self.apply_slider(cx);
+    }
+
     /// Gaussian blur radius in pixels, 0..=100.
     pub fn set_blur(&mut self, value: u8, cx: &mut Context<Self>) {
         self.settings.background_blur = value.min(100);
         self.apply(cx);
+    }
+
+    /// Apply a dragged blur value immediately and persist it after the drag pauses.
+    pub fn set_blur_live(&mut self, value: u8, cx: &mut Context<Self>) {
+        self.settings.background_blur = value.min(100);
+        self.apply_blur_slider(cx);
     }
 
     /// Tint overlay color (`#rrggbb`).
@@ -253,6 +274,12 @@ impl BackgroundStore {
     pub fn set_tint_opacity(&mut self, value: u8, cx: &mut Context<Self>) {
         self.settings.background_tint_opacity = value.min(100);
         self.apply(cx);
+    }
+
+    /// Apply a dragged tint-opacity value immediately and persist it after the drag pauses.
+    pub fn set_tint_opacity_live(&mut self, value: u8, cx: &mut Context<Self>) {
+        self.settings.background_tint_opacity = value.min(100);
+        self.apply_slider(cx);
     }
 
     /// Image scaling mode.
@@ -302,35 +329,6 @@ impl BackgroundStore {
         } else {
             cx.notify();
         }
-    }
-
-    /// Opens the native file picker and imports the chosen image.
-    pub fn prompt_and_import(&mut self, cx: &mut Context<Self>) {
-        let receiver = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some("Choose background image".into()),
-        });
-        cx.spawn(async move |this, cx| {
-            if let Ok(Ok(Some(paths))) = receiver.await {
-                if let Some(path) = paths.into_iter().next() {
-                    let imported = cx
-                        .background_executor()
-                        .spawn(async move { background_import(path.to_string_lossy().to_string()) })
-                        .await;
-                    let _ = this.update(cx, |this, cx| match imported {
-                        Ok(info) => {
-                            this.select_imported(info, cx);
-                        }
-                        Err(message) => cx.emit(BackgroundEvent::Error(format!(
-                            "Could not import background image: {message}"
-                        ))),
-                    });
-                }
-            }
-        })
-        .detach();
     }
 
     // --- rendering ----------------------------------------------------
@@ -389,9 +387,56 @@ impl BackgroundStore {
     // --- internals --------------------------------------------------
 
     fn apply(&mut self, cx: &mut Context<Self>) {
+        self.slider_commit = Task::ready(());
+        self.blur_preview = Task::ready(());
+        self.blur_preview_pending = false;
         self.persist_settings(cx);
+        self.apply_live(cx);
+    }
+
+    fn apply_live(&mut self, cx: &mut Context<Self>) {
         self.rebuild_image_async(cx);
         cx.notify();
+    }
+
+    fn apply_slider(&mut self, cx: &mut Context<Self>) {
+        self.apply_live(cx);
+        self.schedule_slider_persist(cx);
+    }
+
+    fn apply_blur_slider(&mut self, cx: &mut Context<Self>) {
+        let now = Instant::now();
+        let elapsed = self
+            .last_blur_preview
+            .map_or(BLUR_PREVIEW_INTERVAL, |last| now.duration_since(last));
+        if elapsed >= BLUR_PREVIEW_INTERVAL {
+            self.last_blur_preview = Some(now);
+            self.rebuild_image_async(cx);
+        } else if !self.blur_preview_pending {
+            self.blur_preview_pending = true;
+            let delay = BLUR_PREVIEW_INTERVAL - elapsed;
+            self.blur_preview = cx.spawn(async move |this, cx| {
+                Timer::after(delay).await;
+                let _ = this.update(cx, |this, cx| {
+                    this.blur_preview_pending = false;
+                    this.blur_preview = Task::ready(());
+                    this.last_blur_preview = Some(Instant::now());
+                    this.rebuild_image_async(cx);
+                });
+            });
+        }
+        cx.notify();
+        self.schedule_slider_persist(cx);
+    }
+
+    fn schedule_slider_persist(&mut self, cx: &mut Context<Self>) {
+        self.slider_commit = cx.spawn(async move |this, cx| {
+            Timer::after(SLIDER_COMMIT_DELAY).await;
+            let _ = this.update(cx, |this, cx| {
+                this.slider_commit = Task::ready(());
+                this.persist_settings(cx);
+            });
+        });
     }
 
     fn persist_settings(&self, cx: &mut Context<Self>) {
@@ -495,13 +540,13 @@ impl BackgroundStore {
                 self.key = Some(key);
             }
             Err(err) => {
-                eprintln!(
-                    "labonair-ui: background image '{}' failed to load ({err}); falling back to none",
-                    s.background_image
+                tracing::warn!(
+                    image = %s.background_image,
+                    error = %err,
+                    "background image failed to load; falling back to none"
                 );
                 self.image = None;
                 self.key = None;
-                // Mirror the reference: drop the broken selection and persist that.
                 self.settings.background_image.clear();
                 let _ = background_settings_save(&self.settings);
             }
@@ -743,7 +788,7 @@ mod tests {
 
     #[test]
     fn corrupt_oversized_and_missing_images_are_errors_not_panics() {
-        let dir = std::env::temp_dir().join(format!("labonair-bg-bad-{}", uuid_like()));
+        let dir = std::env::temp_dir().join(format!("labonair-bg-bad-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
 
         std::fs::write(dir.join("corrupt.png"), b"definitely not a png").unwrap();
@@ -781,7 +826,7 @@ mod tests {
 
     #[test]
     fn processes_a_generated_image_with_downscale_and_blur() {
-        let dir = std::env::temp_dir().join(format!("labonair-bg-ui-{}", uuid_like()));
+        let dir = std::env::temp_dir().join(format!("labonair-bg-ui-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let name = "wall.png";
         let path = dir.join(name);
@@ -805,13 +850,5 @@ mod tests {
         assert!(decoded.width() <= MAX_DIM && decoded.height() <= MAX_DIM);
 
         std::fs::remove_dir_all(&dir).ok();
-    }
-
-    fn uuid_like() -> u128 {
-        use std::time::{SystemTime, UNIX_EPOCH};
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
     }
 }

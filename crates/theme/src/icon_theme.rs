@@ -10,10 +10,9 @@
 //!
 //! `directory` / `chevron` (+ optional `named_directory_icons`) are direct
 //! asset paths. The built-in "Labonair" theme is generated from the
-//! [`DEFAULT_FILE_STEMS`], [`DEFAULT_FILE_SUFFIXES`], and [`DEFAULT_FILE_ICONS`],
+//! tables in `labonair-theme-tokens`,
 //! embedded in `assets/icon_themes/labonair.json`. The built-in Material Icon
-//! Theme uses its complete bundled mapping and SVG set. The user-file loader
-//! remains an unwired extension adapter.
+//! Theme uses its complete bundled mapping and SVG set.
 //!
 //! # JSON format ([`IconThemeContent`])
 //!
@@ -44,9 +43,7 @@
 //!
 //! The resolved key is looked up in `file_icons`; a missing key falls back to
 //! the `default_file` key, then to the literal `icons/file_icons/file.svg` —
-//! a user theme can never blank the tree or panic.
-
-use serde::Deserialize;
+//! an incomplete theme can never blank the tree or panic.
 
 pub use labonair_theme_tokens::{
     ChevronIcons, DirectoryIcons, Glyph, IconDefinition, IconThemeContent, BUILTIN_GLYPHS,
@@ -92,8 +89,7 @@ struct RegisteredIconTheme {
     builtin: bool,
 }
 
-/// The embedded built-in icon themes. Optional file loading remains available
-/// as a future extension adapter, but the current product catalog is static.
+/// The embedded built-in icon themes.
 pub struct IconThemeRegistry {
     themes: Vec<RegisteredIconTheme>,
 }
@@ -118,7 +114,7 @@ impl IconThemeRegistry {
 
         let labonair =
             embedded(BUILTIN_ICON_THEME_ID, BUILTIN_ICON_THEME_JSON).unwrap_or_else(|e| {
-                eprintln!("labonair-theme: embedded icon theme is invalid ({e}); using tables");
+                tracing::error!(error = %e, "embedded icon theme is invalid; using tables");
                 RegisteredIconTheme {
                     id: BUILTIN_ICON_THEME_ID.to_string(),
                     content: IconThemeContent::default(),
@@ -128,76 +124,11 @@ impl IconThemeRegistry {
         let mut themes = vec![labonair];
         match embedded(MATERIAL_ICON_THEME_ID, MATERIAL_ICON_THEME_JSON) {
             Ok(material) => themes.push(material),
-            Err(e) => eprintln!(
-                "labonair-theme: embedded Material Icon Theme is invalid ({e}); skipping it"
-            ),
+            Err(e) => {
+                tracing::error!(error = %e, "embedded Material Icon Theme is invalid; skipping it");
+            }
         }
         Self { themes }
-    }
-
-    /// Replace the non-built-in themes with everything valid in `dir`.
-    ///
-    /// This is an extension adapter, not part of the current static catalog.
-    /// It accepts a single theme or a family (`{ "name", "author", "themes": [ … ] }`). Malformed / unreadable files
-    /// are skipped and returned as warnings; the built-in themes always remain.
-    pub fn load_user_icon_themes(&mut self, dir: &std::path::Path) -> Vec<String> {
-        self.themes.retain(|t| t.builtin);
-        let mut warnings = Vec::new();
-        let Ok(entries) = std::fs::read_dir(dir) else {
-            return warnings;
-        };
-
-        let mut loaded = Vec::new();
-        for path in entries.flatten().map(|entry| entry.path()) {
-            let is_json = path.extension().is_some_and(|ext| ext == "json");
-            let Some(stem) = path
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .filter(|_| is_json)
-            else {
-                continue;
-            };
-            // A user file may not shadow a built-in id.
-            if self.themes.iter().any(|t| t.id.eq_ignore_ascii_case(stem)) {
-                continue;
-            }
-            let parsed = std::fs::read_to_string(&path)
-                .map_err(|e| e.to_string())
-                .and_then(|raw| parse_user_icon_theme_file(&raw));
-            let contents = match parsed {
-                Ok(contents) if !contents.is_empty() => contents,
-                Ok(_) => {
-                    warnings.push(format!("{}: no themes", path.display()));
-                    continue;
-                }
-                Err(e) => {
-                    warnings.push(format!("{}: {e}", path.display()));
-                    continue;
-                }
-            };
-
-            let is_family = contents.len() > 1;
-            for content in contents {
-                if content.name.trim().is_empty() {
-                    warnings.push(format!("{}: missing name", path.display()));
-                    continue;
-                }
-                let id = if is_family {
-                    format!("{stem}/{}", content.name)
-                } else {
-                    stem.to_string()
-                };
-                loaded.push(RegisteredIconTheme {
-                    id,
-                    content,
-                    builtin: false,
-                });
-            }
-        }
-
-        loaded.sort_by_cached_key(|t| t.content.name.to_lowercase());
-        self.themes.extend(loaded);
-        warnings
     }
 
     /// Every selectable icon theme, built-in first.
@@ -235,23 +166,12 @@ impl IconThemeRegistry {
 
     /// The built-in icon theme — always present.
     pub fn builtin_theme(&self) -> &IconThemeContent {
-        let first_builtin = self.themes.iter().find(|t| t.builtin);
-        &first_builtin
-            .expect("registry always keeps the built-in icon theme")
-            .content
-    }
-}
-
-/// Parse a user icon-theme file: a family wrapper with a non-empty `themes`
-/// list, or else a single theme.
-fn parse_user_icon_theme_file(raw: &str) -> Result<Vec<IconThemeContent>, String> {
-    #[derive(Deserialize)]
-    struct Family {
-        themes: Vec<IconThemeContent>,
-    }
-    match serde_json::from_str::<Family>(raw) {
-        Ok(family) if !family.themes.is_empty() => Ok(family.themes),
-        _ => IconThemeContent::from_json(raw).map(|single| vec![single]),
+        static EMPTY: std::sync::OnceLock<IconThemeContent> = std::sync::OnceLock::new();
+        self.themes
+            .iter()
+            .find(|t| t.builtin)
+            .map(|t| &t.content)
+            .unwrap_or_else(|| EMPTY.get_or_init(IconThemeContent::default))
     }
 }
 
@@ -375,65 +295,6 @@ mod tests {
             t.directory_icon_path("src", false),
             "icons/file_icons/folder.svg"
         );
-    }
-
-    #[test]
-    fn registry_loads_user_themes_and_skips_broken() {
-        let dir = std::env::temp_dir().join(format!("labonair-icon-themes-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(
-            dir.join("mono.json"),
-            r#"{ "name": "Mono", "file_suffixes": { "rs": "binary" },
-                "file_icons": { "binary": { "path": "icons/file_icons/file.svg" } },
-                "directory": { "collapsed": "icons/file_icons/folder.svg", "expanded": "icons/file_icons/folder_open.svg" },
-                "chevron": { "collapsed": "icons/file_icons/chevron_right.svg", "expanded": "icons/file_icons/chevron_down.svg" },
-                "default_file": "default" }"#,
-        )
-        .unwrap();
-        std::fs::write(dir.join("broken.json"), "{ not json").unwrap();
-
-        let mut reg = IconThemeRegistry::builtin();
-        let warnings = reg.load_user_icon_themes(&dir);
-        assert_eq!(warnings.len(), 1, "{warnings:?}");
-        assert!(warnings[0].contains("broken.json"));
-        assert!(reg.contains("mono"));
-        assert!(reg.contains("default"));
-        assert_eq!(
-            reg.get("mono").unwrap().file_icon_path("main.rs"),
-            "icons/file_icons/file.svg"
-        );
-
-        std::fs::remove_file(dir.join("mono.json")).unwrap();
-        reg.load_user_icon_themes(&dir);
-        assert!(!reg.contains("mono"));
-        assert!(reg.contains("default"));
-
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn registry_loads_a_family_file() {
-        let dir = std::env::temp_dir().join(format!("labonair-icon-fam-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(
-            dir.join("pack.json"),
-            r#"{ "name": "Pack", "author": "x", "themes": [
-                { "name": "Pack Dark", "directory": { "collapsed": "icons/file_icons/folder.svg", "expanded": "icons/file_icons/folder_open.svg" },
-                  "chevron": { "collapsed": "icons/file_icons/chevron_right.svg", "expanded": "icons/file_icons/chevron_down.svg" },
-                  "default_file": "default" },
-                { "name": "Pack Light", "directory": { "collapsed": "icons/file_icons/folder.svg", "expanded": "icons/file_icons/folder_open.svg" },
-                  "chevron": { "collapsed": "icons/file_icons/chevron_right.svg", "expanded": "icons/file_icons/chevron_down.svg" },
-                  "default_file": "default" }
-            ] }"#,
-        )
-        .unwrap();
-        let mut reg = IconThemeRegistry::builtin();
-        reg.load_user_icon_themes(&dir);
-        assert!(reg.contains("pack/Pack Dark"));
-        assert!(reg.contains("pack/Pack Light"));
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

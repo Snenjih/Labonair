@@ -28,8 +28,8 @@ use rust_embed::RustEmbed;
 #[include = "icons/material_icon_theme/*"]
 pub struct EmbeddedAssets;
 
-/// Serves the bundled assets to GPUI's `svg()`/`img()` elements and to
-/// `gpui-component`.
+/// Serves bundled assets to GPUI's `svg()`, `svg_artwork()` and `img()` elements
+/// and to `gpui-component`.
 pub struct Assets;
 
 impl AssetSource for Assets {

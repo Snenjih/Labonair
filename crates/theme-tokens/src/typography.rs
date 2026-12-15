@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Snenjih
 
-//! The typography contract (ADR 0017).
+//! The typography contract (ADR 0010).
 //!
 //! Three roles — UI chrome, editor, terminal — share one shape: a
 //! [`FontInput`] (what the user configured, possibly a CSS-style family
@@ -217,12 +217,6 @@ impl Default for Typography {
     }
 }
 
-/// Legacy family names that now mean another bundled family. `Inter Variable`
-/// was the bundled UI family before ADR 0017 replaced the variable files with
-/// static instances. Removal: when no released build can have written it into
-/// a user's settings file.
-const FAMILY_ALIASES: &[(&str, &str)] = &[("Inter Variable", "Inter")];
-
 /// Split a CSS-style family list into trimmed, unquoted names. Unterminated
 /// quotes keep their text (a half-typed name is still a name).
 pub fn parse_family_stack(stack: &str) -> Vec<String> {
@@ -263,18 +257,12 @@ fn generic_family(role: FontRole, name: &str) -> Option<&'static str> {
 }
 
 /// The name to look up for a requested family, and whether it was a CSS
-/// generic. A generic maps to a concrete name, a legacy name to its bundled
-/// replacement, anything else stands for itself.
+/// generic. A generic maps to a concrete name, anything else stands for itself.
 fn lookup_name(role: FontRole, requested: &str) -> (&str, bool) {
-    if let Some(generic) = generic_family(role, requested) {
-        return (generic, true);
+    match generic_family(role, requested) {
+        Some(generic) => (generic, true),
+        None => (requested, false),
     }
-    let name = FAMILY_ALIASES
-        .iter()
-        .find(|(from, _)| from.eq_ignore_ascii_case(requested))
-        .map(|(_, to)| *to)
-        .unwrap_or(requested);
-    (name, false)
 }
 
 /// Resolve one role. `installed(name)` returns the canonical installed
@@ -381,21 +369,6 @@ mod tests {
         assert_eq!(parse_family_stack("  "), Vec::<String>::new());
         assert_eq!(parse_family_stack("\"unterminated"), ["unterminated"]);
         assert_eq!(parse_family_stack(",, A ,, B,"), ["A", "B"]);
-    }
-
-    #[test]
-    fn the_shipped_ui_stack_resolves_to_the_bundled_family() {
-        // The pre-ADR-0017 default; matched nothing in GPUI and rendered in Lilex.
-        let spec = resolve(
-            FontRole::Ui,
-            &FontInput {
-                family: "\"Inter Variable\", sans-serif".into(),
-                ..FontRole::Ui.defaults()
-            },
-            &installed(&["Inter", ".SystemUIFont"]),
-        );
-        assert_eq!(spec.family, "Inter");
-        assert_eq!(spec.missing_family, None);
     }
 
     #[test]

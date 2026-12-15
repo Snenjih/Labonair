@@ -1,31 +1,25 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Snenjih
 
-//! Command-Snippets system (T12-001).
+//! Command-Snippets system.
 //!
-//! Port of `reference-src/src/modules/snippets/*`: reusable command templates
-//! with optional `${VAR_NAME}` prompts, executed either locally (a new terminal
-//! tab) or over SSH (a chosen host), plus a run-log drawer for the "silent"
-//! execution mode.
+//! Reusable command templates with optional `${VAR_NAME}` prompts, executed
+//! either locally (a new terminal tab) or over SSH (a chosen host), plus a
+//! run-log drawer for the "silent" execution mode.
 //!
-//! * Pure helpers ([`extract_snippet_variables`], [`substitute_snippet_variables`],
-//!   [`parse_tags`], [`serialize_tags`]) mirror `lib/snippetVariables.ts` /
-//!   `lib/snippetUtils.ts` and carry their test suites.
-//! * [`SnippetsView`] is the GPUI sidebar panel — grouped list + search, the
+//! * Pure helpers ([`extract_snippet_variables`],
+//!   [`substitute_snippet_variables`], [`parse_tags`], [`serialize_tags`]).
+//! * [`SnippetsView`] is the GPUI sidebar panel: grouped list + search, the
 //!   create/edit form, the variable-prompt and host-picker modals and the log
-//!   drawer. CRUD/groups/reorder persist through
-//!   `labonair_snippets::store`; execution is delegated to the injected
+//!   drawer. CRUD/groups/reorder persist through `labonair_snippets::store`;
+//!   execution is delegated to the injected
 //!   [`labonair_snippets_host::SnippetExecutionHost`] (terminal / inject) or
 //!   the standalone `labonair_snippets::exec` runner (silent).
 
-// Crate root (T16-008): this file is the `labonair-panel-snippets` lib root.
-// The `theme` shim keeps the pre-split `crate::…` paths resolving against its
-// new home crate.
-
-pub(crate) mod theme {
-    pub use labonair_theme::store::*;
-}
-
+pub mod command_provider;
+mod command_run;
+mod problems;
+use labonair_commands::{dispatch_user, Actor, CommandError, Decision, DecisionSender};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -35,7 +29,6 @@ use gpui::{
     InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, ParentElement,
     Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window,
 };
-use labonair_command_palette_runtime::PaletteActionHandlerRegistry;
 use labonair_hosts::{store as host_store, Host};
 use labonair_persistence::Database;
 use labonair_snippets::{
@@ -48,9 +41,9 @@ use labonair_snippets::{
 use labonair_util::time::now_millis;
 use tokio::runtime::Handle as TokioHandle;
 
-use crate::theme::ThemeStore;
-use labonair_notifications::{notification_center, Notification};
 use labonair_snippets_host::SnippetExecutionHost;
+use labonair_theme::store::ThemeStore;
+use labonair_ui_kit::ConfirmPrompt;
 use labonair_ui_kit::{
     button, context_menu, dialog_surface, disclosure, icon_button_builder, list_header,
     modal_overlay, segmented_control, text_area_surface, text_field, text_field_surface_sized,
@@ -75,27 +68,12 @@ pub fn panel_registration(
     registration
 }
 
-/// Register the Snippets panel's dynamic palette action. Snippet execution
-/// stays with the panel owner because it needs the panel's workspace and
-/// execution state; the shell only assembles the contribution.
-pub fn register_palette_action_handlers(
-    registry: &mut PaletteActionHandlerRegistry,
-    snippets: &Entity<SnippetsView>,
-) {
-    let snippets = snippets.clone();
-    registry
-        .register(
-            labonair_snippets::command_provider::PALETTE_OWNER,
-            move |action, window, cx| {
-                let Some(id) = labonair_snippets::command_provider::decode_run_snippet(action)
-                else {
-                    return false;
-                };
-                snippets.update(cx, |view, cx| view.run_by_id(id, window, cx));
-                true
-            },
-        )
-        .expect("snippets palette action handler must have a unique owner");
+pub(crate) fn dispatch_delete_button(snippet_id: &str, cx: &mut App) {
+    dispatch_user(
+        cx,
+        labonair_snippets::command_ids::DELETE,
+        serde_json::json!({"snippet": snippet_id}),
+    );
 }
 
 // ── Pure helpers: variable extraction / substitution ─────────────────────────
@@ -108,9 +86,8 @@ pub struct SnippetVariable {
 }
 
 /// Shell / POSIX environment variable names excluded from placeholder
-/// extraction even though they match the `${UPPER_SNAKE_CASE}` pattern — a user
+/// extraction even though they match the `${UPPER_SNAKE_CASE}` pattern: a user
 /// writing `${PATH}` almost always wants the real shell variable, not a prompt.
-/// (Verbatim port of `SHELL_RESERVED_VAR_NAMES` in `snippetVariables.ts`.)
 const SHELL_RESERVED_VAR_NAMES: &[&str] = &[
     "PATH",
     "HOME",
@@ -246,8 +223,7 @@ pub fn extract_snippet_variables(command: &str) -> Vec<SnippetVariable> {
 
 /// Substitutes resolved values back into a command. Placeholders whose name is
 /// absent from `values` (reserved names, or anything not prompted) are left
-/// untouched — matching `substituteSnippetVariables` in the reference, which
-/// performs a raw textual replacement (no shell-quoting).
+/// untouched. This is a raw textual replacement (no shell-quoting).
 pub fn substitute_snippet_variables(command: &str, values: &HashMap<String, String>) -> String {
     let matches = scan_variables(command);
     if matches.is_empty() {
@@ -268,7 +244,7 @@ pub fn substitute_snippet_variables(command: &str, values: &HashMap<String, Stri
 }
 
 /// Parses a snippet's `tags` column (a JSON array string) into a `Vec<String>`.
-/// Any non-array / invalid JSON yields an empty vec — port of `parseTags`.
+/// Any non-array / invalid JSON yields an empty vec.
 pub fn parse_tags(tags_json: Option<&str>) -> Vec<String> {
     let Some(raw) = tags_json.filter(|s| !s.is_empty()) else {
         return Vec::new();
@@ -276,8 +252,7 @@ pub fn parse_tags(tags_json: Option<&str>) -> Vec<String> {
     serde_json::from_str::<Vec<String>>(raw).unwrap_or_default()
 }
 
-/// Serializes tags back to a JSON array string, or `None` when empty — port of
-/// `serializeTags`.
+/// Serializes tags back to a JSON array string, or `None` when empty.
 pub fn serialize_tags(tags: &[String]) -> Option<String> {
     if tags.is_empty() {
         return None;
@@ -287,6 +262,16 @@ pub fn serialize_tags(tags: &[String]) -> Option<String> {
 
 fn new_run_id() -> String {
     format!("run_{}_{}", now_millis(), uuid::Uuid::new_v4().simple())
+}
+
+fn complete_run(
+    completion: Option<tokio::sync::oneshot::Sender<labonair_commands::CommandResult>>,
+    result: labonair_commands::CommandResult,
+) -> Option<labonair_commands::CommandResult> {
+    if let Some(completion) = completion {
+        let _ = completion.send(result.clone());
+    }
+    Some(result)
 }
 
 // ── Run log ─────────────────────────────────────────────────────────────────
@@ -305,7 +290,7 @@ pub struct RunLine {
     pub is_err: bool,
 }
 
-/// One recorded snippet execution — mirrors `SnippetRunLog` in the reference.
+/// One recorded snippet execution.
 #[derive(Debug, Clone)]
 pub struct SnippetRunLog {
     pub run_id: String,
@@ -316,7 +301,7 @@ pub struct SnippetRunLog {
     pub lines: Vec<RunLine>,
 }
 
-/// Newest-first, capped at 50 entries (reference `addRunLog` slice(0, 50)).
+/// Newest-first, capped at 50 entries.
 fn push_run_log(logs: &mut Vec<SnippetRunLog>, log: SnippetRunLog) {
     logs.insert(0, log);
     logs.truncate(50);
@@ -365,6 +350,13 @@ enum Field {
     Search,
     VarValue,
     Host,
+}
+
+/// Heading, description and confirm-button label of a snippet modal.
+struct ModalText<'a> {
+    title: &'a str,
+    desc: &'a str,
+    confirm_label: &'static str,
 }
 
 #[derive(Clone)]
@@ -416,6 +408,8 @@ impl FormState {
 struct PendingRun {
     snippet: CommandSnippet,
     mode: ExecMode,
+    target_pane: Option<String>,
+    completion: Option<tokio::sync::oneshot::Sender<labonair_commands::CommandResult>>,
 }
 
 struct VarPrompt {
@@ -430,6 +424,11 @@ struct HostPicker {
     /// `command` already has its `${VAR}`s resolved.
     command: String,
     selected: String,
+}
+
+struct PendingConfirmation {
+    prompt: ConfirmPrompt,
+    reply: DecisionSender,
 }
 
 #[derive(Clone)]
@@ -483,6 +482,7 @@ pub struct SnippetsView {
 
     var_prompt: Option<VarPrompt>,
     host_picker: Option<HostPicker>,
+    pending_confirmation: Option<PendingConfirmation>,
 
     log_open: bool,
     selected_run: Option<String>,
@@ -570,6 +570,7 @@ impl SnippetsView {
             active_field: None,
             var_prompt: None,
             host_picker: None,
+            pending_confirmation: None,
             log_open: false,
             selected_run: None,
             menu: None,
@@ -590,7 +591,7 @@ impl SnippetsView {
     // ── data ──────────────────────────────────────────────────────────────
 
     /// Reload snippets, groups, and hosts from their capability stores.
-    pub fn reload(&self, cx: &mut Context<Self>) {
+    pub(crate) fn reload(&self, cx: &mut Context<Self>) {
         let database = self.database.clone();
         let jh = self.tokio.spawn(async move {
             let snippets = snippet_store::snippets_get_all(&database)
@@ -684,32 +685,36 @@ impl SnippetsView {
             match id {
                 None => snippet_store::snippets_create(
                     &database,
-                    name,
-                    command,
-                    target,
-                    description,
-                    host_id,
-                    Some(mode),
-                    working_dir,
-                    group_id,
-                    None,
-                    Some(sort_order),
+                    snippet_store::NewSnippet {
+                        name,
+                        command,
+                        target,
+                        description,
+                        host_id,
+                        default_exec_mode: Some(mode),
+                        working_dir,
+                        group_id,
+                        tags: None,
+                        sort_order: Some(sort_order),
+                    },
                 )
                 .await
                 .map(|_| ()),
                 Some(id) => snippet_store::snippets_update(
                     &database,
                     id,
-                    Some(name),
-                    Some(command),
-                    Some(target),
-                    Some(description.unwrap_or_default()),
-                    host_id,
-                    Some(mode),
-                    working_dir,
-                    group_id,
-                    None,
-                    Some(sort_order),
+                    snippet_store::SnippetPatch {
+                        name: Some(name),
+                        command: Some(command),
+                        target: Some(target),
+                        description: Some(description.unwrap_or_default()),
+                        host_id,
+                        default_exec_mode: Some(mode),
+                        working_dir,
+                        group_id,
+                        tags: None,
+                        sort_order: Some(sort_order),
+                    },
                 )
                 .await
                 .map(|_| ()),
@@ -721,50 +726,6 @@ impl SnippetsView {
                 this.set_form(None);
                 this.reload(cx);
             });
-        })
-        .detach();
-    }
-
-    fn delete_snippet(&mut self, id: String, cx: &mut Context<Self>) {
-        let database = self.database.clone();
-        let jh = self
-            .tokio
-            .spawn(async move { snippet_store::snippets_delete(&database, id).await });
-        cx.spawn(async move |this, cx| {
-            let _ = jh.await;
-            let _ = this.update(cx, |this, cx| {
-                this.set_form(None);
-                this.reload(cx);
-            });
-        })
-        .detach();
-    }
-
-    fn duplicate_snippet(&mut self, s: &CommandSnippet, cx: &mut Context<Self>) {
-        let database = self.database.clone();
-        let (name, command, target) = (
-            format!("{} (copy)", s.name),
-            s.command.clone(),
-            s.target.clone(),
-        );
-        let (desc, host, mode, wd, group, tags, order) = (
-            s.description.clone(),
-            s.host_id.clone(),
-            Some(s.default_exec_mode.clone()),
-            s.working_dir.clone(),
-            s.group_id.clone(),
-            s.tags.clone(),
-            Some(s.sort_order + 1),
-        );
-        let jh = self.tokio.spawn(async move {
-            snippet_store::snippets_create(
-                &database, name, command, target, desc, host, mode, wd, group, tags, order,
-            )
-            .await
-        });
-        cx.spawn(async move |this, cx| {
-            let _ = jh.await;
-            let _ = this.update(cx, |this, cx| this.reload(cx));
         })
         .detach();
     }
@@ -831,18 +792,6 @@ impl SnippetsView {
         .detach();
     }
 
-    fn delete_group(&mut self, id: String, cx: &mut Context<Self>) {
-        let database = self.database.clone();
-        let jh = self
-            .tokio
-            .spawn(async move { snippet_store::snippet_groups_delete(&database, id).await });
-        cx.spawn(async move |this, cx| {
-            let _ = jh.await;
-            let _ = this.update(cx, |this, cx| this.reload(cx));
-        })
-        .detach();
-    }
-
     // ── execution ─────────────────────────────────────────────────────────
 
     /// `(id, name, default exec mode)` for every loaded snippet — for the
@@ -854,243 +803,52 @@ impl SnippetsView {
             .collect()
     }
 
-    /// Run a snippet by id with its default execution mode (palette entry).
-    pub fn run_by_id(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(snippet) = self.snippets.iter().find(|s| s.id == id).cloned() {
-            self.run(snippet, None, window, cx);
-        }
+    pub(crate) fn command_database(&self) -> Database {
+        self.database.clone()
     }
 
-    /// Entry point from a Run button / menu item.
-    fn run(
+    pub(crate) fn command_runtime(&self) -> TokioHandle {
+        self.tokio.clone()
+    }
+
+    pub(crate) fn request_confirmation(
         &mut self,
-        snippet: CommandSnippet,
-        mode: Option<ExecMode>,
-        window: &mut Window,
+        prompt: ConfirmPrompt,
+        reply: DecisionSender,
         cx: &mut Context<Self>,
     ) {
-        let mode = mode.unwrap_or_else(|| ExecMode::from_str(&snippet.default_exec_mode));
-        let vars = extract_snippet_variables(&snippet.command);
-        if vars.is_empty() {
-            let command = snippet.command.clone();
-            self.dispatch(PendingRun { snippet, mode }, command, window, cx);
-            return;
+        if let Some(previous) = self.pending_confirmation.take() {
+            previous.reply.send(Decision::Cancelled);
         }
-        let values = vars
+        self.pending_confirmation = Some(PendingConfirmation { prompt, reply });
+        cx.notify();
+    }
+
+    pub(crate) fn answer_confirmation(&mut self, decision: Decision, cx: &mut Context<Self>) {
+        if let Some(pending) = self.pending_confirmation.take() {
+            pending.reply.send(decision);
+        }
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_pending_confirmation(&self) -> bool {
+        self.pending_confirmation.is_some()
+    }
+
+    pub(crate) fn running_run(&self, id: &str) -> bool {
+        self.run_logs
             .iter()
-            .map(|v| (v.name.clone(), v.default_value.clone().unwrap_or_default()))
-            .collect();
-        self.var_prompt = Some(VarPrompt {
-            pending: PendingRun { snippet, mode },
-            vars,
-            values,
-            active: 0,
-        });
-        self.active_field = Some(Field::VarValue);
-        cx.notify();
+            .any(|log| log.run_id == id && log.status == RunStatus::Running)
     }
 
-    fn submit_var_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(prompt) = self.var_prompt.take() else {
-            return;
-        };
-        self.active_field = None;
-        let map: HashMap<String, String> = prompt.values.into_iter().collect();
-        let command = substitute_snippet_variables(&prompt.pending.snippet.command, &map);
-        self.dispatch(prompt.pending, command, window, cx);
-    }
-
-    /// Dispatch a run whose `${VAR}`s are already resolved into `command`.
-    fn dispatch(
-        &mut self,
-        pending: PendingRun,
-        command: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
+    pub(crate) fn cancel_handles(
+        &self,
+    ) -> (
+        std::sync::Arc<LocalRunRegistry>,
+        std::sync::Arc<dyn SshCommandExecutor>,
     ) {
-        let PendingRun { snippet, mode } = pending;
-
-        if mode == ExecMode::Inject {
-            self.exec_host.inject_into_active_terminal(&command, cx);
-            cx.notify();
-            return;
-        }
-
-        // Resolve the SSH target host, if any.
-        let host_id = if snippet.target == "ssh" {
-            match snippet.host_id.as_deref() {
-                Some(id) if self.hosts.iter().any(|h| h.id == id) => Some(id.to_string()),
-                Some(_) => {
-                    self.notify_error(
-                        "Snippet host missing",
-                        "This snippet's target host no longer exists — edit the snippet to pick a new host.",
-                        cx,
-                    );
-                    return;
-                }
-                None => {
-                    // Ask at runtime.
-                    self.host_picker = Some(HostPicker {
-                        pending: PendingRun { snippet, mode },
-                        command,
-                        selected: String::new(),
-                    });
-                    self.active_field = Some(Field::Host);
-                    cx.notify();
-                    return;
-                }
-            }
-        } else {
-            None
-        };
-
-        match mode {
-            ExecMode::Inject => unreachable!(),
-            ExecMode::Terminal => {
-                if let Some(host_id) = host_id {
-                    self.exec_host
-                        .run_snippet_ssh_terminal(host_id, command, window, cx);
-                } else {
-                    let cwd = (!snippet.working_dir.clone().unwrap_or_default().is_empty())
-                        .then(|| snippet.working_dir.clone().unwrap());
-                    self.exec_host.run_snippet_local(cwd, command, window, cx);
-                }
-                cx.notify();
-            }
-            ExecMode::Silent => self.run_silent(&snippet, host_id, command, cx),
-        }
-    }
-
-    fn run_silent(
-        &mut self,
-        snippet: &CommandSnippet,
-        host_id: Option<String>,
-        command: String,
-        cx: &mut Context<Self>,
-    ) {
-        let run_id = new_run_id();
-        push_run_log(
-            &mut self.run_logs,
-            SnippetRunLog {
-                run_id: run_id.clone(),
-                snippet_name: snippet.name.clone(),
-                started_at: now_millis(),
-                status: RunStatus::Running,
-                exit_code: None,
-                lines: Vec::new(),
-            },
-        );
-        self.log_open = true;
-        self.selected_run = Some(run_id.clone());
-
-        if let Some(host_id) = host_id {
-            let Some(session_id) = self.exec_host.ssh_session_for_host(&host_id, cx) else {
-                self.fail_silent(
-                    &run_id,
-                    "No active SSH session for this host. Open a terminal tab first or use Terminal mode.",
-                );
-                cx.notify();
-                return;
-            };
-            let ssh_executor = self.ssh_executor.clone();
-            let events = self.run_event_tx.clone();
-            self.tokio.spawn(async move {
-                let sink: SnippetRunEventSink = std::sync::Arc::new(move |event| {
-                    let event = match event {
-                        SnippetRunEvent::Output {
-                            run_id,
-                            data,
-                            stream,
-                        } => RunEvent::Output {
-                            run_id,
-                            data,
-                            is_err: stream == OutputStream::Stderr,
-                        },
-                        SnippetRunEvent::Done {
-                            run_id,
-                            exit_code,
-                            cancelled,
-                        } => RunEvent::Done {
-                            run_id,
-                            exit_code,
-                            cancelled,
-                        },
-                    };
-                    let _ = events.send(event);
-                });
-                let _ = ssh_executor
-                    .execute(run_id, session_id, command, sink)
-                    .await;
-            });
-        } else {
-            let working_dir = snippet.working_dir.clone().filter(|s| !s.is_empty());
-            let local_runs = self.local_runs.clone();
-            let events = self.run_event_tx.clone();
-            self.tokio.spawn(async move {
-                let sink: SnippetRunEventSink = std::sync::Arc::new(move |event| {
-                    let event = match event {
-                        SnippetRunEvent::Output {
-                            run_id,
-                            data,
-                            stream,
-                        } => RunEvent::Output {
-                            run_id,
-                            data,
-                            is_err: stream == OutputStream::Stderr,
-                        },
-                        SnippetRunEvent::Done {
-                            run_id,
-                            exit_code,
-                            cancelled,
-                        } => RunEvent::Done {
-                            run_id,
-                            exit_code,
-                            cancelled,
-                        },
-                    };
-                    let _ = events.send(event);
-                });
-                let _ = run_local(run_id, command, working_dir, &local_runs, sink).await;
-            });
-        }
-        cx.notify();
-    }
-
-    fn fail_silent(&mut self, run_id: &str, message: &str) {
-        if let Some(log) = self.run_logs.iter_mut().find(|l| l.run_id == run_id) {
-            log.status = RunStatus::Error;
-            log.lines.push(RunLine {
-                data: format!("{message}\n"),
-                is_err: true,
-            });
-        }
-    }
-
-    fn cancel_run(&mut self, run_id: String, cx: &mut Context<Self>) {
-        let rid = run_id.clone();
-        let local_runs = self.local_runs.clone();
-        let ssh_executor = self.ssh_executor.clone();
-        self.tokio.spawn(async move {
-            match local_runs.cancel(&rid).await {
-                Ok(Some(_)) => {}
-                Ok(None) | Err(_) => {
-                    let _ = ssh_executor.cancel(rid).await;
-                }
-            }
-        });
-        let _ = cx;
-    }
-
-    fn notify_error(&self, title: &'static str, message: &'static str, cx: &mut Context<Self>) {
-        let center = notification_center(cx);
-        center.update(cx, |c, cx| {
-            c.push(
-                Notification::error(title, message)
-                    .source("snippets")
-                    .toast_for(std::time::Duration::from_secs(8)),
-                cx,
-            );
-        });
+        (self.local_runs.clone(), self.ssh_executor.clone())
     }
 
     fn set_form(&mut self, form: Option<FormState>) {
@@ -1211,8 +969,16 @@ impl SnippetsView {
                         self.adding_group = false;
                         self.group_name_buf.clear();
                     }
-                    Field::VarValue => self.var_prompt = None,
-                    Field::Host => self.host_picker = None,
+                    Field::VarValue => {
+                        if let Some(prompt) = self.var_prompt.take() {
+                            complete_run(prompt.pending.completion, Err(CommandError::cancelled()));
+                        }
+                    }
+                    Field::Host => {
+                        if let Some(picker) = self.host_picker.take() {
+                            complete_run(picker.pending.completion, Err(CommandError::cancelled()));
+                        }
+                    }
                     _ => {}
                 }
                 self.active_field = None;
@@ -1491,15 +1257,19 @@ impl SnippetsView {
                         icon_button_builder(
                             SharedString::from(format!("snip-grp-del-{gid}")),
                             p,
-                            IconName::X,
+                            IconName::Close,
                         )
                         .variant(ButtonVariant::TintedError)
                         .size(ButtonSize::IconXs)
                         .tooltip("Delete Group")
                         .render()
                         .on_click(cx.listener(
-                            move |this, _: &ClickEvent, _w, cx| {
-                                this.delete_group(gid_del.clone(), cx);
+                            move |_this, _: &ClickEvent, _w, cx| {
+                                dispatch_user(
+                                    cx,
+                                    labonair_snippets::command_ids::DELETE_GROUP,
+                                    serde_json::json!({"group": gid_del}),
+                                );
                             },
                         )),
                     ),
@@ -1646,15 +1416,28 @@ impl SnippetsView {
                         format!("\u{25B6} RUN ({})", mode.label()),
                         true,
                         cx,
-                        move |this, w, cx| this.run(s_run.clone(), None, w, cx),
+                        move |_this, _w, cx| {
+                            dispatch_user(
+                                cx,
+                                labonair_snippets::command_ids::RUN,
+                                serde_json::json!({"snippet": s_run.id}),
+                            );
+                        },
                     ))
                     .child(self.btn(
                         SharedString::from(format!("snip-run-silent-{}", s.id)),
                         "log",
                         false,
                         cx,
-                        move |this, w, cx| {
-                            this.run(s_run_silent.clone(), Some(ExecMode::Silent), w, cx)
+                        move |_this, _w, cx| {
+                            dispatch_user(
+                                cx,
+                                labonair_snippets::command_ids::RUN,
+                                serde_json::json!({
+                                    "snippet": s_run_silent.id,
+                                    "mode": "silent"
+                                }),
+                            );
                         },
                     ))
                     .child(div().flex_1())
@@ -1712,8 +1495,12 @@ impl SnippetsView {
                         .tooltip("Duplicate")
                         .render()
                         .on_click(cx.listener(
-                            move |this, _: &ClickEvent, _w, cx| {
-                                this.duplicate_snippet(&s_dup, cx);
+                            move |_this, _: &ClickEvent, _w, cx| {
+                                dispatch_user(
+                                    cx,
+                                    labonair_snippets::command_ids::DUPLICATE,
+                                    serde_json::json!({"snippet": s_dup.id}),
+                                );
                             },
                         )),
                     )
@@ -1728,8 +1515,8 @@ impl SnippetsView {
                         .tooltip("Delete")
                         .render()
                         .on_click(cx.listener(
-                            move |this, _: &ClickEvent, _w, cx| {
-                                this.delete_snippet(s_del_id.clone(), cx);
+                            move |_this, _: &ClickEvent, _w, cx| {
+                                dispatch_delete_button(&s_del_id, cx);
                             },
                         )),
                     ),
@@ -1927,16 +1714,10 @@ impl SnippetsView {
             .into_any_element()
     }
 
-    /// T20-003 documented exception: this chip renders the "Group" picker
-    /// (and, inline in `render_form`, the target-host picker) — an
-    /// arbitrary-length, wrapping row of selectable pills. `ui-kit`'s
-    /// [`labonair_ui_kit::SegmentedControl`] is the closest primitive but its
-    /// track never wraps, so a user with more groups/hosts than fit one line
-    /// would silently lose access to the overflow ones — a real behavior
-    /// regression this task disallows. `Target`/`Default Mode` below (fixed
-    /// 2-3 segments, always fits) moved to `segmented_control`; this stays
-    /// hand-rolled, mirroring the same call the hosts-ui migration made for
-    /// its own `render_group_chips`.
+    /// Hand-rolled because this chip wraps: [`labonair_ui_kit::SegmentedControl`] is the
+    /// closest primitive, but its track never wraps, so overflow groups or hosts would be
+    /// unreachable. Renders the "Group" picker and (inline in `render_form`) the
+    /// target-host picker: an arbitrary-length row of selectable pills.
     fn group_chip(
         &self,
         id: impl Into<gpui::ElementId>,
@@ -2022,14 +1803,18 @@ impl SnippetsView {
         }
         Some(self.modal(
             c,
-            "Fill in variables",
-            &format!("\"{name}\" uses variables — fill in a value for each."),
+            ModalText {
+                title: "Fill in variables",
+                desc: &format!("\"{name}\" uses variables — fill in a value for each."),
+                confirm_label: "Run",
+            },
             rows.into_any_element(),
-            "Run",
             cx,
             |this, w, cx| this.submit_var_prompt(w, cx),
             |this, _w, cx| {
-                this.var_prompt = None;
+                if let Some(prompt) = this.var_prompt.take() {
+                    complete_run(prompt.pending.completion, Err(CommandError::cancelled()));
+                }
                 this.active_field = None;
                 cx.notify();
             },
@@ -2069,10 +1854,14 @@ impl SnippetsView {
         }
         Some(self.modal(
             c,
-            "Select a host",
-            &format!("\"{name}\" asks for a host at runtime. Choose which host to run it on."),
+            ModalText {
+                title: "Select a host",
+                desc: &format!(
+                    "\"{name}\" asks for a host at runtime. Choose which host to run it on."
+                ),
+                confirm_label: "Run",
+            },
             rows.into_any_element(),
-            "Run",
             cx,
             |this, w, cx| {
                 let Some(hp) = this.host_picker.take() else {
@@ -2089,32 +1878,38 @@ impl SnippetsView {
                     PendingRun {
                         snippet,
                         mode: hp.pending.mode,
+                        target_pane: hp.pending.target_pane,
+                        completion: hp.pending.completion,
                     },
                     hp.command,
-                    w,
+                    Some(w),
                     cx,
                 );
             },
             |this, _w, cx| {
-                this.host_picker = None;
+                if let Some(picker) = this.host_picker.take() {
+                    complete_run(picker.pending.completion, Err(CommandError::cancelled()));
+                }
                 this.active_field = None;
                 cx.notify();
             },
         ))
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn modal(
         &self,
         c: &Colors,
-        title: &str,
-        desc: &str,
+        text: ModalText<'_>,
         body: gpui::AnyElement,
-        confirm_label: &'static str,
         cx: &mut Context<Self>,
         on_confirm: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
         on_cancel: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) -> gpui::AnyElement {
+        let ModalText {
+            title,
+            desc,
+            confirm_label,
+        } = text;
         modal_overlay("snippet-modal-overlay")
             .child(
                 dialog_surface("snippet-modal", c.palette)
@@ -2288,8 +2083,12 @@ impl SnippetsView {
                                     "Cancel",
                                     false,
                                     cx,
-                                    move |this, _w, cx| {
-                                        this.cancel_run(rid.clone(), cx);
+                                    move |_this, _w, cx| {
+                                        dispatch_user(
+                                            cx,
+                                            labonair_snippets::command_ids::CANCEL_RUN,
+                                            serde_json::json!({"run": rid.clone()}),
+                                        );
                                     },
                                 ))
                             })
@@ -2305,7 +2104,7 @@ impl SnippetsView {
                                 },
                             ))
                             .child(
-                                icon_button_builder("snip-log-close", p, IconName::X)
+                                icon_button_builder("snip-log-close", p, IconName::Close)
                                     .size(ButtonSize::IconXs)
                                     .tooltip("Close")
                                     .render()
@@ -2341,6 +2140,36 @@ fn label(c: &Colors, text: &'static str) -> gpui::AnyElement {
         .text_color(c.muted)
         .child(text)
         .into_any_element()
+}
+
+impl SnippetsView {
+    fn render_confirmation(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::AnyElement> {
+        let pending = self.pending_confirmation.as_ref()?;
+        let prompt = pending.prompt.clone();
+        let this = cx.entity();
+        let cancel = this.clone();
+        Some(labonair_ui_kit::confirm_dialog_floating(
+            "snippets-command-confirmation",
+            Palette::from_theme(self.theme.read(cx)),
+            &prompt,
+            move |_, _, cx| {
+                cancel.update(cx, |view, cx| {
+                    view.answer_confirmation(Decision::Cancelled, cx)
+                })
+            },
+            move |_, _, cx| {
+                this.update(cx, |view, cx| {
+                    view.answer_confirmation(Decision::Confirmed, cx)
+                })
+            },
+            window,
+            cx,
+        ))
+    }
 }
 
 impl Render for SnippetsView {
@@ -2382,7 +2211,7 @@ impl Render for SnippetsView {
                     .child("Snippets"),
             )
             .child(
-                icon_button_builder("snip-search-toggle", p, IconName::Search)
+                icon_button_builder("snip-search-toggle", p, IconName::MagnifyingGlass)
                     .size(ButtonSize::IconXs)
                     .selected(self.search_open)
                     .render()
@@ -2461,6 +2290,7 @@ impl Render for SnippetsView {
             .children(var_prompt)
             .children(host_picker)
             .children(self.render_snippet_menu(cx))
+            .children(self.render_confirmation(window, cx))
     }
 }
 
@@ -2471,11 +2301,30 @@ impl SnippetsView {
         let view = cx.entity();
         let run = |mode: Option<ExecMode>, s: CommandSnippet| {
             let v = view.clone();
-            move |_: &ClickEvent, w: &mut Window, cx: &mut App| {
-                let s = s.clone();
+            move |_: &ClickEvent, _w: &mut Window, cx: &mut App| {
+                let (command, mut args) = if mode == Some(ExecMode::Inject) {
+                    (
+                        labonair_snippets::command_ids::INSERT,
+                        serde_json::json!({"snippet": s.id}),
+                    )
+                } else {
+                    let mut args = serde_json::json!({"snippet": s.id});
+                    if let Some(mode) = mode {
+                        args["mode"] = serde_json::Value::String(match mode {
+                            ExecMode::Terminal => "terminal".to_string(),
+                            ExecMode::Silent => "silent".to_string(),
+                            ExecMode::Inject => unreachable!(),
+                        });
+                    }
+                    (labonair_snippets::command_ids::RUN, args)
+                };
+                if mode == Some(ExecMode::Inject) {
+                    args["vars"] = serde_json::json!({});
+                }
+                dispatch_user(cx, command, args);
                 v.update(cx, |this, cx| {
                     this.menu = None;
-                    this.run(s, mode, w, cx);
+                    cx.notify();
                 });
             }
         };
@@ -2521,10 +2370,14 @@ impl SnippetsView {
                     let s = s.clone();
                     let v = view.clone();
                     move |_, _w, cx| {
-                        let s = s.clone();
+                        dispatch_user(
+                            cx,
+                            labonair_snippets::command_ids::DUPLICATE,
+                            serde_json::json!({"snippet": s.id}),
+                        );
                         v.update(cx, |this, cx| {
                             this.menu = None;
-                            this.duplicate_snippet(&s, cx)
+                            cx.notify();
                         })
                     }
                 }),
@@ -2536,10 +2389,10 @@ impl SnippetsView {
                     let id = s.id.clone();
                     let v = view.clone();
                     move |_, _w, cx| {
-                        let id = id.clone();
+                        dispatch_delete_button(&id, cx);
                         v.update(cx, |this, cx| {
                             this.menu = None;
-                            this.delete_snippet(id, cx)
+                            cx.notify();
                         })
                     }
                 }),
@@ -2560,12 +2413,11 @@ impl SnippetsView {
     }
 }
 
-/// [`Panel`](labonair_panel::Panel) wiring (T17-001).
+/// [`Panel`](labonair_panel::Panel) wiring.
 ///
-/// Snippets docks on the **left** at **260 px** — the reference shows the
-/// command-snippets list in the left sidebar, same footprint as the file tree.
-/// It is a vertical list, so only side docks are valid. Dock move/persistence
-/// is T17-002; [`set_position`] is a no-op until then.
+/// Snippets docks on the **left** at **260 px**, same footprint as the file
+/// tree. It is a vertical list, so only side docks are valid. The dock model
+/// owns the position; [`set_position`] is a no-op.
 impl labonair_panel::Panel for SnippetsView {
     fn persistent_name() -> &'static str {
         "snippets"
@@ -2596,7 +2448,7 @@ impl labonair_panel::Panel for SnippetsView {
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) {
-        // T17-002 owns the dock model; nothing to persist here yet.
+        // The dock model owns the position; nothing to persist here.
     }
 
     fn default_size(&self, _cx: &App) -> gpui::Pixels {
@@ -2615,8 +2467,6 @@ mod tests {
     fn names(vars: &[SnippetVariable]) -> Vec<&str> {
         vars.iter().map(|v| v.name.as_str()).collect()
     }
-
-    // ── extract_snippet_variables (ported from snippetVariables.test.ts) ──
 
     #[test]
     fn extract_empty_for_no_variables() {
@@ -2749,8 +2599,6 @@ mod tests {
             "docker compose up -d"
         );
     }
-
-    // ── tags (ported from snippetUtils.test.ts) ─────────────────────────
 
     #[test]
     fn parse_tags_valid_and_invalid() {

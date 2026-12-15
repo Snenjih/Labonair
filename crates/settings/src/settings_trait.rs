@@ -2,10 +2,10 @@
 // Copyright (C) 2026 Snenjih
 
 //! `trait Settings` — a feature-local, typed slice of the merged
-//! [`SettingsContent`] tree (T19-002 Anweisung #4).
+//! [`SettingsContent`] tree.
 //!
 //! Every `Settings` type resolves against the single global `merged` tree;
-//! project-scoped reads (T19-003) are not part of this contract yet.
+//! project-scoped reads are not part of this contract yet.
 
 use gpui::App;
 

@@ -3,14 +3,8 @@
 
 //! Shared `List` row primitives — `ListHeader`, `ListItem`, `ListSeparator`.
 //!
-//! Port of the "row with icon + label + trailing" and "section heading above
-//! a row group" shapes hand-rolled across the app (the command palette's
-//! result rows, the settings search-results list, the host list, …). This
-//! module is the shared building block those views assemble from.
-//!
-//! Reference: `reference-src/src/components/ui/item.tsx` +
-//! `command.tsx` (`CommandGroup` heading, `CommandItem` row,
-//! `ListHeader`, `ListSeparator`).
+//! The "row with icon + label + trailing" and "section heading above a row
+//! group" shapes: the shared building block for result and entity lists.
 //!
 //! ```ignore
 //! div()
@@ -36,6 +30,10 @@ use crate::animation::state_fill;
 use crate::divider::{divider, Axis};
 use crate::icon::IconName;
 use crate::palette::Palette;
+
+type ClickFn = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+type HoverFn = Box<dyn Fn(StyleRefinement) -> StyleRefinement + 'static>;
+type ExtraFn = Box<dyn FnOnce(Stateful<Div>) -> Stateful<Div>>;
 
 /// A small, muted section heading above a group of [`ListItem`]s.
 pub fn list_header(label: impl Into<SharedString>, muted: Hsla) -> Div {
@@ -64,12 +62,9 @@ pub struct ListItem {
     disabled: bool,
     c: Palette,
     children: Vec<AnyElement>,
-    #[allow(clippy::type_complexity)]
-    on_click: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
-    #[allow(clippy::type_complexity)]
-    hover: Option<Box<dyn Fn(StyleRefinement) -> StyleRefinement + 'static>>,
-    #[allow(clippy::type_complexity)]
-    extra: Option<Box<dyn FnOnce(Stateful<Div>) -> Stateful<Div>>>,
+    on_click: Option<ClickFn>,
+    hover: Option<HoverFn>,
+    extra: Option<ExtraFn>,
 }
 
 impl ListItem {
@@ -210,42 +205,5 @@ impl IntoElement for ListItem {
             row = extra(row);
         }
         row
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::test_support::test_palette;
-    use gpui::black;
-
-    #[test]
-    fn header_and_separator_build() {
-        let _ = list_header("Section", black());
-        let _ = list_separator(black());
-    }
-
-    #[test]
-    fn extra_hook_runs_after_the_builder() {
-        let _ = ListItem::new("row", test_palette())
-            .child("Label")
-            .extra(|row| row.opacity(0.5))
-            .into_element();
-    }
-
-    #[test]
-    fn item_builds_in_every_state() {
-        for selected in [true, false] {
-            for disabled in [true, false] {
-                let _ = ListItem::new("row", test_palette())
-                    .icon(IconName::File)
-                    .trailing("⌘K")
-                    .selected(selected)
-                    .disabled(disabled)
-                    .on_click(|_, _, _| {})
-                    .child("Label")
-                    .into_element();
-            }
-        }
     }
 }

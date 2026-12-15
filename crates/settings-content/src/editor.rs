@@ -1,11 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Snenjih
 
-//! `editor` area. Folds together the `Preferences` "Editor" field group and
-//! the previously-separate `"editor"` settings-file key
-//! (The old standalone editor wire object is read only by the Settings
-//! migrator; `hlsearch`/`incsearch`/`smartcase` are retained during conversion)
-//! into one typed area, per T19-001's instructions.
+//! `editor` area. Folds the `Preferences` "Editor" field group and the
+//! `"editor"` settings-file key into one typed area.
 
 use crate::typography::FontWeight;
 use serde::{Deserialize, Serialize};
@@ -212,38 +209,6 @@ impl crate::MergeFrom for EditorMinimapVisibility {
     }
 }
 
-/// The minimap setting also accepts the old boolean wire value: `true` maps
-/// to `always`, and `false` maps to `never`. The Settings UI writes the enum
-/// form, so the legacy input disappears naturally as users change the value.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
-#[serde(untagged)]
-pub enum EditorMinimapSetting {
-    Visibility(EditorMinimapVisibility),
-    Legacy(bool),
-}
-
-impl Default for EditorMinimapSetting {
-    fn default() -> Self {
-        Self::Visibility(EditorMinimapVisibility::Never)
-    }
-}
-
-impl crate::MergeFrom for EditorMinimapSetting {
-    fn merge_from(&mut self, other: &Self) {
-        *self = *other;
-    }
-}
-
-impl EditorMinimapSetting {
-    pub fn visibility(self) -> EditorMinimapVisibility {
-        match self {
-            Self::Visibility(visibility) => visibility,
-            Self::Legacy(true) => EditorMinimapVisibility::Always,
-            Self::Legacy(false) => EditorMinimapVisibility::Never,
-        }
-    }
-}
-
 /// Editors in which the minimap appears.
 #[derive(
     Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema,
@@ -346,7 +311,7 @@ pub struct EditorContent {
     pub editor_whitespace: Option<String>,
     pub editor_whitespace_space: Option<String>,
     pub editor_whitespace_tab: Option<String>,
-    pub editor_minimap: Option<EditorMinimapSetting>,
+    pub editor_minimap: Option<EditorMinimapVisibility>,
     pub editor_minimap_display_in: Option<EditorMinimapDisplayIn>,
     pub editor_minimap_thumb: Option<EditorMinimapThumb>,
     pub editor_minimap_thumb_border: Option<EditorMinimapThumbBorder>,
@@ -431,12 +396,9 @@ pub struct EditorContent {
     pub search_seed_from_cursor: Option<SearchSeedBehavior>,
     #[serde(rename = "editorMode")]
     pub editor_modal_mode: Option<EditorModalMode>,
-    /// Legacy Vim toggle read when `editorMode` is absent.
-    #[serde(rename = "vimMode")]
-    pub editor_vim_mode: Option<bool>,
     /// Syntax colour scheme slug.
     pub editor_theme: Option<String>,
-    /// Vim `hlsearch` (folded in from the legacy `"editor"` key).
+    /// Vim `hlsearch`.
     pub vim_hlsearch: Option<bool>,
     /// Vim `incsearch`.
     pub vim_incsearch: Option<bool>,
@@ -489,7 +451,7 @@ impl EditorContent {
             editor_whitespace: Some("none".to_string()),
             editor_whitespace_space: Some("•".to_string()),
             editor_whitespace_tab: Some("→".to_string()),
-            editor_minimap: Some(EditorMinimapSetting::default()),
+            editor_minimap: Some(EditorMinimapVisibility::default()),
             editor_minimap_display_in: Some(EditorMinimapDisplayIn::ActiveEditor),
             editor_minimap_thumb: Some(EditorMinimapThumb::Always),
             editor_minimap_thumb_border: Some(EditorMinimapThumbBorder::LeftOpen),
@@ -563,8 +525,7 @@ impl EditorContent {
             search_on_type: Some(true),
             search_seed_from_cursor: Some(SearchSeedBehavior::Always),
             editor_modal_mode: Some(EditorModalMode::Normal),
-            editor_vim_mode: Some(false),
-            editor_theme: Some("atomone".to_string()),
+            editor_theme: Some("auto".to_string()),
             vim_hlsearch: Some(true),
             vim_incsearch: Some(true),
             vim_smartcase: Some(true),
@@ -589,6 +550,14 @@ mod tests {
     #[test]
     fn git_word_diff_defaults_to_enabled() {
         assert_eq!(EditorContent::defaults().editor_git_word_diff, Some(true));
+    }
+
+    #[test]
+    fn editor_syntax_colors_follow_the_app_theme_by_default() {
+        assert_eq!(
+            EditorContent::defaults().editor_theme.as_deref(),
+            Some("auto")
+        );
     }
 
     #[test]
@@ -786,29 +755,7 @@ mod tests {
     }
 
     #[test]
-    fn minimap_mode_accepts_old_booleans_and_serializes_the_new_mode() {
-        let legacy_enabled: EditorContent = serde_json::from_value(serde_json::json!({
-            "editorMinimap": true
-        }))
-        .expect("legacy minimap setting");
-        assert_eq!(
-            legacy_enabled
-                .editor_minimap
-                .map(EditorMinimapSetting::visibility),
-            Some(EditorMinimapVisibility::Always)
-        );
-
-        let disabled: EditorContent = serde_json::from_value(serde_json::json!({
-            "editorMinimap": false
-        }))
-        .expect("legacy disabled minimap setting");
-        assert_eq!(
-            disabled
-                .editor_minimap
-                .map(EditorMinimapSetting::visibility),
-            Some(EditorMinimapVisibility::Never)
-        );
-
+    fn minimap_mode_serializes_as_a_visibility_word() {
         let defaults = serde_json::to_value(EditorContent::defaults()).expect("editor defaults");
         assert_eq!(defaults["editorMinimap"], "never");
         assert_eq!(defaults["editorMinimapDisplayIn"], "active_editor");
@@ -842,10 +789,6 @@ mod tests {
         assert_eq!(parsed.editor_modal_mode, Some(EditorModalMode::Helix));
         let value = serde_json::to_value(parsed).expect("serialize editor mode preference");
         assert_eq!(value["editorMode"], "helix");
-
-        let vim: EditorContent = serde_json::from_value(serde_json::json!({ "vimMode": true }))
-            .expect("legacy Vim mode preference");
-        assert_eq!(vim.editor_vim_mode, Some(true));
     }
 
     #[test]

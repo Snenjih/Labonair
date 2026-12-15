@@ -5,21 +5,31 @@ edition = "2021"
 license = "GPL-3.0-or-later"
 
 [dependencies]
+serde_json = { workspace = true }
+labonair-control = { path = "../control" }
+labonair-problems = { path = "../problems" }
 labonair-automation-core = { path = "../automation-core" }
 gpui = { workspace = true }
 labonair-terminal-core = { path = "../terminal-core" }
 labonair-settings-content = { path = "../settings-content" }
 labonair-theme = { path = "../theme" }
-labonair-command-palette-runtime = { path = "../command-palette-runtime" }
+labonair-command-palette-core = { path = "../command-palette-core" }
+labonair-commands = { path = "../commands" }
+labonair-commands-core = { path = "../commands-core" }
 alacritty_terminal = { workspace = true }
 tokio = { workspace = true }
-labonair-command-palette-core = { path = "../command-palette-core" }
 labonair-util = { path = "../util" }
 tracing = { workspace = true }
 
-# The detached session host client (ADR 0009). Unix-only: the host is.
+# The detached session host client (ADR 0006). Unix-only: the host is.
 [target.'cfg(unix)'.dependencies]
 labonair-terminal-host = { path = "../terminal-host" }
 
 [dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }
+labonair-control = { path = "../control", features = ["test-support"] }
 uuid = { workspace = true }
+libc = { workspace = true }
+
+[lints]
+workspace = true

@@ -9,9 +9,7 @@
 
 use std::collections::BTreeSet;
 
-use labonair_command_palette_core::{
-    compatibility_action_names, CommandDescriptor, CommandRegistry,
-};
+use labonair_commands_core::CommandDescriptor;
 
 use crate::file::{self, EffectiveBinding, ValidationIssue};
 
@@ -38,15 +36,6 @@ impl KeymapSnapshot {
     }
 }
 
-/// Load a keymap from the command registry's current descriptor snapshot.
-///
-/// Feature modules own command descriptors and their optional defaults. The
-/// keymap module owns vocabulary validation, default/user layer composition,
-/// and recovery from malformed user files.
-pub fn load(registry: &CommandRegistry) -> KeymapSnapshot {
-    load_descriptors(registry.iter())
-}
-
 /// Load a keymap from descriptors supplied by a composition root. Keeping the
 /// input as an iterator avoids coupling this contract to a shell dispatcher or
 /// another concrete registry wrapper.
@@ -61,18 +50,62 @@ pub fn load_descriptors_with_script<'a>(
     descriptors: impl IntoIterator<Item = &'a CommandDescriptor>,
     script: &file::KeymapFile,
 ) -> KeymapSnapshot {
+    let user_text = std::fs::read_to_string(file::user_keymap_path()).ok();
+    load_descriptors_with_script_source(descriptors, script, user_text.as_deref())
+}
+
+/// Load descriptors and merge an ephemeral script layer with user text that
+/// was read by the caller.
+pub fn load_descriptors_with_script_source<'a>(
+    descriptors: impl IntoIterator<Item = &'a CommandDescriptor>,
+    script: &file::KeymapFile,
+    user_text: Option<&str>,
+) -> KeymapSnapshot {
+    load_descriptors_with_script_text(descriptors, script, user_text, false)
+}
+
+/// Load descriptors and merge user text without changing reload recovery
+/// state, for read-only command queries.
+pub fn load_descriptors_with_script_source_readonly<'a>(
+    descriptors: impl IntoIterator<Item = &'a CommandDescriptor>,
+    script: &file::KeymapFile,
+    user_text: Option<&str>,
+) -> KeymapSnapshot {
+    load_descriptors_with_script_text(descriptors, script, user_text, true)
+}
+
+fn load_descriptors_with_script_text<'a>(
+    descriptors: impl IntoIterator<Item = &'a CommandDescriptor>,
+    script: &file::KeymapFile,
+    user_text: Option<&str>,
+    readonly: bool,
+) -> KeymapSnapshot {
     let descriptors = descriptors.into_iter().cloned().collect::<Vec<_>>();
     let mut known_actions = descriptors
         .iter()
         .map(|descriptor| descriptor.id.action_name())
         .collect::<BTreeSet<_>>();
-    known_actions.extend(compatibility_action_names());
     known_actions.extend(file::ARGUMENT_ACTIONS);
     known_actions.extend(crate::modes::MODE_ACTIONS);
 
     let owner_defaults = crate::runtime::defaults_from_descriptors(descriptors.iter());
-    let effective_bindings =
-        file::effective_bindings_with_script(&known_actions, &owner_defaults, &descriptors, script);
+    let effective_bindings = if readonly {
+        file::effective_bindings_with_script_source_readonly(
+            &known_actions,
+            &owner_defaults,
+            &descriptors,
+            script,
+            user_text,
+        )
+    } else {
+        file::effective_bindings_with_script_source(
+            &known_actions,
+            &owner_defaults,
+            &descriptors,
+            script,
+            user_text,
+        )
+    };
     let issues = file::last_issues();
 
     KeymapSnapshot {
@@ -84,11 +117,11 @@ pub fn load_descriptors_with_script<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use labonair_command_palette_core::{CommandContext, CommandId};
+    use labonair_commands_core::{CommandContext, CommandId};
 
     #[test]
     fn load_uses_descriptor_defaults_and_returns_issues() {
-        let descriptor = CommandDescriptor::new(CommandId::Find, "Find", "Search")
+        let descriptor = CommandDescriptor::new(CommandId::new("search::Toggle"), "Find", "Search")
             .with_default_binding("cmd-f", Some(CommandContext::Editor));
         let snapshot = load_descriptors([&descriptor]);
 

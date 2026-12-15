@@ -5,9 +5,9 @@
 
 use labonair_events::{EventBus, RawEvent};
 use labonair_transfers::{
-    BoxFuture, ConflictResolution, TransferEvent, TransferEventError, TransferEventReceiver,
-    TransferEventSource, TransferJob, TransferRequest, TransferResolution, TransferService,
-    TransferStatus, TransferWorkerState, WorkerMessage,
+    BoxFuture, TransferEvent, TransferEventError, TransferEventReceiver, TransferEventSource,
+    TransferJob, TransferRequest, TransferResolution, TransferService, TransferStatus,
+    TransferWorkerState, WorkerMessage,
 };
 use tokio::sync::broadcast;
 
@@ -30,6 +30,7 @@ impl TransferService for TransferServiceAdapter {
             let job = TransferJob {
                 id: id.clone(),
                 session_id: request.session_id,
+                host_id: request.host_id,
                 src_path: request.src_path,
                 dest_path: request.dest_path,
                 direction: request.direction,
@@ -66,13 +67,9 @@ impl TransferService for TransferServiceAdapter {
     ) -> BoxFuture<'a, Result<(), String>> {
         let worker = self.worker.clone();
         Box::pin(async move {
-            let (resolution, new_name) = resolution.worker_parts();
             let mut map = worker.conflicts.lock().await;
             if let Some(tx) = map.remove(&job_id) {
-                let _ = tx.send(ConflictResolution {
-                    resolution: resolution.to_string(),
-                    new_name: new_name.map(str::to_string),
-                });
+                let _ = tx.send(resolution);
             }
             Ok(())
         })

@@ -11,7 +11,12 @@ path = "src/settings_json.rs"
 [dependencies]
 serde = { workspace = true }
 serde_json = { workspace = true }
+jsonc-parser = { version = "0.23", features = ["serde"] }
+labonair-util = { path = "../util" }
 
 [dev-dependencies]
 pretty_assertions = "1"
 unindent = "0.2"
+
+[lints]
+workspace = true

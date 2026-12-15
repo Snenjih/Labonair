@@ -9,8 +9,10 @@ name = "labonair_keymap_ui"
 path = "src/keymap_ui.rs"
 
 [dependencies]
+labonair-problems = { path = "../problems" }
 gpui = { workspace = true }
-labonair-command-palette-core = { path = "../command-palette-core" }
+labonair-commands = { path = "../commands" }
+labonair-commands-core = { path = "../commands-core" }
 labonair-keymap = { path = "../keymap" }
 labonair-notifications = { path = "../notifications" }
 labonair-panel = { path = "../panel" }
@@ -21,3 +23,6 @@ tracing = { workspace = true }
 
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }
+
+[lints]
+workspace = true

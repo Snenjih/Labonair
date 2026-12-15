@@ -4,8 +4,7 @@
 //! Shared `Disclosure` primitive — a clickable chevron + label row that
 //! toggles a collapsed/expanded flag the caller owns.
 //!
-//! It replaces the section-header pattern in
-//! `crates/settings-ui/src/panes/generic.rs::render_section_header` with icon
+//! A section header with icon
 //! glyphs ([`IconName::ChevronRight`]/[`IconName::ChevronDown`]) instead of text
 //! arrows, same click-to-toggle contract (the state lives in the caller, this
 //! only renders + fires `on_click`).
@@ -63,16 +62,4 @@ pub fn disclosure(
         .hover(move |style| style.text_color(fg))
         .child(chevrons)
         .child(label.into())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn chevron_direction_follows_collapsed() {
-        // Smoke test: both directions build without panicking.
-        let _ = disclosure("d1", "Section", true, gpui::black(), gpui::white());
-        let _ = disclosure("d2", "Section", false, gpui::black(), gpui::white());
-    }
 }

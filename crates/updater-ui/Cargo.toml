@@ -9,7 +9,11 @@ name = "labonair_updater_ui"
 path = "src/lib.rs"
 
 [dependencies]
+tracing = { workspace = true }
+labonair-util = { path = "../util" }
+labonair-problems = { path = "../problems" }
 gpui = { workspace = true }
+serde_json = { workspace = true }
 tokio = { workspace = true }
 labonair-theme = { path = "../theme" }
 labonair-ui-kit = { path = "../ui-kit" }
@@ -17,8 +21,11 @@ labonair-panel = { path = "../panel" }
 labonair-activity-ui = { path = "../activity-ui" }
 labonair-notifications = { path = "../notifications" }
 labonair-updater = { path = "../updater" }
-labonair-command-palette-core = { path = "../command-palette-core" }
-labonair-command-palette-runtime = { path = "../command-palette-runtime" }
+labonair-commands = { path = "../commands" }
+labonair-commands-core = { path = "../commands-core" }
 
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }
+
+[lints]
+workspace = true

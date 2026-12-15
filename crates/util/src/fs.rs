@@ -1,14 +1,27 @@
 use std::io;
 use std::path::Path;
 
+/// Whether `name` is a single path component that cannot leave the directory
+/// it is joined onto. Required for every name received from a remote peer.
+pub fn is_safe_component(name: &str) -> bool {
+    !matches!(name, "" | "." | "..") && !name.contains(['/', '\0'])
+}
+
 /// Write `bytes` to `path` via a temp file in the same directory, then rename
-/// over the target. `mode` applies to the new file on unix (ignored elsewhere).
-/// The parent directory must already exist.
+/// over the target. `mode` applies to the new file on unix (ignored elsewhere);
+/// without it an existing target keeps its permissions. A symlinked target is
+/// written through. The parent directory must already exist.
 pub fn atomic_write(path: &Path, bytes: &[u8], mode: Option<u32>) -> io::Result<()> {
     use std::io::Write;
     use std::sync::atomic::{AtomicU64, Ordering};
 
     static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let resolved = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let path = resolved.as_path();
+    let keep = match mode {
+        Some(_) => None,
+        None => std::fs::metadata(path).ok().map(|m| m.permissions()),
+    };
     let name = path
         .file_name()
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "path has no file name"))?;
@@ -32,6 +45,9 @@ pub fn atomic_write(path: &Path, bytes: &[u8], mode: Option<u32>) -> io::Result<
     let result = (|| {
         let mut file = opts.open(&tmp)?;
         file.write_all(bytes)?;
+        if let Some(permissions) = keep {
+            file.set_permissions(permissions)?;
+        }
         file.sync_all()?;
         drop(file);
         std::fs::rename(&tmp, path)
@@ -62,7 +78,8 @@ pub fn create_private_dir_all(path: &Path) -> io::Result<()> {
     std::fs::create_dir_all(path)
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
+#[cfg(unix)]
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
@@ -83,6 +100,16 @@ mod tests {
     }
 
     #[test]
+    fn safe_component_rejects_escapes() {
+        for bad in ["", ".", "..", "../x", "a/b", "/etc", "a\0b"] {
+            assert!(!is_safe_component(bad), "{bad:?}");
+        }
+        for good in ["a", ".zshenv", "..a", "a b"] {
+            assert!(is_safe_component(good), "{good:?}");
+        }
+    }
+
+    #[test]
     fn atomic_write_replaces_and_sets_mode() {
         let dir = scratch("aw");
         let file = dir.join("f.txt");
@@ -91,6 +118,21 @@ mod tests {
         assert_eq!(std::fs::read(&file).unwrap(), b"two");
         assert_eq!(mode(&file), 0o600);
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn atomic_write_keeps_permissions_and_symlinks() {
+        let dir = scratch("aw-link");
+        let real = dir.join("real");
+        std::fs::write(&real, "one").unwrap();
+        std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o640)).unwrap();
+        let link = dir.join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        atomic_write(&link, b"two", None).unwrap();
+        assert!(std::fs::symlink_metadata(&link).unwrap().is_symlink());
+        assert_eq!(std::fs::read(&real).unwrap(), b"two");
+        assert_eq!(mode(&real), 0o640);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

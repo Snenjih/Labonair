@@ -156,6 +156,90 @@ pub fn stale_keys(data_dir: &Path, max_age_secs: Option<u64>) -> Vec<String> {
         .collect()
 }
 
+/// Most lines a disconnected pane keeps as its preview (ADR 0004).
+pub const PREVIEW_MAX_LINES: usize = 40;
+/// How much of the ANSI tail is looked at; older text cannot show up.
+const PREVIEW_TAIL_BYTES: usize = 64 * 1024;
+
+/// The last `max_lines` lines of `lines`, right-trimmed, without trailing
+/// blank lines.
+pub fn tail_lines(mut lines: Vec<String>, max_lines: usize) -> Vec<String> {
+    for line in &mut lines {
+        line.truncate(line.trim_end().len());
+    }
+    while lines.last().is_some_and(String::is_empty) {
+        lines.pop();
+    }
+    let skip = lines.len().saturating_sub(max_lines);
+    lines.drain(..skip);
+    lines
+}
+
+/// Plain-text lines for the tail of persisted ANSI scrollback: escape
+/// sequences are dropped, `\r` rewrites the line and backspace erases. Not an
+/// emulator; cursor addressing is ignored.
+pub fn preview_lines(ansi: &str, max_lines: usize) -> Vec<String> {
+    let mut start = ansi.len().saturating_sub(PREVIEW_TAIL_BYTES);
+    while !ansi.is_char_boundary(start) {
+        start += 1;
+    }
+    let mut lines = Vec::new();
+    let mut line = String::new();
+    let mut chars = ansi[start..].chars().peekable();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '\x1b' => match chars.next() {
+                Some('[') => {
+                    for c in chars.by_ref() {
+                        if ('\x40'..='\x7e').contains(&c) {
+                            break;
+                        }
+                    }
+                }
+                Some(']') => {
+                    while let Some(c) = chars.next() {
+                        if c == '\x07' {
+                            break;
+                        }
+                        if c == '\x1b' {
+                            chars.next();
+                            break;
+                        }
+                    }
+                }
+                // Charset designation takes one more byte.
+                Some('(' | ')' | '*' | '+') => {
+                    chars.next();
+                }
+                _ => {}
+            },
+            '\n' => lines.push(std::mem::take(&mut line)),
+            '\r' => {
+                if chars.peek() != Some(&'\n') {
+                    line.clear();
+                }
+            }
+            '\u{8}' => {
+                line.pop();
+            }
+            '\t' => {
+                let pad = 8 - line.chars().count() % 8;
+                line.extend(std::iter::repeat_n(' ', pad));
+            }
+            c if c.is_control() => {}
+            c => line.push(c),
+        }
+    }
+    lines.push(line);
+    tail_lines(lines, max_lines)
+}
+
+/// The preview of one session's persisted scrollback, `None` when there is no
+/// file. Reads and decompresses the whole file: call it off the UI thread.
+pub fn load_preview(data_dir: &Path, session_id: &str, max_lines: usize) -> Option<Vec<String>> {
+    load(data_dir, session_id, None).map(|ansi| preview_lines(&ansi, max_lines))
+}
+
 /// Remove orphaned files, stale temporary files, and expired known sessions.
 pub fn cleanup(data_dir: &Path, known_session_ids: &[String], max_age_secs: Option<u64>) {
     cleanup_in(&scrollback_dir(data_dir), known_session_ids, max_age_secs);
@@ -279,5 +363,39 @@ mod tests {
         save_in(&fresh, &id, "hello", None).unwrap();
         assert_eq!(mode(&fresh), 0o700);
         let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn preview_drops_escapes_and_keeps_the_last_lines() {
+        let ansi = "\x1b[1;32mok\x1b[0m first\r\nsecond\x1b]0;title\x07\r\n\x1b(Bthird\r\n\r\n";
+        assert_eq!(preview_lines(ansi, 10), ["ok first", "second", "third"]);
+        assert_eq!(preview_lines(ansi, 2), ["second", "third"]);
+        assert!(preview_lines("\x1b[2J \r\n", 5).is_empty());
+    }
+
+    #[test]
+    fn preview_handles_carriage_return_backspace_and_tabs() {
+        assert_eq!(
+            preview_lines("50%\r100%\r\nab\u{8}c\r\na\tb", 9),
+            ["100%", "ac", "a       b"]
+        );
+    }
+
+    #[test]
+    fn preview_only_reads_the_tail_and_loads_from_disk() {
+        let long = format!("{}\r\nTAIL", "x".repeat(PREVIEW_TAIL_BYTES * 2));
+        assert_eq!(
+            preview_lines(&long, 3).last().map(String::as_str),
+            Some("TAIL")
+        );
+        let dir = temp_dir();
+        let id = session_id();
+        assert!(load_preview(&dir.join("scrollback"), &id, 3).is_none());
+        save(&dir, &id, "one\r\ntwo\r\nthree\r\n", None).unwrap();
+        assert_eq!(
+            load_preview(&dir, &id, 2),
+            Some(vec!["two".into(), "three".into()])
+        );
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

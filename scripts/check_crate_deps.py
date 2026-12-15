@@ -9,12 +9,13 @@ import sys
 from architecture_model import load_manifest, manifest_graph
 
 
-# UI-free engines must not reach these crates, even transitively.
+# UI-free engines must not reach these crates (or any `-ui` crate), even
+# transitively.
 UI_CRATES = {
+    "labonair-onboarding",
     "labonair-gpui-ext", "labonair-ui-kit", "labonair-theme",
     "labonair-background", "labonair-notifications",
     "labonair-command-palette", "labonair-workspace", "labonair-shell",
-    "labonair-settings-ui", "labonair-keymap-ui", "labonair-hosts-ui",
     "labonair-panel", "labonair-panel-explorer", "labonair-panel-scm",
     "labonair-panel-git-graph", "labonair-panel-snippets",
 }
@@ -125,7 +126,8 @@ if "labonair-panel" in ws_members:
 for engine in ("labonair-ai", "labonair-editor"):
     if engine not in ws_members:
         continue
-    bad = UI_CRATES & reaches(engine)
+    ui = UI_CRATES | {name for name in ws_members if name.endswith("-ui")}
+    bad = ui & reaches(engine)
     if bad:
         errors.append(
             f"{engine} transitively reaches UI crate(s) {sorted(bad)} — "
@@ -143,6 +145,13 @@ if "labonair-ui-kit" in ws_members:
         errors.append(
             f"labonair-ui-kit transitively reaches {sorted(bad)} — the UI kit "
             "must remain below product modules."
+        )
+
+for name, dependencies in sorted(graph.items()):
+    if "labonair-command-palette" in dependencies and name != "labonair-shell":
+        errors.append(
+            f"{name} depends on the command palette UI crate — use "
+            "labonair-command-palette-core, labonair-commands-core or labonair-commands."
         )
 
 if errors:

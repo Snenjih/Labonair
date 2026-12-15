@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Snenjih
 
-//! Project-layer settings (`.labonair/settings.json`, T19-003).
+//! Project-layer settings (`.labonair/settings.json`).
 //!
 //! `.labonair/settings.json` under the active project root
 //! (`SettingsStore::set_active_project_root` / the crate-root
 //! `set_active_project_root` wrapper) is merged as `SettingsLayer::Project`,
 //! **above** `User`. Unlike the user file, a project file travels with a
-//! cloned repo and is not trusted (Warnung in the task file) — every key
+//! cloned repo and is not trusted — every key
 //! read from it goes through [`PROJECT_SETTINGS_WHITELIST`] first via
 //! [`filter_and_parse`], which this module owns end to end so
 //! `crate::store::SettingsStore` only ever has to call one function.
@@ -25,8 +25,8 @@ pub const PROJECT_SETTINGS_RELATIVE_PATH: &str = ".labonair/settings.json";
 const INITIAL_PROJECT_SETTINGS: &str =
     include_str!("../assets/settings/initial_project_settings.json");
 
-/// Key whitelist for the `SettingsLayer::Project` layer (Anweisung #4 /
-/// Warnung: project settings files are **not trusted** — never let one
+/// Key whitelist for the `SettingsLayer::Project` layer. Project files are
+/// **not trusted** — never let one
 /// reach anything security-, network-, or credential-relevant).
 ///
 /// `(area JSON key, allowed leaf JSON keys within that area)`. An area not
@@ -37,11 +37,10 @@ const INITIAL_PROJECT_SETTINGS: &str =
 /// need such a field added first, which is a future, narrower whitelist
 /// addition, not a reason to open either area's existing fields, which are
 /// all either credentials-adjacent or network endpoints); `mcp`
-/// (bridge port/enable — explicitly forbidden by the task); `keymap`
-/// (explicitly forbidden);
-/// `appearance`, `file_manager`, `personalization` (cosmetic, but not asked
-/// for — narrower is cheaper to widen later than a leak is to undo, per the
-/// task's own `## Notizen`).
+/// (bridge port/enable — not allowed); `keymap`
+/// (not allowed);
+/// `appearance`, `file_manager` (cosmetic, but not asked
+/// for — narrower is cheaper to widen later than a leak is to undo).
 pub const PROJECT_SETTINGS_WHITELIST: &[(&str, &[&str])] = &[
     (
         "general",
@@ -200,7 +199,7 @@ pub fn filter_value_and_parse(value: serde_json::Value) -> (SettingsContent, Vec
 
 /// Create `<root>/.labonair/settings.json` with a commented scaffold if it
 /// doesn't already exist (never overwrites an existing file), and return its
-/// path. Does not touch git — the Warnung is explicit that the command must
+/// path. Does not touch git — the command must
 /// not `git add` anything.
 pub fn ensure_project_settings_file(root: &Path) -> Result<PathBuf, String> {
     let dir = root.join(".labonair");

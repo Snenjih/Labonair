@@ -211,7 +211,11 @@ mod tests {
             _: String,
             _: String,
         ) -> BoxFuture<'a, Result<(), LabonairError>> {
-            unimplemented!()
+            Box::pin(async {
+                Err(LabonairError::Internal(
+                    "not supported by this test fake".into(),
+                ))
+            })
         }
         fn mkdir<'a>(
             &'a self,
@@ -219,14 +223,22 @@ mod tests {
             _: String,
             _: bool,
         ) -> BoxFuture<'a, Result<(), LabonairError>> {
-            unimplemented!()
+            Box::pin(async {
+                Err(LabonairError::Internal(
+                    "not supported by this test fake".into(),
+                ))
+            })
         }
         fn create_file<'a>(
             &'a self,
             _: SftpSessionHandle,
             _: String,
         ) -> BoxFuture<'a, Result<(), LabonairError>> {
-            unimplemented!()
+            Box::pin(async {
+                Err(LabonairError::Internal(
+                    "not supported by this test fake".into(),
+                ))
+            })
         }
         fn chmod<'a>(
             &'a self,
@@ -234,7 +246,11 @@ mod tests {
             _: String,
             _: u32,
         ) -> BoxFuture<'a, Result<(), LabonairError>> {
-            unimplemented!()
+            Box::pin(async {
+                Err(LabonairError::Internal(
+                    "not supported by this test fake".into(),
+                ))
+            })
         }
     }
 

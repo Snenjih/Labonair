@@ -25,5 +25,8 @@ __pycache__/
 *.py[cod]
 
 reference/
-# reference-src/ is the frozen in-repo reference copy and IS tracked.
-# This fork is standalone — no external symlink to any other Labonair repo.
+.cstack/log/
+
+# Local plugin settings
+*.local.md
+*.local.json

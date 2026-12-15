@@ -9,4 +9,9 @@ name = "labonair_command_palette_core"
 path = "src/lib.rs"
 
 [dependencies]
-serde_json = { workspace = true }
+gpui = { workspace = true }
+labonair-commands-core = { path = "../commands-core" }
+serde_json.workspace = true
+
+[lints]
+workspace = true

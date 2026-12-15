@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Snenjih
 
-//! Labonair AI provider integration (Phase 10 — T11-001).
+//! Labonair AI provider integration.
 //!
-//! A pure-Rust replacement for the reference app's Vercel-AI-SDK layer
-//! (`reference-src/src/modules/ai/`). Provides:
+//! The AI provider layer. Provides:
 //!
 //! * [`config`] — the provider + model catalog (BYOK cloud + local servers).
 //! * [`message`] — the provider-agnostic chat interface (messages, tools,
@@ -16,8 +15,8 @@
 //! * [`instances`] — provider-instance management + active model persistence.
 //! * [`client`] — [`AiClient`], the cancellable streaming chat entry point.
 //!
-//! Chat sessions/history (T11-002), chat UI (T11-003) and the agent/tool loop
-//! (T11-004) build on top of this crate.
+//! Chat sessions/history, chat UI and the agent/tool loop
+//! build on top of this crate.
 
 pub mod adapters;
 pub mod client;

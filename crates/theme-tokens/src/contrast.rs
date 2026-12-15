@@ -3,9 +3,8 @@
 
 //! WCAG 2.x contrast helpers for theme colors.
 //!
-//! Previously these lived as private helpers inside `tokens.rs`'s test module.
-//! Phase 5 promotes them to a real, reusable API so the new redesign surfaces
-//! (focus indicator, right-edge active bar, sticky-ancestor hairline, tri-state
+//! Reusable API so the design-system surfaces (focus indicator, right-edge active bar,
+//! sticky-ancestor hairline, tri-state
 //! checkbox, `GitChangeRow` status tints, drop-target ring) can be asserted
 //! against every built-in theme — and so custom-theme import can reuse the same
 //! measurement instead of re-deriving it.
@@ -93,7 +92,7 @@ pub fn ensure_contrast(fg: [u8; 3], bg: [u8; 3], min_ratio: f64) -> [u8; 3] {
 }
 
 /// Composite `fg` (which may be translucent) over an opaque `bg` — the honest
-/// input to [`contrast_ratio`] for the redesign's opacity-based fills
+/// input to [`contrast_ratio`] for the opacity-based fills
 /// (`marked` = `accent @ 0.4`, partial checkbox = `primary @ 0.4`, …).
 pub fn composite_over(fg: Hsla, bg: Hsla) -> Hsla {
     let a = fg.a.clamp(0.0, 1.0);
@@ -163,7 +162,7 @@ mod tests {
         assert!(ratio8(out, mid) >= ratio8([0; 3], mid).max(ratio8([255; 3], mid)));
     }
 
-    /// Every redesign surface from Phase 2–4 must clear a contrast floor against
+    /// Every design-system surface must clear a contrast floor against
     /// the background it actually sits on, in **every** built-in theme. 3:1 is
     /// the WCAG AA threshold for UI components / graphical objects; hairlines
     /// (indent guides, sticky boundary) are structural, not informational, so
@@ -171,16 +170,13 @@ mod tests {
     ///
     /// Collects *all* violations before failing so the report is complete.
     ///
-    /// Known deviation (light theme): the reference's `--ring` and `--primary`
-    /// are both a light gold (`--ring: oklch(79.68% 0.1298 82.18)`, identical in
-    /// `:root` and `.dark` in `globals.css`). Gold on the near-white light
-    /// background is inherently ~1.75:1, so the light-theme focus ring,
-    /// right-edge active bar and drop-target ring do NOT reach the 3:1 UI-
-    /// component AA floor. The dark theme — the macOS-first default — meets
-    /// every real threshold. Changing the tokens would violate Critical Rule 3
-    /// (values come 1:1 from `globals.css`), so the light-theme floors are
-    /// pinned to the reference's own achieved values: this test then guards
-    /// against a *regression* below the reference while documenting the gap.
+    /// Known gap (light theme): `--ring` and `--primary` are both a light gold.
+    /// Gold on the near-white light background is inherently ~1.75:1, so the
+    /// light-theme focus ring, right-edge active bar and drop-target ring do
+    /// NOT reach the 3:1 UI-component AA floor. The dark theme (the macOS-first
+    /// default) meets every real threshold. The light-theme floors are pinned
+    /// to the achieved values, so this test guards against a regression while
+    /// documenting the gap.
     #[test]
     fn redesign_surfaces_meet_contrast_in_every_builtin_theme() {
         let mut violations: Vec<String> = Vec::new();

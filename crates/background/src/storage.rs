@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Snenjih
 
-use base64::Engine;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -108,37 +107,6 @@ pub fn background_import(source_path: String) -> Result<BackgroundInfo, String> 
     })
 }
 
-/// Read an image from the backgrounds directory and return it as a base64 data URL.
-/// This bypasses the asset protocol entirely — no scope config needed.
-pub fn background_read_data_url(filename: String) -> Result<String, String> {
-    if filename.contains('/') || filename.contains('\\') {
-        return Err("Invalid filename".to_string());
-    }
-
-    let dir = backgrounds_dir()?;
-    let path = dir.join(&filename);
-
-    let ext = path
-        .extension()
-        .and_then(|e| e.to_str())
-        .unwrap_or("jpeg")
-        .to_lowercase();
-
-    let mime = match ext.as_str() {
-        "jpg" | "jpeg" => "image/jpeg",
-        "png" => "image/png",
-        "gif" => "image/gif",
-        "webp" => "image/webp",
-        "avif" => "image/avif",
-        "bmp" => "image/bmp",
-        _ => "image/jpeg",
-    };
-
-    let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
-    let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
-    Ok(format!("data:{};base64,{}", mime, b64))
-}
-
 pub fn background_delete(filename: String) -> Result<(), String> {
     // Path traversal guard
     if filename.contains('/') || filename.contains('\\') {
@@ -162,26 +130,14 @@ pub fn background_delete(filename: String) -> Result<(), String> {
 }
 
 // ---------------------------------------------------------------------------
-// Background rendering preferences (T02-006)
 //
-// Ported from the reference `preferencesStore` background keys
-// (`src/modules/settings/store.ts`): `backgroundImage`, `backgroundOpacity`,
-// `backgroundBlur`, `backgroundTintColor`, `backgroundTintOpacity`. Two extra
-// keys the pure-Rust renderer needs — `backgroundFit` and `backgroundTarget` —
-// default to the reference's implicit behaviour (cover, whole window).
-//
-// Persisted into the same `config_dir()/config.json` blob the rest
-// of the app reads (see `super::settings`), merged key-by-key so unrelated
-// settings survive.
-// ---------------------------------------------------------------------------
-
-const SETTINGS_FILE: &str = "config.json";
+const SETTINGS_FILE: &str = labonair_settings_json::config_file::CONFIG_FILE;
 
 /// How the background image is scaled into its area.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum BackgroundFit {
-    /// Scale to cover the whole area, cropping overflow (reference default).
+    /// Scale to cover the whole area, cropping overflow.
     #[default]
     Cover,
     /// Scale so the entire image is visible, letterboxing if needed.
@@ -194,7 +150,7 @@ pub enum BackgroundFit {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum BackgroundTarget {
-    /// Whole app window (reference behaviour — the overlay always spanned everything).
+    /// Whole app window.
     #[default]
     Both,
     /// Only the app chrome, not the terminal surface.
@@ -237,12 +193,13 @@ impl Default for BackgroundSettings {
     }
 }
 
+use labonair_settings_json::config_file;
+
 fn read_settings_map(dir: &Path) -> serde_json::Map<String, serde_json::Value> {
-    std::fs::read_to_string(dir.join(SETTINGS_FILE))
-        .ok()
-        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
-        .and_then(|v| v.as_object().cloned())
-        .unwrap_or_default()
+    config_file::read(&dir.join(SETTINGS_FILE)).unwrap_or_else(|error| {
+        tracing::warn!(%error, "using default background settings");
+        Default::default()
+    })
 }
 
 fn load_from(dir: &Path) -> BackgroundSettings {
@@ -282,7 +239,7 @@ fn load_from(dir: &Path) -> BackgroundSettings {
 }
 
 fn save_to(dir: &Path, settings: &BackgroundSettings) -> Result<(), String> {
-    let mut map = read_settings_map(dir);
+    let mut map = serde_json::Map::new();
     let insert =
         |map: &mut serde_json::Map<String, serde_json::Value>, k: &str, v: serde_json::Value| {
             map.insert(k.to_string(), v);
@@ -319,12 +276,7 @@ fn save_to(dir: &Path, settings: &BackgroundSettings) -> Result<(), String> {
         serde_json::to_value(settings.background_target).map_err(|e| e.to_string())?,
     );
 
-    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    let path = dir.join(SETTINGS_FILE);
-    let tmp = path.with_extension("json.tmp");
-    let json = serde_json::to_string_pretty(&map).map_err(|e| e.to_string())?;
-    std::fs::write(&tmp, json).map_err(|e| e.to_string())?;
-    std::fs::rename(&tmp, &path).map_err(|e| e.to_string())
+    config_file::update(&dir.join(SETTINGS_FILE), |config| config.extend(map))
 }
 
 /// Loads the persisted background preferences (defaults if none saved yet).
@@ -409,6 +361,20 @@ mod tests {
         let s = load_from(&dir);
         assert_eq!(s.background_opacity, 100);
         assert_eq!(s.background_blur, 100);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn saving_keeps_comments_and_foreign_keys() {
+        let dir = temp_dir();
+        let path = dir.join(SETTINGS_FILE);
+        std::fs::write(&path, "{\n  // mine\n  \"theme\": \"dark\",\n}\n").unwrap();
+
+        save_to(&dir, &BackgroundSettings::default()).unwrap();
+
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("// mine"), "{text}");
+        assert_eq!(read_settings_map(&dir)["theme"], "dark");
         std::fs::remove_dir_all(&dir).ok();
     }
 }

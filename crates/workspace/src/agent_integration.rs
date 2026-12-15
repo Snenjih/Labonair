@@ -98,7 +98,7 @@ impl Workspace {
             .get(&tab_id)?
             .leaves()
             .into_iter()
-            .filter_map(|p| self.agents.get(&p)?.status);
+            .filter_map(|p| self.panes.record(p)?.agent.as_ref()?.status);
         badge_status(statuses, TerminalSettings::try_get(cx))
     }
 
@@ -113,16 +113,18 @@ impl Workspace {
         };
         let mut changed = false;
         let mut alerts = Vec::new();
-        let ids: Vec<_> = self.panes.keys().copied().collect();
+        let ids: Vec<_> = self.panes.terminals().map(|(id, _)| id).collect();
         for id in ids {
-            let view = self.panes[&id].view.read(cx);
+            let Some(view) = self.panes.terminal(id).map(|e| e.view.read(cx)) else {
+                continue;
+            };
             // Foreground program (node, python, htop ...): drives icon and label.
             let foreground = view.handle().foreground_process();
             let foreground_name = foreground.as_ref().map(|process| process.name.clone());
-            let previous_name = self
-                .foreground_names
-                .insert(id, foreground_name.clone())
-                .flatten();
+            let previous_name = std::mem::replace(
+                &mut self.panes.record_mut(id).foreground_name,
+                foreground_name.clone(),
+            );
             if previous_name != foreground_name {
                 changed = true;
                 let identity = self
@@ -139,17 +141,16 @@ impl Workspace {
                     identity,
                 );
             }
-            match foreground.as_ref().and_then(|p| {
+            let label = foreground.as_ref().and_then(|p| {
                 crate::program_label::program_label(
                     &p.name,
                     &view.shell_title().unwrap_or_default(),
                 )
-            }) {
-                Some(l) => changed |= self.program_names.insert(id, l) != Some(l),
-                None => changed |= self.program_names.remove(&id).is_some(),
-            }
+            });
+            changed |=
+                std::mem::replace(&mut self.panes.record_mut(id).program_name, label) != label;
             // SSH panes have no foreground process: fall back to the screen.
-            let is_ssh = self.ssh_tabs.values().any(|t| t.pane_id == id);
+            let is_ssh = self.panes.ssh_links().any(|t| t.pane_id == id);
             let agent = match foreground {
                 Some(p) => Agent::detect_process(&p.name, &view.shell_title().unwrap_or_default()),
                 None if is_ssh => Agent::detect_screen(
@@ -160,7 +161,7 @@ impl Workspace {
             }
             .filter(|a| enabled(*a));
             let Some(agent) = agent else {
-                if let Some(previous) = self.agents.remove(&id) {
+                if let Some(previous) = self.panes.record_mut(id).agent.take() {
                     changed = true;
                     if previous.status.is_some() {
                         let identity = self
@@ -185,7 +186,7 @@ impl Workspace {
                 &view.shell_title().unwrap_or_default(),
                 &view.recent_lines(30),
             );
-            let entry = self.agents.entry(id).or_insert_with(|| {
+            let entry = self.panes.record_mut(id).agent.get_or_insert_with(|| {
                 changed = true;
                 AgentPane {
                     agent,
@@ -258,8 +259,9 @@ impl Workspace {
             self.publish_agent_notification(pane_id, agent, status, cx);
         }
         let badged = self
-            .agents
-            .values()
+            .panes
+            .records()
+            .filter_map(|(_, r)| r.agent.as_ref())
             .filter_map(|a| alert_status(a.status?))
             .filter(|status| {
                 settings
@@ -286,7 +288,7 @@ impl Workspace {
             AgentAlertStatus::NeedsInput => {
                 let body = "Needs your input";
                 (
-                    Notification::warning(title, body),
+                    Notification::problem_titled(&crate::problems::OPERATION_WARNING, title, body),
                     body,
                     "needs-input",
                     "Show agent",
@@ -329,8 +331,9 @@ impl Workspace {
         }
 
         let active = self
-            .agents
-            .values()
+            .panes
+            .records()
+            .filter_map(|(_, r)| r.agent.as_ref())
             .any(|agent| agent.status != Some(AgentStatus::Done));
         let now = Instant::now();
         if active {

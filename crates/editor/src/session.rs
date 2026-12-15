@@ -66,7 +66,7 @@ pub struct EditorSessionSnapshot {
     pub file_path: Option<String>,
     #[serde(default)]
     pub language: String,
-    /// The focused group. Panes are placed by the Workspace (ADR 0005), so an
+    /// The focused group. Panes are placed by the Workspace (ADR 0002), so an
     /// editor snapshot carries exactly one view; payloads written before that
     /// (with a `splitTree` and several views) are collapsed to this view.
     #[serde(default)]
@@ -163,7 +163,6 @@ impl std::error::Error for PersistenceError {}
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum EditorPersistenceEvent {
     Loaded,
-    Migrated { from_version: u32 },
     Corrupt { reason: String },
     Saved,
 }
@@ -180,23 +179,9 @@ pub trait EditorSessionStore {
 pub fn decode_session(
     bytes: &[u8],
 ) -> Result<(EditorSessionSnapshot, EditorPersistenceEvent), PersistenceError> {
-    let value: serde_json::Value = serde_json::from_slice(bytes)
-        .map_err(|error| PersistenceError::Corrupt(error.to_string()))?;
-    let version = value
-        .get("schemaVersion")
-        .and_then(serde_json::Value::as_u64)
-        .unwrap_or(1) as u32;
-    if version == 1 {
-        let legacy: LegacySession = serde_json::from_value(value)
-            .map_err(|error| PersistenceError::Corrupt(error.to_string()))?;
-        let id = EditorSessionId::new(legacy.session_id.unwrap_or_else(|| "editor".into()))
-            .ok_or_else(|| PersistenceError::Invalid("empty session id".into()))?;
-        return Ok((
-            EditorSessionSnapshot::new(id, legacy.file_path),
-            EditorPersistenceEvent::Migrated { from_version: 1 },
-        ));
-    }
-    let snapshot: EditorSessionSnapshot = serde_json::from_value(value)
+    // A record without `schemaVersion` (the pre-v2 path-only shape) fails to
+    // deserialize and is reported as corrupt.
+    let snapshot: EditorSessionSnapshot = serde_json::from_slice(bytes)
         .map_err(|error| PersistenceError::Corrupt(error.to_string()))?;
     Ok((snapshot.normalized()?, EditorPersistenceEvent::Loaded))
 }
@@ -205,15 +190,6 @@ pub fn encode_session(snapshot: &EditorSessionSnapshot) -> Result<Vec<u8>, Persi
     let snapshot = snapshot.clone().normalized()?;
     serde_json::to_vec_pretty(&snapshot)
         .map_err(|error| PersistenceError::Invalid(error.to_string()))
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct LegacySession {
-    #[serde(default)]
-    session_id: Option<String>,
-    #[serde(default)]
-    file_path: Option<String>,
 }
 
 #[cfg(test)]
@@ -230,15 +206,6 @@ mod tests {
         let (decoded, event) = decode_session(&encoded).expect("decode");
         assert_eq!(decoded, snapshot);
         assert_eq!(event, EditorPersistenceEvent::Loaded);
-    }
-
-    #[test]
-    fn v1_path_only_records_migrate_to_one_leaf() {
-        let (snapshot, event) =
-            decode_session(br#"{"version":1,"filePath":"/tmp/a.rs"}"#).expect("legacy record");
-        assert_eq!(snapshot.file_path.as_deref(), Some("/tmp/a.rs"));
-        assert_eq!(snapshot.views.len(), 1);
-        assert_eq!(event, EditorPersistenceEvent::Migrated { from_version: 1 });
     }
 
     #[test]

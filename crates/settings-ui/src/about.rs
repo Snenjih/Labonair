@@ -187,7 +187,7 @@ impl SettingsView {
             ))
             .child(link(
                 "about-website",
-                IconName::Globe,
+                IconName::Public,
                 "Website",
                 "labonair.dev",
                 WEBSITE.to_owned(),

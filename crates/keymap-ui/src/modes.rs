@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Snenjih
 
-//! Running key modes (ADR 0033).
+//! Running key modes.
 //!
 //! A keystroke interceptor resolves keys against a private [`gpui::Keymap`]
 //! per mode before the normal keymap sees them. Mode bindings are never put

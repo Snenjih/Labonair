@@ -1,16 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Snenjih
 
-//! Rendering of a tab's pane tree (R10-002, ADR 0005).
+//! Rendering of a tab's pane tree (ADR 0002).
 //!
 //! The tree is laid out with flex: siblings share `extent - gaps` by their
 //! flexes (basis 0, grow = weight), which is exactly the maths of
 //! [`crate::tiling::solve`], so logic that needs pixel rectangles (split room,
 //! focus moves, divider drag) can re-solve the same tree against the measured
-//! pane area. Resize handles sit inside the gap strips. A single pane renders
-//! full-bleed without frame or bar; from two panes on every pane gets a
-//! [`pane_frame`] and a [`pane_bar`]. Zoom paints only the zoomed pane; the
-//! rest of the tree keeps its layout state but is not rendered until zoom ends.
+//! pane area. Resize handles sit inside the gap strips. Every pane, a lone one
+//! included, gets a [`pane_frame`] and a [`pane_bar`]; the pane registry
+//! supplies the fill and header entries of its kind. Zoom paints only the
+//! zoomed pane; the rest of the tree keeps its layout state but is not rendered until zoom ends.
 
 use std::time::Instant;
 
@@ -26,15 +26,13 @@ use labonair_ui_kit::{
 };
 
 use crate::frame_insets;
-use crate::pane::{Member, PaneId, SplitAxis, SplitDirection};
+use crate::pane::{Member, PaneId, SplitAxis};
 use crate::pane_motion::Placed;
 use crate::tiling::{self, PxRect};
 use crate::window_corner::ControlsSide;
 use crate::{DragGhost, PaneResize, Workspace};
 
-/// Value carried while a pane is dragged by its bar. Wave 3 (drop zones,
-/// tab/pane DnD) consumes it; this wave only defines the payload and the drag
-/// source.
+/// Value carried while a pane is dragged by the title pill of its bar.
 #[derive(Clone, Debug)]
 pub struct DraggedPane {
     pub pane_id: PaneId,
@@ -68,6 +66,16 @@ impl PaneDragChip {
 /// Gap between the pointer and the drag chip.
 const CHIP_OFFSET: f32 = 12.0;
 
+fn dispatch_pane_header_action(
+    workspace: &mut Workspace,
+    pane: PaneId,
+    command: labonair_commands_core::CommandId,
+    args: serde_json::Value,
+    cx: &mut gpui::App,
+) {
+    crate::pane_actions::dispatch_pane_action(workspace, pane, command, args, cx);
+}
+
 impl Render for PaneDragChip {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = self.palette;
@@ -90,6 +98,13 @@ impl Render for PaneDragChip {
     }
 }
 
+/// Palette, layout style and gap a pane transition frame is drawn with.
+struct PaneLook {
+    c: Palette,
+    style: PaneLayoutStyle,
+    gap: f32,
+}
+
 /// Everything one render pass of the tree needs.
 struct TreeCtx {
     tab_id: u64,
@@ -99,6 +114,8 @@ struct TreeCtx {
     active: Option<PaneId>,
     zoomed: Option<PaneId>,
     fresh: Option<PaneId>,
+    /// More than one pane: zoom, dimming and the highlight have a purpose.
+    multi: bool,
     /// `appearance.dimInactivePanes`: darken every pane but the active one.
     dim_inactive: bool,
     /// `appearance.paneHighlightColor`: outline drawn around the active pane.
@@ -123,6 +140,11 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         self.ensure_layout(tab_id, cx);
+        // A divider drag whose release did not reach the pane area still
+        // sends its sizes.
+        if self.resize_pending.is_some() && !cx.has_active_drag() {
+            cx.defer_in(window, |this, _, cx| this.commit_pending_resize(cx));
+        }
         let Some(layout) = self.layouts.get(&tab_id).cloned() else {
             return self.render_empty_surface(cx).into_any_element();
         };
@@ -141,7 +163,6 @@ impl Workspace {
         .absolute()
         .size_full();
 
-        let multi = layout.len() > 1;
         let zoomed = self
             .zoom
             .zoomed(tab_id)
@@ -170,63 +191,16 @@ impl Workspace {
                     tab_id,
                     placed,
                     probe,
-                    c,
-                    style,
-                    metrics.gap,
+                    PaneLook {
+                        c,
+                        style,
+                        gap: metrics.gap,
+                    },
                     window,
                     cx,
                 );
             }
         }
-        if !multi {
-            let pane = root.first_leaf();
-            let on_pointer = cx.listener(move |this, ev: &MouseMoveEvent, window, cx| {
-                this.pointer_over_pane(tab_id, pane, ev, window, cx);
-            });
-            let body = self.pane_body(pane, window, cx);
-            let body = Self::pane_context(body);
-            let body = if self.pane_kind(pane, cx) == crate::pane_kind::PaneKind::Terminal {
-                Self::pad_terminal(body.into_any_element(), &c, style, cx)
-            } else {
-                body.into_any_element()
-            };
-            if !style.is_framed() {
-                let area = div()
-                    .relative()
-                    .size_full()
-                    .on_mouse_move(on_pointer)
-                    .child(probe)
-                    .child(body);
-                return self.with_pane_dnd(area, tab_id, cx).into_any_element();
-            }
-            // A single pane is a floating card too (no bar: there is nothing
-            // to split or zoom yet); its body keeps the same corner inset as
-            // the tiled panes so square content stays inside the rounding.
-            let inset = px(c.radius.lg * 0.3);
-            let card = pane_frame(("pane-frame", pane), c, style, true)
-                .size_full()
-                .child(
-                    div()
-                        .relative()
-                        .flex_1()
-                        .min_h_0()
-                        .min_w_0()
-                        .overflow_hidden()
-                        .p(inset)
-                        .child(body),
-                );
-            let area = div()
-                .relative()
-                .size_full()
-                .on_mouse_move(on_pointer)
-                .child(probe)
-                .child(card);
-            let area = self.with_pane_dnd(area, tab_id, cx);
-            return Self::pane_area(style, metrics.gap, Self::tabs_in_sidebar(cx))
-                .child(area)
-                .into_any_element();
-        }
-
         let ctx = TreeCtx {
             tab_id,
             c,
@@ -235,6 +209,7 @@ impl Workspace {
             active: layout.active,
             zoomed,
             fresh,
+            multi: layout.len() > 1,
             dim_inactive: labonair_settings::ThemeSettings::try_get(cx)
                 .is_some_and(|settings| settings.dim_inactive_panes()),
             highlight: self.theme.read(cx).metrics().pane_highlight,
@@ -281,18 +256,16 @@ impl Workspace {
     /// One frame of a pane open/move/close transition (see
     /// [`crate::pane_motion`]): every element placed absolutely at its
     /// interpolated rectangle, ghosts of closed panes underneath.
-    #[allow(clippy::too_many_arguments)]
     fn render_pane_transition(
         &mut self,
         tab_id: u64,
         placed: Vec<Placed>,
         probe: impl IntoElement,
-        c: Palette,
-        style: PaneLayoutStyle,
-        gap: f32,
+        look: PaneLook,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let PaneLook { c, style, gap } = look;
         let origin = self.pane_container_px();
         let ctx = TreeCtx {
             tab_id,
@@ -302,6 +275,7 @@ impl Workspace {
             active: self.layouts.get(&tab_id).and_then(|l| l.active),
             zoomed: None,
             fresh: None,
+            multi: self.layouts.get(&tab_id).is_some_and(|l| l.len() > 1),
             dim_inactive: labonair_settings::ThemeSettings::try_get(cx)
                 .is_some_and(|settings| settings.dim_inactive_panes()),
             highlight: self.theme.read(cx).metrics().pane_highlight,
@@ -355,18 +329,19 @@ impl Workspace {
             .pb(px(i.bottom))
     }
 
-    /// Space around a terminal body (`frame_insets::terminal_padding`). The
-    /// terminal measures its own (inner) bounds, so the PTY grid and mouse
-    /// positions already exclude it.
-    fn pad_terminal(
+    /// Space around a pane body (`frame_insets::pane_padding`). A terminal
+    /// measures its own (inner) bounds, so the PTY grid and mouse positions
+    /// already exclude it.
+    fn pad_pane(
         body: AnyElement,
         c: &Palette,
         style: PaneLayoutStyle,
+        is_terminal: bool,
         cx: &gpui::App,
     ) -> AnyElement {
-        let (x, y) = labonair_settings::TerminalSettings::try_get(cx)
-            .map_or((-1, -1), |s| (s.padding_x(), s.padding_y()));
-        let pad = frame_insets::terminal_padding(style.is_framed(), c.density, x, y);
+        let (x, y) = labonair_settings::ThemeSettings::try_get(cx)
+            .map_or((-1, -1), |s| (s.pane_padding_x(), s.pane_padding_y()));
+        let pad = frame_insets::pane_padding(style.is_framed() && is_terminal, c.density, x, y);
         if pad == frame_insets::Insets::default() {
             return body;
         }
@@ -410,6 +385,8 @@ impl Workspace {
         };
         if let Some(layout) = self.layouts.get_mut(&tab) {
             if layout.set_boundary(axis_id, boundary, fraction) {
+                // The tab shows the drag; the server hears of it on release.
+                self.resize_pending = Some(tab);
                 cx.notify();
             }
         }
@@ -532,29 +509,25 @@ impl Workspace {
         let spec = self.pane_spec(pane, cx);
         let focused = ctx.active == Some(pane);
         let is_zoomed = ctx.zoomed == Some(pane);
-        let body = self.pane_body(pane, window, cx);
+        let body = self.pane_body(pane, cx);
         let body = Self::pane_context(body).into_any_element();
         // Comfortable (framed) panes: a small breathing margin around the
         // terminal grid on every side.
-        let body = if self.pane_kind(pane, cx) == crate::pane_kind::PaneKind::Terminal {
-            Self::pad_terminal(body, &c, ctx.style, cx)
-        } else {
-            body
-        };
+        let is_terminal = self.pane_kind(pane, cx) == crate::pane_kind::PaneKind::Terminal;
+        let body = Self::pad_pane(body, &c, ctx.style, is_terminal, cx);
         let tab_id = ctx.tab_id;
         let ws = cx.entity();
+        let header = self.pane_header(pane, spec.kind, window, cx);
+        let surface = self.pane_surface(spec.kind, focused, cx);
 
         let action = |tip: &'static str,
-                      run: fn(
-            &mut Workspace,
-            u64,
-            PaneId,
-            &mut Window,
-            &mut Context<Workspace>,
-        )| {
+                      command: labonair_commands_core::CommandId,
+                      args: serde_json::Value| {
             let ws = ws.clone();
-            PaneAction::new(tip).on_click(move |window, app| {
-                ws.update(app, |this, cx| run(this, tab_id, pane, window, cx));
+            PaneAction::new(tip).on_click(move |_, app| {
+                ws.update(app, |this, cx| {
+                    dispatch_pane_header_action(this, pane, command, args.clone(), cx);
+                });
             })
         };
         let mut bar = pane_bar(
@@ -566,33 +539,44 @@ impl Workspace {
         .active(focused)
         .layout(ctx.style)
         .can_split(spec.kind.can_split())
-        .split_horizontal(action("Split right", |this, _, pane, window, cx| {
-            this.split_pane_dir(pane, SplitDirection::Right, false, window, cx)
-        }))
-        .split_vertical(action("Split down", |this, _, pane, window, cx| {
-            this.split_pane_dir(pane, SplitDirection::Down, false, window, cx)
-        }))
-        .zoom(action(
-            if is_zoomed {
-                "Restore pane"
-            } else {
-                "Zoom pane"
-            },
-            |this, tab, pane, window, cx| this.toggle_zoom_of(tab, pane, window, cx),
+        .split_horizontal(action(
+            "Split right",
+            crate::command_ids::PANE_SPLIT_RIGHT,
+            serde_json::json!({"focus": true}),
         ))
-        .zoomed(is_zoomed)
-        .close(action("Close pane", |this, _, pane, window, cx| {
-            this.close_pane_id(pane, window, cx)
-        }));
+        .split_vertical(action(
+            "Split down",
+            crate::command_ids::PANE_SPLIT_DOWN,
+            serde_json::json!({"focus": true}),
+        ))
+        .contribution(header)
+        .close(action(
+            "Close pane",
+            crate::command_ids::PANE_CLOSE,
+            serde_json::json!({}),
+        ));
+        if ctx.multi {
+            bar = bar
+                .zoom(action(
+                    if is_zoomed {
+                        "Restore pane"
+                    } else {
+                        "Zoom pane"
+                    },
+                    crate::command_ids::PANE_TOGGLE_ZOOM,
+                    serde_json::json!({}),
+                ))
+                .zoomed(is_zoomed);
+        }
         // The bar in the window-controls corner makes room for them.
-        if let Some(layout) = self.layouts.get(&tab_id).filter(|l| l.len() > 1) {
+        if let Some(layout) = self.layouts.get(&tab_id) {
             if let Some(side) = self.corner.map(|corner| corner.side) {
                 let target = ctx.zoomed.or_else(|| {
                     layout
                         .group
                         .root
                         .as_ref()
-                        .map(|root| crate::window_corner::corner_pane(root, side))
+                        .and_then(|root| crate::window_corner::corner_pane(root, side))
                 });
                 if target == Some(pane) {
                     if let Some((side, inset)) = self.corner_bar_inset(cx) {
@@ -604,11 +588,26 @@ impl Workspace {
                 }
             }
         }
-        {
+        let at_window_top = is_zoomed
+            || self
+                .layouts
+                .get(&tab_id)
+                .and_then(|layout| layout.group.root.as_ref())
+                .is_some_and(|root| crate::window_corner::touches_top(root, pane));
+        if let Some(drag) = self.window_drag_region(cx).filter(|_| at_window_top) {
+            bar = bar.window_drag(move |space| drag(space));
+        }
+        if ctx.multi {
             let ws = ws.clone();
-            bar = bar.on_double_click(move |window, app| {
+            bar = bar.on_double_click(move |_, app| {
                 ws.update(app, |this, cx| {
-                    this.toggle_zoom_of(tab_id, pane, window, cx)
+                    dispatch_pane_header_action(
+                        this,
+                        pane,
+                        crate::command_ids::PANE_TOGGLE_ZOOM,
+                        serde_json::json!({}),
+                        cx,
+                    )
                 });
             });
         }
@@ -630,10 +629,14 @@ impl Workspace {
             label: spec.title.clone(),
             icon: spec.icon,
         };
-        let bar = bar.render().on_drag(drag, move |drag, grab, _, cx| {
-            let chip = PaneDragChip::new(drag.label.clone(), drag.icon, c, grab);
-            cx.new(|_| chip)
-        });
+        let bar = bar
+            .drag_handle(move |handle| {
+                handle.on_drag(drag, move |drag, grab, _, cx| {
+                    let chip = PaneDragChip::new(drag.label.clone(), drag.icon, c, grab);
+                    cx.new(|_| chip)
+                })
+            })
+            .render();
 
         // GPUI clips to rectangles, so square content would poke out of the
         // frame's rounded bottom corners; an inset equal to the corner's
@@ -653,13 +656,19 @@ impl Workspace {
             .pb(inset)
             .child(body);
 
-        let frame = pane_frame(("pane-frame", pane), c, ctx.style, focused)
+        let frame = pane_frame(("pane-frame", pane), c, ctx.style, focused, surface)
             .size_full()
             // Capture phase: editors and terminals handle (and stop) their own
             // clicks, so a bubble listener here never sees them.
-            .capture_any_mouse_down(cx.listener(move |this, _: &MouseDownEvent, window, cx| {
+            .capture_any_mouse_down(cx.listener(move |this, _: &MouseDownEvent, _window, cx| {
                 if this.focused_pane(tab_id) != pane {
-                    this.activate_pane(pane, window, cx);
+                    dispatch_pane_header_action(
+                        this,
+                        pane,
+                        crate::command_ids::PANE_FOCUS,
+                        serde_json::json!({}),
+                        cx,
+                    );
                 }
             }))
             .on_mouse_move(cx.listener(move |this, ev: &MouseMoveEvent, window, cx| {
@@ -667,7 +676,7 @@ impl Workspace {
             }))
             .child(bar)
             .child(body)
-            .when(ctx.dim_inactive && !focused, |frame| {
+            .when(ctx.multi && ctx.dim_inactive && !focused, |frame| {
                 let radius = if ctx.style.is_framed() {
                     c.radius.lg
                 } else {
@@ -682,21 +691,24 @@ impl Workspace {
                 )
             })
             // An overlay, not a border: the outline must not shift the content.
-            .when_some(ctx.highlight.filter(|_| focused), |frame, color| {
-                let radius = if ctx.style.is_framed() {
-                    c.radius.lg
-                } else {
-                    0.0
-                };
-                frame.child(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .rounded(px(radius))
-                        .border_2()
-                        .border_color(color),
-                )
-            });
+            .when_some(
+                ctx.highlight.filter(|_| ctx.multi && focused),
+                |frame, color| {
+                    let radius = if ctx.style.is_framed() {
+                        c.radius.lg
+                    } else {
+                        0.0
+                    };
+                    frame.child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .rounded(px(radius))
+                            .border_2()
+                            .border_color(color),
+                    )
+                },
+            );
         // Only the new pane fades in; fading the split source would blank it
         // for a frame (it is first mounted as a frame here, at opacity 0).
         if ctx.fresh == Some(pane) {
@@ -706,5 +718,61 @@ impl Workspace {
         } else {
             frame.into_any_element()
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::TestAppContext;
+    use serde_json::json;
+
+    use super::*;
+    use crate::command_test_support::{install, open_terminal, two_panes};
+    use crate::test_fixture::Fixture;
+
+    #[gpui::test]
+    fn pane_header_close_dispatches_pane_close(cx: &mut TestAppContext) {
+        let (fixture, cx) = Fixture::new(cx);
+        install(&fixture, cx, &[], &[]);
+        open_terminal(&fixture, cx);
+        let (tab, pane) = fixture.workspace.read_with(cx, |workspace, cx| {
+            let tab = workspace.tabs.read(cx).active_id();
+            (tab, workspace.focused_pane(tab))
+        });
+        fixture.workspace.update(cx, |workspace, cx| {
+            dispatch_pane_header_action(
+                workspace,
+                pane,
+                crate::command_ids::PANE_CLOSE,
+                json!({}),
+                cx,
+            );
+        });
+        fixture.wait(cx, "the pane close command", |workspace, cx| {
+            workspace.tabs.read(cx).get(tab).is_none()
+        });
+    }
+
+    #[gpui::test]
+    fn pane_menu_zoom_dispatches_pane_toggle_zoom(cx: &mut TestAppContext) {
+        let (fixture, cx) = Fixture::new(cx);
+        install(&fixture, cx, &[], &[]);
+        two_panes(&fixture, cx);
+        let (tab, pane) = fixture.workspace.read_with(cx, |workspace, cx| {
+            let tab = workspace.tabs.read(cx).active_id();
+            (tab, workspace.focused_pane(tab))
+        });
+        fixture.workspace.update(cx, |workspace, cx| {
+            dispatch_pane_header_action(
+                workspace,
+                pane,
+                crate::command_ids::PANE_TOGGLE_ZOOM,
+                json!({}),
+                cx,
+            );
+        });
+        fixture.wait(cx, "the pane zoom command", |workspace, _| {
+            workspace.zoom.zoomed(tab) == Some(pane)
+        });
     }
 }

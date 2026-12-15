@@ -1,14 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Snenjih
 
-//! Theme registry + JSON theme families (T20-005).
+//! Theme registry + JSON theme families.
 //!
-//! Where [`crate::import`] models the *single imported custom theme* of the
-//! T02-003 era, this module turns that into a **registry**: multiple theme
-//! *families*, each with one or more named light/dark variants. The supported
-//! product catalog currently contains only the embedded JSON built-in
-//! "Labonair" family; the file loader remains an isolated extension boundary
-//! for a later theme-package decision.
+//! Where [`crate::import`] models a *single imported custom theme*, this module
+//! provides a **registry**: multiple theme
+//! *families*, each with one or more named light/dark variants. The built-in
+//! catalog is the default "Labonair" family plus the bundled families; the
+//! file loader adds the user's own.
 //!
 //! # JSON format ([`ThemeFamilyContent`])
 //!
@@ -33,17 +32,18 @@
 //! Every family must provide at least one **light and one dark** variant
 //! ([`ThemeFamilyContent::validate`]); the file loader skips incomplete files
 //! and reports them as [`RejectedTheme`]s so the shell can raise a notification
-//! (ADR 0006). No lookup falls back to the other mode.
+//! (ADR 0003). No lookup falls back to the other mode.
 //!
-//! Legacy [`crate::ThemeFile`] documents (the `variants: { … }` map format) are
-//! still accepted by [`ThemeRegistry::load_user_themes`] via
-//! [`ThemeFamilyContent::from`], so existing user theme files keep working.
+//! [`crate::ThemeFile`] documents (the published `variants: { … }` map format)
+//! are accepted by [`ThemeRegistry::load_user_themes`] via
+//! [`ThemeFamilyContent::from`].
 
 use std::collections::BTreeMap;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
+use crate::bundled::BUNDLED_THEMES;
 use crate::import::{get_token, set_token, ThemeFile};
 use crate::COLOR_TOKENS;
 use labonair_theme_tokens::parse_color;
@@ -85,6 +85,8 @@ impl Appearance {
 pub enum ThemeValidationError {
     /// The family name is empty.
     EmptyName,
+    /// The file is named like a built-in theme, which owns that id.
+    BuiltInId,
     /// The family declares no variants.
     NoVariants,
     /// The family has no variant of this appearance. Every family must provide
@@ -97,6 +99,7 @@ impl std::fmt::Display for ThemeValidationError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::EmptyName => write!(f, "theme name must not be empty"),
+            Self::BuiltInId => write!(f, "a built-in theme uses this file name; rename the file"),
             Self::NoVariants => write!(f, "theme must contain at least one variant"),
             Self::MissingAppearance(a) => write!(
                 f,
@@ -226,14 +229,14 @@ pub struct ThemeFamilyContent {
 }
 
 impl ThemeFamilyContent {
-    /// Parse from JSON. Tries the [`ThemeFamilyContent`] shape first, then falls
-    /// back to the legacy [`ThemeFile`] (`variants` map) format.
+    /// Parse from JSON. Tries the [`ThemeFamilyContent`] shape first, then the
+    /// [`ThemeFile`] (`variants` map) format.
     pub fn from_json(json: &str) -> Result<Self, String> {
         match serde_json::from_str::<ThemeFamilyContent>(json) {
             Ok(f) if !f.themes.is_empty() => Ok(f),
             _ => {
-                let legacy = ThemeFile::from_json(json)?;
-                Ok(ThemeFamilyContent::from(&legacy))
+                let file = ThemeFile::from_json(json)?;
+                Ok(ThemeFamilyContent::from(&file))
             }
         }
     }
@@ -343,6 +346,7 @@ impl ThemeFamilyContent {
                 )),
             }
         }
+        derive_pane_colors(&mut theme, &variant.colors);
         (theme, warnings)
     }
 
@@ -351,6 +355,28 @@ impl ThemeFamilyContent {
     /// ([`Self::validate`]).
     fn variant_of(&self, appearance: Appearance) -> Option<&ThemeVariantContent> {
         self.themes.iter().find(|v| v.appearance == appearance)
+    }
+}
+
+/// Pane tokens a theme leaves out follow its own base colours, so a theme that
+/// sets only a background never shows panes in the default theme's colours.
+fn derive_pane_colors(theme: &mut Theme, set: &BTreeMap<String, String>) {
+    let missing = |key: &str| !set.contains_key(key);
+    if set.contains_key("background") {
+        if missing("pane.background") {
+            theme.float.pane = theme.core.background;
+        }
+        if missing("pane.background_focused") {
+            theme.float.pane_focused = theme.float.pane;
+        }
+    }
+    if set.contains_key("border") {
+        if missing("pane.border") {
+            theme.float.pane_border = theme.core.border;
+        }
+        if missing("pane.border_focused") {
+            theme.float.pane_border_focused = theme.core.border;
+        }
     }
 }
 
@@ -382,7 +408,7 @@ impl From<&ThemeFile> for ThemeFamilyContent {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ThemeMeta {
     /// The family's stable id — the source file stem for user themes,
-    /// `"default"` for the built-in family. Persisted to `appearance.app_theme`
+    /// `"default"` for the built-in family. Persisted to `appearance.lightTheme` / `darkTheme`
     /// (with the variant appended, see [`Self::id`]).
     pub family_id: String,
     /// The family display name (`"Labonair"`).
@@ -421,8 +447,7 @@ pub const BUILTIN_THEME_JSON: &str = include_str!("../assets/themes/labonair.jso
 /// The built-in family name.
 pub const BUILTIN_FAMILY: &str = "Labonair";
 
-/// The stable id of the built-in family (kept as the historical `appTheme`
-/// sentinel so pre-T20-005 settings keep resolving).
+/// The stable id of the built-in family (the `lightTheme` / `darkTheme` sentinel value).
 pub const BUILTIN_FAMILY_ID: &str = "default";
 
 struct RegisteredFamily {
@@ -446,22 +471,38 @@ impl Default for ThemeRegistry {
 }
 
 impl ThemeRegistry {
-    /// A registry holding only the embedded built-in family. Never fails — a
+    /// A registry holding the embedded built-in families. Never fails — a
     /// broken embedded asset falls back to the hardcoded [`Theme`] tokens.
     pub fn builtin() -> Self {
         let content = ThemeFamilyContent::from_json(BUILTIN_THEME_JSON)
             .and_then(|c| c.validate().map(|()| c).map_err(|e| e.to_string()))
             .unwrap_or_else(|e| {
-                eprintln!("labonair-theme: embedded built-in theme is invalid ({e}); using tokens");
+                tracing::error!(error = %e, "embedded built-in theme is invalid; using tokens");
                 ThemeFamilyContent::from_themes(BUILTIN_FAMILY, &Theme::light(), &Theme::dark())
             });
-        Self {
-            families: vec![RegisteredFamily {
-                id: BUILTIN_FAMILY_ID.to_string(),
+        let default = RegisteredFamily {
+            id: BUILTIN_FAMILY_ID.to_string(),
+            content,
+            builtin: true,
+        };
+        let bundled = BUNDLED_THEMES.iter().filter_map(|(id, json)| {
+            let content = ThemeFamilyContent::from_json(json)
+                .inspect_err(|e| tracing::error!(id, error = %e, "invalid bundled theme"))
+                .ok()?;
+            Some(RegisteredFamily {
+                id: (*id).to_string(),
                 content,
                 builtin: true,
-            }],
+            })
+        });
+        Self {
+            families: std::iter::once(default).chain(bundled).collect(),
         }
+    }
+
+    /// Whether `id` is the stable id of a built-in family.
+    pub fn is_builtin_id(id: &str) -> bool {
+        id == BUILTIN_FAMILY_ID || BUNDLED_THEMES.iter().any(|(bundled, _)| *bundled == id)
     }
 
     /// Replace the non-built-in families with everything valid in `dir`.
@@ -473,7 +514,7 @@ impl ThemeRegistry {
     /// to surface through the notification center; the registry is never left
     /// empty (the built-in family always remains).
     ///
-    /// Deferred boundary (R08-011): retained under test, not wired to any UI.
+    /// Deferred boundary: retained under test, not wired to any UI.
     pub fn load_user_themes(&mut self, dir: &Path) -> Vec<RejectedTheme> {
         self.families.retain(|f| f.builtin);
         let mut rejected = Vec::new();
@@ -493,7 +534,11 @@ impl ThemeRegistry {
             else {
                 continue;
             };
-            if id == BUILTIN_FAMILY_ID {
+            if Self::is_builtin_id(&id) {
+                rejected.push(RejectedTheme {
+                    path,
+                    reason: ThemeRejection::Invalid(ThemeValidationError::BuiltInId),
+                });
                 continue;
             }
             let raw = match std::fs::read_to_string(&path) {
@@ -557,6 +602,11 @@ impl ThemeRegistry {
             .iter()
             .find(|f| f.id.eq_ignore_ascii_case(key) || f.content.name.eq_ignore_ascii_case(key))
             .map(|f| &f.content)
+    }
+
+    /// The document of the family with stable id or display name `key`.
+    pub fn family_content(&self, key: &str) -> Option<&ThemeFamilyContent> {
+        self.family(key)
     }
 
     /// The stable family id for a display-name-or-id key.
@@ -648,22 +698,6 @@ impl ThemeRegistry {
             .variant_of(appearance)
             .ok_or_else(|| ThemeNotFoundError(family_id.to_string()))?;
         Ok(family.resolve_variant(variant))
-    }
-
-    /// The `(name, appearance)` variants of a family — for a variant picker.
-    pub fn family_variants(&self, family_key: &str) -> Vec<(String, Appearance)> {
-        let fam = family_key
-            .split_once('/')
-            .map(|(f, _)| f)
-            .unwrap_or(family_key);
-        self.family(fam)
-            .map(|f| {
-                f.themes
-                    .iter()
-                    .map(|v| (v.name.clone(), v.appearance))
-                    .collect()
-            })
-            .unwrap_or_default()
     }
 
     /// The stable family id for an id (`"family/Variant"` → `"family"`; a bare
@@ -763,6 +797,48 @@ mod tests {
     }
 
     #[test]
+    fn bundled_themes_load_without_warnings_and_have_both_modes() {
+        let registry = ThemeRegistry::builtin();
+        assert_eq!(registry.families.len(), 1 + BUNDLED_THEMES.len());
+        for family in &registry.families {
+            assert_eq!(family.content.validate(), Ok(()), "{}", family.id);
+            for variant in &family.content.themes {
+                let (_, warnings) = family.content.resolve_variant(variant);
+                assert!(warnings.is_empty(), "{}: {warnings:?}", family.id);
+            }
+        }
+    }
+
+    #[test]
+    fn a_theme_without_pane_tokens_colours_its_panes_from_its_own_base() {
+        let content = ThemeFamilyContent::from_json(
+            r##"{ "name": "Own", "themes": [
+                { "name": "Own Dark", "appearance": "dark",
+                  "colors": { "background": "#102030", "border": "#405060" } } ] }"##,
+        )
+        .unwrap();
+        let (theme, _) = content.resolve_variant(&content.themes[0]);
+        assert_eq!(theme.float.pane, theme.core.background);
+        assert_eq!(theme.float.pane_focused, theme.core.background);
+        assert_eq!(theme.float.pane_border, theme.core.border);
+        assert_eq!(theme.float.pane_border_focused, theme.core.border);
+    }
+
+    #[test]
+    fn a_user_file_named_like_a_built_in_theme_is_reported() {
+        let dir = std::env::temp_dir().join(format!("labonair-themes-id-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("amethyst.json"), "{}").unwrap();
+        let rejected = ThemeRegistry::builtin().load_user_themes(&dir);
+        assert_eq!(
+            rejected[0].reason,
+            ThemeRejection::Invalid(ThemeValidationError::BuiltInId)
+        );
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
     fn json_theme_round_trips() {
         let fam = ThemeFamilyContent::from_themes("Trip", &Theme::light(), &Theme::dark());
         let json = fam.to_json().unwrap();
@@ -780,7 +856,7 @@ mod tests {
             ]
         }"##;
         let mut reg = ThemeRegistry::builtin();
-        // stash it as a user family via the legacy-tolerant parser
+        // stash it as a user family via the family parser
         let content = ThemeFamilyContent::from_json(json).unwrap();
         reg.families.push(RegisteredFamily {
             id: "user".to_string(),
@@ -950,16 +1026,16 @@ mod tests {
     }
 
     #[test]
-    fn legacy_theme_file_format_still_loads() {
-        let legacy = r##"{
-            "name": "Legacy",
+    fn variants_theme_file_format_loads() {
+        let json = r##"{
+            "name": "Variants",
             "variants": {
-                "dark":  { "mode": "dark",  "label": "Legacy Dark",  "colors": { "primary": "#010203" } },
-                "light": { "mode": "light", "label": "Legacy Light", "colors": {} }
+                "dark":  { "mode": "dark",  "label": "Variants Dark",  "colors": { "primary": "#010203" } },
+                "light": { "mode": "light", "label": "Variants Light", "colors": {} }
             }
         }"##;
-        let fam = ThemeFamilyContent::from_json(legacy).unwrap();
-        assert_eq!(fam.name, "Legacy");
+        let fam = ThemeFamilyContent::from_json(json).unwrap();
+        assert_eq!(fam.name, "Variants");
         assert_eq!(fam.themes.len(), 2);
         let mut reg = ThemeRegistry::builtin();
         reg.families.push(RegisteredFamily {
@@ -967,7 +1043,7 @@ mod tests {
             content: fam,
             builtin: false,
         });
-        let t = reg.get("Legacy/Legacy Dark").unwrap();
+        let t = reg.get("Variants/Variants Dark").unwrap();
         assert_eq!(to_rgb8(t.core.primary), [0x01, 0x02, 0x03]);
     }
 

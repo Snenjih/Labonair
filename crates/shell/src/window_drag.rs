@@ -32,7 +32,9 @@ pub fn region(element: Stateful<Div>, latch: Rc<Cell<bool>>) -> Stateful<Div> {
                 start(window);
             }
         })
-        .on_click(|event, window, _| {
+        .on_click(|event, window, cx| {
+            // A pane bar above must not also zoom its pane.
+            cx.stop_propagation();
             if event.click_count() == 2 {
                 window.titlebar_double_click();
             }

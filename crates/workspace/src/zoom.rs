@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Snenjih
 
-//! Per-tab pane zoom (R10-002, ADR 0005).
+//! Per-tab pane zoom (ADR 0002).
 //!
 //! Zoom shows one pane of a tab as an overlay over the whole tab area while
 //! the rest of the tree stays laid out underneath (so their terminal sizes do
@@ -25,7 +25,7 @@ impl ZoomState {
 
     /// Toggle zoom for `pane` in `tab`: zooming another pane moves the zoom,
     /// zooming the zoomed pane ends it. Returns whether `pane` is zoomed now.
-    pub fn toggle(&mut self, tab: u64, pane: PaneId) -> bool {
+    pub(crate) fn toggle(&mut self, tab: u64, pane: PaneId) -> bool {
         if self.by_tab.get(&tab) == Some(&pane) {
             self.by_tab.remove(&tab);
             false
@@ -36,17 +36,18 @@ impl ZoomState {
     }
 
     /// End the zoom of `tab` (split, close, drop). Returns whether one was active.
-    pub fn clear(&mut self, tab: u64) -> bool {
+    pub(crate) fn clear(&mut self, tab: u64) -> bool {
         self.by_tab.remove(&tab).is_some()
     }
 
     /// Forget a closed pane: ends the zoom if `pane` was the zoomed one.
-    pub fn pane_closed(&mut self, pane: PaneId) {
+    pub(crate) fn pane_closed(&mut self, pane: PaneId) {
         self.by_tab.retain(|_, zoomed| *zoomed != pane);
     }
 
     /// Drop zoom entries whose pane is no longer in its tab's tree.
-    pub fn retain_live(&mut self, live: impl Fn(u64, PaneId) -> bool) {
+    #[cfg(test)]
+    pub(crate) fn retain_live(&mut self, live: impl Fn(u64, PaneId) -> bool) {
         self.by_tab.retain(|tab, pane| live(*tab, *pane));
     }
 }

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Snenjih
 
-//! Applying tab / pane drags to the live workspace (R10-002, ADR 0005).
+//! Applying tab / pane drags to the live workspace (ADR 0002).
 //!
 //! The geometry and tree surgery are pure and live in [`crate::pane_dnd`];
 //! this module owns the hover state, the drop-zone overlay, the drop handlers
@@ -33,7 +33,8 @@ use labonair_ui_kit::{Density, MotionExt, Palette};
 use crate::pane::PaneId;
 use crate::pane_dnd::{
     drop_allowed, edge_scroll, hit_test, plan_detach, plan_pane_drop, plan_tab_drop, preview_rect,
-    spring_candidate, verdict_of, DropError, DropGuard, DropPlan, Payload, SourceAfter, Verdict,
+    spring_candidate, verdict_of, DropError, DropGuard, DropPlan, PaneMove, Payload, SourceAfter,
+    Verdict,
 };
 use crate::pane_kind::PaneKind;
 use crate::pane_ops::DropZone;
@@ -103,6 +104,14 @@ pub(crate) fn tab_join_highlight(c: Palette, verdict: Verdict) -> Div {
 
 fn to_f32(p: Pixels) -> f32 {
     f32::from(p)
+}
+
+/// Where an applied drop goes: source tab, destination tab and the target
+/// pane in the destination.
+struct DropRoute {
+    src: u64,
+    dst: u64,
+    target: PaneId,
 }
 
 impl Workspace {
@@ -183,7 +192,12 @@ impl Workspace {
                 };
                 let dst_layout = (src != dst).then_some(dst_layout);
                 plan_pane_drop(
-                    src_layout, dst_layout, pane, target, zone, container, &metrics, &mut alloc,
+                    src_layout,
+                    dst_layout,
+                    PaneMove { pane, target, zone },
+                    container,
+                    &metrics,
+                    &mut alloc,
                 )
             }
             Payload::Tab { tab: src } => {
@@ -289,6 +303,11 @@ impl Workspace {
         .on_drop(cx.listener(move |this, d: &DraggedTab, window, cx| {
             this.drop_on_pane_area(tab_id, Payload::Tab { tab: d.id }, window, cx);
         }))
+        .on_drop(
+            cx.listener(move |this, _: &crate::PaneResize, _window, cx| {
+                this.commit_pending_resize(cx);
+            }),
+        )
         .children(overlay)
     }
 
@@ -350,9 +369,17 @@ impl Workspace {
             return;
         };
         match payload {
-            Payload::Pane { pane, tab: src } => {
-                self.move_pane_to(pane, src, tab, hit.pane, hit.zone, window, cx)
-            }
+            Payload::Pane { pane, tab: src } => self.move_pane_to(
+                PaneMove {
+                    pane,
+                    target: hit.pane,
+                    zone: hit.zone,
+                },
+                src,
+                tab,
+                window,
+                cx,
+            ),
             Payload::Tab { tab: src } => {
                 self.merge_tab_into(src, tab, hit.pane, hit.zone, window, cx)
             }
@@ -416,11 +443,13 @@ impl Workspace {
         self.ensure_layout(tab, cx);
         let target = self.focused_pane(tab);
         self.move_pane_to(
-            drag.pane_id,
+            PaneMove {
+                pane: drag.pane_id,
+                target,
+                zone: DropZone::Centre,
+            },
             drag.tab_id,
             tab,
-            target,
-            DropZone::Centre,
             window,
             cx,
         );
@@ -567,17 +596,15 @@ impl Workspace {
     }
 
     /// Move `pane` (of tab `src`) onto `target` (of tab `dst`) at `zone`.
-    #[allow(clippy::too_many_arguments)]
     fn move_pane_to(
         &mut self,
-        pane: PaneId,
+        mv: PaneMove,
         src: u64,
         dst: u64,
-        target: PaneId,
-        zone: DropZone,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let PaneMove { pane, target, zone } = mv;
         let Some(src_layout) = self.layouts.get(&src).cloned() else {
             return;
         };
@@ -595,14 +622,16 @@ impl Workspace {
         match plan_pane_drop(
             &src_layout,
             dst_layout.as_ref(),
-            pane,
-            target,
-            zone,
+            mv,
             container,
             &metrics,
             &mut alloc,
         ) {
-            Ok(plan) => self.apply_drop_plan(plan, vec![pane], src, dst, target, window, cx),
+            // Within one tab the server applies the move and the push shows it.
+            Ok(_) if src == dst && self.move_through_server(src, pane, target, zone, cx) => {}
+            Ok(plan) => {
+                self.apply_drop_plan(plan, vec![pane], DropRoute { src, dst, target }, window, cx)
+            }
             Err(DropError::NoRoom) => self.notify_no_room(cx),
             Err(DropError::Invalid) => {}
         }
@@ -639,7 +668,9 @@ impl Workspace {
             &metrics,
             &mut alloc,
         ) {
-            Ok(plan) => self.apply_drop_plan(plan, moved, src, dst, target, window, cx),
+            Ok(plan) => {
+                self.apply_drop_plan(plan, moved, DropRoute { src, dst, target }, window, cx)
+            }
             Err(DropError::NoRoom) => self.notify_no_room(cx),
             Err(DropError::Invalid) => {}
         }
@@ -649,17 +680,15 @@ impl Workspace {
     /// metadata of both tabs, selection and focus. Resources keyed by pane id
     /// (views, sessions, editor bindings) need no change; the only
     /// tab-keyed field a pane carries is [`crate::SshTab::tab_id`].
-    #[allow(clippy::too_many_arguments)]
     fn apply_drop_plan(
         &mut self,
         plan: DropPlan,
         moved: Vec<PaneId>,
-        src: u64,
-        dst: u64,
-        target: PaneId,
+        route: DropRoute,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let DropRoute { src, dst, target } = route;
         let DropPlan {
             dst: mut dst_layout,
             src: src_after,
@@ -685,7 +714,7 @@ impl Workspace {
                 SourceAfter::Removed => self.remove_emptied_tab(src, cx),
                 SourceAfter::Same => {}
             }
-            for ssh in self.ssh_tabs.values_mut() {
+            for ssh in self.panes.ssh_links_mut() {
                 if moved.contains(&ssh.pane_id) {
                     ssh.tab_id = dst;
                 }
@@ -710,10 +739,8 @@ impl Workspace {
         self.revoke_tab_grant(tab, cx);
         self.layouts.remove(&tab);
         self.zoom.clear(tab);
-        if self.confirm_close == Some(tab) {
-            self.confirm_close = None;
-        }
-        if self.rename_tab.as_ref().is_some_and(|(id, _)| *id == tab) {
+        self.forget_pending_close(crate::close_commands::CloseTarget::Tab(tab));
+        if self.rename_tab == Some(tab) {
             self.rename_tab = None;
         }
         self.tabs.update(cx, |tabs, cx| {
@@ -767,7 +794,7 @@ impl Workspace {
         let Some(space) = self.tabs.read(cx).get(src).map(|t| t.space_id) else {
             return;
         };
-        let kind = self.pane_kind(pane, cx).tab_kind();
+        let kind = self.pane_kind(pane, cx);
         let new_tab = self.tabs.update(cx, |tabs, cx| {
             let previous = tabs.current_space();
             tabs.set_current_space(space);
@@ -780,7 +807,7 @@ impl Workspace {
         }
         self.layouts.insert(src, rest);
         self.layouts.insert(new_tab, single);
-        for ssh in self.ssh_tabs.values_mut() {
+        for ssh in self.panes.ssh_links_mut() {
             if ssh.pane_id == pane {
                 ssh.tab_id = new_tab;
             }
@@ -790,56 +817,6 @@ impl Workspace {
         self.resync_tab(new_tab, cx);
         self.focus_pane(pane, window, cx);
         cx.notify();
-    }
-
-    /// `pane::MoveToNewTab`: detach the focused pane of the active tab.
-    pub fn move_focused_pane_to_new_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some((_, pane)) = self.active_pane(cx) {
-            self.detach_pane_to_new_tab(pane, window, cx);
-        }
-    }
-
-    /// `pane::CloseOthers` for the focused pane of the active tab.
-    pub fn close_other_panes_of_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some((_, pane)) = self.active_pane(cx) {
-            self.close_other_panes(pane, window, cx);
-        }
-    }
-
-    /// Close every pane of `keep`'s tab except `keep`. An editor pane that is
-    /// the last view of a dirty document is kept (closing it would lose
-    /// edits; close it on its own to get the usual confirmation) and the
-    /// user is told how many stayed.
-    pub(crate) fn close_other_panes(
-        &mut self,
-        keep: PaneId,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(tab) = self.tab_of_pane(keep) else {
-            return;
-        };
-        let others: Vec<PaneId> = self
-            .tab_pane_ids(tab)
-            .into_iter()
-            .filter(|p| *p != keep)
-            .collect();
-        let mut kept = 0;
-        for pane in others {
-            if self.pane_close_needs_confirmation(pane, cx) {
-                kept += 1;
-            } else {
-                self.do_close_pane(pane, window, cx);
-            }
-        }
-        if kept > 0 {
-            self.notify_pane_problem(
-                "Some panes were kept",
-                &format!("{kept} pane(s) with unsaved changes were not closed."),
-                cx,
-            );
-        }
-        self.activate_pane(keep, window, cx);
     }
 
     /// The tab marker state for block `id` while a drag is active:

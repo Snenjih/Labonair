@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Snenjih
 
-//! The detached session host: daemon logic as a library (ADR 0009).
+//! The detached session host: daemon logic as a library (ADR 0006).
 //!
 //! [`Server::bind`] takes the single-instance lock, listens on a private Unix
 //! socket and [`Server::run`] serves clients until the daemon is idle, told to
@@ -30,14 +30,15 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
-use std::os::unix::io::AsRawFd;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use labonair_layout::snapshot::PaneGroupSnapshot;
+use labonair_layout::tree_intent::{apply_intent, TreeIntent, TreeOutcome};
 use labonair_terminal_core::TerminalNotification;
 use labonair_terminal_core::{
     resize_wiggle_sizes, scrollback, OutputTap, SessionOptions, SnapshotOptions, TermDimensions,
@@ -45,20 +46,28 @@ use labonair_terminal_core::{
 };
 use labonair_util::hash::fnv1a;
 use labonair_util::sync::lock;
+use labonair_workspace_storage::{
+    LeaveOutcome, SpaceId, SpaceSummary, StoreError, TabId, WorkspaceChange, WorkspaceInstanceId,
+    WorkspaceLease, WorkspaceStorage,
+};
 use tokio::io::{AsyncWriteExt, BufWriter};
 use tokio::net::unix::OwnedWriteHalf;
 use tokio::net::{UnixListener, UnixStream};
+
+use crate::instance_lock::InstanceLock;
 use tokio::sync::{watch, Notify};
 use tokio::task::JoinSet;
 
 use crate::protocol::{
     clamp_scrollback, control_frame, data_frame, decode_sequenced_input, read_frame, CreateOptions,
     DataKind, DetachReason, ErrorKind, Frame, Hello, HelloAck, Message, SessionEvent, SessionId,
-    SessionInfo, SessionStatus, TerminalAttachmentId, WireColors, MAX_SCROLLBACK_LINES, MIN_COMPAT,
-    PROTO_VERSION,
+    SessionInfo, SessionStatus, TerminalAttachmentId, WireColors, API_REVISION,
+    MAX_SCROLLBACK_LINES,
 };
+use crate::session_snapshot;
 
 mod ssh_host;
+mod workspace_move_tab;
 pub use ssh_host::{HostServices, InstallHost};
 
 /// `sun_path` is 104 bytes on macOS (108 on Linux), including the NUL.
@@ -69,6 +78,10 @@ const DEFAULT_ROWS: u16 = 24;
 const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
 const WIGGLE_PAUSE: Duration = Duration::from_millis(30);
 const JOBS_POLL: Duration = Duration::from_secs(5);
+/// Changes to the session snapshot are written after this quiet time (ADR 0008).
+const SNAPSHOT_DEBOUNCE: Duration = Duration::from_secs(1);
+// Lease lifetime is connection-bound; this TTL is effectively unbounded.
+const WORKSPACE_LEASE_TTL: Duration = Duration::from_secs(10 * 365 * 24 * 3600);
 
 // ── Paths, lock, errors ──────────────────────────────────────────────────────
 
@@ -160,32 +173,6 @@ impl From<io::Error> for ServerError {
     }
 }
 
-/// Holds the `flock` for the daemon's lifetime (released on drop / exit).
-struct InstanceLock(#[allow(dead_code)] std::fs::File);
-
-impl InstanceLock {
-    fn acquire(path: &Path) -> Result<Self, ServerError> {
-        use std::io::Write;
-        let mut file = std::fs::OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .mode(0o600)
-            .open(path)?;
-        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
-            let error = io::Error::last_os_error();
-            return Err(if error.kind() == io::ErrorKind::WouldBlock {
-                ServerError::AlreadyRunning
-            } else {
-                error.into()
-            });
-        }
-        let _ = file.set_len(0);
-        let _ = write!(file, "{}", std::process::id());
-        Ok(Self(file))
-    }
-}
-
 // ── Configuration & handle ───────────────────────────────────────────────────
 
 /// Why [`Server::run`] returned.
@@ -197,6 +184,10 @@ pub enum ExitReason {
     Shutdown,
     /// SIGTERM/SIGHUP: scrollbacks were persisted for restore-by-replay.
     Signal,
+    /// The last client closed and had asked for `tiedToApp` (ADR 0007); all
+    /// sessions were killed. With `sessionRestore` on the snapshot and the
+    /// scrollbacks are kept like on `Signal` (ADR 0008); otherwise removed.
+    AppClosed,
 }
 
 pub struct ServerConfig {
@@ -214,6 +205,8 @@ pub struct ServerConfig {
     /// Default scrollback lines (overridden by `Hello`/`CreateOptions`).
     pub scrollback_lines: usize,
     pub build_id: String,
+    /// Content hash of the running binary, set by `labonair-host` (ADR 0006).
+    pub helper_hash: Option<String>,
     /// `true` while a background job keeps the daemon alive. It is ORed with
     /// the transfer jobs of [`ServerConfig::services`] (queued, running,
     /// paused or awaiting a conflict decision).
@@ -232,6 +225,7 @@ impl ServerConfig {
             queue_limit: 2 * 1024 * 1024,
             scrollback_lines: DEFAULT_SCROLLBACK_LINES,
             build_id: env!("CARGO_PKG_VERSION").to_string(),
+            helper_hash: None,
             jobs_active: Arc::new(|| false),
             services: None,
         }
@@ -254,13 +248,7 @@ impl ServerHandle {
     /// Ask [`Server::run`] to finish with `reason`. `Signal` persists
     /// scrollbacks first; `Shutdown` just kills everything.
     pub fn stop(&self, reason: ExitReason) {
-        self.state.stop_tx.send_if_modified(|current| {
-            let first = current.is_none();
-            if first {
-                *current = Some(reason);
-            }
-            first
-        });
+        self.state.stop(reason);
     }
 
     pub fn session_count(&self) -> usize {
@@ -457,30 +445,10 @@ async fn writer_loop(write_half: OwnedWriteHalf, outbox: Arc<Outbox>, state: Arc
 struct AttachmentTarget {
     conn: u64,
     id: TerminalAttachmentId,
-    proto_version: u32,
     outbox: Arc<Outbox>,
     overflowed: bool,
     /// Per-session attach order; the lowest remaining one inherits resize control.
     seq: u64,
-}
-
-impl AttachmentTarget {
-    fn push_control(&self, message: &Message) {
-        // Protocol v1 clients cannot decode these new enum variants. The
-        // fields added to `Attached` are optional, so that response remains
-        // safe for older serde clients.
-        if self.proto_version < 2
-            && matches!(
-                message,
-                Message::AttachmentState { .. }
-                    | Message::InputAck { .. }
-                    | Message::InputRejected { .. }
-            )
-        {
-            return;
-        }
-        self.outbox.push_control(message);
-    }
 }
 
 #[derive(Default)]
@@ -496,7 +464,7 @@ struct Attachments {
     retired: VecDeque<TerminalAttachmentId>,
 }
 
-/// ADR 0010 §8: an attachment id is stable across reconnects and the host
+/// ADR 0006 §4: an attachment id is stable across reconnects and the host
 /// keeps its input sequence to dedupe retries, so a detached attachment's
 /// entry must survive a socket drop. To stop the map growing for the session
 /// lifetime, only this many detached entries are kept (oldest evicted).
@@ -537,11 +505,22 @@ struct SshSource {
     connected: AtomicBool,
 }
 
+/// How a local session was spawned, for the snapshot (ADR 0008).
+struct Launch {
+    shell: Option<String>,
+    args: Vec<String>,
+    blocks: bool,
+}
+
 struct Session {
     id: SessionId,
     pane_tag: Option<String>,
     label: Option<String>,
     persist_key: String,
+    /// `Some` for local sessions.
+    launch: Option<Launch>,
+    /// Recreated from the snapshot after a host restart.
+    restored: bool,
     scrollback_lines: usize,
     source: Source,
     attachments: Arc<Mutex<Attachments>>,
@@ -567,7 +546,7 @@ fn mirror_output(attachments: &Mutex<Attachments>, id: SessionId, bytes: &[u8]) 
 
 /// Persist key of a session created without a pane tag. Wire ids restart at 1
 /// with every daemon lifetime, so an id-derived key would let a new lifetime
-/// overwrite an older session's persisted scrollback (ADR 0024).
+/// overwrite an older session's persisted scrollback (ADR 0006).
 fn untagged_persist_key() -> String {
     uuid::Uuid::new_v4().to_string()
 }
@@ -583,36 +562,21 @@ impl Session {
         matches!(*lock(&self.status), Status::Exited { .. })
     }
 
-    fn attached_to(&self, conn: u64) -> bool {
-        lock(&self.attachments)
-            .clients
-            .values()
-            .any(|target| target.conn == conn)
-    }
-
-    fn attached_count_except(&self, conn: u64) -> usize {
-        lock(&self.attachments)
-            .clients
-            .values()
-            .filter(|target| target.conn != conn)
-            .count()
-    }
-
     fn send_control(&self, message: &Message) {
         for target in lock(&self.attachments).clients.values() {
-            target.push_control(message);
+            target.outbox.push_control(message);
         }
     }
 
     /// Forward a program notification to the resize-lease holder only, so
-    /// several views never raise it twice (ADR 0031).
+    /// several views never raise it twice.
     fn send_notification(&self, notification: TerminalNotification) {
         let attachments = lock(&self.attachments);
         if let Some(target) = attachments
             .resize_controller
             .and_then(|id| attachments.clients.get(&id))
         {
-            target.push_control(&Message::TerminalNotification {
+            target.outbox.push_control(&Message::TerminalNotification {
                 session: self.id,
                 title: notification.title,
                 body: notification.body,
@@ -627,7 +591,6 @@ impl Session {
         conn: u64,
         outbox: &Arc<Outbox>,
         attachment_id: TerminalAttachmentId,
-        proto_version: u32,
         cols: u16,
         rows: u16,
     ) -> Result<(), String> {
@@ -652,7 +615,6 @@ impl Session {
                     AttachmentTarget {
                         conn,
                         id: attachment_id,
-                        proto_version,
                         outbox: Arc::clone(outbox),
                         overflowed: false,
                         seq,
@@ -674,7 +636,7 @@ impl Session {
                 session: self.id,
                 cols: u16::try_from(actual_dims.columns).unwrap_or(u16::MAX),
                 rows: u16::try_from(actual_dims.screen_lines).unwrap_or(u16::MAX),
-                attachment_id: Some(attachment_id),
+                attachment_id,
                 attached_count: count,
                 resize_controller: controller,
                 acknowledged_input_sequence,
@@ -697,7 +659,7 @@ impl Session {
                 resize_controller: controller,
             };
             for target in lock(&self.attachments).clients.values() {
-                target.push_control(&state);
+                target.outbox.push_control(&state);
             }
         })?;
         drop(admission);
@@ -785,7 +747,7 @@ impl Session {
             }
         };
         for target in lock(&self.attachments).clients.values() {
-            target.push_control(&state);
+            target.outbox.push_control(&state);
         }
     }
 
@@ -839,17 +801,9 @@ impl Session {
             }
         };
         for target in lock(&self.attachments).clients.values() {
-            target.push_control(&state);
+            target.outbox.push_control(&state);
         }
         Ok(())
-    }
-
-    fn send_legacy_input(&self, conn: u64, data: Vec<u8>) -> Result<(), String> {
-        let _admission = lock(&self.input_order);
-        if !self.attached_to(conn) {
-            return Err("client is not attached to this session".into());
-        }
-        self.send_input(data)
     }
 
     fn send_external_input(&self, data: Vec<u8>) -> Result<(), String> {
@@ -1052,7 +1006,40 @@ impl Session {
             rows,
             foreground,
             persist_key: self.persist_key.clone(),
+            restored: self.restored,
         }
+    }
+
+    /// The snapshot entry of a running local session that a pane can find
+    /// again by its tag (ADR 0008).
+    fn snapshot_entry(&self) -> Option<session_snapshot::Entry> {
+        let (launch, key) = (self.launch.as_ref()?, self.pane_tag.clone()?);
+        if self.is_exited() {
+            return None;
+        }
+        let (cols, rows, cwd) = self
+            .with_emulator(|emulator, _| {
+                let dims = emulator.dimensions();
+                (
+                    dims.columns as u16,
+                    dims.screen_lines as u16,
+                    emulator.metadata().cwd.clone(),
+                )
+            })
+            .ok()?;
+        let (shell, args) =
+            session_snapshot::restorable_program(launch.shell.as_deref(), &launch.args);
+        Some(session_snapshot::Entry {
+            key,
+            shell,
+            args,
+            cwd,
+            cols,
+            rows,
+            label: self.label.clone(),
+            blocks: launch.blocks,
+            scrollback_lines: u32::try_from(self.scrollback_lines).unwrap_or(u32::MAX),
+        })
     }
 
     /// Persist the scrollback so a reboot/logout falls back to replay.
@@ -1176,6 +1163,9 @@ async fn session_task(state: Arc<State>, session: Arc<Session>) {
                     result: super::protocol::ProgramResumeResult::Rejected { owner_pid },
                 });
             } else if let Some(event) = map_event(event) {
+                if matches!(event, SessionEvent::Cwd { .. }) {
+                    state.snapshot_dirty.notify_one();
+                }
                 session.send_control(&Message::Event {
                     session: session.id,
                     event,
@@ -1204,6 +1194,7 @@ async fn session_task(state: Arc<State>, session: Arc<Session>) {
             exit_code: code,
         });
         state.changed.notify_one();
+        state.snapshot_dirty.notify_one();
         return;
     }
 }
@@ -1237,6 +1228,28 @@ fn spawn_input_thread(
 
 // ── Server state ─────────────────────────────────────────────────────────────
 
+struct HeldLease {
+    lease: WorkspaceLease,
+    restore: bool,
+    outbox: Arc<Outbox>,
+}
+
+fn unix_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
+}
+
+fn workspace_error(error: &StoreError) -> ErrorKind {
+    match error {
+        StoreError::StaleRevision { .. } => ErrorKind::WorkspaceConflict,
+        StoreError::LeaseLost => ErrorKind::WorkspaceLeaseLost,
+        StoreError::SpaceNotFound(_) => ErrorKind::WorkspaceSpaceNotFound,
+        StoreError::SpaceOccupied(_) => ErrorKind::WorkspaceSpaceOccupied,
+        _ => ErrorKind::Rejected,
+    }
+}
+
 struct State {
     cfg: ServerConfig,
     paths: HostPaths,
@@ -1244,23 +1257,53 @@ struct State {
     next_id: AtomicU64,
     next_conn: AtomicU64,
     conns: AtomicUsize,
+    /// Connections that sent a `Hello` -> whether they asked for `tiedToApp`.
+    clients: Mutex<HashMap<u64, bool>>,
     /// Default scrollback for sessions that send none (see `Conn::hello`).
     scrollback_lines: AtomicUsize,
     /// Set once the first `Hello` that carried a scrollback has set the default.
     scrollback_default_set: AtomicBool,
     /// The SSH / SFTP / transfer stack, when the host was configured with one.
     ssh: Option<Arc<ssh_host::SshRuntime>>,
+    /// Workspace Spaces (ADR 0007).
+    workspace: WorkspaceStorage,
+    /// Connection id -> the Workspace lease it holds. Dropped with the connection.
+    workspace_leases: Mutex<HashMap<u64, HeldLease>>,
+    /// Catalog last pushed as `WorkspaceSpacesChanged` (only changes are sent).
+    workspace_catalog: Mutex<Vec<SpaceSummary>>,
     /// SSH session id (the app's tab id) -> wire id of its hosted session.
     ssh_index: Mutex<HashMap<String, SessionId>>,
+    started_at: u64,
+    /// The session snapshot changed (ADR 0008); the writer waits for quiet.
+    snapshot_dirty: Notify,
+    /// `sessionRestore` of the latest workspace claim; restored from the file.
+    snapshot_restore: AtomicBool,
+    /// A newer build wrote the snapshot: never overwrite or remove it.
+    snapshot_frozen: AtomicBool,
+    /// Bytes of the last write, to skip identical ones.
+    snapshot_last: Mutex<Option<Vec<u8>>>,
     /// Pokes the idle/expiry loop when sessions, clients or jobs change.
     changed: Notify,
     stop_tx: watch::Sender<Option<ExitReason>>,
     /// Set after the final `Detached` frames are queued: connections flush
     /// their outbox and end.
     closing_tx: watch::Sender<bool>,
+    /// The stop was requested: clients are told before their socket closes.
+    announce_stop: AtomicBool,
 }
 
 impl State {
+    /// The first reason wins.
+    fn stop(&self, reason: ExitReason) {
+        self.stop_tx.send_if_modified(|current| {
+            let first = current.is_none();
+            if first {
+                *current = Some(reason);
+            }
+            first
+        });
+    }
+
     fn session(&self, id: SessionId) -> Option<Arc<Session>> {
         lock(&self.sessions).get(&id).cloned()
     }
@@ -1283,6 +1326,7 @@ impl State {
         id: Option<SessionId>,
         options: CreateOptions,
         colors: Option<WireColors>,
+        restored: bool,
     ) -> Result<SessionId, String> {
         let cols = if options.cols == 0 {
             DEFAULT_COLS
@@ -1320,6 +1364,11 @@ impl State {
             }));
         });
         let notify = Arc::new(Notify::new());
+        let launch = Launch {
+            shell: options.shell.clone(),
+            args: options.args.clone(),
+            blocks: options.blocks,
+        };
         let term = TerminalSession::spawn_with_tap(
             colors,
             TermDimensions::new(usize::from(cols), usize::from(rows)),
@@ -1344,6 +1393,8 @@ impl State {
             pane_tag: options.pane_tag,
             label: options.label,
             persist_key,
+            launch: Some(launch),
+            restored,
             scrollback_lines,
             source: Source::Local {
                 term: Mutex::new(term),
@@ -1358,6 +1409,7 @@ impl State {
         lock(&self.sessions).insert(id, Arc::clone(&session));
         tokio::spawn(session_task(Arc::clone(self), session));
         self.changed.notify_one();
+        self.snapshot_dirty.notify_one();
         Ok(id)
     }
 
@@ -1382,10 +1434,56 @@ impl State {
             }
         }
         self.changed.notify_one();
+        self.snapshot_dirty.notify_one();
         session
     }
 
     /// `true` while a background job (including transfers) keeps us alive.
+    /// Nothing a replacement of this daemon would end.
+    fn holds_nothing(&self) -> bool {
+        lock(&self.sessions).is_empty()
+            && !self.jobs_active()
+            && !self.ssh.as_ref().is_some_and(|ssh| ssh.has_connections())
+    }
+
+    /// Release the lease `conn` holds (connection closed). The Space and its
+    /// tabs stay for the next claim.
+    fn workspace_release(&self, conn: u64) {
+        let Some(held) = lock(&self.workspace_leases).remove(&conn) else {
+            return;
+        };
+        if let Err(error) = self
+            .workspace
+            .release(&held.lease, unix_now(), held.restore)
+        {
+            tracing::warn!(%error, "releasing a workspace lease failed");
+        }
+        self.workspace_broadcast();
+    }
+
+    /// Push the Space catalog to every lease holder when it differs from the
+    /// last push. Called after each request or disconnect that can change it.
+    fn workspace_broadcast(&self) {
+        let spaces = match self.workspace.list_spaces(unix_now()) {
+            Ok(spaces) => spaces,
+            Err(error) => {
+                tracing::warn!(%error, "listing Spaces for the catalog push failed");
+                return;
+            }
+        };
+        {
+            let mut last = lock(&self.workspace_catalog);
+            if *last == spaces {
+                return;
+            }
+            last.clone_from(&spaces);
+        }
+        let push = Message::WorkspaceSpacesChanged { spaces };
+        for held in lock(&self.workspace_leases).values() {
+            held.outbox.push_control(&push);
+        }
+    }
+
     fn jobs_active(&self) -> bool {
         (self.cfg.jobs_active)() || self.ssh.as_ref().is_some_and(|ssh| ssh.jobs_active())
     }
@@ -1402,6 +1500,107 @@ impl State {
             retire(session);
         }
     }
+
+    /// The current snapshot (ADR 0008), encoded.
+    fn snapshot_bytes(&self) -> Vec<u8> {
+        let mut sessions: Vec<_> = lock(&self.sessions).values().cloned().collect();
+        sessions.sort_by_key(|s| s.id);
+        session_snapshot::encode(&session_snapshot::Snapshot {
+            schema: session_snapshot::SCHEMA,
+            restore: self.snapshot_restore.load(Ordering::SeqCst),
+            sessions: sessions.iter().filter_map(|s| s.snapshot_entry()).collect(),
+        })
+    }
+
+    /// Write the snapshot unless it is unchanged or belongs to a newer build.
+    fn write_snapshot(&self, bytes: Vec<u8>) {
+        if self.snapshot_frozen.load(Ordering::SeqCst) {
+            return;
+        }
+        let mut last = lock(&self.snapshot_last);
+        if last.as_deref() == Some(bytes.as_slice()) {
+            return;
+        }
+        match session_snapshot::write(&self.paths.dir, &bytes) {
+            Ok(()) => *last = Some(bytes),
+            Err(error) => tracing::warn!(%error, "writing the session snapshot failed"),
+        }
+    }
+
+    /// Nothing is to be restored: `Shutdown` and idle exits.
+    fn remove_snapshot(&self) {
+        if self.snapshot_frozen.load(Ordering::SeqCst) {
+            return;
+        }
+        let mut last = lock(&self.snapshot_last);
+        match session_snapshot::remove(&self.paths.dir) {
+            Ok(()) => *last = None,
+            Err(error) => tracing::warn!(%error, "removing the session snapshot failed"),
+        }
+    }
+
+    /// Recreate the sessions of the snapshot a previous host left (ADR 0008).
+    fn restore_sessions(self: &Arc<Self>) {
+        let bytes = match session_snapshot::read(&self.paths.dir) {
+            Ok(Some(bytes)) => bytes,
+            Ok(None) => return,
+            Err(error) => {
+                tracing::warn!(%error, "reading the session snapshot failed");
+                return;
+            }
+        };
+        match session_snapshot::decode(&bytes) {
+            session_snapshot::Loaded::Absent => {}
+            session_snapshot::Loaded::Newer(schema) => {
+                tracing::warn!(
+                    schema,
+                    "the session snapshot is from a newer build; leaving it"
+                );
+                self.snapshot_frozen.store(true, Ordering::SeqCst);
+            }
+            session_snapshot::Loaded::Snapshot(snapshot) => {
+                self.snapshot_restore
+                    .store(snapshot.restore, Ordering::SeqCst);
+                if !snapshot.restore {
+                    return;
+                }
+                for entry in snapshot.sessions {
+                    self.restore_session(entry);
+                }
+            }
+        }
+    }
+
+    fn restore_session(self: &Arc<Self>, entry: session_snapshot::Entry) {
+        let home = std::env::var("HOME").ok();
+        let options = |shell: Option<String>, args: Vec<String>| CreateOptions {
+            shell,
+            args,
+            cwd: session_snapshot::restore_cwd(entry.cwd.as_deref(), home.as_deref()),
+            env: session_snapshot::restore_env(std::env::vars()),
+            cols: entry.cols,
+            rows: entry.rows,
+            pane_tag: Some(entry.key.clone()),
+            label: entry.label.clone(),
+            scrollback: Some(entry.scrollback_lines),
+            blocks: entry.blocks,
+            persist_key: Some(entry.key.clone()),
+            replay_scrollback: scrollback::load(&self.cfg.data_dir, &entry.key, None),
+            ..CreateOptions::default()
+        };
+        let created = self
+            .create_session(None, options(entry.shell.clone(), entry.args.clone()), None, true)
+            .or_else(|error| {
+                if entry.shell.is_none() {
+                    return Err(error);
+                }
+                tracing::warn!(%error, "restoring with the saved shell failed; using the login shell");
+                self.create_session(None, options(None, Vec::new()), None, true)
+            });
+        if let Err(error) = created {
+            tracing::warn!(%error, "restoring a session failed");
+        }
+    }
 }
 
 // ── Connections ──────────────────────────────────────────────────────────────
@@ -1411,7 +1610,6 @@ struct Conn {
     state: Arc<State>,
     outbox: Arc<Outbox>,
     compatible: bool,
-    proto_version: u32,
     attached: HashSet<SessionId>,
 }
 
@@ -1431,11 +1629,191 @@ impl Conn {
         });
     }
 
+    fn workspace_failed(&self, req_id: u64, error: &StoreError) {
+        self.error(
+            workspace_error(error),
+            Some(req_id),
+            None,
+            error.to_string(),
+        );
+    }
+
+    fn held_lease(&self) -> Option<WorkspaceLease> {
+        lock(&self.state.workspace_leases)
+            .get(&self.id)
+            .map(|held| held.lease.clone())
+    }
+
+    fn workspace_claimed(
+        &self,
+        req_id: u64,
+        restore: bool,
+        lease: WorkspaceLease,
+        space: labonair_workspace_storage::StoredSpace,
+    ) {
+        let generation = lease.generation;
+        if self.state.snapshot_restore.swap(restore, Ordering::SeqCst) != restore {
+            self.state.snapshot_dirty.notify_one();
+        }
+        lock(&self.state.workspace_leases).insert(
+            self.id,
+            HeldLease {
+                lease,
+                restore,
+                outbox: Arc::clone(&self.outbox),
+            },
+        );
+        self.outbox.push_control(&Message::WorkspaceClaimed {
+            req_id,
+            space,
+            generation,
+        });
+        self.state.workspace_broadcast();
+    }
+
+    fn workspace_claim(&mut self, req_id: u64, instance_id: WorkspaceInstanceId, restore: bool) {
+        if self.held_lease().is_some() {
+            return self.error(
+                ErrorKind::Rejected,
+                Some(req_id),
+                None,
+                "this connection already holds a workspace lease",
+            );
+        }
+        match self.state.workspace.claim_startup(
+            instance_id,
+            unix_now(),
+            WORKSPACE_LEASE_TTL,
+            restore,
+        ) {
+            Ok((lease, space)) => self.workspace_claimed(req_id, restore, lease, space),
+            Err(e) => self.workspace_failed(req_id, &e),
+        }
+    }
+
+    /// Move the held lease to `target`, or to a new empty Space when `None`.
+    fn workspace_switch(&mut self, req_id: u64, target: Option<SpaceId>) {
+        let Some(held) = lock(&self.state.workspace_leases)
+            .get(&self.id)
+            .map(|h| (h.lease.clone(), h.restore))
+        else {
+            return self.workspace_failed(req_id, &StoreError::LeaseLost);
+        };
+        let (lease, restore) = held;
+        let now = unix_now();
+        let store = &self.state.workspace;
+        let result = (|| {
+            let target = match target {
+                Some(target) => target,
+                None => {
+                    let identity = store
+                        .load_space(lease.space_id, now)?
+                        .map_or(serde_json::Value::Null, |s| s.identity);
+                    let number = store.list_spaces(now)?.len() + 1;
+                    let id = SpaceId::new();
+                    store.create_space(&lease, id, &format!("Space {number}"), &identity, now)?;
+                    id
+                }
+            };
+            store.switch_space(&lease, target, now, WORKSPACE_LEASE_TTL)
+        })();
+        match result {
+            Ok((lease, space)) => self.workspace_claimed(req_id, restore, lease, space),
+            Err(e) => self.workspace_failed(req_id, &e),
+        }
+    }
+
+    fn workspace_apply(
+        &mut self,
+        req_id: u64,
+        space_id: SpaceId,
+        expected_revision: u64,
+        change: labonair_workspace_storage::WorkspaceChange,
+    ) {
+        let lease = match self.held_lease() {
+            Some(lease) if lease.space_id == space_id => lease,
+            _ => return self.workspace_failed(req_id, &StoreError::LeaseLost),
+        };
+        let store = &self.state.workspace;
+        let result = store
+            .apply_change(&lease, expected_revision, change, unix_now())
+            .and_then(|_| store.changes_since(space_id, expected_revision));
+        let batch = match result {
+            Ok(batch) => batch,
+            Err(e) => return self.workspace_failed(req_id, &e),
+        };
+        let Some(committed) = batch.changes.last().cloned() else {
+            return self.error(
+                ErrorKind::Rejected,
+                Some(req_id),
+                None,
+                "committed change missing from the log",
+            );
+        };
+        self.outbox
+            .push_control(&Message::WorkspaceApplied { req_id, committed });
+        let push = Message::WorkspaceChanged { space_id, batch };
+        for held in lock(&self.state.workspace_leases).values() {
+            if held.lease.space_id == space_id {
+                held.outbox.push_control(&push);
+            }
+        }
+        self.state.workspace_broadcast();
+    }
+
+    /// Apply a pane-tree intent to one stored tab and commit it through
+    /// [`Self::workspace_apply`] (same lease, revision check and push).
+    fn workspace_tree_intent(
+        &mut self,
+        req_id: u64,
+        space_id: SpaceId,
+        tab_id: TabId,
+        expected_revision: u64,
+        intent: TreeIntent,
+    ) {
+        if self
+            .held_lease()
+            .is_none_or(|lease| lease.space_id != space_id)
+        {
+            return self.workspace_failed(req_id, &StoreError::LeaseLost);
+        }
+        let space = match self.state.workspace.load_space(space_id, unix_now()) {
+            Ok(Some(space)) => space,
+            Ok(None) => return self.workspace_failed(req_id, &StoreError::SpaceNotFound(space_id)),
+            Err(e) => return self.workspace_failed(req_id, &e),
+        };
+        let Some(mut tab) = space.tabs.into_iter().find(|t| t.id == tab_id) else {
+            return self.error(ErrorKind::Rejected, Some(req_id), None, "tab not found");
+        };
+        let group = match serde_json::from_value::<PaneGroupSnapshot>(tab.payload.clone()) {
+            Ok(group) => group,
+            Err(e) => {
+                let message = format!("tab payload is not a pane tree: {e}");
+                return self.error(ErrorKind::Rejected, Some(req_id), None, message);
+            }
+        };
+        let change = match apply_intent(group, intent) {
+            Ok(TreeOutcome::RemoveTab) => WorkspaceChange::RemoveTab { tab_id },
+            Ok(TreeOutcome::Updated(group)) => match serde_json::to_value(&group) {
+                Ok(payload) => {
+                    tab.payload = payload;
+                    tab.scrollback_keys = labonair_layout::snapshot::scrollback_keys(&group.tree);
+                    WorkspaceChange::UpdateTab { tab }
+                }
+                Err(e) => {
+                    return self.error(ErrorKind::Rejected, Some(req_id), None, e.to_string())
+                }
+            },
+            Err(e) => return self.error(ErrorKind::Rejected, Some(req_id), None, e.to_string()),
+        };
+        self.workspace_apply(req_id, space_id, expected_revision, change);
+    }
+
     fn hello(&mut self, hello: Hello) {
-        self.proto_version = hello.proto_version;
-        self.compatible = hello.proto_version >= MIN_COMPAT && PROTO_VERSION >= hello.min_compat;
+        self.compatible = hello.revision == API_REVISION;
+        lock(&self.state.clients).insert(self.id, hello.tied_to_app);
         // Only the first Hello sets the default; later connections must not
-        // change what other clients' sessions get (ADR 0024).
+        // change what other clients' sessions get (ADR 0006).
         if let Some(lines) = hello.scrollback_lines {
             if !self
                 .state
@@ -1448,13 +1826,14 @@ impl Conn {
             }
         }
         self.outbox.push_control(&Message::HelloAck(HelloAck {
-            proto_version: PROTO_VERSION,
-            min_compat: MIN_COMPAT,
+            revision: API_REVISION,
             build_id: self.state.cfg.build_id.clone(),
             pid: std::process::id(),
             compatible: self.compatible,
             session_count: lock(&self.state.sessions).len() as u32,
             terminal_notifications: true,
+            started_at: self.state.started_at,
+            helper_hash: self.state.cfg.helper_hash.clone(),
         }));
     }
 
@@ -1462,25 +1841,11 @@ impl Conn {
         let outcome = catch_unwind(AssertUnwindSafe(|| match frame {
             Frame::Control(message) => self.handle_message(message),
             Frame::Data {
-                kind: DataKind::Input,
-                session,
-                data,
-            } => {
-                if !self.compatible {
-                    return;
-                }
-                if let Some(s) = self.state.session(session) {
-                    if let Err(message) = s.send_legacy_input(self.id, data) {
-                        self.error(ErrorKind::Rejected, None, Some(session), message);
-                    }
-                }
-            }
-            Frame::Data {
                 kind: DataKind::SequencedInput,
                 session,
                 data,
             } => {
-                if !self.compatible || self.proto_version < 2 {
+                if !self.compatible {
                     return;
                 }
                 let Some((attachment_id, sequence, input)) = decode_sequenced_input(&data) else {
@@ -1532,6 +1897,8 @@ impl Conn {
                     | Message::ClearProgramResumeReport { .. }
                     | Message::Kill { .. }
                     | Message::Shutdown
+                    | Message::ShutdownIfIdle
+                    | Message::Ping
             )
         {
             self.error(
@@ -1548,7 +1915,7 @@ impl Conn {
                 id,
                 options,
                 colors,
-            } => match self.state.create_session(id, options, colors) {
+            } => match self.state.create_session(id, options, colors, false) {
                 Ok(session) => self
                     .outbox
                     .push_control(&Message::Created { req_id, session }),
@@ -1561,16 +1928,10 @@ impl Conn {
                 attachment_id,
             } => match self.state.session(session) {
                 None => self.error(ErrorKind::Gone, None, Some(session), "no such session"),
-                Some(s) => match s.attach(
-                    self.id,
-                    &self.outbox,
-                    attachment_id.unwrap_or_else(TerminalAttachmentId::new),
-                    self.proto_version,
-                    cols,
-                    rows,
-                ) {
+                Some(s) => match s.attach(self.id, &self.outbox, attachment_id, cols, rows) {
                     Ok(()) => {
                         self.attached.insert(session);
+                        self.state.snapshot_dirty.notify_one();
                     }
                     Err(message) => self.error(ErrorKind::Rejected, None, Some(session), message),
                 },
@@ -1587,8 +1948,11 @@ impl Conn {
                 rows,
             } => {
                 if let Some(s) = self.state.session(session) {
-                    if let Err(message) = s.resize(self.id, cols, rows) {
-                        self.error(ErrorKind::Rejected, None, Some(session), message);
+                    match s.resize(self.id, cols, rows) {
+                        Ok(()) => self.state.snapshot_dirty.notify_one(),
+                        Err(message) => {
+                            self.error(ErrorKind::Rejected, None, Some(session), message)
+                        }
                     }
                 }
             }
@@ -1599,24 +1963,10 @@ impl Conn {
                     }
                 }
             }
-            Message::Kill { session } => {
-                if let Some(s) = self.state.session(session) {
-                    if self.proto_version < 2 && s.attached_count_except(self.id) > 0 {
-                        s.detach(self.id);
-                        self.attached.remove(&session);
-                        self.error(
-                            ErrorKind::Rejected,
-                            None,
-                            Some(session),
-                            "session remains live because another view is attached",
-                        );
-                    } else if let Some(s) = self.state.remove_session(session) {
-                        retire(s);
-                    }
-                } else {
-                    self.error(ErrorKind::Gone, None, Some(session), "no such session");
-                }
-            }
+            Message::Kill { session } => match self.state.remove_session(session) {
+                Some(s) => retire(s),
+                None => self.error(ErrorKind::Gone, None, Some(session), "no such session"),
+            },
             Message::Ack { session } => match self.state.session(session) {
                 Some(s) if s.is_exited() => {
                     if let Some(s) = self.state.remove_session(session) {
@@ -1702,20 +2052,134 @@ impl Conn {
                 }
             }
             Message::Shutdown => {
+                self.state.announce_stop.store(true, Ordering::SeqCst);
                 ServerHandle {
                     state: Arc::clone(&self.state),
                 }
                 .stop(ExitReason::Shutdown);
             }
-            Message::Rpc { req_id, call } => ssh_host::spawn_rpc(
-                &self.state,
-                self.id,
-                self.proto_version,
-                &self.outbox,
-                req_id,
-                call,
-            ),
+            Message::Ping => self.outbox.push_control(&Message::Pong),
+            Message::ShutdownIfIdle if self.state.holds_nothing() => {
+                self.state.announce_stop.store(true, Ordering::SeqCst);
+                ServerHandle {
+                    state: Arc::clone(&self.state),
+                }
+                .stop(ExitReason::Shutdown);
+            }
+            Message::Rpc { req_id, call } => {
+                ssh_host::spawn_rpc(&self.state, self.id, &self.outbox, req_id, call)
+            }
             Message::Hello(_) => self.error(ErrorKind::Rejected, None, None, "duplicate hello"),
+            Message::WorkspaceClaim {
+                req_id,
+                instance_id,
+                restore,
+            } => self.workspace_claim(req_id, instance_id, restore),
+            Message::WorkspaceJoin { req_id, space_id } => {
+                self.workspace_switch(req_id, Some(space_id))
+            }
+            Message::WorkspaceCreateSpace { req_id } => self.workspace_switch(req_id, None),
+            Message::WorkspaceListSpaces { req_id } => {
+                match self.state.workspace.list_spaces(unix_now()) {
+                    Ok(spaces) => self
+                        .outbox
+                        .push_control(&Message::WorkspaceSpaces { req_id, spaces }),
+                    Err(e) => self.workspace_failed(req_id, &e),
+                }
+            }
+            Message::WorkspaceApply {
+                req_id,
+                space_id,
+                expected_revision,
+                change,
+            } => self.workspace_apply(req_id, space_id, expected_revision, change),
+            Message::WorkspaceMoveTab {
+                req_id,
+                source_space,
+                expected_source_revision,
+                destination_space,
+                tab_id,
+                position,
+            } => workspace_move_tab::handle(
+                self,
+                req_id,
+                source_space,
+                expected_source_revision,
+                destination_space,
+                tab_id,
+                position,
+            ),
+            Message::WorkspaceTreeIntent {
+                req_id,
+                space_id,
+                tab_id,
+                expected_revision,
+                intent,
+            } => self.workspace_tree_intent(req_id, space_id, tab_id, expected_revision, intent),
+            Message::WorkspaceLeave { req_id } => {
+                let Some(held) = lock(&self.state.workspace_leases).remove(&self.id) else {
+                    return self.workspace_failed(req_id, &StoreError::LeaseLost);
+                };
+                match self
+                    .state
+                    .workspace
+                    .leave_and_delete_if_empty(&held.lease, unix_now())
+                {
+                    Ok(outcome) => {
+                        self.outbox
+                            .push_control(&Message::WorkspaceLeft { req_id, outcome });
+                        self.state.workspace_broadcast();
+                    }
+                    Err(e) => self.workspace_failed(req_id, &e),
+                }
+            }
+            Message::WorkspaceReadSpace { req_id, space_id } => {
+                match self.state.workspace.load_space(space_id, unix_now()) {
+                    Ok(Some(space)) => self.outbox.push_control(&Message::WorkspaceClaimed {
+                        req_id,
+                        space,
+                        generation: 0,
+                    }),
+                    Ok(None) => self.workspace_failed(req_id, &StoreError::SpaceNotFound(space_id)),
+                    Err(e) => self.workspace_failed(req_id, &e),
+                }
+            }
+            Message::WorkspaceDeleteSpace { req_id, space_id } => {
+                let Some(lease) = self.held_lease() else {
+                    return self.workspace_failed(req_id, &StoreError::LeaseLost);
+                };
+                // The held Space is left with `WorkspaceLeave`, not deleted.
+                let result = if lease.space_id == space_id {
+                    Err(StoreError::SpaceOccupied(space_id))
+                } else {
+                    self.state
+                        .workspace
+                        .delete_space(&lease, space_id, unix_now())
+                };
+                match result {
+                    Ok(()) => {
+                        self.outbox.push_control(&Message::WorkspaceLeft {
+                            req_id,
+                            outcome: LeaveOutcome::Deleted,
+                        });
+                        self.state.workspace_broadcast();
+                    }
+                    Err(e) => self.workspace_failed(req_id, &e),
+                }
+            }
+            Message::WorkspaceScrollbackRefs { req_id, except } => {
+                let store = &self.state.workspace;
+                let keys = match except {
+                    Some((space, tab)) => store.referenced_scrollback_keys_except(space, tab),
+                    None => store.referenced_scrollback_keys(),
+                };
+                match keys {
+                    Ok(keys) => self
+                        .outbox
+                        .push_control(&Message::WorkspaceScrollbackKeys { req_id, keys }),
+                    Err(e) => self.workspace_failed(req_id, &e),
+                }
+            }
             // Daemon -> client messages and future variants: not ours to act on.
             _ => {}
         }
@@ -1726,8 +2190,13 @@ async fn serve_connection(state: Arc<State>, stream: UnixStream) {
     let our_uid = unsafe { libc::getuid() };
     match stream.peer_cred() {
         Ok(cred) if cred.uid() == our_uid => {}
-        other => {
-            tracing::warn!(?other, "rejecting connection from a different user");
+        Ok(cred) => {
+            tracing::warn!(?cred, "rejecting connection from a different user");
+            return;
+        }
+        // The app's reachability probe connects and closes at once.
+        Err(error) => {
+            tracing::debug!(%error, "connection closed before its credentials could be read");
             return;
         }
     }
@@ -1743,7 +2212,6 @@ async fn serve_connection(state: Arc<State>, stream: UnixStream) {
         state: Arc::clone(&state),
         outbox: Arc::clone(&outbox),
         compatible: false,
-        proto_version: 0,
         attached: HashSet::new(),
     };
     let mut closing_rx = state.closing_tx.subscribe();
@@ -1775,6 +2243,18 @@ async fn serve_connection(state: Arc<State>, stream: UnixStream) {
     }
     if let Some(ssh) = &state.ssh {
         ssh.unsubscribe(conn.id);
+    }
+    state.workspace_release(conn.id);
+    // The last client decides: only one that asked for `tiedToApp` ends the host.
+    let ends_host = {
+        let mut clients = lock(&state.clients);
+        clients.remove(&conn.id) == Some(true) && clients.is_empty()
+    };
+    if ends_host {
+        state.stop(ExitReason::AppClosed);
+    }
+    if state.announce_stop.load(Ordering::SeqCst) {
+        outbox.push_control(&Message::Stopping);
     }
     outbox.close();
     let _ = writer.await;
@@ -1824,26 +2304,41 @@ impl Server {
         }
         let listener = UnixListener::bind(&paths.socket)?;
         std::fs::set_permissions(&paths.socket, std::fs::Permissions::from_mode(0o600))?;
+        let workspace = WorkspaceStorage::open(paths.dir.join("workspace.db"))
+            .map_err(|e| ServerError::Io(io::Error::other(e.to_string())))?;
         let (stop_tx, _) = watch::channel(None);
         let (closing_tx, _) = watch::channel(false);
         let state = Arc::new(State {
             scrollback_lines: AtomicUsize::new(cfg.scrollback_lines),
             scrollback_default_set: AtomicBool::new(false),
             ssh,
+            workspace,
+            workspace_leases: Mutex::new(HashMap::new()),
+            workspace_catalog: Mutex::new(Vec::new()),
             ssh_index: Mutex::new(HashMap::new()),
+            started_at: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX)),
+            snapshot_dirty: Notify::new(),
+            snapshot_restore: AtomicBool::new(true),
+            snapshot_frozen: AtomicBool::new(false),
+            snapshot_last: Mutex::new(None),
             cfg,
             paths,
             sessions: Mutex::new(HashMap::new()),
             next_id: AtomicU64::new(1),
             next_conn: AtomicU64::new(1),
             conns: AtomicUsize::new(0),
+            clients: Mutex::new(HashMap::new()),
             changed: Notify::new(),
             stop_tx,
             closing_tx,
+            announce_stop: AtomicBool::new(false),
         });
         if let Some(ssh) = &state.ssh {
             ssh.start(Arc::downgrade(&state));
         }
+        state.restore_sessions();
         Ok(Self {
             state,
             listener,
@@ -1868,6 +2363,9 @@ impl Server {
         let mut stop_rx = state.stop_tx.subscribe();
         let idle = idle_loop(Arc::clone(&state));
         tokio::pin!(idle);
+        // Part of this future, so dropping `run` stops the writer too.
+        let snapshots = snapshot_loop(Arc::clone(&state));
+        tokio::pin!(snapshots);
         let reason = loop {
             tokio::select! {
                 accepted = self.listener.accept() => match accepted {
@@ -1886,15 +2384,23 @@ impl Server {
                     }
                 },
                 _ = &mut idle => break ExitReason::Idle,
+                reason = &mut snapshots => break reason,
                 reason = wait_stop(&mut stop_rx) => break reason,
             }
         };
 
-        if reason == ExitReason::Signal {
+        let keeps_sessions = reason == ExitReason::Signal
+            || (reason == ExitReason::AppClosed && state.snapshot_restore.load(Ordering::SeqCst));
+        if keeps_sessions {
             let sessions: Vec<_> = lock(&state.sessions).values().cloned().collect();
             for session in sessions {
                 session.persist_scrollback(&state.cfg.data_dir);
             }
+            // Logout, reboot, a plain `kill` or a tied-to-app quit with session
+            // restore on: the sessions come back (ADR 0008).
+            state.write_snapshot(state.snapshot_bytes());
+        } else {
+            state.remove_snapshot();
         }
         state.kill_all(DetachReason::Shutdown);
         // Connections see the stop flag, flush their queues and end.
@@ -1905,6 +2411,19 @@ impl Server {
         .await;
         let _ = std::fs::remove_file(&state.paths.socket);
         reason
+    }
+}
+
+/// Writes the session snapshot a quiet second after each change (ADR 0008).
+/// Never resolves.
+async fn snapshot_loop(state: Arc<State>) -> ExitReason {
+    loop {
+        state.snapshot_dirty.notified().await;
+        tokio::time::sleep(SNAPSHOT_DEBOUNCE).await;
+        let bytes = state.snapshot_bytes();
+        let writer = Arc::clone(&state);
+        // The write syncs to disk: keep it off the runtime thread.
+        let _ = tokio::task::spawn_blocking(move || writer.write_snapshot(bytes)).await;
     }
 }
 

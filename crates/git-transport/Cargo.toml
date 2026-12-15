@@ -16,3 +16,5 @@ russh = { version = "0.62.2", default-features = false, features = ["ring", "fla
 serde_json = { workspace = true }
 tokio = { workspace = true }
 
+[lints]
+workspace = true

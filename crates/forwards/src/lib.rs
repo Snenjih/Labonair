@@ -2,8 +2,9 @@
 // Copyright (C) 2026 Snenjih
 
 //! GPUI-free port-forward helpers: saved-forward codec, validation, quick
-//! (`-L`/`-R`/`-D`) parsing and display labels. Governed by ADR 0016.
+//! (`-L`/`-R`/`-D`) parsing and display labels. Governed by ADR 0009.
 
+pub mod command_ids;
 pub mod draft;
 pub mod label;
 pub mod palette;
@@ -17,12 +18,12 @@ pub use draft::{
     plan_submit, DraftField, EditorDefaults, FieldError, ForwardDraft, ForwardEditorEvent,
     SubmitAction,
 };
+pub use label::{browser_url, looks_like_http};
 pub use label::{kind_glyph, kind_name, listen_label, route_label};
 pub use palette::{
-    active_forwards_submenu, decode_action, dynamic_rows, forwards_hosts_submenu,
-    forwards_quick_submenu, route_hosts_submenu, saved_forwards_submenu, via_jumps_submenu,
-    via_targets_submenu, ForwardRow, ForwardsCommandProvider, ForwardsIntent, ForwardsUiEvent,
-    HostChoice,
+    active_forwards_submenu, dynamic_rows, forwards_hosts_submenu, forwards_quick_submenu,
+    route_hosts_submenu, saved_forwards_submenu, via_jumps_submenu, via_targets_submenu,
+    ForwardRow, HostChoice,
 };
 pub use plan::{forward_rows, listen_conflicts, plan_forward_changes, Change, HostForwards};
 pub use quick::{parse_quick, QuickSpec};

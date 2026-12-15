@@ -1,16 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Snenjih
 
-//! Chat sessions, message model and send/stream orchestration (T11-002).
+//! Chat sessions, message model and send/stream orchestration.
 //!
-//! Pure-Rust port of the reference app's
-//! `reference-src/src/modules/ai/store/chatStore.ts` +
-//! `reference-src/src/modules/ai/lib/sessions.ts`. This module is
-//! UI-framework-agnostic: it owns the persistent conversation state and the
-//! *state transitions* of a streaming response, but does not perform any I/O
-//! for the stream itself — the caller (the GPUI `AiChatStore` entity in
-//! `labonair-ui`) drives [`SessionStore::begin_send`] → [`AiClient`] →
-//! [`SessionStore::apply_event`] and calls `cx.notify()` off [`revision`].
+//! This module is UI-framework-agnostic: it owns the persistent conversation
+//! state and the *state transitions* of a streaming response, but does not
+//! perform any I/O for the stream itself. The caller drives
+//! [`SessionStore::begin_send`] → [`AiClient`] → [`SessionStore::apply_event`]
+//! and re-renders off [`revision`].
 //!
 //! [`AiClient`]: crate::client::AiClient
 //! [`revision`]: SessionStore::revision
@@ -48,7 +45,7 @@ pub enum MessageStatus {
 pub enum ToolCallStatus {
     /// The JSON arguments are still streaming in.
     Streaming,
-    /// Arguments complete; waiting for approval / execution (T11-004).
+    /// Arguments complete; waiting for approval / execution.
     AwaitingApproval,
     /// Executed; `result` holds the outcome text.
     Done,
@@ -149,9 +146,8 @@ impl SessionMeta {
 
 const NEW_CHAT_TITLE: &str = "New chat";
 
-/// Coarse run state of the active session, mirrors the reference's
-/// `AgentRunStatus`. Reset to `Idle` on a provider/key switch; the sessions
-/// themselves are untouched.
+/// Coarse run state of the active session. Reset to `Idle` on a provider/key
+/// switch; the sessions themselves are untouched.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum RunStatus {
     #[default]
@@ -278,10 +274,7 @@ impl SessionStore {
         if let Some(dir) = self.path.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
-        let tmp = self.path.with_extension("json.tmp");
-        if let Err(err) =
-            std::fs::write(&tmp, json).and_then(|()| std::fs::rename(&tmp, &self.path))
-        {
+        if let Err(err) = labonair_util::fs::atomic_write(&self.path, json.as_ref(), None) {
             tracing::warn!(%err, "failed to write chat sessions");
         }
     }
@@ -576,7 +569,7 @@ impl SessionStore {
     }
 
     /// Approve or reject a still-pending tool call on the active session and
-    /// record a placeholder result. Actual execution is T11-004; this only
+    /// record a placeholder result; tool execution is not implemented here. This only
     /// moves the approval card out of its pending state so the UI reflects the
     /// user's choice and the run status can settle.
     pub fn resolve_tool_call(&mut self, tool_id: &str, approved: bool) {
@@ -597,7 +590,7 @@ impl SessionStore {
                 {
                     if approved {
                         tc.status = ToolCallStatus::Done;
-                        tc.result = Some("Approved — execution arrives in T11-004.".to_string());
+                        tc.result = Some("Approved — execution is not available.".to_string());
                     } else {
                         tc.status = ToolCallStatus::Error;
                         tc.result = Some("Rejected by user.".to_string());
@@ -613,7 +606,7 @@ impl SessionStore {
         }
     }
 
-    /// Record the outcome of an *executed* tool call (T11-004): set the card to
+    /// Record the outcome of an *executed* tool call: set the card to
     /// `Done`/`Error` with `result`, append a `Role::Tool` result message to the
     /// history so it replays to the model, and settle the run status.
     pub fn record_tool_result(
@@ -769,7 +762,7 @@ impl SessionStore {
 
 /// Derive a session title from its first non-empty user message: strip the
 /// injected `<terminal-context>` / `<selection>` / `<file>` blocks, take the
-/// first line, truncate to 40 chars. Mirrors `sessions.ts::deriveTitle`.
+/// first line, truncate to 40 chars.
 pub fn derive_title(messages: &[SessionMessage]) -> String {
     for m in messages {
         if m.role != Role::User {

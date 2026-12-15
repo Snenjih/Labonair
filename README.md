@@ -13,7 +13,7 @@ Labonair brings terminals, remote connections, file management, code editing, an
 - **Editing and Git:** code editing with language-service support, source control, Git history, and project diffs.
 - **Workflow and appearance:** command palette, editable key bindings, color and icon themes, backgrounds, settings, activity status, and persistent notifications.
 - **Local automation:** an optional MCP Streamable HTTP bridge can operate explicitly granted local or SSH terminal tabs. It is disabled by default and binds to loopback. A grant allows commands and keystrokes in the visible terminal; read the [automation contract](docs/automation.md) and [security model](docs/security.md) before enabling it.
-- **CLI and scripting:** the same-user Unix control protocol and headless `labonair` CLI are available, including a confirmed PATH install action, program resume reporting, and managed Claude Code/Codex skill setup. Luau `init.lua` supports transactional settings/keymaps, palette actions, automation events, timers, `lab.invoke`, argv-only `lab.exec`, and bounded `lab.fs` helpers. Pane/tab handles and Space listing are available; UI prompts, function-valued bindings, dynamic status items, and layout construction are deferred by ADR 0048. See the [CLI guide](docs/cli.md) and [scripting guide](docs/scripting.md).
+- **CLI and scripting:** the same-user Unix control protocol and headless `labonair` CLI are available, including a confirmed PATH install action, program resume reporting, and managed Claude Code/Codex skill setup. Luau `init.lua` supports transactional settings/keymaps, palette actions, automation events, timers, `lab.invoke`, argv-only `lab.exec`, and bounded `lab.fs` helpers. Pane/tab handles and Space listing are available; UI prompts, function-valued bindings, dynamic status items, and layout construction are deferred by ADR 0012. See the [CLI guide](docs/automation.md) and [scripting guide](docs/scripting.md).
 
 The AI provider and tool backend remain in the workspace, but the user-facing AI frontend is currently parked and is not available as an app panel. Labonair also has no in-app web or URL preview; URLs open in the system browser.
 
@@ -51,7 +51,7 @@ Run the workspace checks with:
 scripts/check.sh
 ~~~
 
-The script runs formatting, workspace checks, Clippy, tests, and crate dependency checks. More build and release details are in [release and packaging](docs/release.md).
+The script runs formatting, workspace checks, Clippy, tests, an unused-dependency check (`cargo machete`), crate dependency checks and repository guards. More build and release details are in [release and packaging](docs/release.md).
 
 ## Project documentation
 

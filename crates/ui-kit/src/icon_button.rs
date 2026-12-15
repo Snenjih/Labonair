@@ -266,22 +266,6 @@ pub fn icon_button(
         .render()
 }
 
-/// Inert compact icon action with the enabled control's geometry.
-pub fn icon_button_disabled(
-    id: impl Into<ElementId>,
-    c: Palette,
-    icon: IconName,
-    variant: ButtonVariant,
-    size: ButtonSize,
-) -> Stateful<Div> {
-    icon_button_builder(id, c, icon)
-        .variant(variant)
-        .size(size)
-        .shape(IconButtonShape::Square)
-        .disabled(true)
-        .render()
-}
-
 fn default_icon_color(c: Palette, variant: ButtonVariant) -> Hsla {
     match variant {
         // Ghost toolbar glyphs rest muted and brighten when selected, the one
@@ -291,62 +275,5 @@ fn default_icon_color(c: Palette, variant: ButtonVariant) -> Hsla {
         ButtonVariant::TintedError => c.error,
         ButtonVariant::Action => c.action_fg,
         ButtonVariant::Link => c.primary,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::test_support::test_palette;
-
-    #[test]
-    fn builds_every_shape_variant_and_size() {
-        let c = test_palette();
-        for shape in [IconButtonShape::Square, IconButtonShape::Wide] {
-            for variant in [
-                ButtonVariant::Subtle,
-                ButtonVariant::Filled,
-                ButtonVariant::Outlined,
-                ButtonVariant::OutlinedGhost,
-                ButtonVariant::TintedError,
-                ButtonVariant::Action,
-                ButtonVariant::Link,
-                ButtonVariant::Transparent,
-            ] {
-                for size in [
-                    ButtonSize::Default,
-                    ButtonSize::Xs,
-                    ButtonSize::Sm,
-                    ButtonSize::Lg,
-                    ButtonSize::None,
-                    ButtonSize::Xxs,
-                    ButtonSize::Icon,
-                    ButtonSize::IconXs,
-                    ButtonSize::IconSm,
-                    ButtonSize::IconLg,
-                    ButtonSize::IconNone,
-                    ButtonSize::IconXxs,
-                ] {
-                    for disabled in [false, true] {
-                        let _ = icon_button_builder("icon", c, IconName::Refresh)
-                            .variant(variant)
-                            .size(size)
-                            .shape(shape)
-                            .disabled(disabled)
-                            .selected(true)
-                            .selected_icon(IconName::Check)
-                            .selected_variant(ButtonVariant::Filled)
-                            .selected_icon_color(c.success)
-                            .icon_size(15.0)
-                            .indicator(IndicatorSize::Xs, c.success)
-                            .indicator_border_color(c.bg)
-                            .tooltip("Refresh")
-                            .label("Refresh")
-                            .alpha(0.8)
-                            .render();
-                    }
-                }
-            }
-        }
     }
 }

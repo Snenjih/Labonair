@@ -1,14 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Snenjih
 
-//! Minimal Markdown parsing for the AI chat's streaming responses (T11-003).
+//! Minimal Markdown parsing for the AI chat's streaming responses.
 //!
-//! The reference app renders assistant output with the web `streamdown`
-//! package. GPUI has no Markdown engine, so this is a small, self-contained,
-//! block-level parser + inline tokenizer tuned for the *streaming* case: a
-//! partially-received document (e.g. an unterminated fenced code block or a
-//! dangling `**`) must still parse into something stable so the view does not
-//! flicker between renders.
+//! A small, self-contained, block-level Markdown parser and inline tokenizer
+//! tuned for the *streaming* case: a partially received document (e.g. an
+//! unterminated fenced code block or a dangling `**`) must still parse into
+//! something stable so the view does not flicker between renders.
 //!
 //! It is deliberately not a full CommonMark implementation — it covers the
 //! constructs assistants actually emit: headings, paragraphs, fenced code,

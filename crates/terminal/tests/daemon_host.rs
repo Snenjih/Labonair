@@ -5,18 +5,22 @@
 //! socket (in-process, own runtime thread), driven through `DaemonHost` and the
 //! terminal registry exactly as the workspace does. Unix only.
 #![cfg(unix)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "integration test: a panic is the failure signal"
+)]
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use labonair_terminal::host_control::CALL_TIMEOUT;
 use labonair_terminal::{
-    DaemonHost, HostControl, HostState, HostedLink, SessionHandle, SessionOptions, SessionStatus,
+    DaemonHost, HostControl, HostedLink, Link, SessionHandle, SessionOptions, SessionStatus,
     TermDimensions, TerminalColors, TerminalRegistry,
 };
-use labonair_terminal_host::client::{HostClient, HostStatus};
+use labonair_terminal_host::client::HostClient;
 use labonair_terminal_host::protocol::{Hello, SessionStatus as WireStatus};
 use labonair_terminal_host::server::{ExitReason, Server, ServerConfig, ServerHandle};
 
@@ -124,9 +128,8 @@ fn create_echo_detach_reattach_exit_and_tab_close() {
     let registry = TerminalRegistry::new();
 
     let handle = create(&registry, &daemon.clone().for_pane("pane-a"));
-    assert!(handle.is_hosted());
-    assert_eq!(handle.hosted_link(), Some(HostedLink::Live));
-    let host_id = handle.host_session_id().expect("hosted id");
+    assert_eq!(handle.hosted_link(), HostedLink::Live);
+    let host_id = handle.host_session_id();
     // `%s` keeps the marker out of the echoed command line.
     handle.write(b"printf 'AB%sCD\\n' X\n").unwrap();
     wait_text(&handle, "ABXCD");
@@ -150,7 +153,7 @@ fn create_echo_detach_reattach_exit_and_tab_close() {
         &registry,
         &daemon.clone().for_pane("pane-a").adopting(host_id),
     );
-    assert_eq!(handle.host_session_id(), Some(host_id));
+    assert_eq!(handle.host_session_id(), host_id);
     wait_text(&handle, "ABXCD");
     handle.write(b"printf 'EF%sGH\\n' Y\n").unwrap();
     wait_text(&handle, "EFYGH");
@@ -165,13 +168,14 @@ fn create_echo_detach_reattach_exit_and_tab_close() {
     assert!(handle.has_foreground_job());
     // Interrupt, then exit: the exit state reaches the pane.
     handle.write(b"\x03").unwrap();
+    // The shell may discard input typed while it is still reaping the job.
+    until("job interrupted", || !handle.has_foreground_job());
     handle.write(b"exit 7\n").unwrap();
     until("exit state", || {
         let _ = handle.drain_events();
         handle.status() == SessionStatus::Exited(7)
     });
 
-    // Closing the last view of an exited session acknowledges it (ADR 0026):
     // the daemon forgets it without anyone acking by hand.
     let id = handle.id();
     drop(handle);
@@ -192,7 +196,7 @@ fn closing_a_running_tab_detaches_the_session() {
     let daemon = DaemonHost::with_client(client.clone());
     let registry = TerminalRegistry::new();
     let handle = create(&registry, &daemon);
-    let host_id = handle.host_session_id().unwrap();
+    let host_id = handle.host_session_id();
     assert_eq!(client.list_sessions().unwrap().len(), 1);
     registry.close(handle.id());
     until("session remains live and detached", || {
@@ -221,7 +225,7 @@ fn a_second_client_attaches_without_stealing_the_session() {
     let registry_b = TerminalRegistry::new();
 
     let a = create(&registry_a, &daemon_a);
-    let host_id = a.host_session_id().unwrap();
+    let host_id = a.host_session_id();
     // The two clients race on separate sockets: let A's attach land first.
     let observer = host.client();
     until("A to be attached", || {
@@ -239,22 +243,22 @@ fn a_second_client_attaches_without_stealing_the_session() {
             .iter()
             .any(|s| s.id == host_id && s.attached_count == 2)
     });
-    assert_eq!(a.hosted_link(), Some(HostedLink::Live));
-    assert_eq!(b.hosted_link(), Some(HostedLink::Live));
+    assert_eq!(a.hosted_link(), HostedLink::Live);
+    assert_eq!(b.hosted_link(), HostedLink::Live);
     b.write(b"printf 'ST%sEAL\\n' Z\n").unwrap();
     wait_text(&b, "STZEAL");
     wait_text(&a, "STZEAL");
 
     a.reattach().unwrap();
-    assert_eq!(a.hosted_link(), Some(HostedLink::Live));
-    assert_eq!(b.hosted_link(), Some(HostedLink::Live));
+    until("A live again", || a.hosted_link() == HostedLink::Live);
+    assert_eq!(b.hosted_link(), HostedLink::Live);
     a.write(b"printf 'BA%sCK\\n' W\n").unwrap();
     wait_text(&a, "BAWCK");
     wait_text(&b, "BAWCK");
 }
 
 #[test]
-fn a_lost_connection_shows_host_lost_and_reconnect_resumes() {
+fn a_lost_connection_reconnects_and_resumes() {
     let host = TestHost::start();
     let client = host.client();
     let daemon = DaemonHost::with_client(client.clone());
@@ -263,15 +267,13 @@ fn a_lost_connection_shows_host_lost_and_reconnect_resumes() {
     handle.write(b"printf 'BE%sFORE\\n' Q\n").unwrap();
     wait_text(&handle, "BEQFORE");
 
-    client.disconnect();
-    until("host lost", || {
-        handle.hosted_link() == Some(HostedLink::HostLost)
-    });
+    client.sever();
     // Writing while disconnected must not panic.
     handle.write(b"ignored\n").unwrap();
 
-    handle.reattach().unwrap();
-    assert_eq!(handle.hosted_link(), Some(HostedLink::Live));
+    until("reattached", || {
+        client.is_connected() && handle.hosted_link() == HostedLink::Live
+    });
     handle.write(b"printf 'AF%sTER\\n' R\n").unwrap();
     wait_text(&handle, "AFRTER");
     // The snapshot after reattach keeps what happened before.
@@ -282,12 +284,12 @@ fn a_lost_connection_shows_host_lost_and_reconnect_resumes() {
 fn an_incompatible_host_is_reported_and_refuses_sessions() {
     let host = TestHost::start();
     let hello = Hello {
-        min_compat: 99,
+        revision: 99,
         ..Hello::current("future", None)
     };
     let client = HostClient::new(host.dir.clone(), hello);
     client.reconnect().unwrap();
-    assert!(matches!(client.status(), HostStatus::Incompatible { .. }));
+    assert!(matches!(client.current_link(), Link::Incompatible { .. }));
     // The session list still works, so the UI can offer a restart.
     assert!(client.list_sessions().unwrap().is_empty());
     let registry = TerminalRegistry::new();
@@ -299,7 +301,7 @@ fn an_incompatible_host_is_reported_and_refuses_sessions() {
             sh(),
         )
         .unwrap_err();
-    assert!(err.contains("incompatible"), "{err}");
+    assert!(err.contains("older than this app"), "{err}");
 }
 
 /// Minimal executor: HostControl futures must not need a tokio runtime.
@@ -341,10 +343,11 @@ fn host_control_lists_acks_removes_kills_and_stops() {
     let host = TestHost::start();
     let client = host.client();
     let control = HostControl::new(host.dir.clone(), 1000);
-    assert_eq!(
-        block_on(control.status()),
-        Ok(HostState::Running { sessions: 0 })
-    );
+    let link = control.link();
+    until("the link owner sees the running host", || {
+        matches!(*link.borrow(), Link::Connected { .. })
+    });
+    assert!(matches!(block_on(control.status()), Link::Connected { .. }));
 
     let live = wire_session(&client, &[]);
     let done_a = wire_session(&client, &["-c", "exit 0"]);
@@ -354,10 +357,7 @@ fn host_control_lists_acks_removes_kills_and_stops() {
         list(&control).iter().filter(|s| s.exited).count() == 2
     });
     assert_eq!(list(&control).len(), 3);
-    assert_eq!(
-        block_on(control.status()),
-        Ok(HostState::Running { sessions: 3 })
-    );
+    assert!(matches!(block_on(control.status()), Link::Connected { .. }));
 
     block_on(control.ack(done_a)).unwrap();
     until("ack removes the session", || {
@@ -379,7 +379,7 @@ fn host_control_lists_acks_removes_kills_and_stops() {
 
     block_on(control.stop_all()).unwrap();
     until("host stopped", || {
-        block_on(control.status()) == Ok(HostState::NotRunning)
+        block_on(control.status()) == Link::Absent
     });
     // Nothing running: an empty list, but control calls report it.
     assert_eq!(block_on(control.list()), Ok(Vec::new()));
@@ -390,12 +390,20 @@ fn host_control_lists_acks_removes_kills_and_stops() {
 }
 
 #[test]
-fn host_control_gives_up_on_a_daemon_that_never_answers() {
+fn host_control_status_reads_unresponsive_link_without_waiting_for_handshake() {
+    use std::os::fd::AsRawFd;
     let _serial = CONTROL.lock().unwrap_or_else(|p| p.into_inner());
     let dir = PathBuf::from(format!("/tmp/lth-hung-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let paths = labonair_terminal_host::server::HostPaths::new(&dir);
     std::fs::create_dir_all(&paths.dir).unwrap();
+    let mut lock = std::fs::File::create(&paths.lock).unwrap();
+    std::io::Write::write_all(&mut lock, std::process::id().to_string().as_bytes()).unwrap();
+    // SAFETY: flock on a descriptor this test owns.
+    assert_eq!(
+        unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) },
+        0
+    );
     let listener = std::os::unix::net::UnixListener::bind(&paths.socket).unwrap();
     let (release_tx, release_rx) = mpsc::channel::<()>();
     let server = std::thread::spawn(move || {
@@ -406,17 +414,28 @@ fn host_control_gives_up_on_a_daemon_that_never_answers() {
     });
 
     let control = HostControl::new(dir.clone(), 1000);
+    let link = control.link();
     let started = Instant::now();
-    let result = block_on(control.list());
+    let status = block_on(control.status());
     let took = started.elapsed();
+    let returned_immediately = took < Duration::from_millis(250);
+    if returned_immediately {
+        until("the supervisor publishes an unresponsive host", || {
+            matches!(*link.borrow(), Link::Unresponsive { .. })
+        });
+    }
     release_tx.send(()).unwrap();
     server.join().unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 
-    let error = result.expect_err("a hung daemon is an error");
-    assert!(error.contains("did not answer"), "{error}");
     assert!(
-        took < CALL_TIMEOUT + Duration::from_secs(1),
-        "took {took:?}"
+        returned_immediately,
+        "status must read the published link without another socket wait; took {took:?}, status {status:?}"
+    );
+    assert_eq!(
+        *link.borrow(),
+        Link::Unresponsive {
+            pid: std::process::id()
+        }
     );
 }

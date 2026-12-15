@@ -12,7 +12,7 @@ use crate::schema::AnyField;
 use crate::services::{SettingsSurface, SettingsSurfaceId};
 
 /// One row in a generated page's body.
-pub enum SettingsPageItem {
+pub(crate) enum SettingsPageItem {
     /// A collapsible disclosure heading.
     SectionHeader(&'static str),
     /// An [`AnyField`], referenced by its stable JSON path.
@@ -25,13 +25,13 @@ pub enum SettingsPageItem {
 }
 
 /// What a page or sub-page renders below the standard chrome.
-pub enum PageBody {
+pub(crate) enum PageBody {
     /// Rendered from curated placement groups plus its owning fallback fields.
     Generated(Vec<SettingsPageItem>),
 }
 
 /// A `SubPageLink` target for content too large for one scrolling page.
-pub struct SubPage {
+pub(crate) struct SubPage {
     pub title: &'static str,
     /// Deep-link slug suffix, e.g. `"advanced"` under `terminal/advanced`.
     pub slug: &'static str,
@@ -42,7 +42,7 @@ pub struct SubPage {
 
 /// A visible Settings category. `fallback_areas` name persisted value groups;
 /// they are deliberately separate from the page key and title.
-pub struct SettingsPage {
+pub(crate) struct SettingsPage {
     pub key: &'static str,
     pub title: &'static str,
     pub slug: &'static str,
@@ -53,7 +53,7 @@ pub struct SettingsPage {
 
 /// Resolved location for a field in the Settings navigation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct FieldLocation {
+pub(crate) struct FieldLocation {
     pub page_index: usize,
     pub sub_page_slug: Option<&'static str>,
     pub section: Option<&'static str>,
@@ -67,11 +67,18 @@ macro_rules! paths {
     };
 }
 
-/// Build the Settings navigation in its visible product order: the seven
+/// Build the Settings navigation in its visible product order: the eight
 /// generated categories, then the owner pages (Keymap, Hosts) that owners
 /// contribute at [`labonair_settings::FIRST_OWNER_PAGE_INDEX`].
-pub fn pages(surfaces: &[SettingsSurface]) -> Vec<SettingsPage> {
+pub(crate) fn pages(surfaces: &[SettingsSurface]) -> Vec<SettingsPage> {
     let mut pages = vec![
+        page(
+            "sessions-host",
+            "Sessions & Host",
+            &[],
+            SESSIONS_GROUPS,
+            vec![],
+        ),
         page(
             "general",
             "General",
@@ -89,12 +96,20 @@ pub fn pages(surfaces: &[SettingsSurface]) -> Vec<SettingsPage> {
             "Appearance",
             &["appearance"],
             APPEARANCE_GROUPS,
-            vec![sub_page(
-                "Pane Focus",
-                "pane-focus",
-                "Active-pane highlight colour and opacity, dimming of inactive panes.",
-                APPEARANCE_PANE_FOCUS,
-            )],
+            vec![
+                sub_page(
+                    "Customize Tabs",
+                    "customize-tabs",
+                    "Tab icons, tab bar shape and behaviour, editor tab indicators.",
+                    APPEARANCE_CUSTOMIZE_TABS,
+                ),
+                sub_page(
+                    "Customize Panes",
+                    "customize-panes",
+                    "Pane padding, active-pane highlight, dimming, focus follows mouse and split balancing.",
+                    APPEARANCE_CUSTOMIZE_PANES,
+                ),
+            ],
         ),
         // Owner surfaces (colour theme, icon theme, background) are inserted
         // into these sections by `compose_owner_surfaces`; the page owns no
@@ -128,13 +143,6 @@ pub fn pages(surfaces: &[SettingsSurface]) -> Vec<SettingsPage> {
             fallback_areas: &["terminal", "connections"],
             body: PageBody::Generated(items_from_groups(TERMINAL_MAIN)),
             sub_pages: vec![
-                #[cfg(unix)]
-                SubPage {
-                    title: "Background Hosts",
-                    slug: "background-hosts",
-                    description: "Host status and the sessions running in the background.",
-                    body: PageBody::Generated(items_from_groups(TERMINAL_BACKGROUND_HOST)),
-                },
                 SubPage {
                     title: "Agent Integrations",
                     slug: "agents",
@@ -272,7 +280,7 @@ fn insert_owner_surface(page: &mut SettingsPage, surface: &SettingsSurface) {
 
 /// Resolve a deep-link slug (`"terminal"`, `"terminal/advanced"`) to a
 /// `(page index, sub-page index)` pair.
-pub fn resolve_slug(pages: &[SettingsPage], slug: &str) -> Option<(usize, Option<usize>)> {
+pub(crate) fn resolve_slug(pages: &[SettingsPage], slug: &str) -> Option<(usize, Option<usize>)> {
     let (page_slug, sub_slug) = match slug.split_once('/') {
         Some((page, sub_page)) => (page, Some(sub_page)),
         None => (slug, None),
@@ -289,7 +297,7 @@ pub fn resolve_slug(pages: &[SettingsPage], slug: &str) -> Option<(usize, Option
 
 /// Resolve an explicit placement first, then the page that owns the field's
 /// persisted value group. Search and deep links use this same route.
-pub fn field_location(pages: &[SettingsPage], field: &AnyField) -> Option<FieldLocation> {
+pub(crate) fn field_location(pages: &[SettingsPage], field: &AnyField) -> Option<FieldLocation> {
     if let Some(location) = explicit_field_location(pages, field.json_path) {
         return Some(location);
     }
@@ -306,7 +314,7 @@ pub fn field_location(pages: &[SettingsPage], field: &AnyField) -> Option<FieldL
 /// Fields not explicitly placed in any page and owned by this page's fallback
 /// groups. An explicit cross-page placement always wins, so a field is never
 /// rendered twice merely because its stored group has a fallback page.
-pub fn leftover_fields<'a>(
+pub(crate) fn leftover_fields<'a>(
     page_index: usize,
     pages: &[SettingsPage],
     fields: &'a [AnyField],
@@ -326,7 +334,10 @@ pub fn leftover_fields<'a>(
 /// Find the page, sub-page slug, and section of a field explicitly placed by
 /// the page groups. Fallback fields are intentionally returned as `None` so
 /// callers can keep them in the page's trailing “Other” section.
-pub fn section_label_for_field(pages: &[SettingsPage], json_path: &str) -> Option<FieldLocation> {
+pub(crate) fn section_label_for_field(
+    pages: &[SettingsPage],
+    json_path: &str,
+) -> Option<FieldLocation> {
     explicit_field_location(pages, json_path)
 }
 
@@ -355,7 +366,7 @@ fn explicit_field_location(pages: &[SettingsPage], json_path: &str) -> Option<Fi
 }
 
 /// The page index and section title that host the owner surface `id`.
-pub fn surface_location(
+pub(crate) fn surface_location(
     pages: &[SettingsPage],
     id: SettingsSurfaceId,
 ) -> Option<(usize, &'static str)> {
@@ -404,25 +415,35 @@ fn items_from_groups(groups: &'static [Group]) -> Vec<SettingsPageItem> {
     items
 }
 
+/// Everything about sessions and the session host.
+const SESSIONS_GROUPS: &[Group] = &[
+    // The background session host is unix-only. Its live rows join this card
+    // (`crate::background_host`).
+    #[cfg(unix)]
+    (crate::background_host::SECTION, &["general.serverLifetime"]),
+    (
+        "Restore & quit",
+        &[
+            "general.sessionRestore",
+            #[cfg(unix)]
+            "terminal.detachedScrollbackLines",
+            "workspace.confirmQuitWithActiveSessions",
+        ],
+    ),
+    // The command line owner's surfaces join this card.
+    ("Control & command line", paths!("general": "controlSocket")),
+];
+
 const GENERAL_GROUPS: &[Group] = &[
     (
         "Startup",
-        paths!("general": "sessionRestore", "defaultStartupTab", "restoreWindowState"),
+        paths!("general": "defaultStartupTab", "restoreWindowState"),
     ),
     (
         "Workspace",
-        &[
-            "workspace.focusFollowsMouse",
-            "workspace.autobalanceSplits",
-            "workspace.confirmQuitWithActiveSessions",
-            "workspace.showKeySequenceHints",
-            ">command-palette",
-        ],
+        &["workspace.showKeySequenceHints", ">command-palette"],
     ),
-    (
-        "Updates & Automation",
-        paths!("general": "checkForUpdates", "controlSocket"),
-    ),
+    ("Updates", paths!("general": "checkForUpdates")),
 ];
 
 const GENERAL_PALETTE: &[Group] = &[
@@ -460,14 +481,10 @@ const APPEARANCE_GROUPS: &[Group] = &[
         &[
             "appearance.paneLayout",
             "appearance.tabsLocation",
-            "appearance.tabShape",
-            "appearance.tabFillSpace",
-            "appearance.tabBarBackground",
-            "workspace.showTabBarButtons",
+            "appearance.sidebarStyle",
             "workspace.showNavHistoryButtons",
-            "workspace.showEditorTabGitStatus",
-            "workspace.showEditorTabDiagnostics",
-            ">pane-focus",
+            ">customize-tabs",
+            ">customize-panes",
         ],
     ),
     (
@@ -476,15 +493,42 @@ const APPEARANCE_GROUPS: &[Group] = &[
     ),
 ];
 
-const APPEARANCE_PANE_FOCUS: &[Group] = &[(
-    "Pane focus",
-    paths!("appearance":
-        "paneHighlight",
-        "paneHighlightColor",
-        "paneHighlightOpacity",
-        "dimInactivePanes"
+const APPEARANCE_CUSTOMIZE_TABS: &[Group] = &[
+    ("Tab icons", paths!("appearance": "tabIconCount")),
+    (
+        "Tab bar",
+        &[
+            "appearance.tabShape",
+            "appearance.tabFillSpace",
+            "workspace.showTabBarButtons",
+        ],
     ),
-)];
+    (
+        "Editor tabs",
+        &[
+            "workspace.showEditorTabGitStatus",
+            "workspace.showEditorTabDiagnostics",
+        ],
+    ),
+];
+
+const APPEARANCE_CUSTOMIZE_PANES: &[Group] = &[
+    (
+        "Spacing",
+        paths!("appearance": "panePaddingX", "panePaddingY"),
+    ),
+    (
+        "Focus",
+        &[
+            "appearance.paneHighlight",
+            "appearance.paneHighlightColor",
+            "appearance.paneHighlightOpacity",
+            "appearance.dimInactivePanes",
+            "workspace.focusFollowsMouse",
+        ],
+    ),
+    ("Splits", paths!("workspace": "autobalanceSplits")),
+];
 
 /// Section headers of the Themes page; the owners of the colour theme, icon
 /// theme and background contribute their surfaces into them.
@@ -676,7 +720,7 @@ const TERMINAL_MAIN: &[Group] = &[
     ),
     (
         "Appearance",
-        paths!("terminal": "terminalOpacity", "terminalPaddingX", "terminalPaddingY", "terminalMinimumContrast"),
+        paths!("terminal": "terminalOpacity", "terminalMinimumContrast"),
     ),
     (
         "Cursor",
@@ -684,19 +728,11 @@ const TERMINAL_MAIN: &[Group] = &[
     ),
     (
         "Shell & Sessions",
-        &[
-            "terminal.terminalShell",
-            "terminal.resumeOnRestore",
-            "terminal.orphanSessions",
-            "terminal.confirmCloseTerminalTab",
-            // The background session host is unix-only.
-            #[cfg(unix)]
-            ">background-hosts",
-        ],
+        &["terminal.terminalShell", "terminal.confirmCloseTerminalTab"],
     ),
     (
         "Scrolling",
-        paths!("terminal": "terminalScrollback", "terminalScrollSensitivity", "terminalFastScrollModifier", "sessionScrollbackLines", "scrollbackMaxSizeMb", "scrollbackRetentionDays"),
+        paths!("terminal": "terminalScrollback", "terminalScrollSensitivity", "terminalFastScrollModifier", "scrollbackMaxSizeMb", "scrollbackRetentionDays"),
     ),
     (
         "Notifications",
@@ -737,12 +773,6 @@ const TERMINAL_AGENTS: &[Group] = &[
         ),
     ),
 ];
-
-#[cfg(unix)]
-const TERMINAL_BACKGROUND_HOST: &[Group] = &[(
-    "Background host",
-    paths!("terminal": "sessionHost", "detachedScrollbackLines"),
-)];
 
 const TERMINAL_ADVANCED: &[Group] = &[
     (
@@ -862,7 +892,7 @@ mod tests {
                 .map(|field| field.json_path)
                 .filter(|path| {
                     cfg!(unix)
-                        || !["terminal.sessionHost", "terminal.detachedScrollbackLines"]
+                        || !["general.serverLifetime", "terminal.detachedScrollbackLines"]
                             .contains(path)
                 })
                 .collect();
@@ -948,7 +978,11 @@ mod tests {
             None
         };
         assert_eq!(
-            section_of_link("appearance", "pane-focus"),
+            section_of_link("appearance", "customize-panes"),
+            Some("Panes & Tabs")
+        );
+        assert_eq!(
+            section_of_link("appearance", "customize-tabs"),
             Some("Panes & Tabs")
         );
         assert_eq!(section_of_link("editor", "diffs"), Some("Git"));
@@ -958,11 +992,6 @@ mod tests {
         );
         assert_eq!(section_of_link("terminal", "agents"), Some("Agents"));
         assert_eq!(section_of_link("search-files", "sftp"), Some("Browsing"));
-        #[cfg(unix)]
-        assert_eq!(
-            section_of_link("terminal", "background-hosts"),
-            Some("Shell & Sessions")
-        );
     }
 
     #[test]
@@ -985,7 +1014,8 @@ mod tests {
         }
         for slug in [
             "general/command-palette",
-            "appearance/pane-focus",
+            "appearance/customize-tabs",
+            "appearance/customize-panes",
             "search-files/sftp",
         ] {
             assert!(
@@ -1003,6 +1033,7 @@ mod tests {
         assert_eq!(
             titles,
             [
+                "Sessions & Host",
                 "General",
                 "Appearance",
                 "Themes",
@@ -1048,6 +1079,33 @@ mod tests {
             section_label_for_field(&pages, path)
                 .map(|location| (pages[location.page_index].key, location.section))
         };
+        for path in [
+            "general.sessionRestore",
+            "general.controlSocket",
+            "workspace.confirmQuitWithActiveSessions",
+            #[cfg(unix)]
+            "general.serverLifetime",
+            #[cfg(unix)]
+            "terminal.detachedScrollbackLines",
+        ] {
+            assert_eq!(place(path).map(|p| p.0), Some("sessions-host"), "{path}");
+        }
+        assert_eq!(
+            place("general.serverLifetime"),
+            Some(("sessions-host", Some("Session host")))
+        );
+        assert_eq!(
+            place("terminal.detachedScrollbackLines"),
+            Some(("sessions-host", Some("Restore & quit")))
+        );
+        assert_eq!(
+            place("general.sessionRestore"),
+            Some(("sessions-host", Some("Restore & quit")))
+        );
+        assert_eq!(
+            place("workspace.confirmQuitWithActiveSessions"),
+            Some(("sessions-host", Some("Restore & quit")))
+        );
         assert_eq!(
             place("appearance.tabsLocation"),
             Some(("appearance", Some("Panes & Tabs")))
@@ -1068,9 +1126,22 @@ mod tests {
             place("appearance.animations"),
             Some(("appearance", Some("Interface")))
         );
-        for path in ["workspace.focusFollowsMouse", "workspace.autobalanceSplits"] {
-            assert_eq!(place(path), Some(("general", Some("Workspace"))), "{path}");
-        }
+        assert_eq!(
+            place("workspace.focusFollowsMouse"),
+            Some(("appearance", Some("Focus")))
+        );
+        assert_eq!(
+            place("workspace.autobalanceSplits"),
+            Some(("appearance", Some("Splits")))
+        );
+        assert_eq!(
+            place("appearance.panePaddingX"),
+            Some(("appearance", Some("Spacing")))
+        );
+        assert_eq!(
+            place("appearance.tabIconCount"),
+            Some(("appearance", Some("Tab icons")))
+        );
         assert_eq!(
             place("workspace.showKeySequenceHints"),
             Some(("general", Some("Workspace")))
@@ -1219,7 +1290,7 @@ mod tests {
         );
         assert_eq!(
             resolve_slug(&pages, "terminal/advanced"),
-            Some((terminal, Some(2)))
+            Some((terminal, Some(1)))
         );
     }
 }

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Snenjih
 
-//! Host-view contract between `labonair-workspace` and the Hosts UI (R08-012).
+//! Host-view contract between `labonair-workspace` and the Hosts UI.
 //!
 //! The workspace needs to read the host catalog (ids, names, jump-host labels,
 //! picker rows) and push two live snapshots back (connection status, active
@@ -51,69 +51,45 @@ impl HostStatus {
     }
 }
 
-type HostIdsFn = Rc<dyn Fn(&App) -> Vec<String>>;
-type RouteLabelsFn = Rc<dyn Fn(&str, &App) -> Vec<String>>;
-type HostNameFn = Rc<dyn Fn(&str, &App) -> Option<String>>;
-type PickerRowsFn = Rc<dyn Fn(&App) -> Vec<HostPickerRow>>;
-type RecentPickerRowsFn = Rc<dyn Fn(usize, &App) -> Vec<HostPickerRow>>;
-type SetStatusFn = Rc<dyn Fn(&str, HostStatus, &mut App)>;
-type SetForwardStatesFn = Rc<dyn Fn(HashMap<ForwardId, ForwardLive>, &mut App)>;
-type SavedForwardsFn = Rc<dyn Fn(&str, &App) -> Vec<SavedForward>>;
-type SaveForwardFn = Rc<dyn Fn(&str, SavedForward, &mut App)>;
+pub type HostIdsFn = Rc<dyn Fn(&App) -> Vec<String>>;
+pub type RouteLabelsFn = Rc<dyn Fn(&str, &App) -> Vec<String>>;
+pub type HostNameFn = Rc<dyn Fn(&str, &App) -> Option<String>>;
+pub type PickerRowsFn = Rc<dyn Fn(&App) -> Vec<HostPickerRow>>;
+pub type RecentPickerRowsFn = Rc<dyn Fn(usize, &App) -> Vec<HostPickerRow>>;
+pub type SetStatusFn = Rc<dyn Fn(&str, HostStatus, &mut App)>;
+pub type SetForwardStatesFn = Rc<dyn Fn(HashMap<ForwardId, ForwardLive>, &mut App)>;
+pub type SavedForwardsFn = Rc<dyn Fn(&str, &App) -> Vec<SavedForward>>;
+pub type SaveForwardFn = Rc<dyn Fn(&str, SavedForward, &mut App)>;
 
 /// Narrow composition contract between the workspace and the Hosts UI.
+/// The composition root fills in every callback.
 #[derive(Clone)]
 pub struct HostView {
-    host_ids: HostIdsFn,
-    host_name: HostNameFn,
-    route_labels: RouteLabelsFn,
-    picker_rows: PickerRowsFn,
-    recent_picker_rows: RecentPickerRowsFn,
-    set_status: SetStatusFn,
-    set_forward_states: SetForwardStatesFn,
-    saved_forwards: SavedForwardsFn,
-    save_forward: SaveForwardFn,
+    pub host_ids: HostIdsFn,
+    pub host_name: HostNameFn,
+    pub route_labels: RouteLabelsFn,
+    pub picker_rows: PickerRowsFn,
+    pub recent_picker_rows: RecentPickerRowsFn,
+    pub set_status: SetStatusFn,
+    pub set_forward_states: SetForwardStatesFn,
+    pub saved_forwards: SavedForwardsFn,
+    pub save_forward: SaveForwardFn,
 }
 
 impl HostView {
-    #[allow(clippy::too_many_arguments)]
-    pub fn new(
-        host_ids: impl Fn(&App) -> Vec<String> + 'static,
-        host_name: impl Fn(&str, &App) -> Option<String> + 'static,
-        route_labels: impl Fn(&str, &App) -> Vec<String> + 'static,
-        picker_rows: impl Fn(&App) -> Vec<HostPickerRow> + 'static,
-        recent_picker_rows: impl Fn(usize, &App) -> Vec<HostPickerRow> + 'static,
-        set_status: impl Fn(&str, HostStatus, &mut App) + 'static,
-        set_forward_states: impl Fn(HashMap<ForwardId, ForwardLive>, &mut App) + 'static,
-        saved_forwards: impl Fn(&str, &App) -> Vec<SavedForward> + 'static,
-        save_forward: impl Fn(&str, SavedForward, &mut App) + 'static,
-    ) -> Self {
-        Self {
-            host_ids: Rc::new(host_ids),
-            host_name: Rc::new(host_name),
-            route_labels: Rc::new(route_labels),
-            picker_rows: Rc::new(picker_rows),
-            recent_picker_rows: Rc::new(recent_picker_rows),
-            set_status: Rc::new(set_status),
-            set_forward_states: Rc::new(set_forward_states),
-            saved_forwards: Rc::new(saved_forwards),
-            save_forward: Rc::new(save_forward),
-        }
-    }
-
     /// A host that knows nothing. For headless views and tests.
     pub fn disconnected() -> Self {
-        Self::new(
-            |_| Vec::new(),
-            |_, _| None,
-            |_, _| Vec::new(),
-            |_| Vec::new(),
-            |_, _| Vec::new(),
-            |_, _, _| {},
-            |_, _| {},
-            |_, _| Vec::new(),
-            |_, _, _| {},
-        )
+        Self {
+            host_ids: Rc::new(|_| Vec::new()),
+            host_name: Rc::new(|_, _| None),
+            route_labels: Rc::new(|_, _| Vec::new()),
+            picker_rows: Rc::new(|_| Vec::new()),
+            recent_picker_rows: Rc::new(|_, _| Vec::new()),
+            set_status: Rc::new(|_, _, _| {}),
+            set_forward_states: Rc::new(|_, _| {}),
+            saved_forwards: Rc::new(|_, _| Vec::new()),
+            save_forward: Rc::new(|_, _, _| {}),
+        }
     }
 
     /// All known host ids (session restore).

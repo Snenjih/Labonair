@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Snenjih
 
-//! CI guard for the unified typography pipeline (ADR 0017).
+//! CI guard for the unified typography pipeline (ADR 0010).
 //!
 //! Text in feature crates must follow the UI font size and the Editor font
 //! setting, so these constructs are banned outside `labonair-ui-kit` (which
@@ -15,8 +15,15 @@
 //!   knows; it silently substitutes an unrelated bundled font. Use
 //!   `labonair_ui_kit::code_font(cx)`.
 //!
-//! Line comments and the trailing `#[cfg(test)]` module of each file are
+//! Line comments and `#[cfg(test)]` items are
 //! excluded. A deliberate exception goes in [`ALLOWED`] with the reason.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "integration test: a panic is the failure signal"
+)]
+
+mod common;
 
 use std::fs;
 use std::path::Path;
@@ -37,35 +44,15 @@ const REM_UTILITIES: &[&str] = &[
 
 #[test]
 fn typography_goes_through_the_central_helpers() {
-    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     let mut offenders = Vec::new();
-    for entry in fs::read_dir(&crates).unwrap() {
-        let path = entry.unwrap().path();
-        let name = path.file_name().unwrap().to_string_lossy().into_owned();
-        if EXEMPT_CRATES.contains(&name.as_str()) {
-            continue;
-        }
-        let src = path.join("src");
-        if src.is_dir() {
-            visit(&src, &mut offenders);
-        }
+    for path in common::sources(EXEMPT_CRATES) {
+        scan_file(&path, &mut offenders);
     }
     assert!(
         offenders.is_empty(),
-        "typography bypasses found (use ui_text / Palette::text / code_font, see ADR 0017):\n{}",
+        "typography bypasses found (use ui_text / Palette::text / code_font, see ADR 0010):\n{}",
         offenders.join("\n")
     );
-}
-
-fn visit(dir: &Path, out: &mut Vec<String>) {
-    for entry in fs::read_dir(dir).unwrap() {
-        let path = entry.unwrap().path();
-        if path.is_dir() {
-            visit(&path, out);
-        } else if path.extension().is_some_and(|e| e == "rs") {
-            scan_file(&path, out);
-        }
-    }
 }
 
 fn is_allowed(path: &Path) -> bool {
@@ -89,19 +76,13 @@ fn scan_file(path: &Path, out: &mut Vec<String>) {
         return;
     }
     let text = fs::read_to_string(path).unwrap();
-    for (n, line) in text.lines().enumerate() {
+    for (n, line) in common::production_lines(&text) {
         let trimmed = line.trim_start();
-        if trimmed.starts_with("//") {
-            continue;
-        }
-        if trimmed.starts_with("#[cfg(test)]") {
-            break;
-        }
         let banned = has_literal_text_size(line)
             || REM_UTILITIES.iter().any(|u| line.contains(u))
             || line.contains("font_family(\"mono");
         if banned {
-            out.push(format!("{}:{}: {}", path.display(), n + 1, trimmed));
+            out.push(format!("{}:{}: {}", path.display(), n, trimmed));
         }
     }
 }

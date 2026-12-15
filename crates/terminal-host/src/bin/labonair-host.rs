@@ -1,10 +1,20 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Snenjih
 
-//! `labonair-host`: the detached session host daemon (ADR 0009).
+//! `labonair-host`: the detached session host daemon (ADR 0006).
 //!
 //! Usage: `labonair-host --data-dir <path>`. Prints nothing; logs to
 //! `<data-dir>/host/host.log`.
+//!
+//! `labonair-host status [--data-dir <path>]` prints the facts of the running
+//! host and exits 0, or exits 1 when none is running. It never starts a host.
+#![cfg_attr(
+    unix,
+    expect(
+        clippy::print_stdout,
+        reason = "`labonair-host status` prints its report to stdout; that output is its interface"
+    )
+)]
 
 #[cfg(unix)]
 fn main() -> std::process::ExitCode {
@@ -13,13 +23,23 @@ fn main() -> std::process::ExitCode {
     };
     use std::process::ExitCode;
 
-    let mut args = std::env::args().skip(1);
+    let mut args = std::env::args().skip(1).peekable();
+    let status = args.next_if(|arg| arg == "status").is_some();
     let mut data_dir = None;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--data-dir" => data_dir = args.next(),
             _ => return ExitCode::from(2),
         }
+    }
+    if status {
+        let dir = data_dir
+            .map(std::path::PathBuf::from)
+            .or_else(|| dirs::data_local_dir().map(|base| base.join("Labonair")));
+        return match dir {
+            Some(dir) => print_status(&dir),
+            None => ExitCode::from(2),
+        };
     }
     let Some(data_dir) = data_dir.map(std::path::PathBuf::from) else {
         return ExitCode::from(2);
@@ -58,6 +78,9 @@ fn main() -> std::process::ExitCode {
     };
     runtime.block_on(async move {
         let mut cfg = ServerConfig::new(data_dir);
+        cfg.helper_hash = std::env::current_exe()
+            .ok()
+            .and_then(|exe| labonair_terminal_host::spawn::helper_hash(&exe));
         match labonair_terminal_host::stack::concrete_services() {
             Ok(services) => cfg = cfg.with_services(services),
             // Terminals keep working; SSH/SFTP/transfer calls are refused.
@@ -91,6 +114,36 @@ fn main() -> std::process::ExitCode {
         tracing::info!(?reason, "labonair-host exiting");
         ExitCode::SUCCESS
     })
+}
+
+/// One `key: value` line per fact; exit 0 when a host answered, else 1.
+#[cfg(unix)]
+fn print_status(data_dir: &std::path::Path) -> std::process::ExitCode {
+    use labonair_terminal_host::protocol::SkewDirection;
+    use std::process::ExitCode;
+    let Some(report) = labonair_terminal_host::spawn::host_report(data_dir) else {
+        println!("not running");
+        return ExitCode::from(1);
+    };
+    println!("running");
+    println!("version: {}", report.build_id);
+    println!("api_revision: {}", report.revision);
+    println!("pid: {}", report.pid);
+    println!("started_at: {}", report.started_at);
+    println!(
+        "helper_hash: {}",
+        report.helper_hash.as_deref().unwrap_or("unknown")
+    );
+    println!("sessions: {}", report.sessions);
+    println!(
+        "compatible: {}",
+        match report.skew {
+            None => "yes",
+            Some(SkewDirection::HostOlder) => "no (host older)",
+            Some(SkewDirection::AppOlder) => "no (app older)",
+        }
+    );
+    ExitCode::SUCCESS
 }
 
 /// stdin from /dev/null; stdout and stderr appended to the log file.

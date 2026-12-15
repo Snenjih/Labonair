@@ -5,82 +5,192 @@
 
 use std::rc::Rc;
 
-use gpui::{App, Window};
-use labonair_command_palette_core::{CommandError, CommandId, CommandResult};
-use labonair_command_palette_runtime::CommandHandlerRegistry;
-use labonair_command_palette_runtime::PaletteActionHandlerRegistry;
-use labonair_hosts::HostOpenRequest;
+use gpui::{App, Entity, Task};
+use labonair_commands::{decision_channel, Commands, Decision, DecisionReceiver};
+use labonair_commands_core::{Actor, CommandError, CommandId, CommandRegistryError, CommandResult};
+use serde::Deserialize;
+use serde_json::Value;
 
-/// Host operation used to open the canonical command-palette host picker;
-/// `true` asks for the SFTP page.
-pub type HostPickerHandler = Rc<dyn Fn(bool, &mut Window, &mut App)>;
-
-/// Composition callback that opens a saved host for a command and reports
-/// the result (unknown ids fail).
-pub type HostCommandHandler = Rc<dyn Fn(HostOpenRequest, &mut Window, &mut App) -> CommandResult>;
-
-/// Composition callback for opening a Hosts-owned connection request in the
-/// active workspace. Hosts-UI owns action decoding; Workspace owns tab state.
-pub type HostOpenHandler = Rc<dyn Fn(HostOpenRequest, &mut Window, &mut App)>;
-
-/// Register `tab::NewSsh` / `tab::NewSftp`: `{host}` opens that saved host,
-/// without it the Hosts picker opens.
-pub fn register_picker_handlers(
-    registry: &mut CommandHandlerRegistry,
-    open_picker: HostPickerHandler,
-    open_host: HostCommandHandler,
-) {
-    for (id, sftp) in [(CommandId::NewSshTab, false), (CommandId::NewSftpTab, true)] {
-        let open_picker = open_picker.clone();
-        let open_host = open_host.clone();
-        registry
-            .register_typed(id, move |args, call, window, cx| {
-                if !call.target.is_empty() {
-                    return Err(CommandError::unavailable(format!(
-                        "`{id}` does not accept an explicit target"
-                    )));
-                }
-                match args.get("host").and_then(serde_json::Value::as_str) {
-                    Some(host) if sftp => {
-                        open_host(HostOpenRequest::sftp(host.to_string()), window, cx)
-                    }
-                    Some(host) => open_host(HostOpenRequest::ssh(host.to_string()), window, cx),
-                    None => {
-                        // The picker belongs to the shell, which is busy while
-                        // it dispatches this command.
-                        let open_picker = open_picker.clone();
-                        window.defer(cx, move |window, cx| open_picker(sftp, window, cx));
-                        Ok(serde_json::Value::Null)
-                    }
-                }
-            })
-            .expect("hosts picker command handler must have a unique id");
-    }
+#[derive(Deserialize)]
+struct HostIdArgs {
+    host: String,
 }
 
-/// Register the dynamic Hosts submenu action. The injected callback is the
-/// narrow workspace boundary; no shell feature match is required.
-pub fn register_palette_action_handlers(
-    registry: &mut PaletteActionHandlerRegistry,
-    open_host: HostOpenHandler,
-) {
-    registry
-        .register(
-            labonair_hosts::command_provider::PALETTE_OWNER,
-            move |action, window, cx| {
-                let Some((host_id, sftp)) =
-                    labonair_hosts::command_provider::decode_connect_host(action)
-                else {
-                    return false;
-                };
-                let request = if sftp {
-                    HostOpenRequest::sftp(host_id.to_string())
-                } else {
-                    HostOpenRequest::ssh(host_id.to_string())
-                };
-                open_host(request, window, cx);
-                true
-            },
-        )
-        .expect("hosts palette action handler must have a unique owner");
+#[derive(Deserialize)]
+struct GroupIdArgs {
+    group: String,
+}
+
+#[derive(Deserialize)]
+struct CredentialIdArgs {
+    id: String,
+}
+
+/// Register Hosts manager operations against its shared view entity.
+pub fn register_management_commands(
+    commands: &mut Commands,
+    manager: Entity<super::HostManagerView>,
+) -> Result<(), CommandRegistryError> {
+    use labonair_hosts::command_ids as ids;
+
+    let view = manager.clone();
+    commands.register(
+        labonair_hosts::command_provider::edit_descriptor(),
+        Rc::new(move |call, cx| {
+            let args = match serde_json::from_value::<HostIdArgs>(call.args) {
+                Ok(args) => args,
+                Err(error) => return Task::ready(Err(CommandError::bad_args(error.to_string()))),
+            };
+            if call.actor == Actor::Automation {
+                return Task::ready(Err(CommandError::unavailable(
+                    "host editing requires the user interface",
+                )));
+            }
+            labonair_commands::dispatch_user(
+                cx,
+                labonair_hosts::command_provider::OPEN,
+                Value::Null,
+            );
+            let result = view
+                .update(cx, |manager, cx| manager.edit_host(&args.host, cx))
+                .map(|()| Value::Null);
+            Task::ready(result)
+        }),
+    )?;
+
+    let view = manager.clone();
+    commands.register(
+        labonair_hosts::command_provider::duplicate_descriptor(),
+        Rc::new(move |call, cx| {
+            let args = match serde_json::from_value::<HostIdArgs>(call.args) {
+                Ok(args) => args,
+                Err(error) => return Task::ready(Err(CommandError::bad_args(error.to_string()))),
+            };
+            view.update(cx, |manager, cx| manager.duplicate_command(args.host, cx))
+        }),
+    )?;
+
+    for (id, descriptor, delete) in [
+        (
+            ids::HOST_DELETE,
+            labonair_hosts::command_provider::delete_descriptor(),
+            DeleteTarget::Host,
+        ),
+        (
+            ids::HOST_DELETE_GROUP,
+            labonair_hosts::command_provider::delete_group_descriptor(),
+            DeleteTarget::Group,
+        ),
+        (
+            ids::HOST_DELETE_CREDENTIAL,
+            labonair_hosts::command_provider::delete_credential_descriptor(),
+            DeleteTarget::Credential,
+        ),
+    ] {
+        let view = manager.clone();
+        commands.register(
+            descriptor,
+            Rc::new(move |call, cx| match delete {
+                DeleteTarget::Host => {
+                    let args = match serde_json::from_value::<HostIdArgs>(call.args) {
+                        Ok(args) => args,
+                        Err(error) => {
+                            return Task::ready(Err(CommandError::bad_args(error.to_string())))
+                        }
+                    };
+                    delete_with_confirmation(
+                        view.clone(),
+                        id,
+                        args.host,
+                        call.actor,
+                        call.force,
+                        cx,
+                    )
+                }
+                DeleteTarget::Group => {
+                    let args = match serde_json::from_value::<GroupIdArgs>(call.args) {
+                        Ok(args) => args,
+                        Err(error) => {
+                            return Task::ready(Err(CommandError::bad_args(error.to_string())))
+                        }
+                    };
+                    delete_with_confirmation(
+                        view.clone(),
+                        id,
+                        args.group,
+                        call.actor,
+                        call.force,
+                        cx,
+                    )
+                }
+                DeleteTarget::Credential => {
+                    let args = match serde_json::from_value::<CredentialIdArgs>(call.args) {
+                        Ok(args) => args,
+                        Err(error) => {
+                            return Task::ready(Err(CommandError::bad_args(error.to_string())))
+                        }
+                    };
+                    delete_with_confirmation(view.clone(), id, args.id, call.actor, call.force, cx)
+                }
+            }),
+        )?;
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy)]
+enum DeleteTarget {
+    Host,
+    Group,
+    Credential,
+}
+
+fn delete_with_confirmation(
+    view: Entity<super::HostManagerView>,
+    id: CommandId,
+    target: String,
+    actor: Actor,
+    force: bool,
+    cx: &mut App,
+) -> Task<CommandResult> {
+    if actor == Actor::Automation {
+        if !force {
+            return Task::ready(Err(CommandError::confirmation_required(
+                "deleting Hosts data requires confirmation; pass `force: true` to proceed",
+            )));
+        }
+        return command_delete(view, id, target, cx);
+    }
+    let (reply, receiver) = decision_channel();
+    view.update(cx, |manager, cx| {
+        manager.request_delete(id, target.clone(), reply, cx)
+    });
+    wait_for_decision(view, id, target, receiver, cx)
+}
+
+fn wait_for_decision(
+    view: Entity<super::HostManagerView>,
+    id: CommandId,
+    target: String,
+    receiver: DecisionReceiver,
+    cx: &mut App,
+) -> Task<CommandResult> {
+    cx.spawn(async move |cx| {
+        if receiver.await != Decision::Confirmed {
+            return Err(CommandError::cancelled());
+        }
+        let task = cx
+            .update(|cx| command_delete(view, id, target, cx))
+            .map_err(|_| CommandError::unavailable("the application is shutting down"))?;
+        task.await
+    })
+}
+
+fn command_delete(
+    view: Entity<super::HostManagerView>,
+    id: CommandId,
+    target: String,
+    cx: &mut App,
+) -> Task<CommandResult> {
+    view.update(cx, |manager, cx| manager.delete_command(id, target, cx))
 }

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Snenjih
 
-//! Pane adapters (R10-002, ADR 0005).
+//! Pane adapters (ADR 0002).
 //!
 //! Every tab is a pane group and every leaf of its tree is a pane of some
 //! [`PaneKind`]. Capability crates keep owning their views; this module is the
@@ -9,10 +9,10 @@
 //! a title / icon / dirty marker / bar slot ([`PaneSpec`]), a body element,
 //! focus, `can_split` and `split_clone`, and teardown. One file per kind:
 //! [`terminal`], [`editor`], [`preview`], [`sftp`] and [`singleton`] (git
-//! graph, diffs, keymap, hosts).
+//! graph, diffs and onboarding).
 //!
 //! Pane ids and tab ids come from one process-wide counter
-//! ([`crate::pane::next_id`]), so the legacy per-id maps on `Workspace`
+//! ([`crate::pane::next_id`]), so the per-id maps on `Workspace`
 //! (`panes`, `editors`, `sftp_views`, ...) are now keyed by pane
 //! id: a tab's first pane simply reuses the tab id as its pane id, further
 //! panes get fresh ids. An editor document is shared between panes: the
@@ -32,7 +32,6 @@ use labonair_ui_kit::TabIcon;
 
 use crate::pane::{PaneId, WorkspaceLayout};
 use crate::pane_kind::{PaneKind, PaneMeta};
-use crate::tabs::TabKind;
 use crate::Workspace;
 
 /// Which document a (non-first) editor pane shows and which view group of it
@@ -102,24 +101,26 @@ impl Workspace {
     /// The kind of `pane`. Registered metadata wins; otherwise the kind is
     /// inferred from the view map that holds the pane (and registered).
     pub(crate) fn pane_kind(&self, pane: PaneId, cx: &App) -> PaneKind {
-        if let Some(kind) = self.pane_meta.kind(pane) {
+        if let Some(kind) = self.panes.meta(pane).map(|m| m.kind) {
             return kind;
         }
         self.infer_pane_kind(pane, cx)
     }
 
     fn infer_pane_kind(&self, pane: PaneId, cx: &App) -> PaneKind {
-        if self.panes.contains_key(&pane) {
+        if self.panes.terminal(pane).is_some() {
             PaneKind::Terminal
-        } else if self.editors.contains_key(&pane) || self.editor_aliases.contains_key(&pane) {
+        } else if self.editors.contains_key(&pane)
+            || self.panes.record(pane).is_some_and(|r| r.alias.is_some())
+        {
             PaneKind::Editor
-        } else if self.sftp_views.contains_key(&pane) {
+        } else if self.panes.sftp(pane).is_some() {
             PaneKind::Sftp
         } else {
             self.tabs
                 .read(cx)
                 .get(pane)
-                .map(|tab| PaneKind::from(tab.kind))
+                .map(|tab| tab.kind)
                 .unwrap_or(PaneKind::Terminal)
         }
     }
@@ -131,31 +132,31 @@ impl Workspace {
             let Some(tab) = self.tabs.read(cx).get(tab_id) else {
                 return;
             };
-            if tab.kind == TabKind::Workspace {
+            if tab.kind == PaneKind::Terminal {
                 return;
             }
-            let kind = PaneKind::from(tab.kind);
-            self.pane_meta.insert(tab_id, PaneMeta::new(kind));
+            let kind = tab.kind;
+            self.panes.set_meta(tab_id, PaneMeta::new(kind));
             self.layouts.insert(tab_id, WorkspaceLayout::new(tab_id));
             return;
         }
         let panes = self.tab_pane_ids(tab_id);
         for pane in panes {
-            if !self.pane_meta.contains(pane) {
+            if self.panes.meta(pane).is_none() {
                 let kind = self.infer_pane_kind(pane, cx);
-                self.pane_meta.insert(pane, PaneMeta::new(kind));
+                self.panes.set_meta(pane, PaneMeta::new(kind));
             }
         }
     }
 
     /// Register a freshly created pane's kind.
     pub(crate) fn register_pane(&mut self, pane: PaneId, kind: PaneKind) {
-        self.pane_meta.insert(pane, PaneMeta::new(kind));
+        self.panes.set_meta(pane, PaneMeta::new(kind));
     }
 
     /// The slot (owning pane id) of the editor document shown by `pane`.
     pub(crate) fn editor_slot_of_pane(&self, pane: PaneId) -> Option<u64> {
-        if let Some(binding) = self.editor_aliases.get(&pane) {
+        if let Some(binding) = self.panes.record(pane).and_then(|r| r.alias.as_ref()) {
             return Some(binding.slot);
         }
         self.editors.contains_key(&pane).then_some(pane)
@@ -167,7 +168,7 @@ impl Workspace {
         pane: PaneId,
         cx: &App,
     ) -> Option<(Entity<EditorView>, EditorGroupId)> {
-        if let Some(binding) = self.editor_aliases.get(&pane) {
+        if let Some(binding) = self.panes.record(pane).and_then(|r| r.alias.as_ref()) {
             return self
                 .editors
                 .get(&binding.slot)
@@ -211,11 +212,11 @@ impl Workspace {
         cx: &App,
     ) -> Option<PaneId> {
         if let Some((pane, _)) = self
-            .editor_aliases
-            .iter()
-            .find(|(_, b)| b.slot == slot && b.group == group)
+            .panes
+            .records()
+            .find(|(_, r)| r.alias.is_some_and(|b| b.slot == slot && b.group == group))
         {
-            return Some(*pane);
+            return Some(pane);
         }
         let view = self.editors.get(&slot)?;
         (view.read(cx).first_group() == group).then_some(slot)
@@ -233,13 +234,8 @@ impl Workspace {
             dirty: false,
             trailing: None,
         };
-        match kind {
-            PaneKind::Terminal => self.terminal_pane_spec(pane, cx, &mut spec),
-            PaneKind::Editor => self.editor_pane_spec(pane, cx, &mut spec),
-            PaneKind::Sftp => self.sftp_pane_spec(pane, cx, &mut spec),
-            _ => self.singleton_pane_spec(pane, cx, &mut spec),
-        }
-        if let Some(label) = self.pane_labels.get(&pane) {
+        self.describe_pane(pane, cx, &mut spec);
+        if let Some(label) = self.panes.record(pane).and_then(|r| r.label.as_ref()) {
             spec.title = SharedString::from(label.clone());
         }
         spec
@@ -253,15 +249,10 @@ impl Workspace {
     /// The element showing `pane`'s content. A pane whose SSH connection is
     /// still being established shows its loading screen instead (per pane,
     /// not per tab).
-    pub(crate) fn pane_body(
-        &mut self,
-        pane: PaneId,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    pub(crate) fn pane_body(&mut self, pane: PaneId, cx: &mut Context<Self>) -> AnyElement {
         match self.pane_kind(pane, cx) {
             PaneKind::Terminal => self.terminal_pane_body(pane, cx),
-            PaneKind::Editor => self.editor_pane_body(pane, window, cx),
+            PaneKind::Editor => self.editor_pane_body(pane, cx),
             PaneKind::Sftp => self.sftp_pane_body(pane, cx),
             other => self.singleton_pane_body(pane, other, cx),
         }
@@ -271,7 +262,7 @@ impl Workspace {
     pub(crate) fn focus_pane(&mut self, pane: PaneId, window: &mut Window, cx: &mut Context<Self>) {
         match self.pane_kind(pane, cx) {
             PaneKind::Terminal => {
-                if let Some(entry) = self.panes.get(&pane) {
+                if let Some(entry) = self.panes.terminal(pane) {
                     entry.view.read(cx).focus(window);
                     return;
                 }
@@ -287,12 +278,6 @@ impl Workspace {
             }
             PaneKind::Diff => {
                 if let Some(view) = &self.project_diff {
-                    window.focus(&gpui::Focusable::focus_handle(view.read(cx), cx));
-                    return;
-                }
-            }
-            PaneKind::Keymap => {
-                if let Some(view) = &self.keymap {
                     window.focus(&gpui::Focusable::focus_handle(view.read(cx), cx));
                     return;
                 }
@@ -334,8 +319,8 @@ impl Workspace {
                 ))
             }
         }
-        if let Some(dir) = self.pane_anchors.get(&source).cloned() {
-            self.pane_anchors.insert(new_id, dir);
+        if let Some(dir) = self.panes.record(source).and_then(|r| r.anchor.clone()) {
+            self.panes.record_mut(new_id).anchor = Some(dir);
         }
         self.register_pane(new_id, kind);
         Ok(())
@@ -353,14 +338,15 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.zoom.pane_closed(pane);
-        self.retire_terminal_pane(pane, closing, cx);
-        self.retire_editor_pane(pane, cx);
-        self.retire_sftp_pane(pane, cx);
-        self.pane_meta.remove(pane);
-        self.explorer_modes.remove(&pane);
-        self.pane_anchors.remove(&pane);
-        self.pane_labels.remove(&pane);
-        self.shared_pane_ids.remove(&pane);
+        let ends = closing.and_then(|closing| self.hosted_session_to_end(pane, closing, cx));
+        let record = self.panes.remove(pane).unwrap_or_default();
+        self.retire_terminal_pane(record.terminal, record.ssh, cx);
+        self.retire_editor_pane(pane, record.alias, cx);
+        self.retire_sftp_pane(record.sftp, cx);
+        self.agent_notification_targets.retain(|_, p| *p != pane);
+        if let Some(ends) = ends {
+            self.end_hosted_session(ends, cx);
+        }
     }
 
     /// Refresh the metadata the tab label and close confirmation read.
@@ -368,8 +354,10 @@ impl Workspace {
         let panes: Vec<PaneId> = self.layouts.values().flat_map(|l| l.leaves()).collect();
         for pane in panes {
             let spec = self.pane_spec(pane, cx);
-            self.pane_meta.set_title(pane, spec.title.to_string());
-            self.pane_meta.set_dirty(pane, spec.dirty);
+            if let Some(meta) = self.panes.existing_mut(pane).and_then(|r| r.meta.as_mut()) {
+                meta.title = spec.title.to_string();
+                meta.dirty = spec.dirty;
+            }
         }
     }
 

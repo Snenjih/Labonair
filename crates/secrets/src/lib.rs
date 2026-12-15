@@ -10,10 +10,6 @@
 //! An app-managed encryption key (`enc_key.bin`, mode 0600 on Unix) is generated
 //! once on first run and reused on every subsequent start. No master password is
 //! required from the user.
-//!
-//! Frontend talks to `secrets_get`, `secrets_set`, `secrets_delete`,
-//! `secrets_get_all`, `secrets_get_encryption_enabled`, and
-//! `secrets_set_encryption_enabled`.
 
 use aes_gcm::{
     aead::{Aead, KeyInit, OsRng},
@@ -24,6 +20,13 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::Mutex;
+
+/// Service of a host's own password or key passphrase, keyed by host id.
+pub const HOST_SERVICE: &str = "labonair-app";
+/// Service of a credential's password or key passphrase, keyed by credential id.
+pub const CREDENTIAL_SERVICE: &str = "labonair-cred";
+/// Service of a host's sudo password, keyed by host id.
+pub const SUDO_SERVICE: &str = "labonair-sudo";
 
 const PLAIN_FILE: &str = "secrets.json";
 const ENC_FILE: &str = "secrets.enc";
@@ -36,6 +39,7 @@ pub struct SecretsState {
     enc_key: Mutex<Option<[u8; 32]>>,
     /// RAM-only store: nothing is ever read from or written to `data_dir`.
     memory_only: bool,
+    write_lock: Mutex<()>,
 }
 
 impl SecretsState {
@@ -45,6 +49,7 @@ impl SecretsState {
             cache: Mutex::new(None),
             enc_key: Mutex::new(None),
             memory_only: false,
+            write_lock: Mutex::new(()),
         }
     }
 
@@ -56,6 +61,7 @@ impl SecretsState {
             cache: Mutex::new(Some(HashMap::new())),
             enc_key: Mutex::new(None),
             memory_only: true,
+            write_lock: Mutex::new(()),
         }
     }
 }
@@ -115,36 +121,8 @@ fn get_enc_key(state: &SecretsState) -> Result<[u8; 32], String> {
 // ── File helpers ─────────────────────────────────────────────────────────────
 
 /// Write bytes to a file atomically, mode 0600 on Unix.
-fn write_protected(path: &PathBuf, data: &[u8]) -> Result<(), String> {
-    use std::io::Write;
-    let tmp = path.with_extension("tmp");
-
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        let mut f = fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(&tmp)
-            .map_err(|e| e.to_string())?;
-        f.write_all(data).map_err(|e| e.to_string())?;
-        f.sync_all().map_err(|e| e.to_string())?;
-    }
-    #[cfg(not(unix))]
-    {
-        let mut f = fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .open(&tmp)
-            .map_err(|e| e.to_string())?;
-        f.write_all(data).map_err(|e| e.to_string())?;
-        f.sync_all().map_err(|e| e.to_string())?;
-    }
-    fs::rename(&tmp, path).map_err(|e| e.to_string())?;
-    Ok(())
+fn write_protected(path: &std::path::Path, data: &[u8]) -> Result<(), String> {
+    labonair_util::fs::atomic_write(path, data, Some(0o600)).map_err(|e| e.to_string())
 }
 
 // ── Encryption / decryption ───────────────────────────────────────────────────
@@ -224,7 +202,24 @@ where
     if guard.is_none() {
         *guard = Some(read_map(state)?);
     }
-    Ok(f(guard.as_mut().expect("initialized above")))
+    let Some(map) = guard.as_mut() else {
+        return Err("secrets cache was not initialized".to_string());
+    };
+    Ok(f(map))
+}
+
+/// Change the store and persist it as one step, so concurrent writers cannot
+/// overwrite each other's entries.
+fn change_map(
+    state: &SecretsState,
+    change: impl FnOnce(&mut HashMap<String, String>),
+) -> Result<(), String> {
+    let _guard = labonair_util::sync::lock(&state.write_lock);
+    let snapshot = with_cache(state, |m| {
+        change(m);
+        m.clone()
+    })?;
+    write_map(state, &snapshot)
 }
 
 fn invalidate_cache(state: &SecretsState) {
@@ -239,8 +234,6 @@ fn invalidate_cache(state: &SecretsState) {
 fn composite_key(service: &str, account: &str) -> String {
     format!("{}::{}", service, account)
 }
-
-// ── Tauri commands ────────────────────────────────────────────────────────────
 
 pub async fn secrets_get(
     state: &SecretsState,
@@ -257,44 +250,7 @@ pub async fn secrets_set(
     account: String,
     password: String,
 ) -> Result<(), String> {
-    let k = composite_key(&service, &account);
-    with_cache(state, |m| {
-        m.insert(k, password);
-    })?;
-    let snapshot = {
-        let guard = state.cache.lock().map_err(|e| e.to_string())?;
-        guard.as_ref().cloned().unwrap_or_default()
-    };
-    write_map(state, &snapshot)
-}
-
-pub async fn secrets_delete(
-    state: &SecretsState,
-    service: String,
-    account: String,
-) -> Result<(), String> {
-    let k = composite_key(&service, &account);
-    with_cache(state, |m| {
-        m.remove(&k);
-    })?;
-    let snapshot = {
-        let guard = state.cache.lock().map_err(|e| e.to_string())?;
-        guard.as_ref().cloned().unwrap_or_default()
-    };
-    write_map(state, &snapshot)
-}
-
-pub async fn secrets_get_all(
-    state: &SecretsState,
-    service: String,
-    accounts: Vec<String>,
-) -> Result<Vec<Option<String>>, String> {
-    with_cache(state, |m| {
-        accounts
-            .iter()
-            .map(|a| m.get(&composite_key(&service, a)).cloned())
-            .collect()
-    })
+    store_password(state, &service, &account, &password)
 }
 
 /// Returns whether AES-256-GCM encryption is currently enabled.
@@ -303,11 +259,12 @@ pub async fn secrets_get_encryption_enabled(state: &SecretsState) -> Result<bool
 }
 
 /// Enable or disable AES-256-GCM encryption.
-/// Migrates the existing store to the new format atomically.
+/// Re-encodes the existing store in the new mode atomically.
 pub async fn secrets_set_encryption_enabled(
     state: &SecretsState,
     enabled: bool,
 ) -> Result<(), String> {
+    let _guard = labonair_util::sync::lock(&state.write_lock);
     let currently = is_encryption_enabled(state);
     if currently == enabled {
         return Ok(());
@@ -336,47 +293,6 @@ pub async fn secrets_set_encryption_enabled(
     Ok(())
 }
 
-// ── Keychain migration (nexum-* → labonair-*) ────────────────────────────────
-
-/// Migrate all stored secrets from old nexum-* service names to labonair-*.
-/// Called once on first launch after the rename. Safe to call multiple times
-/// (subsequent calls are no-ops because old keys will already be gone).
-#[allow(dead_code)] // wired into app startup by a later task
-pub fn migrate_service_names(state: &SecretsState) {
-    let renames = [
-        ("nexum-app", "labonair-app"),
-        ("nexum-cred", "labonair-cred"),
-        ("nexum-sudo", "labonair-sudo"),
-    ];
-    // Read the current map; skip silently on error (first run, empty store, etc.)
-    let Ok(mut map) = read_map(state) else {
-        return;
-    };
-    let mut changed = false;
-    for (old_svc, new_svc) in &renames {
-        let old_prefix = format!("{}::", old_svc);
-        let new_prefix = format!("{}::", new_svc);
-        // Collect keys that need renaming (avoid mutating while iterating).
-        let to_rename: Vec<String> = map
-            .keys()
-            .filter(|k| k.starts_with(&old_prefix))
-            .cloned()
-            .collect();
-        for old_key in to_rename {
-            let new_key = format!("{}{}", new_prefix, &old_key[old_prefix.len()..]);
-            if let Some(value) = map.remove(&old_key) {
-                map.insert(new_key, value);
-                changed = true;
-            }
-        }
-    }
-    if changed {
-        let _ = write_map(state, &map);
-        // Invalidate the in-memory cache so subsequent reads see the new keys.
-        invalidate_cache(state);
-    }
-}
-
 // ── Internal helpers for Rust callers (db.rs, client.rs) ─────────────────────
 
 pub fn store_password(
@@ -386,26 +302,16 @@ pub fn store_password(
     password: &str,
 ) -> Result<(), String> {
     let k = composite_key(service, account);
-    with_cache(state, |m| {
+    change_map(state, |m| {
         m.insert(k, password.to_string());
-    })?;
-    let snapshot = {
-        let guard = state.cache.lock().map_err(|e| e.to_string())?;
-        guard.as_ref().cloned().unwrap_or_default()
-    };
-    write_map(state, &snapshot)
+    })
 }
 
 pub fn delete_password(state: &SecretsState, service: &str, account: &str) -> Result<(), String> {
     let k = composite_key(service, account);
-    with_cache(state, |m| {
+    change_map(state, |m| {
         m.remove(&k);
-    })?;
-    let snapshot = {
-        let guard = state.cache.lock().map_err(|e| e.to_string())?;
-        guard.as_ref().cloned().unwrap_or_default()
-    };
-    write_map(state, &snapshot)
+    })
 }
 
 pub fn get_password(
@@ -437,10 +343,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!(
             "labonair-secrets-{label}-{}-{}",
             std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .expect("system time must be after the Unix epoch")
-                .as_nanos()
+            uuid::Uuid::new_v4()
         ));
         std::fs::create_dir_all(&dir).expect("test directory must be creatable");
         dir
@@ -500,5 +403,30 @@ mod tests {
         assert!(dir.join(PLAIN_FILE).is_file());
 
         std::fs::remove_dir_all(dir).expect("test directory must be removable");
+    }
+}
+
+#[cfg(test)]
+mod concurrency_tests {
+    use super::*;
+
+    #[test]
+    fn concurrent_writes_keep_every_entry() {
+        let dir = std::env::temp_dir().join(format!("labonair-secrets-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let state = SecretsState::new(dir.clone());
+        std::thread::scope(|scope| {
+            for i in 0..16 {
+                let state = &state;
+                scope.spawn(move || store_password(state, "s", &i.to_string(), "p").unwrap());
+            }
+        });
+        let reopened = SecretsState::new(dir.clone());
+        for i in 0..16 {
+            assert!(get_password(&reopened, "s", &i.to_string())
+                .unwrap()
+                .is_some());
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

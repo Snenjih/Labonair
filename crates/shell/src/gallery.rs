@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Snenjih
 
 //! Component gallery — a debug-only window that renders every `ui-kit`
-//! primitive across its variants, sizes and states (T20-004).
+//! primitive across its variants, sizes and states.
 //!
 //! Opened from the command palette's debug-only "Open Component Gallery" row,
 //! which calls
@@ -17,9 +17,8 @@
 //! tints, the min/max clamp of `NumberField`, the open/closed chevron of
 //! `Disclosure`. The theme switch at the top flips the live
 //! [`labonair_theme::ThemeStore`] preference, so every primitive below
-//! re-renders in Light or Dark. Moved from `labonair-ui-kit` to
-//! `labonair-shell` in R08-008 (it holds an `Entity<ThemeStore>`, a runtime
-//! type the foundation crate no longer sees).
+//! re-renders in Light or Dark. The gallery lives in `labonair-shell` because it
+//! holds an `Entity<ThemeStore>`, a runtime type the foundation crates do not see.
 
 use std::time::Instant;
 
@@ -38,12 +37,13 @@ use labonair_ui_kit::{
     divider, floating_tab_strip, h_stack, icon_button, indicator, kbd_row, keybinding_hint,
     list_header, menu_card_preview, modal_overlay_with_exit, number_field, pane_bar, pane_frame,
     preview_tile, preview_tile_group, segmented_control, select_trigger, settings_group,
-    settings_row, slider, slider_control, slider_row, switch, tab_drop_marker, tab_group_gap,
-    tab_item, text_field_surface, Axis, ButtonSize, ButtonVariant, CategoryIcon, ColorSchemeChoice,
-    IconButtonShape, IconName, IndicatorSize, InterfaceStyleChoice, ListItem, MenuItem, MotionExt,
-    MotionLevel, MotionPrefs, Palette, PaneAction, PaneLayoutStyle, Presence, PresenceStep,
-    PreviewKind, SegmentSize, SegmentVariant, Severity, SliderState, TabDropSide, TabIcon,
-    TabLayout, TabStyle, TextFieldState, TileMock,
+    settings_row, slider, slider_control, slider_row, state_bar, state_screen, switch,
+    tab_drop_marker, tab_group_gap, tab_item, text_field_surface, Axis, ButtonSize, ButtonVariant,
+    CategoryIcon, ColorSchemeChoice, IconButtonShape, IconName, IndicatorSize,
+    InterfaceStyleChoice, ListItem, MenuItem, MotionExt, MotionLevel, MotionPrefs, Palette,
+    PaneAction, PaneLayoutStyle, Presence, PresenceStep, PreviewKind, SegmentSize, SegmentVariant,
+    Severity, SliderScale, SliderState, TabDropSide, TabIcon, TabLayout, TabStyle, TextFieldState,
+    TileMock,
 };
 
 fn noop_tab_activate(_: &mut Window, _: &mut App) {}
@@ -81,13 +81,8 @@ pub struct Gallery {
 impl Gallery {
     pub fn new(theme: Entity<ThemeStore>, cx: &mut Context<Self>) -> Self {
         cx.observe(&theme, |_, _, cx| cx.notify()).detach();
-        let slider = cx.new(|_| {
-            SliderState::new()
-                .min(0.0)
-                .max(100.0)
-                .step(1.0)
-                .default_value(42.0)
-        });
+        let slider = cx.new(|_| SliderState::new(SliderScale::new(0.0, 100.0, 100), 42.0));
+        cx.observe(&slider, |_, _, cx| cx.notify()).detach();
         Self {
             theme,
             disclosure_open: true,
@@ -255,6 +250,7 @@ impl Render for Gallery {
                             .child(self.render_slider(c))
                             .child(self.render_select(c))
                             .child(self.render_banner(c))
+                            .child(self.render_state_notices(c))
                             .child(self.render_kbd(c))
                             .child(self.render_context_menu(c))
                             .child(self.render_misc(c)),
@@ -463,7 +459,7 @@ impl Gallery {
             )
             .child(
                 ListItem::new("li-sel", c)
-                    .icon(IconName::Sparkles)
+                    .icon(IconName::Sparkle)
                     .selected(true)
                     .trailing(kbd_row(["\u{2318}", "K"], c))
                     .child("Selected + trailing kbd"),
@@ -557,7 +553,7 @@ impl Gallery {
             .gap_1()
             .child(
                 tab_item("gallery-tab-editor", c, "src/main.rs")
-                    .leading(IconName::SquarePen)
+                    .leading(IconName::Pencil)
                     .selected(true)
                     .dirty(true)
                     .on_activate(noop_tab_activate)
@@ -567,7 +563,7 @@ impl Gallery {
             )
             .child(
                 tab_item("gallery-tab-preview", c, "README.md")
-                    .leading(IconName::FileText)
+                    .leading(IconName::Reader)
                     .busy(true)
                     .peek(true)
                     .on_activate(noop_tab_activate)
@@ -589,7 +585,7 @@ impl Gallery {
             .child(
                 tab_item("gallery-tab-sidebar-editor", c, "src/main.rs")
                     .layout(TabLayout::Vertical)
-                    .leading(IconName::SquarePen)
+                    .leading(IconName::Pencil)
                     .selected(true)
                     .dirty(true)
                     .on_activate(noop_tab_activate)
@@ -699,6 +695,58 @@ impl Gallery {
         section("Banner", c, body)
     }
 
+    fn render_state_notices(&self, c: Palette) -> impl IntoElement {
+        let action = |id: &'static str, label: &'static str, variant| {
+            button(id, c, variant, ButtonSize::Xs).child(label)
+        };
+        let bar = state_bar(
+            Severity::Warning,
+            c,
+            "Reconnecting to the background host (attempt 2)",
+        )
+        .action(action("gal-bar-details", "Details", ButtonVariant::Subtle))
+        .action(action("gal-bar-retry", "Try now", ButtonVariant::Filled));
+        let offer = state_bar(Severity::Info, c, "Resume `claude --continue`?")
+            .action(action("gal-offer-no", "Dismiss", ButtonVariant::Subtle))
+            .action(action("gal-offer-yes", "Resume", ButtonVariant::Filled));
+        let screen = state_screen(Severity::Warning, c, "The background host stopped")
+            .preview(
+                div()
+                    .flex()
+                    .flex_col()
+                    .child("$ cargo build")
+                    .child("   Compiling labonair v1.0.0"),
+            )
+            .child("The session ended with it. The pane reattaches by itself.")
+            .log(
+                action("gal-screen-logtoggle", "Show log", ButtonVariant::Subtle),
+                None,
+            )
+            .action(action("gal-screen-log", "Show log", ButtonVariant::Subtle))
+            .action(action(
+                "gal-screen-close",
+                "Close pane",
+                ButtonVariant::Outlined,
+            ))
+            .action(action(
+                "gal-screen-start",
+                "Start host + resume session",
+                ButtonVariant::Action,
+            ));
+        section(
+            "State notices",
+            c,
+            div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .w_full()
+                .child(bar)
+                .child(offer)
+                .child(div().relative().w_full().h(px(420.0)).child(screen)),
+        )
+    }
+
     fn render_kbd(&self, c: Palette) -> impl IntoElement {
         section(
             "Kbd / KeybindingHint",
@@ -789,7 +837,7 @@ impl Gallery {
     }
 }
 
-/// R10-002 foundation demos: floating tabs, pane chrome, Settings widgets and
+/// Foundation demos: floating tabs, pane chrome, Settings widgets and
 /// the motion engine.
 impl Gallery {
     fn motion(&self, cx: &Context<Self>) -> MotionPrefs {
@@ -833,7 +881,7 @@ impl Gallery {
                 block(
                     "gf-selected",
                     "src/main.rs",
-                    IconName::SquarePen,
+                    IconName::Pencil,
                     TabLayout::Horizontal,
                 )
                 .selected(true)
@@ -882,7 +930,7 @@ impl Gallery {
                 block(
                     "gf-v-selected",
                     "src/main.rs",
-                    IconName::SquarePen,
+                    IconName::Pencil,
                     TabLayout::Vertical,
                 )
                 .selected(true)
@@ -903,7 +951,7 @@ impl Gallery {
                 block(
                     "gf-v-readme",
                     "README.md",
-                    IconName::FileText,
+                    IconName::Reader,
                     TabLayout::Vertical,
                 )
                 .render(),
@@ -975,21 +1023,33 @@ impl Gallery {
                 .h(px(120.0))
                 .bg(c.toolbar_bg)
                 .child(
-                    pane_frame(SharedString::from(format!("gp-{tag}-fa")), c, style, true)
-                        .flex_1()
-                        .child(focused)
-                        .child(div().p_2().text_color(c.muted).child("Focused pane")),
+                    pane_frame(
+                        SharedString::from(format!("gp-{tag}-fa")),
+                        c,
+                        style,
+                        true,
+                        c.pane_focused,
+                    )
+                    .flex_1()
+                    .child(focused)
+                    .child(div().p_2().text_color(c.muted).child("Focused pane")),
                 )
                 .child(
-                    pane_frame(SharedString::from(format!("gp-{tag}-fb")), c, style, false)
-                        .flex_1()
-                        .child(singleton)
-                        .child(
-                            div()
-                                .p_2()
-                                .text_color(c.muted)
-                                .child("Singleton (no split)"),
-                        ),
+                    pane_frame(
+                        SharedString::from(format!("gp-{tag}-fb")),
+                        c,
+                        style,
+                        false,
+                        c.pane,
+                    )
+                    .flex_1()
+                    .child(singleton)
+                    .child(
+                        div()
+                            .p_2()
+                            .text_color(c.muted)
+                            .child("Singleton (no split)"),
+                    ),
                 )
         };
         section(
@@ -1097,7 +1157,7 @@ impl Gallery {
                 c,
                 "Corner radius",
                 &self.slider,
-                "42 px",
+                format!("{:.0} px", self.slider.read(cx).value()),
             ))
             .row(
                 settings_row("gs-row-c", c, "Background opacity")
@@ -1371,7 +1431,7 @@ struct GalleryWindowRef {
 impl Global for GalleryWindowRef {}
 
 /// Open the component-gallery window (or focus it if already open). Wired to
-/// the debug-only `CommandId::OpenComponentGallery` palette row in
+/// the debug-only `CommandId::new("debug::OpenComponentGallery")` palette row in
 /// `labonair-shell`.
 pub fn open_gallery_window(cx: &mut App) {
     if let Some(handle) = cx.try_global::<GalleryWindowRef>().and_then(|w| w.handle) {
@@ -1414,6 +1474,6 @@ pub fn open_gallery_window(cx: &mut App) {
             });
             cx.activate(true);
         }
-        Err(e) => eprintln!("failed to open component gallery window: {e}"),
+        Err(e) => tracing::error!(error = %e, "failed to open component gallery window"),
     }
 }

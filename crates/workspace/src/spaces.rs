@@ -3,9 +3,8 @@
 
 //! Spaces: named, switchable groups of tabs.
 //!
-//! A workspace previously had exactly one identity (Standalone or a single
-//! Project root, see [`crate::context::WorkspaceIdentity`]) and one flat list
-//! of tabs. A *Space* is a named group of tabs plus the identity they share;
+//! A *Space* is a named group of tabs plus the identity they share (Standalone or a
+//! single Project root, see [`crate::context::WorkspaceIdentity`]);
 //! exactly one Space is visible in the tab strip at a time, but the others'
 //! tabs are not torn down — they simply aren't the ones [`crate::TabStore`]
 //! is currently handing out to the tab-strip renderer. Terminal/SSH/editor
@@ -17,14 +16,14 @@
 //! whichever Space is active at creation time (mirrors `TabStore`'s
 //! `current_space`). The local [`SpaceId`] is only a process-local handle:
 //! it is allocated once per shared id and never reassigned or reused
-//! (ADR 0027). `DEFAULT_SPACE_ID` is the handle of the placeholder seeded at
+//! (ADR 0007). `DEFAULT_SPACE_ID` is the handle of the placeholder seeded at
 //! process start, which the first claimed Space adopts; it has no special
 //! status and can be closed like any other Space.
 
+use crate::pane_kind::PaneKind;
 use gpui::EventEmitter;
 
 use crate::context::WorkspaceIdentity;
-use crate::tabs::TabKind;
 
 pub type SpaceId = u64;
 
@@ -37,7 +36,7 @@ pub const DEFAULT_SPACE_ID: SpaceId = 1;
 #[derive(Debug, Clone, PartialEq)]
 pub struct ParkedTab {
     pub shared_id: labonair_workspace_storage::TabId,
-    pub kind: TabKind,
+    pub kind: PaneKind,
     /// Terminal tab on a remote host.
     pub ssh: bool,
     pub label: String,
@@ -122,6 +121,21 @@ impl SpaceStore {
         self.spaces.iter().find(|s| s.id == id)
     }
 
+    pub(crate) fn reorder(
+        &mut self,
+        id: SpaceId,
+        index: usize,
+        cx: &mut gpui::Context<Self>,
+    ) -> bool {
+        let Some(from) = self.spaces.iter().position(|space| space.id == id) else {
+            return false;
+        };
+        let space = self.spaces.remove(from);
+        self.spaces.insert(index.min(self.spaces.len()), space);
+        cx.notify();
+        true
+    }
+
     pub fn len(&self) -> usize {
         self.spaces.len()
     }
@@ -133,7 +147,7 @@ impl SpaceStore {
     /// Create a new space and return its id. Does not switch to it — the
     /// caller (`Workspace::create_space_from_project` /
     /// `create_space_standalone`) does that as a separate, explicit step.
-    pub fn create(
+    pub(crate) fn create(
         &mut self,
         name: impl Into<String>,
         identity: WorkspaceIdentity,
@@ -162,7 +176,7 @@ impl SpaceStore {
     /// `DEFAULT_SPACE_ID`) rather than creating a second space, or creates a
     /// fresh space for every subsequent snapshot entry. Returns the id the
     /// entry ended up at.
-    pub fn restore_entry(
+    pub(crate) fn restore_entry(
         &mut self,
         is_first: bool,
         shared_id: labonair_workspace_storage::SpaceId,
@@ -201,7 +215,7 @@ impl SpaceStore {
     }
 
     /// Record every Space's saved tabs, so unjoined Spaces can list them.
-    pub fn set_stored_tabs(
+    pub(crate) fn set_stored_tabs(
         &mut self,
         stored: &[labonair_workspace_storage::StoredSpace],
         cx: &mut gpui::Context<Self>,
@@ -226,6 +240,19 @@ impl SpaceStore {
         }
     }
 
+    /// Give a Space created here the identity the server assigned to it.
+    pub(crate) fn rebind_shared(
+        &mut self,
+        id: SpaceId,
+        shared_id: labonair_workspace_storage::SpaceId,
+        cx: &mut gpui::Context<Self>,
+    ) {
+        if let Some(space) = self.spaces.iter_mut().find(|space| space.id == id) {
+            space.shared_id = shared_id;
+            cx.notify();
+        }
+    }
+
     pub fn find_shared(&self, id: labonair_workspace_storage::SpaceId) -> Option<&Space> {
         self.spaces.iter().find(|space| space.shared_id == id)
     }
@@ -235,7 +262,7 @@ impl SpaceStore {
     /// Space adopts the seeded placeholder's, any other new Space gets a fresh
     /// one. Ids are never reassigned by catalog position. Only the claimed
     /// Space is marked loaded; the others require an explicit join.
-    pub fn hydrate_shared(
+    pub(crate) fn hydrate_shared(
         &mut self,
         summaries: &[labonair_workspace_storage::SpaceSummary],
         active: labonair_workspace_storage::SpaceId,
@@ -295,7 +322,7 @@ impl SpaceStore {
         active_id
     }
 
-    pub fn update_shared_summary(
+    pub(crate) fn update_shared_summary(
         &mut self,
         summary: &labonair_workspace_storage::SpaceSummary,
         cx: &mut gpui::Context<Self>,
@@ -314,7 +341,7 @@ impl SpaceStore {
         }
     }
 
-    pub fn upsert_shared_summary(
+    pub(crate) fn upsert_shared_summary(
         &mut self,
         summary: &labonair_workspace_storage::SpaceSummary,
         cx: &mut gpui::Context<Self>,
@@ -350,7 +377,7 @@ impl SpaceStore {
         cx.notify();
     }
 
-    pub fn set_shared_loaded(
+    pub(crate) fn set_shared_loaded(
         &mut self,
         id: labonair_workspace_storage::SpaceId,
         loaded: bool,
@@ -391,7 +418,7 @@ impl SpaceStore {
     /// Reconcile with the catalog: upsert every summary and drop catalogued
     /// Spaces that no longer exist (deleted elsewhere). Returns the dropped
     /// ones so the caller can tear down any tabs; they are never resurrected.
-    pub fn sync_catalog(
+    pub(crate) fn sync_catalog(
         &mut self,
         summaries: &[labonair_workspace_storage::SpaceSummary],
         cx: &mut gpui::Context<Self>,
@@ -421,14 +448,19 @@ impl SpaceStore {
         }
     }
 
-    pub fn rename(&mut self, id: SpaceId, name: impl Into<String>, cx: &mut gpui::Context<Self>) {
+    pub(crate) fn rename(
+        &mut self,
+        id: SpaceId,
+        name: impl Into<String>,
+        cx: &mut gpui::Context<Self>,
+    ) {
         if let Some(space) = self.spaces.iter_mut().find(|s| s.id == id) {
             space.name = name.into();
             cx.notify();
         }
     }
 
-    pub fn set_identity(
+    pub(crate) fn set_identity(
         &mut self,
         id: SpaceId,
         identity: WorkspaceIdentity,
@@ -441,7 +473,7 @@ impl SpaceStore {
     }
 
     /// Make `id` the active space (no-op if unknown or already active).
-    pub fn set_active(&mut self, id: SpaceId, cx: &mut gpui::Context<Self>) {
+    pub(crate) fn set_active(&mut self, id: SpaceId, cx: &mut gpui::Context<Self>) {
         if self.active_id == id || !self.spaces.iter().any(|s| s.id == id) {
             return;
         }
@@ -450,15 +482,30 @@ impl SpaceStore {
         cx.notify();
     }
 
-    pub fn record_last_active_tab(&mut self, id: SpaceId, tab_id: Option<u64>) {
+    pub(crate) fn record_last_active_tab(&mut self, id: SpaceId, tab_id: Option<u64>) {
         if let Some(space) = self.spaces.iter_mut().find(|s| s.id == id) {
             space.last_active_tab = tab_id;
         }
     }
 
+    /// Remember `outgoing_tab` for `outgoing`, activate `target`, and return
+    /// the tab to resume there. Read after recording: with `outgoing ==
+    /// target` (startup) the just-recorded tab is the one to keep.
+    pub(crate) fn switch_recording(
+        &mut self,
+        outgoing: SpaceId,
+        outgoing_tab: Option<u64>,
+        target: SpaceId,
+        cx: &mut gpui::Context<Self>,
+    ) -> Option<u64> {
+        self.record_last_active_tab(outgoing, outgoing_tab);
+        self.set_active(target, cx);
+        self.get(target)?.last_active_tab
+    }
+
     /// Remove a space from the local list (any Space, including the first).
     /// Returns it so the caller can tear down its tabs. Ids are not reused.
-    pub fn close(&mut self, id: SpaceId, cx: &mut gpui::Context<Self>) -> Option<Space> {
+    pub(crate) fn close(&mut self, id: SpaceId, cx: &mut gpui::Context<Self>) -> Option<Space> {
         let idx = self.spaces.iter().position(|s| s.id == id)?;
         let removed = self.spaces.remove(idx);
         self.ensure_active_exists();
@@ -527,6 +574,17 @@ mod tests {
     }
 
     #[gpui::test]
+    fn switching_to_the_active_space_keeps_its_active_tab(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let store = cx.new(|_| SpaceStore::new());
+            store.update(cx, |s, cx| {
+                let resumed = s.switch_recording(DEFAULT_SPACE_ID, Some(7), DEFAULT_SPACE_ID, cx);
+                assert_eq!(resumed, Some(7));
+            });
+        });
+    }
+
+    #[gpui::test]
     fn rename_and_retarget(cx: &mut TestAppContext) {
         cx.update(|cx| {
             let store = cx.new(|_| SpaceStore::new());
@@ -582,6 +640,7 @@ mod tests {
             last_used_sequence: 0,
             participant_count: 1,
             tab_count: 0,
+            revision: 0,
         }
     }
 
@@ -614,9 +673,8 @@ mod tests {
         use labonair_workspace_storage::{SpaceId as Shared, StoredSpace, StoredTab, TabId};
         let tab = |title: Option<&str>, kind: &str, state: serde_json::Value| StoredTab {
             id: TabId::new(),
-            payload: serde_json::json!({"version": 1, "title": title, "tree": {"root": {
-                "type": "pane", "id": labonair_workspace_storage::PaneId::new(),
-                "kind": kind, "state": state}}}),
+            payload: serde_json::json!({"title": title, "tree": {"root": {
+                "type": "pane", "id": 1, "kind": kind, "state": state}}}),
             scrollback_keys: Vec::new(),
         };
         cx.update(|cx| {
@@ -652,7 +710,7 @@ mod tests {
                 assert!(!other.loaded);
                 let labels: Vec<_> = other.parked_tabs.iter().map(|t| t.label.as_str()).collect();
                 assert_eq!(labels, ["logs", "app", "main.rs"]);
-                assert_eq!(other.parked_tabs[2].kind, TabKind::Editor);
+                assert_eq!(other.parked_tabs[2].kind, PaneKind::Editor);
             });
         });
     }

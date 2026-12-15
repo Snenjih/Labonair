@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Snenjih
 
 //! Pure model behind the forward editor: string fields, validation, spec
-//! conversion, public-bind warning and the live diagram (ADR 0016 §4).
+//! conversion, public-bind warning and the live diagram (ADR 0009).
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -233,7 +233,10 @@ impl ForwardDraft {
 
 /// What the editor asks the workspace to do.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[allow(clippy::large_enum_variant)] // one-shot UI event, never stored in bulk
+#[allow(
+    clippy::large_enum_variant,
+    reason = "one-shot UI event, never stored in bulk"
+)]
 pub enum ForwardEditorEvent {
     Submit {
         spec: ForwardSpec,

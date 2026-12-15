@@ -75,11 +75,10 @@ impl Osc133Capture {
         self.parser.advance(&mut self.performer, chunk);
     }
 
-    /// `Some(exit_code)` once an OSC 133 `D` marker has been seen — the outer
-    /// `Option` is "has the command finished", the inner one is "did the
-    /// marker actually carry a parseable exit code" (a bare `D` means
-    /// finished with an unknown code, matching the frontend's tolerance in
-    /// `osc-handlers.ts`).
+    /// `Some(exit_code)` once an OSC 133 `D` marker has been seen. The outer
+    /// `Option` is "has the command finished", the inner one is "did the marker
+    /// carry a parseable exit code" (a bare `D` means finished with an unknown
+    /// code).
     pub fn finished(&self) -> Option<Option<i32>> {
         if self.performer.done {
             Some(self.performer.exit_code)

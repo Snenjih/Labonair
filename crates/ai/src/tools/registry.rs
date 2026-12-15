@@ -1,12 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Snenjih
 
-//! The tool interface + registry + the built-in tool set (T11-004).
+//! The tool interface + registry + the built-in tool set.
 //!
-//! Port of `reference-src/src/modules/ai/tools/*`. Each [`Tool`] carries its
-//! name, model-facing description, JSON-Schema input, an `needs_approval` flag,
-//! and its execution logic. [`ToolRegistry::builtin`] assembles the full set
-//! the provider advertises to the model.
+//! Each [`Tool`] carries its name, model-facing description, JSON-Schema input,
+//! an `needs_approval` flag, and its execution logic. [`ToolRegistry::builtin`]
+//! assembles the full set the provider advertises to the model.
 
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
@@ -63,11 +62,11 @@ impl ToolContext {
     }
 
     fn cache_has(&self, path: &str) -> bool {
-        self.read_cache.lock().unwrap().contains(path)
+        labonair_util::sync::lock(&self.read_cache).contains(path)
     }
 
     fn cache_add(&self, path: String) {
-        self.read_cache.lock().unwrap().insert(path);
+        labonair_util::sync::lock(&self.read_cache).insert(path);
     }
 
     fn cwd(&self) -> Option<String> {
@@ -829,7 +828,7 @@ impl Tool for TodoWrite {
             .find(|t| t.status == TodoStatus::InProgress)
             .map(|t| t.title.clone());
         let count = todos.len();
-        match ctx.todos.lock().unwrap().set_todos(&ctx.session_id, todos) {
+        match labonair_util::sync::lock(&ctx.todos).set_todos(&ctx.session_id, todos) {
             Ok(()) => json!({ "ok": true, "count": count, "inProgress": in_progress }),
             Err(e) => err(e),
         }

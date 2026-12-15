@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Snenjih
 
-//! Editor-owned command ids (ADR 0018). The persisted names are the identity;
+//! Editor-owned command ids (ADR 0005). The persisted names are the identity;
 //! `editor::*` ids resolve through the command registry, not core.
 
-use labonair_command_palette_core::CommandId;
+use labonair_commands_core::CommandId;
 
 pub const ADD_CURSOR: CommandId = CommandId::new("editor::AddCursor");
 pub const ADD_CURSOR_ABOVE: CommandId = CommandId::new("editor::AddCursorAbove");
-// Editor language mode / syntax / language-server sub-page.
-pub const CHANGE_LANGUAGE: CommandId = CommandId::new("editor::ChangeLanguage");
 pub const CODE_ACTION: CommandId = CommandId::new("editor::CodeAction");
 pub const DELETE_LINE: CommandId = CommandId::new("editor::DeleteLine");
 pub const DELETE_TO_BEGINNING_OF_LINE: CommandId =
@@ -44,7 +42,7 @@ pub const GO_FORWARD: CommandId = CommandId::new("editor::GoForward");
 pub const GO_TO_DECLARATION: CommandId = CommandId::new("editor::GoToDeclaration");
 pub const GO_TO_DEFINITION: CommandId = CommandId::new("editor::GoToDefinition");
 pub const GO_TO_IMPLEMENTATION: CommandId = CommandId::new("editor::GoToImplementation");
-pub const GO_TO_LINE_COLUMN: CommandId = CommandId::new("editor::GoToLineColumn");
+pub const GO_TO_LINE: CommandId = CommandId::new("editor::GoToLine");
 pub const GO_TO_REFERENCES: CommandId = CommandId::new("editor::GoToReferences");
 pub const GO_TO_TYPE_DEFINITION: CommandId = CommandId::new("editor::GoToTypeDefinition");
 pub const GO_TO_WORKSPACE_SYMBOL: CommandId = CommandId::new("editor::GoToWorkspaceSymbol");
@@ -57,6 +55,7 @@ pub const MOVE_LINES_UP: CommandId = CommandId::new("editor::MoveLinesUp");
 pub const NEXT_DIAGNOSTIC: CommandId = CommandId::new("editor::NextDiagnostic");
 pub const NEXT_GIT_CHANGE: CommandId = CommandId::new("editor::NextGitChange");
 pub const NEXT_SNIPPET_TABSTOP: CommandId = CommandId::new("editor::NextSnippetTabstop");
+pub const OPEN_FILE: CommandId = CommandId::new("editor::OpenFile");
 pub const OPEN_PROJECT_DIFF: CommandId = CommandId::new("editor::OpenProjectDiff");
 pub const ORGANIZE_IMPORTS: CommandId = CommandId::new("editor::OrganizeImports");
 pub const OUTDENT: CommandId = CommandId::new("editor::Outdent");
@@ -74,6 +73,9 @@ pub const SELECT_LINE: CommandId = CommandId::new("editor::SelectLine");
 pub const SELECT_NEXT_OCCURRENCE: CommandId = CommandId::new("editor::SelectNextOccurrence");
 pub const SELECT_PREVIOUS_OCCURRENCE: CommandId =
     CommandId::new("editor::SelectPreviousOccurrence");
+pub const SET_ENCODING: CommandId = CommandId::new("editor::SetEncoding");
+pub const SET_EOL: CommandId = CommandId::new("editor::SetEol");
+pub const SET_LANGUAGE: CommandId = CommandId::new("editor::SetLanguage");
 pub const SHOW_CHARACTER_PALETTE: CommandId = CommandId::new("editor::ShowCharacterPalette");
 pub const SHOW_DIAGNOSTICS: CommandId = CommandId::new("editor::ShowDiagnostics");
 pub const SHOW_INCOMING_CALLS: CommandId = CommandId::new("editor::ShowIncomingCalls");
@@ -86,6 +88,7 @@ pub const TOGGLE_COMMENT: CommandId = CommandId::new("editor::ToggleComment");
 pub const TOGGLE_INLAY_HINTS: CommandId = CommandId::new("editor::ToggleInlayHints");
 pub const TOGGLE_PREVIEW: CommandId = CommandId::new("editor::TogglePreview");
 pub const TOGGLE_READ_ONLY: CommandId = CommandId::new("editor::ToggleReadOnly");
+pub const TOGGLE_SEARCH_SELECTION: CommandId = CommandId::new("search::ToggleSelection");
 pub const TRANSPOSE: CommandId = CommandId::new("editor::Transpose");
 pub const TRIGGER_COMPLETION: CommandId = CommandId::new("editor::TriggerCompletion");
 pub const UNDO_SELECTION: CommandId = CommandId::new("editor::UndoSelection");

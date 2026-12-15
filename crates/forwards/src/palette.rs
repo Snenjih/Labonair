@@ -1,94 +1,243 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Snenjih
 
-//! Palette contributions of the forwards owner (ADR 0016 §4): command
+//! Palette contributions of the forwards owner (ADR 0009): command
 //! metadata, pure submenu builders, the query-aware second-step rows and the
-//! typed decoding of palette actions into [`ForwardsUiEvent`]s. GPUI-free.
+//! registered-command rows and multi-step host pickers. GPUI-free.
 
 use labonair_command_palette_core::{
-    CommandDescriptor, CommandIcon, CommandId, CommandProvider, CommandSubmenu, PaletteAction,
-    SubmenuAction, SubmenuDescriptor, SubmenuItem, SubmenuSnapshot,
+    CommandSubmenu, SubmenuAction, SubmenuDescriptor, SubmenuItem, SubmenuSnapshot,
 };
-use labonair_ssh::{ForwardId, ForwardInfo};
+use labonair_commands_core::{
+    Access, ArgKind, ArgSemantics, ArgSpec, CommandDescriptor, CommandIcon, CommandId,
+    ResultSchema, Scope,
+};
+use labonair_ssh::ForwardInfo;
 
-use crate::{parse_quick, route_label, QuickSpec};
+use crate::{parse_quick, route_label};
 
-/// Typed request the forwards palette (and, later, the forwards UI) hands to
-/// the workspace, which performs it through `SshForwardService`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ForwardsUiEvent {
-    New {
-        host_id: Option<String>,
-        quick: Option<QuickSpec>,
-    },
-    Close(ForwardId),
-    Restart(ForwardId),
-    /// Start or stop a saved forward.
-    Toggle(ForwardId),
-    StopAll,
-    Manage {
-        host_id: Option<String>,
-    },
-    EditRoute {
-        host_id: String,
-    },
-    /// Copy a forward's listen address to the clipboard.
-    CopyAddress(String),
-    /// Open a forward's address in the default browser.
-    OpenInBrowser(String),
-    /// Answer the pending prompt of an `AwaitingInput` forward.
-    Prompt(ForwardId),
+/// Command that opens the editor for a new or saved forward.
+pub const OPEN_EDITOR_COMMAND: CommandId = CommandId::new("forwards::OpenEditor");
+
+fn host_arg(optional: bool) -> ArgSpec {
+    let arg = if optional {
+        ArgSpec::optional("host", ArgKind::String, "Saved SSH host id")
+    } else {
+        ArgSpec::required("host", ArgKind::String, "Saved SSH host id")
+    };
+    ArgSpec {
+        semantics: ArgSemantics::HostId,
+        ..arg
+    }
 }
 
-/// What a forwards/jump palette action asks for.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ForwardsIntent {
-    Ui(ForwardsUiEvent),
-    /// Open SSH to `host_id` through a one-off route (outermost hop first).
-    OpenSshVia {
-        host_id: String,
-        route: Vec<String>,
-    },
+fn forward_arg() -> ArgSpec {
+    ArgSpec::required("forward", ArgKind::String, "Saved port-forward id")
 }
 
-/// Palette action owner name of the forwards / jump-route capability.
-pub const PALETTE_OWNER: &str = "forwards";
-const OPEN_EDITOR: &str = "open-editor";
-const TOGGLE: &str = "toggle";
-const CLOSE: &str = "close";
-const EDIT_ROUTE: &str = "edit-route";
-const OPEN_SSH_VIA: &str = "open-ssh-via";
+fn command(
+    id: labonair_commands_core::CommandId,
+    title: &str,
+    access: Access,
+) -> CommandDescriptor {
+    CommandDescriptor::new(id, title, "Connections")
+        .with_icon(CommandIcon::Server)
+        .with_access(access)
+        .with_scope(Scope::App)
+}
 
-fn owner_action(kind: &'static str) -> PaletteAction {
-    PaletteAction::new(PALETTE_OWNER, kind)
+pub fn new_descriptor() -> CommandDescriptor {
+    command(
+        crate::command_ids::NEW,
+        "Port Forwards: New…",
+        Access::Execute,
+    )
+    .with_arg(host_arg(true))
+    .with_arg(ArgSpec::optional(
+        "quick",
+        ArgKind::String,
+        "SSH -L, -R or -D forward specification",
+    ))
+    .confirms()
+    .without_palette_row()
+    .with_result(ResultSchema::any())
+}
+
+pub fn toggle_descriptor() -> CommandDescriptor {
+    command(
+        crate::command_ids::TOGGLE,
+        "Port Forwards: Toggle",
+        Access::Change,
+    )
+    .with_arg(host_arg(false))
+    .with_arg(forward_arg())
+    .without_palette_row()
+}
+
+pub fn open_editor_command_descriptor() -> CommandDescriptor {
+    CommandDescriptor::new(OPEN_EDITOR_COMMAND, "Port Forwards: Edit", "Connections")
+        .with_arg(ArgSpec {
+            semantics: ArgSemantics::HostId,
+            ..ArgSpec::optional("host", ArgKind::String, "Saved SSH host id")
+        })
+        .with_arg(ArgSpec::optional(
+            "forward",
+            ArgKind::String,
+            "Saved port-forward id to edit; absent creates a forward",
+        ))
+        .with_arg(ArgSpec::optional(
+            "quick",
+            ArgKind::String,
+            "SSH -L, -R or -D forward specification",
+        ))
+        .with_access(Access::Change)
+        .with_scope(Scope::App)
+        .without_palette_row()
+}
+
+pub fn start_descriptor() -> CommandDescriptor {
+    command(
+        crate::command_ids::START,
+        "Port Forwards: Start",
+        Access::Execute,
+    )
+    .with_arg(host_arg(false))
+    .with_arg(forward_arg())
+    .with_result(ResultSchema::object([("forward", ResultSchema::string())]))
+    .without_palette_row()
+}
+
+pub fn start_saved_descriptor() -> CommandDescriptor {
+    command(
+        crate::command_ids::START_SAVED,
+        "Port Forwards: Start Saved…",
+        Access::Execute,
+    )
+    .with_arg(host_arg(true))
+    .without_palette_row()
+}
+
+pub fn stop_descriptor() -> CommandDescriptor {
+    command(
+        crate::command_ids::STOP,
+        "Port Forwards: Stop…",
+        Access::Execute,
+    )
+    .with_arg(ArgSpec::optional(
+        "forward",
+        ArgKind::String,
+        "Running port-forward id",
+    ))
+    .with_search_terms(&["active tunnel", "stop forwarding"])
+    .with_icon(CommandIcon::Server)
+    .without_palette_row()
+}
+
+pub fn manage_descriptor() -> CommandDescriptor {
+    command(
+        crate::command_ids::MANAGE,
+        "Port Forwards: Manage",
+        Access::Change,
+    )
+    .with_search_terms(&["forwarding rules", "tunnel settings"])
+    .with_icon(CommandIcon::Server)
+}
+
+pub fn stop_all_descriptor() -> CommandDescriptor {
+    command(
+        crate::command_ids::STOP_ALL,
+        "Port Forwards: Stop All",
+        Access::Execute,
+    )
+}
+
+pub fn delete_descriptor() -> CommandDescriptor {
+    command(
+        crate::command_ids::DELETE,
+        "Port Forwards: Delete",
+        Access::Destructive,
+    )
+    .with_arg(host_arg(false))
+    .with_arg(forward_arg())
+    .confirms()
+    .without_palette_row()
+}
+
+pub fn open_in_browser_descriptor() -> CommandDescriptor {
+    command(
+        crate::command_ids::OPEN_IN_BROWSER,
+        "Port Forwards: Open in Browser",
+        Access::Change,
+    )
+    .with_arg(forward_arg())
+    .without_palette_row()
+}
+
+pub fn copy_address_descriptor() -> CommandDescriptor {
+    command(
+        crate::command_ids::COPY_ADDRESS,
+        "Port Forwards: Copy Address",
+        Access::Change,
+    )
+    .with_arg(forward_arg())
+    .without_palette_row()
+}
+
+pub fn edit_jump_route_descriptor() -> CommandDescriptor {
+    command(
+        crate::command_ids::EDIT_JUMP_ROUTE,
+        "Jump Hosts: Edit Route…",
+        Access::Change,
+    )
+    .with_arg(host_arg(true))
+    .with_search_terms(&["jump host", "ssh route", "proxy jump"])
+    .without_palette_row()
+}
+
+pub fn open_ssh_via_descriptor() -> CommandDescriptor {
+    command(
+        crate::command_ids::OPEN_SSH_VIA,
+        "Open SSH via…",
+        Access::Execute,
+    )
+    .with_arg(host_arg(true))
+    .with_arg(ArgSpec {
+        optional: true,
+        ..ArgSpec::host_ids("route", "Jump-host ids, outermost hop first")
+    })
+    .with_search_terms(&["proxy ssh", "connect through host"])
+    .without_palette_row()
+}
+
+pub fn execution_descriptors() -> Vec<CommandDescriptor> {
+    vec![
+        new_descriptor(),
+        toggle_descriptor(),
+        start_descriptor(),
+        start_saved_descriptor(),
+        stop_descriptor(),
+        stop_all_descriptor(),
+        manage_descriptor(),
+        delete_descriptor(),
+        open_in_browser_descriptor(),
+        copy_address_descriptor(),
+        edit_jump_route_descriptor(),
+        open_ssh_via_descriptor(),
+    ]
 }
 
 /// Row action opening the forward editor, optionally for a host and with a
 /// raw ssh quick spec (`-L 8080:db:5432`) the owner parses.
 fn open_editor(host_id: &str, quick: Option<&str>) -> SubmenuAction {
-    SubmenuAction::Owner(owner_action(OPEN_EDITOR).with_args(std::iter::once(host_id).chain(quick)))
-}
-
-/// Decodes a palette action owned by this module; `None` = not ours.
-pub fn decode_action(action: &PaletteAction) -> Option<ForwardsIntent> {
-    if action.owner() != PALETTE_OWNER {
-        return None;
+    let mut args = serde_json::json!({"host": host_id});
+    if let Some(quick) = quick {
+        args["quick"] = serde_json::Value::String(quick.to_owned());
     }
-    let first = || action.arg(0).map(str::to_string);
-    Some(match action.kind() {
-        OPEN_EDITOR => ForwardsIntent::Ui(ForwardsUiEvent::New {
-            host_id: first(),
-            quick: action.arg(1).and_then(|q| parse_quick(q).ok()),
-        }),
-        TOGGLE => ForwardsIntent::Ui(ForwardsUiEvent::Toggle(ForwardId(first()?))),
-        CLOSE => ForwardsIntent::Ui(ForwardsUiEvent::Close(ForwardId(first()?))),
-        EDIT_ROUTE => ForwardsIntent::Ui(ForwardsUiEvent::EditRoute { host_id: first()? }),
-        OPEN_SSH_VIA => ForwardsIntent::OpenSshVia {
-            host_id: first()?,
-            route: action.args()[1..].to_vec(),
-        },
-        _ => return None,
-    })
+    SubmenuAction::Run {
+        id: crate::command_ids::NEW,
+        args,
+        target: labonair_commands_core::CommandTarget::default(),
+    }
 }
 
 /// A host the user can pick (mirrors the Hosts picker row without depending
@@ -105,74 +254,6 @@ pub struct HostChoice {
 pub struct ForwardRow {
     pub info: ForwardInfo,
     pub host_name: String,
-}
-
-#[derive(Clone, Copy, Debug, Default)]
-pub struct ForwardsCommandProvider;
-
-impl CommandProvider for ForwardsCommandProvider {
-    fn commands(&self) -> Vec<CommandDescriptor> {
-        let c = |id, title, submenu: Option<CommandSubmenu>| {
-            let d = CommandDescriptor::new(id, title, "Connections").with_icon(CommandIcon::Server);
-            let d = match id {
-                CommandId::ForwardsNew => {
-                    d.with_search_terms(&["port forwarding", "ssh tunnel", "new tunnel"])
-                }
-                CommandId::ForwardsStartSaved => {
-                    d.with_search_terms(&["saved tunnel", "start forwarding"])
-                }
-                CommandId::ForwardsStop => {
-                    d.with_search_terms(&["active tunnel", "stop forwarding"])
-                }
-                CommandId::ForwardsStopAll => {
-                    d.with_search_terms(&["close all tunnels", "stop forwarding"])
-                }
-                CommandId::ForwardsManage => {
-                    d.with_search_terms(&["forwarding rules", "tunnel settings"])
-                }
-                CommandId::JumpEditRoute => {
-                    d.with_search_terms(&["jump host", "ssh route", "proxy jump"])
-                }
-                CommandId::OpenSshVia => {
-                    d.with_search_terms(&["proxy ssh", "connect through host"])
-                }
-                _ => d,
-            };
-            match submenu {
-                Some(s) => d.with_submenu(s),
-                None => d,
-            }
-        };
-        vec![
-            c(
-                CommandId::ForwardsNew,
-                "Port Forwards: New…",
-                Some(CommandSubmenu::ForwardsHosts),
-            ),
-            c(
-                CommandId::ForwardsStartSaved,
-                "Port Forwards: Start Saved…",
-                Some(CommandSubmenu::ForwardsSaved),
-            ),
-            c(
-                CommandId::ForwardsStop,
-                "Port Forwards: Stop…",
-                Some(CommandSubmenu::ForwardsActive),
-            ),
-            c(CommandId::ForwardsStopAll, "Port Forwards: Stop All", None),
-            c(CommandId::ForwardsManage, "Port Forwards: Manage", None),
-            c(
-                CommandId::JumpEditRoute,
-                "Jump Hosts: Edit Route…",
-                Some(CommandSubmenu::RouteHosts),
-            ),
-            c(
-                CommandId::OpenSshVia,
-                "Open SSH via…",
-                Some(CommandSubmenu::ViaTargets),
-            ),
-        ]
-    }
 }
 
 fn host_picker(
@@ -246,7 +327,7 @@ pub fn via_jumps_submenu() -> SubmenuSnapshot {
 fn drill(submenu: CommandSubmenu, h: &HostChoice) -> SubmenuAction {
     SubmenuAction::Drill {
         submenu,
-        carry: h.id.clone(),
+        carry: vec![h.id.clone()],
     }
 }
 
@@ -268,7 +349,11 @@ pub fn route_hosts_submenu(hosts: &[HostChoice]) -> SubmenuSnapshot {
         "Jump Route",
         CommandSubmenu::RouteHosts,
         hosts,
-        |h| SubmenuAction::Owner(owner_action(EDIT_ROUTE).with_arg(h.id.clone())),
+        |h| SubmenuAction::Run {
+            id: crate::command_ids::EDIT_JUMP_ROUTE,
+            args: serde_json::json!({"host": h.id}),
+            target: labonair_commands_core::CommandTarget::default(),
+        },
     )
 }
 
@@ -313,7 +398,14 @@ pub fn saved_forwards_submenu(rows: &[ForwardRow]) -> SubmenuSnapshot {
             .map(|r| {
                 forward_item(
                     r,
-                    SubmenuAction::Owner(owner_action(TOGGLE).with_arg(r.info.spec.id.0.clone())),
+                    SubmenuAction::Run {
+                        id: crate::command_ids::TOGGLE,
+                        args: serde_json::json!({
+                            "host": r.info.spec.host_id,
+                            "forward": r.info.spec.id.0,
+                        }),
+                        target: labonair_commands_core::CommandTarget::default(),
+                    },
                 )
             })
             .collect(),
@@ -336,7 +428,11 @@ pub fn active_forwards_submenu(rows: &[ForwardRow]) -> SubmenuSnapshot {
             .map(|r| {
                 forward_item(
                     r,
-                    SubmenuAction::Owner(owner_action(CLOSE).with_arg(r.info.spec.id.0.clone())),
+                    SubmenuAction::Run {
+                        id: crate::command_ids::STOP,
+                        args: serde_json::json!({"forward": r.info.spec.id.0}),
+                        target: labonair_commands_core::CommandTarget::default(),
+                    },
                 )
             })
             .collect(),
@@ -355,10 +451,11 @@ fn matches_query(h: &HostChoice, query: &str) -> bool {
 ///   route so more hops can be added later).
 pub fn dynamic_rows(
     submenu: CommandSubmenu,
-    carry: &str,
+    carry: &[String],
     query: &str,
     hosts: &[HostChoice],
 ) -> Vec<SubmenuItem> {
+    let carry = carry.first().map(String::as_str).unwrap_or_default();
     let host_name = hosts
         .iter()
         .find(|h| h.id == carry)
@@ -391,9 +488,11 @@ pub fn dynamic_rows(
                 SubmenuItem::new(
                     h.id.clone(),
                     format!("{host_name} via {}", h.name),
-                    SubmenuAction::Owner(
-                        owner_action(OPEN_SSH_VIA).with_args([carry, h.id.as_str()]),
-                    ),
+                    SubmenuAction::Run {
+                        id: crate::command_ids::OPEN_SSH_VIA,
+                        args: serde_json::json!({"host": carry, "route": [h.id]}),
+                        target: labonair_commands_core::CommandTarget::default(),
+                    },
                 )
                 .with_subtitle(h.subtitle.clone())
             })
@@ -405,14 +504,9 @@ pub fn dynamic_rows(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn decode(action: &SubmenuAction) -> Option<ForwardsIntent> {
-        match action {
-            SubmenuAction::Owner(action) => decode_action(action),
-            _ => None,
-        }
-    }
-    use labonair_ssh::{ForwardKind, ForwardLifetime, ForwardOrigin, ForwardSpec, ForwardState};
+    use labonair_ssh::{
+        ForwardId, ForwardKind, ForwardLifetime, ForwardOrigin, ForwardSpec, ForwardState,
+    };
 
     fn hosts() -> Vec<HostChoice> {
         ["a", "b"]
@@ -452,13 +546,32 @@ mod tests {
     }
 
     #[test]
-    fn provider_lists_the_seven_commands() {
-        let cmds = ForwardsCommandProvider.commands();
-        let titles: Vec<_> = cmds.iter().map(|c| c.title.as_str()).collect();
-        assert_eq!(titles.len(), 7);
-        assert!(titles.contains(&"Open SSH via…") && titles.contains(&"Port Forwards: Stop All"));
-        assert!(cmds.iter().all(|c| c.section == "Connections"));
-        assert!(cmds.iter().all(|c| c.default_bindings.is_empty()));
+    fn picker_commands_are_hidden_from_static_palette_rows() {
+        let commands = [
+            new_descriptor(),
+            start_saved_descriptor(),
+            stop_descriptor(),
+            edit_jump_route_descriptor(),
+            open_ssh_via_descriptor(),
+        ];
+        assert!(commands.iter().all(|command| command.palette_hidden));
+        let via = open_ssh_via_descriptor();
+        assert_eq!(
+            via.args
+                .iter()
+                .find(|arg| arg.name == "host")
+                .unwrap()
+                .semantics,
+            ArgSemantics::HostId
+        );
+        assert_eq!(
+            via.args
+                .iter()
+                .find(|arg| arg.name == "route")
+                .unwrap()
+                .semantics,
+            ArgSemantics::HostIds
+        );
     }
 
     #[test]
@@ -468,14 +581,16 @@ mod tests {
             new.items[1].action,
             SubmenuAction::Drill {
                 submenu: CommandSubmenu::ForwardsQuick,
-                carry: "b".into()
+                carry: vec!["b".into()]
             }
         );
         assert_eq!(
-            decode(&route_hosts_submenu(&hosts()).items[0].action),
-            Some(ForwardsIntent::Ui(ForwardsUiEvent::EditRoute {
-                host_id: "a".into()
-            }))
+            route_hosts_submenu(&hosts()).items[0].action,
+            SubmenuAction::Run {
+                id: crate::command_ids::EDIT_JUMP_ROUTE,
+                args: serde_json::json!({"host": "a"}),
+                target: labonair_commands_core::CommandTarget::default(),
+            }
         );
     }
 
@@ -496,10 +611,12 @@ mod tests {
         let active = active_forwards_submenu(&rows);
         assert_eq!(active.items.len(), 2);
         assert_eq!(
-            decode(&active.items[1].action),
-            Some(ForwardsIntent::Ui(ForwardsUiEvent::Close(ForwardId(
-                "p1".into()
-            ))))
+            active.items[1].action,
+            SubmenuAction::Run {
+                id: crate::command_ids::STOP,
+                args: serde_json::json!({"forward": "p1"}),
+                target: labonair_commands_core::CommandTarget::default(),
+            }
         );
     }
 
@@ -507,52 +624,41 @@ mod tests {
     fn quick_syntax_shows_parsed_row_after_host_pick() {
         let rows = dynamic_rows(
             CommandSubmenu::ForwardsQuick,
-            "a",
+            &["a".into()],
             "-L 8080:db:5432",
             &hosts(),
         );
         assert_eq!(rows[0].title, "Forward -L 8080:db:5432 on A");
-        let decoded = decode(&rows[0].action).unwrap();
-        let ForwardsIntent::Ui(ForwardsUiEvent::New { host_id, quick }) = decoded else {
-            panic!("expected New");
-        };
-        assert_eq!(host_id.as_deref(), Some("a"));
-        assert_eq!(quick.unwrap().target_port, 5432);
+        assert_eq!(
+            rows[0].action,
+            SubmenuAction::Run {
+                id: crate::command_ids::NEW,
+                args: serde_json::json!({"host": "a", "quick": "-L 8080:db:5432"}),
+                target: labonair_commands_core::CommandTarget::default(),
+            }
+        );
         // Unparseable text only offers the editor row.
-        let rows = dynamic_rows(CommandSubmenu::ForwardsQuick, "a", "-L nope", &hosts());
+        let rows = dynamic_rows(
+            CommandSubmenu::ForwardsQuick,
+            &["a".into()],
+            "-L nope",
+            &hosts(),
+        );
         assert_eq!(rows.len(), 1);
     }
 
     #[test]
-    fn via_jumps_excludes_target_and_decodes_to_route() {
-        let rows = dynamic_rows(CommandSubmenu::ViaJumps, "a", "", &hosts());
+    fn via_jumps_excludes_target_and_runs_open_ssh_command() {
+        let rows = dynamic_rows(CommandSubmenu::ViaJumps, &["a".into()], "", &hosts());
         assert_eq!(rows.len(), 1);
         assert_eq!(
-            decode(&rows[0].action),
-            Some(ForwardsIntent::OpenSshVia {
-                host_id: "a".into(),
-                route: vec!["b".into()]
-            })
+            rows[0].action,
+            SubmenuAction::Run {
+                id: crate::command_ids::OPEN_SSH_VIA,
+                args: serde_json::json!({"host": "a", "route": ["b"]}),
+                target: labonair_commands_core::CommandTarget::default(),
+            }
         );
-        assert!(dynamic_rows(CommandSubmenu::ViaJumps, "a", "zzz", &hosts()).is_empty());
-    }
-
-    #[test]
-    fn decode_ignores_foreign_actions() {
-        assert_eq!(
-            decode_action(&PaletteAction::new("tabs", "close").with_arg("f")),
-            None
-        );
-        assert_eq!(
-            decode_action(&PaletteAction::new(PALETTE_OWNER, CLOSE).with_arg("f")),
-            Some(ForwardsIntent::Ui(ForwardsUiEvent::Close(ForwardId(
-                "f".into()
-            ))))
-        );
-        // A malformed payload (missing id) is rejected, not guessed.
-        assert_eq!(
-            decode_action(&PaletteAction::new(PALETTE_OWNER, CLOSE)),
-            None
-        );
+        assert!(dynamic_rows(CommandSubmenu::ViaJumps, &["a".into()], "zzz", &hosts()).is_empty());
     }
 }

@@ -8,39 +8,12 @@ use gpui::SharedString;
 use labonair_notifications::Notification;
 use std::time::Duration;
 
-use crate::host_sessions::{HOST_RESTART_ACTION, ORPHANS_MANAGE_ACTION, ORPHANS_OPEN_ACTION};
-
 const SOURCE: &str = "terminal";
 const TOAST: Duration = Duration::from_secs(8);
 
-pub(crate) fn terminal_gone() -> Notification {
-    Notification::info("Terminal is gone", "It ended in the background host.")
-        .source(SOURCE)
-        .dedupe_key("terminal:background-terminal-gone")
-        .toast_for(TOAST)
-}
-
-pub(crate) fn no_background_sessions() -> Notification {
-    Notification::info("No background sessions", "Nothing to recover.")
-        .source(SOURCE)
-        .dedupe_key("terminal:no-background-sessions")
-}
-
-pub(crate) fn orphans_found(title: impl Into<SharedString>) -> Notification {
-    Notification::info(
-        title,
-        "Terminals are still running in the background host and no tab shows them.",
-    )
-    .source(SOURCE)
-    .dedupe_key("terminal:orphan-sessions")
-    .action(ORPHANS_OPEN_ACTION, "Open")
-    .action(ORPHANS_MANAGE_ACTION, "Manage")
-    .toast_for(Duration::from_secs(15))
-}
-
 pub(crate) fn open_session_failed(err: impl Into<SharedString>) -> Notification {
-    Notification::error(
-        "Could not open background session",
+    Notification::problem(
+        &crate::problems::COULD_NOT_OPEN_BACKGROUND_SESSION,
         "The session could not be attached.",
     )
     .source(SOURCE)
@@ -48,19 +21,20 @@ pub(crate) fn open_session_failed(err: impl Into<SharedString>) -> Notification 
     .toast_for(TOAST)
 }
 
-/// Deliberately has no source, as before.
-pub(crate) fn host_off() -> Notification {
-    Notification::info(
-        "Background host is off",
-        "Enable the detached session host in Settings first.",
-    )
+pub(crate) fn host_started() -> Notification {
+    Notification::success("Background host running", "The session host is up.")
+        .source(SOURCE)
+        .toast_for(TOAST)
 }
 
-pub(crate) fn restart_confirm(body: impl Into<SharedString>) -> Notification {
-    Notification::warning("Restart background host?", body)
-        .source(SOURCE)
-        .dedupe_key("terminal:host-restart-confirm")
-        .action(HOST_RESTART_ACTION, "Restart host")
+pub(crate) fn host_start_failed(error: impl Into<SharedString>) -> Notification {
+    Notification::problem(
+        &crate::problems::BACKGROUND_HOST_START_FAILED,
+        "Could not start the host.",
+    )
+    .details(error)
+    .source(SOURCE)
+    .toast_for(TOAST)
 }
 
 pub(crate) fn host_restarted() -> Notification {
@@ -70,13 +44,20 @@ pub(crate) fn host_restarted() -> Notification {
 }
 
 pub(crate) fn host_restart_failed(error: impl Into<SharedString>) -> Notification {
-    Notification::error(
-        "Background host restart failed",
+    Notification::problem(
+        &crate::problems::BACKGROUND_HOST_RESTART_FAILED,
         "Could not start a fresh host.",
     )
     .details(error)
     .source(SOURCE)
     .toast_for(TOAST)
+}
+
+/// The running server is newer than this app: no restart is offered (ADR 0006).
+pub(crate) fn app_older(notice: impl Into<SharedString>) -> Notification {
+    Notification::problem(&crate::problems::BACKGROUND_HOST_NOT_RESTARTED, notice)
+        .source(SOURCE)
+        .toast_for(TOAST)
 }
 
 pub(crate) fn not_hosted() -> Notification {
@@ -86,6 +67,15 @@ pub(crate) fn not_hosted() -> Notification {
     )
     .source(SOURCE)
     .dedupe_key("terminal:not-hosted")
+}
+
+pub(crate) fn session_not_ended() -> Notification {
+    Notification::info(
+        "Nothing to replace",
+        "The focused terminal has no ended background session.",
+    )
+    .source(SOURCE)
+    .toast_for(TOAST)
 }
 
 pub(crate) fn host_status(sessions: usize, exited: usize) -> Notification {
@@ -98,10 +88,13 @@ pub(crate) fn host_status(sessions: usize, exited: usize) -> Notification {
 }
 
 pub(crate) fn host_status_failed(error: impl Into<SharedString>) -> Notification {
-    Notification::error("Background host", "Could not read the host state.")
-        .details(error)
-        .source(SOURCE)
-        .toast_for(TOAST)
+    Notification::problem(
+        &crate::problems::BACKGROUND_HOST,
+        "Could not read the host state.",
+    )
+    .details(error)
+    .source(SOURCE)
+    .toast_for(TOAST)
 }
 
 pub(crate) fn exited_removed() -> Notification {
@@ -114,8 +107,8 @@ pub(crate) fn exited_removed() -> Notification {
 }
 
 pub(crate) fn exited_remove_failed(error: impl Into<SharedString>) -> Notification {
-    Notification::error(
-        "Could not remove exited sessions",
+    Notification::problem(
+        &crate::problems::COULD_NOT_REMOVE_EXITED_SESSIONS,
         "The background host did not respond.",
     )
     .details(error)
@@ -131,26 +124,9 @@ mod tests {
     fn titles_and_dedupe_keys() {
         let rows: Vec<(Notification, &str, Option<&str>)> = vec![
             (
-                terminal_gone(),
-                "Terminal is gone",
-                Some("terminal:background-terminal-gone"),
-            ),
-            (
-                no_background_sessions(),
-                "No background sessions",
-                Some("terminal:no-background-sessions"),
-            ),
-            (orphans_found("x"), "x", Some("terminal:orphan-sessions")),
-            (
                 open_session_failed("e"),
                 "Could not open background session",
                 None,
-            ),
-            (host_off(), "Background host is off", None),
-            (
-                restart_confirm("b"),
-                "Restart background host?",
-                Some("terminal:host-restart-confirm"),
             ),
             (host_restarted(), "Background host restarted", None),
             (

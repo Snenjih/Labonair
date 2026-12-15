@@ -1,59 +1,52 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Snenjih
 
-//! Source-Control panel — Git status & staging (T09-001).
+//! Source-Control panel — Git status & staging.
 //!
-//! [`GitPanelView`] is the GPUI-native port of the reference web app's
-//! `src/modules/source-control/` sidebar panel. It polls the Git capability's
-//! batched [`git_get_workspace_state`] for the repo at the active working
-//! directory, renders changed files categorised into
-//! Conflicts / Staged / Unstaged / Untracked, lets the user stage/unstage
-//! whole files, whole sections and individual hunks, shows a unified-diff
-//! preview for the selected file, and drives commit / pull / push / fetch.
+//! [`GitPanelView`] is the Source Control sidebar panel. It polls the Git
+//! capability's batched [`git_get_workspace_state`] for the repo at the active
+//! working directory, renders changed files categorised into Conflicts / Staged
+//! / Unstaged / Untracked, lets the user stage/unstage whole files, whole
+//! sections and individual hunks, shows a unified-diff preview for the selected
+//! file, and drives commit / pull / push / fetch.
 //!
 //! The Git logic is supplied through `labonair_git::GitService`; this view only
 //! owns presentation state and dispatches asynchronous capability calls.
 //!
 //! Polling uses a *generation guard* (`target_gen`, bumped only on a genuine
 //! repo/session change) plus an in-flight flag so a slow response for a
-//! previous target can never overwrite a newer target's state — mirrors
-//! `useGitStatus.ts`'s `generationRef` / `isRefreshingRef`.
-//!
-//! Crate root (T16-008): this file is the `labonair-panel-scm` lib root. The
-//! `theme` shim keeps the pre-split `crate::theme::…` paths resolving against
-//! `labonair_theme::store`.
+//! previous target can never overwrite a newer target's state.
 
-pub(crate) mod theme {
-    pub use labonair_theme::store::*;
-}
-
+pub mod command_provider;
 pub mod git_change_row;
+mod problems;
+pub mod project_diff;
 
+use labonair_commands::{CommandId, Decision, DecisionSender};
 use std::time::Duration;
 use std::{collections::HashMap, sync::Arc};
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    div, px, uniform_list, App, AppContext, ClickEvent, ClipboardItem, Context, Entity,
-    EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement, KeyDownEvent,
-    MouseDownEvent, ParentElement, Pixels, Point, Render, SharedString, StatefulInteractiveElement,
-    Styled, Window,
+    div, px, uniform_list, AnyElement, App, AppContext, ClickEvent, ClipboardItem, Context, Entity,
+    FocusHandle, Focusable, InteractiveElement, IntoElement, KeyDownEvent, MouseDownEvent,
+    ParentElement, Pixels, Point, Render, SharedString, StatefulInteractiveElement, Styled, Window,
 };
-use labonair_command_palette_runtime::PaletteActionHandlerRegistry;
 use labonair_git::{Branch, CommitInfo, FileStatus, GitService, GitStatus, WorkspaceGitState};
-use labonair_panel::{DiffSource, ProjectDiffFile, ProjectDiffMode, ProjectDiffRequest};
+use labonair_panel::{DiffSource, ProjectDiffFile};
+use serde_json::Value;
 use tokio::runtime::Handle as TokioHandle;
 
 use crate::git_change_row::{git_change_row, StageState};
-use crate::theme::ThemeStore;
 use labonair_activity_ui::{try_activity_center, ActivityDraft, ActivityKind};
 use labonair_notifications::{notification_center, Notification};
+use labonair_theme::store::ThemeStore;
 use labonair_ui_kit::{
     button_disabled, checkbox, context_menu, disclosure, file_icon_path, h_stack,
     icon_button_builder, segmented_control, text_area_surface, text_field,
-    text_field_surface_sized, text_input, ButtonSize, ButtonVariant, IconName, InputEvent,
-    InputState, ListItem, MenuItem, Palette, SegmentSize, SegmentVariant, TextFieldSize,
-    TextFieldState,
+    text_field_surface_sized, text_input, ButtonSize, ButtonVariant, ConfirmPrompt, IconName,
+    InputEvent, InputState, ListItem, MenuItem, Palette, SegmentSize, SegmentVariant,
+    TextFieldSize, TextFieldState,
 };
 
 /// Build the Source Control contribution for the workspace-owned panel registry.
@@ -73,29 +66,6 @@ pub fn panel_registration(
     registration
 }
 
-/// Register the Source Control panel's dynamic branch-switch action. Branch
-/// choice data is supplied by the panel, and checkout remains its own
-/// capability operation rather than a shell-owned callback.
-pub fn register_palette_action_handlers(
-    registry: &mut PaletteActionHandlerRegistry,
-    git_panel: &Entity<GitPanelView>,
-) {
-    let git_panel = git_panel.clone();
-    registry
-        .register(
-            labonair_git::command_provider::PALETTE_OWNER,
-            move |action, _window, cx| {
-                let Some(name) = labonair_git::command_provider::decode_switch_branch(action)
-                else {
-                    return false;
-                };
-                git_panel.update(cx, |panel, cx| panel.checkout(name.to_string(), cx));
-                true
-            },
-        )
-        .expect("source-control palette action handler must have a unique owner");
-}
-
 // The panel and workspace Project Diff surface share one implementation.
 // Re-exported for the pre-existing public API surface.
 pub use labonair_editor::unified::{
@@ -106,20 +76,25 @@ pub use labonair_editor::unified::{
 /// `render_file_menu`.
 type GitFileAct = Box<dyn Fn(&mut GitPanelView, &mut Context<GitPanelView>)>;
 
-/// Local git status poll interval (matches the reference default
-/// `gitStatusPollIntervalMs`). Remote targets back off (see
+/// Local git status poll interval. Remote targets back off (see
 /// [`GitPanelView::poll_interval`]).
 const POLL_INTERVAL: Duration = Duration::from_millis(2000);
 const REMOTE_POLL_MULTIPLIER: u32 = 3;
 
-fn notify_git_success(title: impl Into<SharedString>, body: impl Into<SharedString>, cx: &mut App) {
+fn notify_git_success(
+    title: impl Into<SharedString>,
+    body: impl Into<SharedString>,
+    open_url: Option<String>,
+    cx: &mut App,
+) {
+    let mut notification = Notification::success(title, body)
+        .source("git")
+        .toast_for(Duration::from_secs(8));
+    if let Some(url) = open_url {
+        notification = notification.action_open_url("git.create-pull-request", "Create PR", url);
+    }
     notification_center(cx).update(cx, |center, cx| {
-        center.push(
-            Notification::success(title, body)
-                .source("git")
-                .toast_for(Duration::from_secs(8)),
-            cx,
-        );
+        center.push(notification, cx);
     });
 }
 
@@ -135,11 +110,15 @@ fn notify_git_err<T>(
             let dedupe_key = format!("{}:{message}", title);
             notification_center(cx).update(cx, |center, cx| {
                 center.push(
-                    Notification::error(title, "Operation failed")
-                        .source("git")
-                        .details(message)
-                        .dedupe_key(dedupe_key)
-                        .toast_for(Duration::from_secs(8)),
+                    Notification::problem_titled(
+                        &crate::problems::OPERATION_FAILED,
+                        title,
+                        "Operation failed",
+                    )
+                    .source("git")
+                    .details(message)
+                    .dedupe_key(dedupe_key)
+                    .toast_for(Duration::from_secs(8)),
                     cx,
                 );
             });
@@ -157,8 +136,6 @@ fn scm_file_tree_setting(cx: &App) -> bool {
         .unwrap_or(false)
 }
 
-// ─── Branch / stash helpers (port of BranchDropdown / StashPanel) ─────────────
-
 /// Case-insensitive substring filter over branches of one kind (local or
 /// remote). An empty/whitespace filter returns every branch of that kind.
 pub fn filter_branches<'a>(branches: &'a [Branch], filter: &str, remote: bool) -> Vec<&'a Branch> {
@@ -170,8 +147,7 @@ pub fn filter_branches<'a>(branches: &'a [Branch], filter: &str, remote: bool) -
         .collect()
 }
 
-/// Maps a raw `git checkout` failure to the user-facing message the reference
-/// `BranchDropdown.handleCheckout` shows.
+/// Maps a raw `git checkout` failure to a user-facing message.
 pub fn map_checkout_error(err: &str) -> String {
     if err.contains("overwritten") {
         "Could not checkout: uncommitted changes would be overwritten. Stash your changes first."
@@ -181,13 +157,13 @@ pub fn map_checkout_error(err: &str) -> String {
     }
 }
 
-/// A `git branch -d` refusal because the branch still has unmerged commits —
-/// the reference escalates this to the "force delete?" confirm.
+/// A `git branch -d` refusal because the branch still has unmerged commits,
+/// which escalates to the "force delete?" confirm.
 pub fn is_unmerged_branch_error(err: &str) -> bool {
     err.contains("not fully merged")
 }
 
-/// Display label for a stash entry (`StashPanel` shows `"WIP"` for a blank
+/// Display label for a stash entry (`"WIP"` for a blank
 /// message).
 pub fn stash_display_message(msg: &str) -> String {
     let t = msg.trim();
@@ -198,52 +174,13 @@ pub fn stash_display_message(msg: &str) -> String {
     }
 }
 
-fn stash_diff_request(
-    repo_root: String,
-    session_id: Option<String>,
-    hash: String,
-    message: &str,
-) -> ProjectDiffRequest {
-    ProjectDiffRequest {
-        repo_root,
-        session_id,
-        source: DiffSource::Stash {
-            hash,
-            subject: format!("Stash · {}", stash_display_message(message)),
-        },
-        files: Vec::new(),
-        selected: None,
-        mode: ProjectDiffMode::Unified,
-    }
-}
-
-fn branch_diff_request(
-    repo_root: String,
-    session_id: Option<String>,
-    base: String,
-    head: String,
-) -> ProjectDiffRequest {
-    ProjectDiffRequest {
-        repo_root,
-        session_id,
-        source: DiffSource::Branch {
-            subject: format!("{base} → {head}"),
-            base,
-            head,
-        },
-        files: Vec::new(),
-        selected: None,
-        mode: ProjectDiffMode::Unified,
-    }
-}
-
 /// `git stash pop`/`apply` that hit merge conflicts — the entry is kept (pop
 /// behaves like apply) and the working tree carries the conflicts.
 pub fn is_stash_conflict_error(err: &str) -> bool {
     err.contains("conflict") || err.contains("CONFLICT")
 }
 
-/// Message shown for a conflicting stash pop/apply (mirrors `StashPanel`).
+/// Message shown for a conflicting stash pop/apply.
 pub fn stash_conflict_message(err: &str) -> String {
     if is_stash_conflict_error(err) {
         "Conflicts after stash apply \u{2014} the stash was kept; resolve the conflicts in the working tree".to_string()
@@ -252,7 +189,7 @@ pub fn stash_conflict_message(err: &str) -> String {
     }
 }
 
-/// Detached-HEAD label produced by the backend; `NewBranchDialog` unwraps it
+/// Detached-HEAD label produced by the backend; branch creation unwraps it
 /// to the bare short hash so `git branch <name> <ref>` can resolve it.
 pub fn resolve_default_from_ref(current_branch: &str) -> String {
     const PREFIX: &str = "HEAD detached at ";
@@ -261,8 +198,6 @@ pub fn resolve_default_from_ref(current_branch: &str) -> String {
         None => current_branch.to_string(),
     }
 }
-
-// ─── Commit-message validation (port of CommitForm.tsx) ───────────────────────
 
 /// `Ok(trimmed message)` or `Err(reason)`.
 pub fn validate_commit_message(raw: &str, staged_count: usize) -> Result<String, String> {
@@ -276,23 +211,9 @@ pub fn validate_commit_message(raw: &str, staged_count: usize) -> Result<String,
     Ok(msg.to_string())
 }
 
-/// Compact "time ago" label for a commit timestamp (unix seconds). Mirrors the
-/// Git-Graph `RefreshAge` scale but coarser (`5m`, `3h`, `2d`, `4w`, `1y`).
+/// [`labonair_util::time::ago`] of a commit timestamp (unix seconds).
 pub fn short_relative(ts: i64) -> String {
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(ts);
-    let secs = (now - ts).max(0);
-    match secs {
-        s if s < 60 => "just now".to_string(),
-        s if s < 3_600 => format!("{}m ago", s / 60),
-        s if s < 86_400 => format!("{}h ago", s / 3_600),
-        s if s < 604_800 => format!("{}d ago", s / 86_400),
-        s if s < 2_592_000 => format!("{}w ago", s / 604_800),
-        s if s < 31_536_000 => format!("{}mo ago", s / 2_592_000),
-        s => format!("{}y ago", s / 31_536_000),
-    }
+    labonair_util::time::ago(ts, labonair_util::time::now_secs())
 }
 
 // ─── File status presentation ────────────────────────────────────────────────
@@ -318,8 +239,8 @@ pub fn status_letter(f: &FileStatus, untracked: bool) -> char {
 }
 
 /// Conflicted entries can be filed into both `staged` and `unstaged` by the
-/// porcelain parser — dedupe them into their own bucket so a conflicted file
-/// renders exactly once (mirrors `SourceControlPanel.tsx`).
+/// porcelain parser; dedupe them into their own bucket so a conflicted file
+/// renders exactly once.
 struct Buckets {
     conflicted: Vec<FileStatus>,
     staged: Vec<FileStatus>,
@@ -902,9 +823,9 @@ fn git_list_element(
                 let paths = toggle_paths.clone();
                 toggle_v.update(cx, |this, cx| {
                     if want_staged {
-                        this.stage_paths(paths.clone(), cx);
+                        this.dispatch_stage_paths(paths.clone(), cx);
                     } else {
-                        this.unstage_paths(paths.clone(), cx);
+                        this.dispatch_unstage_paths(paths.clone(), cx);
                     }
                 });
             })
@@ -947,7 +868,7 @@ fn git_list_element(
                 icon_button_builder(
                     SharedString::from(format!("discard-{id}")),
                     c.palette,
-                    IconName::Refresh,
+                    IconName::RotateCw,
                 )
                 .size(ButtonSize::IconXs)
                 .icon_color(c.error)
@@ -955,7 +876,7 @@ fn git_list_element(
                 .render()
                 .on_click(move |_: &ClickEvent, _w, cx| {
                     cx.stop_propagation();
-                    v.update(cx, |this, cx| this.discard_file(p.clone(), cx));
+                    v.update(cx, |this, cx| this.dispatch_discard(p.clone(), cx));
                 })
             });
 
@@ -984,9 +905,9 @@ fn git_list_element(
                 let want_staged = *want_staged;
                 toggle_v.update(cx, |this, cx| {
                     if want_staged {
-                        this.stage_file(toggle_p.clone(), cx);
+                        this.dispatch_stage_paths(vec![toggle_p.clone()], cx);
                     } else {
-                        this.unstage_file(toggle_p.clone(), cx);
+                        this.dispatch_unstage_paths(vec![toggle_p.clone()], cx);
                     }
                 });
             })
@@ -1038,16 +959,6 @@ struct Selected {
     untracked: bool,
 }
 
-/// Events the panel emits for the shell to translate into workspace actions —
-/// keeps `labonair-workspace` free of a dependency on this crate (§12.6).
-#[derive(Clone, Debug)]
-pub enum ScmEvent {
-    /// Open / focus the single workspace Project Diff item.
-    OpenProjectDiff(ProjectDiffRequest),
-    /// Open / focus the on-demand Git Graph tab.
-    OpenGitGraph,
-}
-
 /// Which transient header/footer popover menu is open, and where.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum PanelMenu {
@@ -1057,12 +968,9 @@ enum PanelMenu {
     Commit,
 }
 
-/// A pending destructive action awaiting explicit in-panel confirmation.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum PendingConfirm {
-    DiscardAll,
-    Clean,
-    ForcePush,
+struct PendingGitConfirmation {
+    prompt: ConfirmPrompt,
+    reply: DecisionSender,
 }
 
 #[derive(Clone, Copy)]
@@ -1088,6 +996,8 @@ pub struct GitPanelView {
 
     /// Directory the panel points at (the active terminal cwd).
     root: Option<String>,
+    /// SSH host backing the active remote repository, if any.
+    host_id: Option<String>,
     /// Remote SSH session id, if the target is remote (local repos: `None`).
     session_id: Option<String>,
     /// Resolved repository root (`git rev-parse --show-toplevel`).
@@ -1098,7 +1008,7 @@ pub struct GitPanelView {
     state: Option<WorkspaceGitState>,
 
     target_gen: u64,
-    last_target: Option<(Option<String>, Option<String>)>,
+    last_target: Option<(Option<String>, Option<String>, Option<String>)>,
     refreshing: bool,
     op_in_progress: bool,
     /// Identity of the repo-wide op in flight (progress / disable derivation).
@@ -1118,8 +1028,8 @@ pub struct GitPanelView {
     file_menu: Option<(String, Section, Point<Pixels>)>,
     /// Open header/footer popover menu: `(which, anchor)`.
     panel_menu: Option<(PanelMenu, Point<Pixels>)>,
-    /// A destructive action awaiting confirmation.
-    pending_confirm: Option<PendingConfirm>,
+    /// A command awaiting the user's decision.
+    pending_confirmation: Option<PendingGitConfirmation>,
 
     /// Real text input; created lazily in `render` (needs a `Window`).
     commit_input: Option<Entity<InputState>>,
@@ -1147,15 +1057,10 @@ pub struct GitPanelView {
     /// Open history right-click menu: `(row index, cursor anchor)`.
     history_menu: Option<(usize, Point<Pixels>)>,
 
-    // ── branch picker (port of BranchDropdown) ──
     branch_picker_open: bool,
     branch_filter: String,
     checkout_error: Option<String>,
     remotes_collapsed: bool,
-    /// Branch pending a plain delete confirmation.
-    delete_confirm_branch: Option<String>,
-    /// Branch pending a *force* delete confirmation (was not fully merged).
-    force_delete_branch: Option<String>,
     /// Branch currently being renamed inline (its row shows a text field).
     rename_target: Option<String>,
     rename_buf: String,
@@ -1167,7 +1072,6 @@ pub struct GitPanelView {
     new_branch_checkout: bool,
     new_branch_error: Option<String>,
 
-    // ── tags (port of TagSection) ──
     tags_collapsed: bool,
     new_tag_open: bool,
     new_tag_name: String,
@@ -1176,7 +1080,6 @@ pub struct GitPanelView {
     tag_error: Option<String>,
     delete_confirm_tag: Option<String>,
 
-    // ── stash (port of StashPanel) ──
     stash_collapsed: bool,
     stash_form_open: bool,
     stash_msg: String,
@@ -1191,8 +1094,6 @@ impl Focusable for GitPanelView {
         self.focus.clone()
     }
 }
-
-impl EventEmitter<ScmEvent> for GitPanelView {}
 
 impl GitPanelView {
     pub fn new(
@@ -1231,6 +1132,7 @@ impl GitPanelView {
             theme,
             focus: cx.focus_handle(),
             root: None,
+            host_id: None,
             session_id: None,
             repo_root: None,
             is_repo: false,
@@ -1248,7 +1150,7 @@ impl GitPanelView {
             selected: None,
             file_menu: None,
             panel_menu: None,
-            pending_confirm: None,
+            pending_confirmation: None,
             commit_input: None,
             commit_input_focused: false,
             field_inputs: HashMap::new(),
@@ -1266,8 +1168,6 @@ impl GitPanelView {
             branch_filter: String::new(),
             checkout_error: None,
             remotes_collapsed: true,
-            delete_confirm_branch: None,
-            force_delete_branch: None,
             rename_target: None,
             rename_buf: String::new(),
             new_branch_open: false,
@@ -1298,31 +1198,46 @@ impl GitPanelView {
         }
     }
 
-    /// Points the panel at a new working directory (called from the app shell
-    /// when the active terminal's cwd changes).
-    pub fn set_root(&mut self, root: Option<String>, cx: &mut Context<Self>) {
-        if self.root == root {
+    /// Points the panel at the active local or remote repository target.
+    pub fn set_target(
+        &mut self,
+        root: Option<String>,
+        remote: Option<(String, String)>,
+        cx: &mut Context<Self>,
+    ) {
+        let host_id = remote.as_ref().map(|(host, _)| host.clone());
+        let session_id = remote.map(|(_, session)| session);
+        if self.root == root && self.host_id == host_id && self.session_id == session_id {
             return;
         }
         self.root = root;
-        self.refresh(cx);
-        cx.notify();
-    }
-
-    /// Points the panel at a remote SSH session (or back to local with `None`).
-    pub fn set_session(&mut self, session_id: Option<String>, cx: &mut Context<Self>) {
-        if self.session_id == session_id {
-            return;
-        }
+        self.host_id = host_id;
         self.session_id = session_id;
         self.refresh(cx);
         cx.notify();
     }
 
+    fn dispatch_git_command(
+        &self,
+        id: labonair_commands::CommandId,
+        args: Value,
+        cx: &mut Context<Self>,
+    ) {
+        command_provider::dispatch_panel_command(
+            cx,
+            id,
+            command_provider::user_args(self.host_id.as_deref(), args),
+        );
+    }
+
     // ── polling ────────────────────────────────────────────────────────────
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
-        let target = (self.root.clone(), self.session_id.clone());
+        let target = (
+            self.root.clone(),
+            self.host_id.clone(),
+            self.session_id.clone(),
+        );
         if self.last_target.as_ref() != Some(&target) {
             self.last_target = Some(target.clone());
             self.target_gen += 1;
@@ -1393,8 +1308,8 @@ impl GitPanelView {
                     Err(e) => {
                         notification_center(cx).update(cx, |center, cx| {
                             center.push(
-                                Notification::error(
-                                    "Git status refresh failed",
+                                Notification::problem(
+                                    &crate::problems::GIT_STATUS_REFRESH_FAILED,
                                     "Could not refresh the repository status.",
                                 )
                                 .source("source-control")
@@ -1439,22 +1354,17 @@ impl GitPanelView {
         all_change_files(&sections)
     }
 
-    /// Emit a [`ScmEvent::OpenProjectDiff`] for the current change set, focusing
-    /// `selected` if given. The shell forwards it to
-    /// `Workspace::open_project_diff` (idempotent — never a duplicate tab).
     fn emit_project_diff(&mut self, selected: Option<String>, cx: &mut Context<Self>) {
         self.emit_project_diff_source(DiffSource::WorkingTree, selected, cx);
     }
 
-    /// Like [`Self::emit_project_diff`] for a specific surface: the Staged and
-    /// Unstaged diffs only carry the matching entries.
     fn emit_project_diff_source(
         &mut self,
         source: DiffSource,
         selected: Option<String>,
         cx: &mut Context<Self>,
     ) {
-        let Some(repo_root) = self.repo_root.clone() else {
+        let Some(repo) = self.repo_root.clone() else {
             return;
         };
         let mut files = self.change_files();
@@ -1466,14 +1376,20 @@ impl GitPanelView {
         if files.is_empty() {
             return;
         }
-        cx.emit(ScmEvent::OpenProjectDiff(ProjectDiffRequest {
-            repo_root,
-            session_id: self.session_id.clone(),
-            source,
-            files,
-            selected,
-            mode: ProjectDiffMode::Unified,
-        }));
+        let id = match source {
+            DiffSource::WorkingTree => CommandId::new("git::ViewUncommittedChanges"),
+            DiffSource::Staged => CommandId::new("git::ViewStagedChanges"),
+            DiffSource::Unstaged => CommandId::new("git::ViewUnstagedChanges"),
+            _ => return,
+        };
+        let mut args = serde_json::json!({"repo": repo});
+        if let Some(host) = &self.host_id {
+            args["host"] = serde_json::json!(host);
+        }
+        if let Some(selected) = selected {
+            args["path"] = serde_json::json!(selected);
+        }
+        labonair_commands::dispatch_user(cx, id, args);
     }
 
     /// Highlight `path`'s entry without opening a diff (the DiffView cursor
@@ -1568,17 +1484,15 @@ impl GitPanelView {
             return;
         };
         self.history_selected = Some(idx);
-        cx.emit(ScmEvent::OpenProjectDiff(ProjectDiffRequest {
-            repo_root,
-            session_id: self.session_id.clone(),
-            source: DiffSource::Commit {
-                hash: cm.hash.clone(),
-                subject: cm.subject.clone(),
-            },
-            files: Vec::new(),
-            selected: None,
-            mode: ProjectDiffMode::Unified,
-        }));
+        let mut args = serde_json::json!({"hash": cm.hash, "repo": repo_root});
+        if let Some(host) = &self.host_id {
+            args["host"] = serde_json::json!(host);
+        }
+        labonair_commands::dispatch_user(
+            cx,
+            labonair_git::command_provider::OPEN_COMMIT_DIFF,
+            args,
+        );
         cx.notify();
     }
 
@@ -1679,35 +1593,19 @@ impl GitPanelView {
 
     /// Stage every path in `paths` in one sequential op (section / directory
     /// aggregate checkbox).
-    fn stage_paths(&mut self, paths: Vec<String>, cx: &mut Context<Self>) {
-        let Some((root, sid, git)) = self.ctx() else {
-            return;
-        };
-        self.run_op(
-            "Stage failed",
-            async move {
-                for p in paths {
-                    git.stage_file(root.clone(), p, sid.clone()).await?;
-                }
-                Ok(())
-            },
+    fn dispatch_stage_paths(&mut self, paths: Vec<String>, cx: &mut Context<Self>) {
+        self.dispatch_git_command(
+            command_provider::STAGE,
+            serde_json::json!({"paths": paths}),
             cx,
         );
     }
 
     /// Unstage every path in `paths` in one sequential op.
-    fn unstage_paths(&mut self, paths: Vec<String>, cx: &mut Context<Self>) {
-        let Some((root, sid, git)) = self.ctx() else {
-            return;
-        };
-        self.run_op(
-            "Unstage failed",
-            async move {
-                for p in paths {
-                    git.unstage_file(root.clone(), p, sid.clone()).await?;
-                }
-                Ok(())
-            },
+    fn dispatch_unstage_paths(&mut self, paths: Vec<String>, cx: &mut Context<Self>) {
+        self.dispatch_git_command(
+            command_provider::UNSTAGE,
+            serde_json::json!({"paths": paths}),
             cx,
         );
     }
@@ -1732,9 +1630,9 @@ impl GitPanelView {
         // Unstaged / Untracked / Conflicts sections, `false` for the Staged
         // section (whose box is "on").
         if want_staged {
-            self.stage_paths(paths, cx);
+            self.dispatch_stage_paths(paths, cx);
         } else {
-            self.unstage_paths(paths, cx);
+            self.dispatch_unstage_paths(paths, cx);
         }
     }
 
@@ -1746,79 +1644,10 @@ impl GitPanelView {
         ))
     }
 
-    fn stage_file(&mut self, path: String, cx: &mut Context<Self>) {
-        let Some((root, sid, git)) = self.ctx() else {
-            return;
-        };
-        self.run_op(
-            "Stage failed",
-            async move { git.stage_file(root, path, sid).await },
-            cx,
-        );
-    }
-
-    fn unstage_file(&mut self, path: String, cx: &mut Context<Self>) {
-        let Some((root, sid, git)) = self.ctx() else {
-            return;
-        };
-        self.run_op(
-            "Unstage failed",
-            async move { git.unstage_file(root, path, sid).await },
-            cx,
-        );
-    }
-
-    fn discard_file(&mut self, path: String, cx: &mut Context<Self>) {
-        let Some((root, sid, git)) = self.ctx() else {
-            return;
-        };
-        self.run_op(
-            "Discard failed",
-            async move { git.discard_file(root, path, sid).await },
-            cx,
-        );
-    }
-
-    fn stage_all(&mut self, cx: &mut Context<Self>) {
-        let Some((root, sid, git)) = self.ctx() else {
-            return;
-        };
-        self.run_op(
-            "Stage all failed",
-            async move { git.stage_all(root, sid).await },
-            cx,
-        );
-    }
-
-    fn unstage_all(&mut self, cx: &mut Context<Self>) {
-        let Some((root, sid, git)) = self.ctx() else {
-            return;
-        };
-        self.run_op(
-            "Unstage all failed",
-            async move { git.unstage_all(root, sid).await },
-            cx,
-        );
-    }
-
-    fn discard_all(&mut self, cx: &mut Context<Self>) {
-        let Some((root, sid, git)) = self.ctx() else {
-            return;
-        };
-        self.run_op(
-            "Discard all failed",
-            async move { git.discard_all(root, sid).await },
-            cx,
-        );
-    }
-
-    fn clean_untracked(&mut self, cx: &mut Context<Self>) {
-        let Some((root, sid, git)) = self.ctx() else {
-            return;
-        };
-        self.run_op(
-            "Clean failed",
-            async move { git.clean_untracked(root, sid).await },
+    fn dispatch_discard(&mut self, path: String, cx: &mut Context<Self>) {
+        self.dispatch_git_command(
+            command_provider::DISCARD,
+            serde_json::json!({"paths": [path]}),
             cx,
         );
     }
@@ -1860,166 +1689,40 @@ impl GitPanelView {
         if self.commit_disabled_reason(msg.is_empty()).is_some() {
             return;
         }
-        let Some((root, sid, git)) = self.ctx() else {
-            return;
-        };
         let mode = self.commit_mode();
         let amend = matches!(mode, CommitMode::Amend);
-        // `CommitTracked` stages tracked-file changes first.
-        let stage_tracked = matches!(mode, CommitMode::CommitTracked);
         self.commit_error = None;
         self.commit_seed.clear();
         if let Some(input) = self.commit_input.clone() {
             input.update(cx, |s, cx| s.set_value("", window, cx));
         }
         self.amend = false;
-        self.run_op_kind_with_done(
-            RepoOperation::Mutating,
-            async move {
-                if stage_tracked {
-                    git.stage_all(root.clone(), sid.clone()).await?;
-                }
-                git.commit(root, msg, amend, sid).await.map(|_| ())
-            },
-            |_this, result, cx| match result {
-                Ok(()) => notify_git_success("Commit created", "The commit was created.", cx),
-                Err(error) => {
-                    notify_git_err("Commit failed", Err::<(), _>(error), cx);
-                }
-            },
+        self.dispatch_git_command(
+            command_provider::COMMIT,
+            serde_json::json!({"message": msg, "amend": amend}),
             cx,
         );
     }
 
-    fn pull(&mut self, cx: &mut Context<Self>) {
-        let Some((root, sid, git)) = self.ctx() else {
-            return;
-        };
-        self.run_op_kind_with_done(
-            RepoOperation::Pulling,
-            async move { git.pull(root, sid).await.map(|_| ()) },
-            |_this, result, cx| match result {
-                Ok(()) => {
-                    notify_git_success("Pull complete", "Repository updated from remote.", cx)
-                }
-                Err(error) => {
-                    notify_git_err("Pull failed", Err::<(), _>(error), cx);
-                }
-            },
+    fn dispatch_pull(&mut self, cx: &mut Context<Self>) {
+        self.dispatch_git_command(command_provider::PULL, Value::Null, cx);
+    }
+
+    fn dispatch_push(&mut self, cx: &mut Context<Self>) {
+        self.dispatch_git_command(command_provider::PUSH, Value::Null, cx);
+    }
+
+    /// Force-push through the command's shared confirmation flow.
+    fn dispatch_force_push(&mut self, cx: &mut Context<Self>) {
+        self.dispatch_git_command(
+            command_provider::PUSH,
+            serde_json::json!({"forcePush": true}),
             cx,
         );
     }
 
-    fn push(&mut self, cx: &mut Context<Self>) {
-        let has_upstream = self.current_branch_has_upstream();
-        let Some((root, sid, git)) = self.ctx() else {
-            return;
-        };
-        let branch = self
-            .state
-            .as_ref()
-            .map(|s| s.current_branch.clone())
-            .unwrap_or_default();
-        if has_upstream {
-            self.run_op_kind_with_done(
-                RepoOperation::Pushing,
-                async move { git.push(root, None, None, sid).await.map(|_| ()) },
-                |_this, result, cx| match result {
-                    Ok(()) => notify_git_success("Push complete", "Changes pushed to remote.", cx),
-                    Err(error) => {
-                        notify_git_err("Push failed", Err::<(), _>(error), cx);
-                    }
-                },
-                cx,
-            );
-        } else {
-            // New branch — publish with --set-upstream to origin.
-            let branch_for_url = branch.clone();
-            let branch_for_notification = branch.clone();
-            self.run_op_kind_with_done(
-                RepoOperation::Pushing,
-                async move {
-                    let remote_url = git
-                        .remote_url(root.clone(), Some("origin".to_string()), sid.clone())
-                        .await
-                        .ok();
-                    git.push(root, Some("origin".to_string()), Some(branch), sid)
-                        .await?;
-                    Ok(remote_url.and_then(|url| github_pull_request_url(&url, &branch_for_url)))
-                },
-                move |_this, result, cx| match result {
-                    Ok(pr_url) => {
-                        let body = format!(
-                            "Branch \u{201C}{branch_for_notification}\u{201D} published to origin."
-                        );
-                        let mut notification = Notification::success("Branch published", body)
-                            .source("git")
-                            .toast_for(Duration::from_secs(8));
-                        if let Some(url) = pr_url {
-                            notification = notification.action_open_url(
-                                "git.create-pull-request",
-                                "Create PR",
-                                url,
-                            );
-                        }
-                        notification_center(cx).update(cx, |center, cx| {
-                            center.push(notification, cx);
-                        });
-                    }
-                    Err(error) => {
-                        notify_git_err("Publish failed", Err::<(), _>(error), cx);
-                    }
-                },
-                cx,
-            );
-        }
-    }
-
-    /// Force-push. Only reached after an explicit in-panel confirmation
-    /// (`PendingConfirm::ForcePush`) — never a bare primary button.
-    fn force_push(&mut self, cx: &mut Context<Self>) {
-        let Some((root, sid, git)) = self.ctx() else {
-            return;
-        };
-        let branch = self
-            .state
-            .as_ref()
-            .map(|s| s.current_branch.clone())
-            .unwrap_or_default();
-        self.run_op_kind_with_done(
-            RepoOperation::Pushing,
-            async move {
-                git.push(root, Some("origin".to_string()), Some(branch), sid)
-                    .await
-                    .map(|_| ())
-            },
-            |_this, result, cx| match result {
-                Ok(()) => {
-                    notify_git_success("Force push complete", "Branch updated on origin.", cx)
-                }
-                Err(error) => {
-                    notify_git_err("Force push failed", Err::<(), _>(error), cx);
-                }
-            },
-            cx,
-        );
-    }
-
-    fn fetch(&mut self, cx: &mut Context<Self>) {
-        let Some((root, sid, git)) = self.ctx() else {
-            return;
-        };
-        self.run_op_kind_with_done(
-            RepoOperation::Fetching,
-            async move { git.fetch(root, sid).await.map(|_| ()) },
-            |_this, result, cx| match result {
-                Ok(()) => notify_git_success("Fetch complete", "Remote refs updated.", cx),
-                Err(error) => {
-                    notify_git_err("Fetch failed", Err::<(), _>(error), cx);
-                }
-            },
-            cx,
-        );
+    fn dispatch_fetch(&mut self, cx: &mut Context<Self>) {
+        self.dispatch_git_command(command_provider::FETCH, Value::Null, cx);
     }
 
     fn abort(&mut self, cx: &mut Context<Self>) {
@@ -2096,36 +1799,15 @@ impl GitPanelView {
             .collect()
     }
 
-    /// Checkout a branch by name (palette entry point).
-    pub fn checkout(&mut self, name: String, cx: &mut Context<Self>) {
-        self.checkout_branch(name, cx);
-    }
-
-    fn checkout_branch(&mut self, name: String, cx: &mut Context<Self>) {
-        let Some((root, sid, git)) = self.ctx() else {
-            return;
-        };
-        self.checkout_error = None;
-        let name2 = name.clone();
-        self.dispatch(
-            async move { git.checkout_branch(root, name2, sid).await },
-            move |this, res, cx| match res {
-                Ok(()) => {
-                    this.checkout_error = None;
-                    this.branch_picker_open = false;
-                    this.refresh_soon(cx);
-                }
-                Err(e) => {
-                    let msg = map_checkout_error(&e);
-                    this.checkout_error = Some(msg.clone());
-                    notify_git_err::<()>("Checkout failed", Err(msg), cx);
-                }
-            },
+    fn dispatch_checkout_branch(&mut self, name: String, cx: &mut Context<Self>) {
+        self.dispatch_git_command(
+            command_provider::SWITCH_BRANCH,
+            serde_json::json!({"name": name}),
             cx,
         );
     }
 
-    fn create_branch(&mut self, cx: &mut Context<Self>) {
+    fn dispatch_create_branch(&mut self, cx: &mut Context<Self>) {
         let name = self.new_branch_name.trim().to_string();
         if name.is_empty() {
             self.new_branch_error = Some("Branch name is required.".to_string());
@@ -2140,65 +1822,22 @@ impl GitPanelView {
                 Some(f.to_string())
             }
         };
-        let checkout = self.new_branch_checkout;
-        let Some((root, sid, git)) = self.ctx() else {
-            return;
-        };
         self.new_branch_error = None;
-        self.dispatch(
-            async move { git.create_branch(root, name, from, checkout, sid).await },
-            move |this, res, cx| match res {
-                Ok(()) => {
-                    this.new_branch_open = false;
-                    this.new_branch_name.clear();
-                    this.new_branch_from.clear();
-                    this.active_field = None;
-                    this.refresh_soon(cx);
-                }
-                Err(e) => {
-                    this.new_branch_error = None;
-                    notification_center(cx).update(cx, |center, cx| {
-                        center.push(
-                            Notification::error(
-                                "Create branch failed",
-                                "Could not create the branch.",
-                            )
-                            .source("source-control")
-                            .details(e.clone())
-                            .dedupe_key(format!("source-control:create-branch:{e}")),
-                            cx,
-                        );
-                    });
-                }
-            },
+        self.dispatch_git_command(
+            command_provider::CREATE_BRANCH,
+            serde_json::json!({
+                "name": name,
+                "from": from,
+                "checkout": self.new_branch_checkout,
+            }),
             cx,
         );
     }
 
-    fn delete_branch(&mut self, name: String, force: bool, cx: &mut Context<Self>) {
-        let Some((root, sid, git)) = self.ctx() else {
-            return;
-        };
-        let name2 = name.clone();
-        self.dispatch(
-            async move { git.delete_branch(root, name2, force, sid).await },
-            move |this, res, cx| match res {
-                Ok(()) => {
-                    this.delete_confirm_branch = None;
-                    this.force_delete_branch = None;
-                    this.refresh_soon(cx);
-                }
-                Err(e) if !force && is_unmerged_branch_error(&e) => {
-                    this.delete_confirm_branch = None;
-                    this.force_delete_branch = Some(name);
-                }
-                Err(e) => {
-                    this.delete_confirm_branch = None;
-                    this.force_delete_branch = None;
-                    this.checkout_error = Some(format!("Could not delete branch: {e}"));
-                    notify_git_err::<()>("Delete branch failed", Err(e), cx);
-                }
-            },
+    fn dispatch_delete_branch(&mut self, name: String, force: bool, cx: &mut Context<Self>) {
+        self.dispatch_git_command(
+            command_provider::DELETE_BRANCH,
+            serde_json::json!({"name": name, "forceDelete": force}),
             cx,
         );
     }
@@ -2261,10 +1900,13 @@ impl GitPanelView {
                     this.tag_error = None;
                     notification_center(cx).update(cx, |center, cx| {
                         center.push(
-                            Notification::error("Create tag failed", "Could not create the tag.")
-                                .source("source-control")
-                                .details(e.clone())
-                                .dedupe_key(format!("source-control:create-tag:{e}")),
+                            Notification::problem(
+                                &crate::problems::CREATE_TAG_FAILED,
+                                "Could not create the tag.",
+                            )
+                            .source("source-control")
+                            .details(e.clone())
+                            .dedupe_key(format!("source-control:create-tag:{e}")),
                             cx,
                         );
                     });
@@ -2361,28 +2003,30 @@ impl GitPanelView {
         );
     }
 
-    fn open_stash_diff(&mut self, hash: String, message: String, cx: &mut Context<Self>) {
+    fn open_stash_diff(&mut self, hash: String, _message: String, cx: &mut Context<Self>) {
         let Some(repo_root) = self.repo_root.clone() else {
             return;
         };
-        cx.emit(ScmEvent::OpenProjectDiff(stash_diff_request(
-            repo_root,
-            self.session_id.clone(),
-            hash,
-            &message,
-        )));
+        let mut args = serde_json::json!({"hash": hash, "repo": repo_root});
+        if let Some(host) = &self.host_id {
+            args["host"] = serde_json::json!(host);
+        }
+        labonair_commands::dispatch_user(cx, labonair_git::command_provider::OPEN_STASH_DIFF, args);
     }
 
     fn open_branch_diff(&mut self, base: String, head: String, cx: &mut Context<Self>) {
         let Some(repo_root) = self.repo_root.clone() else {
             return;
         };
-        cx.emit(ScmEvent::OpenProjectDiff(branch_diff_request(
-            repo_root,
-            self.session_id.clone(),
-            base,
-            head,
-        )));
+        let mut args = serde_json::json!({"base": base, "head": head, "repo": repo_root});
+        if let Some(host) = &self.host_id {
+            args["host"] = serde_json::json!(host);
+        }
+        labonair_commands::dispatch_user(
+            cx,
+            labonair_git::command_provider::OPEN_BRANCH_DIFF,
+            args,
+        );
     }
 
     fn stash_drop(&mut self, hash: String, cx: &mut Context<Self>) {
@@ -2494,7 +2138,7 @@ impl GitPanelView {
     fn submit_field(&mut self, f: Field, cx: &mut Context<Self>) {
         match f {
             Field::BranchFilter => {}
-            Field::NewBranchName | Field::NewBranchFrom => self.create_branch(cx),
+            Field::NewBranchName | Field::NewBranchFrom => self.dispatch_create_branch(cx),
             Field::TagName | Field::TagMessage | Field::TagFrom => self.create_tag(cx),
             Field::StashMsg => self.stash_push(cx),
             Field::Rename => self.rename_branch(cx),
@@ -2711,7 +2355,7 @@ impl GitPanelView {
             push_text,
             c,
             cx,
-            |this, _w, cx| this.push(cx),
+            |this, _w, cx| this.dispatch_push(cx),
         );
         let push_menu = icon_button_builder("git-repo-menu", c.palette, IconName::ChevronDown)
             .variant(ButtonVariant::Outlined)
@@ -3041,48 +2685,6 @@ impl GitPanelView {
             body = body.child(self.render_new_branch_form(c, cx));
         }
 
-        // Plain / force delete confirmations.
-        if let Some(name) = self.delete_confirm_branch.clone() {
-            body = body.child(self.confirm_bar(
-                format!("Delete branch '{name}'?"),
-                c,
-                vec![
-                    ("del-yes", "Delete", c.error),
-                    ("del-no", "Cancel", c.muted),
-                ],
-                cx,
-                move |this, id, cx| {
-                    if id == "del-yes" {
-                        this.delete_branch(name.clone(), false, cx);
-                    } else {
-                        this.delete_confirm_branch = None;
-                        cx.notify();
-                    }
-                },
-            ));
-        }
-        if let Some(name) = self.force_delete_branch.clone() {
-            body = body.child(self.confirm_bar(
-                format!(
-                    "'{name}' is not fully merged \u{2014} force delete (discards its commits)?"
-                ),
-                c,
-                vec![
-                    ("fdel-yes", "Force delete", c.error),
-                    ("fdel-no", "Cancel", c.muted),
-                ],
-                cx,
-                move |this, id, cx| {
-                    if id == "fdel-yes" {
-                        this.delete_branch(name.clone(), true, cx);
-                    } else {
-                        this.force_delete_branch = None;
-                        cx.notify();
-                    }
-                },
-            ));
-        }
-
         // Local branches.
         body = body.child(section_label("Local Branches", c));
         if locals.is_empty() {
@@ -3180,7 +2782,7 @@ impl GitPanelView {
                     .gap(px(4.0))
                     .child(
                         self.tool_btn("git-nb-create", "Create", c, cx, |this, _w, cx| {
-                            this.create_branch(cx)
+                            this.dispatch_create_branch(cx)
                         }),
                     )
                     .child(
@@ -3241,7 +2843,7 @@ impl GitPanelView {
             .join(" \u{2022} ");
         let co_name = name.clone();
         let rn_name = name.clone();
-        let del_name = name.clone();
+        let delete_name = name.clone();
         let compare_base = resolve_default_from_ref(current);
         let compare_head = name.clone();
 
@@ -3251,7 +2853,7 @@ impl GitPanelView {
                 icon_button_builder(
                     SharedString::from(format!("git-branch-diff-{}", name)),
                     c.palette,
-                    IconName::GitCompare,
+                    IconName::Diff,
                 )
                 .size(ButtonSize::IconXs)
                 .tooltip("Compare with current")
@@ -3285,7 +2887,7 @@ impl GitPanelView {
                     icon_button_builder(
                         SharedString::from(format!("git-branch-del-{}", name)),
                         c.palette,
-                        IconName::X,
+                        IconName::Close,
                     )
                     .size(ButtonSize::IconXs)
                     .icon_color(c.error)
@@ -3294,8 +2896,7 @@ impl GitPanelView {
                     .on_click(cx.listener(
                         move |this, _: &ClickEvent, _w, cx| {
                             cx.stop_propagation();
-                            this.delete_confirm_branch = Some(del_name.clone());
-                            cx.notify();
+                            this.dispatch_delete_branch(delete_name.clone(), false, cx);
                         },
                     )),
                 );
@@ -3304,7 +2905,7 @@ impl GitPanelView {
 
         let on_click = cx.listener(move |this, _: &ClickEvent, _w, cx| {
             if !is_current {
-                this.checkout_branch(co_name.clone(), cx);
+                this.dispatch_checkout_branch(co_name.clone(), cx);
             }
         });
 
@@ -3526,7 +3127,7 @@ impl GitPanelView {
                     icon_button_builder(
                         SharedString::from(format!("git-tag-del-{tag}")),
                         c.palette,
-                        IconName::X,
+                        IconName::Close,
                     )
                     .size(ButtonSize::IconXs)
                     .icon_color(c.error)
@@ -3669,7 +3270,7 @@ impl GitPanelView {
                     icon_button_builder(
                         SharedString::from(format!("git-stash-diff-{}", e.index)),
                         c.palette,
-                        IconName::GitCompare,
+                        IconName::Diff,
                     )
                     .size(ButtonSize::IconXs)
                     .render()
@@ -3713,7 +3314,7 @@ impl GitPanelView {
                     icon_button_builder(
                         SharedString::from(format!("git-stash-drop-{}", e.index)),
                         c.palette,
-                        IconName::X,
+                        IconName::Close,
                     )
                     .size(ButtonSize::IconXs)
                     .icon_color(c.error)
@@ -3792,7 +3393,7 @@ impl GitPanelView {
     ) -> gpui::AnyElement {
         let has_unstaged = !buckets.unstaged.is_empty() || !buckets.untracked.is_empty();
 
-        let view_diff = icon_button_builder("git-view-diff", c.palette, IconName::GitCompare)
+        let view_diff = icon_button_builder("git-view-diff", c.palette, IconName::Diff)
             .size(ButtonSize::Xs)
             .label("View Diff")
             .render()
@@ -3818,7 +3419,7 @@ impl GitPanelView {
                 stage_label,
                 c,
                 cx,
-                |this, _w, cx| this.stage_all(cx),
+                |this, _w, cx| command_provider::dispatch_stage_all(cx, this.host_id.as_deref()),
             )
         } else {
             self.tool_btn_as(
@@ -3827,7 +3428,9 @@ impl GitPanelView {
                 stage_label,
                 c,
                 cx,
-                |this, _w, cx| this.unstage_all(cx),
+                |this, _w, cx| {
+                    this.dispatch_git_command(command_provider::UNSTAGE_ALL, Value::Null, cx)
+                },
             )
         };
 
@@ -3854,42 +3457,35 @@ impl GitPanelView {
             .into_any_element()
     }
 
-    fn render_confirm(&self, c: Colors, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
-        let pending = self.pending_confirm?;
-        let (text, yes) = match pending {
-            PendingConfirm::DiscardAll => (
-                "Discard ALL changes in tracked files? This cannot be undone.".to_string(),
-                "Discard All",
-            ),
-            PendingConfirm::Clean => (
-                "Delete ALL untracked files? This cannot be undone.".to_string(),
-                "Clean",
-            ),
-            PendingConfirm::ForcePush => (
-                "Force-push with lease? This can overwrite the remote branch.".to_string(),
-                "Force Push",
-            ),
-        };
-        Some(self.confirm_bar(
-            text,
-            c,
-            vec![
-                ("confirm-yes", yes, c.error),
-                ("confirm-no", "Cancel", c.muted),
-            ],
-            cx,
-            move |this, id, cx| {
-                if id == "confirm-yes" {
-                    match pending {
-                        PendingConfirm::DiscardAll => this.discard_all(cx),
-                        PendingConfirm::Clean => this.clean_untracked(cx),
-                        PendingConfirm::ForcePush => this.force_push(cx),
-                    }
-                }
-                this.pending_confirm = None;
-                cx.notify();
+    fn render_confirmation(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let pending = self.pending_confirmation.as_ref()?;
+        let prompt = pending.prompt.clone();
+        let this = cx.entity();
+        let cancel = this.clone();
+        Some(labonair_ui_kit::confirm_dialog_floating(
+            "git-command-confirmation",
+            Palette::from_theme(self.theme.read(cx)),
+            &prompt,
+            move |_, _, cx| {
+                cancel.update(cx, |panel, cx| {
+                    panel.answer_confirmation(Decision::Cancelled, cx)
+                })
             },
+            move |_, _, cx| {
+                this.update(cx, |panel, cx| {
+                    panel.answer_confirmation(Decision::Confirmed, cx)
+                })
+            },
+            window,
+            cx,
         ))
+    }
+
+    fn answer_confirmation(&mut self, decision: Decision, cx: &mut Context<Self>) {
+        if let Some(pending) = self.pending_confirmation.take() {
+            pending.reply.send(decision);
+        }
+        cx.notify();
     }
 
     fn render_history(&self, c: Colors, cx: &mut Context<Self>) -> gpui::AnyElement {
@@ -4100,9 +3696,13 @@ impl GitPanelView {
                 move |_, _w, cx| {
                     v.update(cx, |this, cx| {
                         this.history_menu = None;
-                        cx.emit(ScmEvent::OpenGitGraph);
                         cx.notify();
                     });
+                    command_provider::dispatch_panel_command(
+                        cx,
+                        labonair_commands::CommandId::new("git::OpenGraph"),
+                        Value::Null,
+                    );
                 }
             }),
         ];
@@ -4177,7 +3777,7 @@ impl GitPanelView {
                 ))),
                 MenuItem::separator(),
                 MenuItem::new("of-refresh", "Refresh")
-                    .icon(IconName::Refresh)
+                    .icon(IconName::RotateCw)
                     .on_click(act(Box::new(|this, cx| this.refresh_soon(cx)))),
                 MenuItem::new("of-stash", "Stashes\u{2026}").on_click(act(Box::new(|this, cx| {
                     this.stash_collapsed = false;
@@ -4188,33 +3788,28 @@ impl GitPanelView {
                     .icon(IconName::Trash)
                     .destructive()
                     .on_click(act(Box::new(|this, cx| {
-                        this.pending_confirm = Some(PendingConfirm::DiscardAll);
-                        cx.notify();
+                        this.dispatch_git_command(command_provider::DISCARD_ALL, Value::Null, cx)
                     }))),
                 MenuItem::new("of-clean", "Clean Untracked Files\u{2026}")
                     .icon(IconName::Trash)
                     .destructive()
                     .on_click(act(Box::new(|this, cx| {
-                        this.pending_confirm = Some(PendingConfirm::Clean);
-                        cx.notify();
+                        this.dispatch_git_command(command_provider::CLEAN, Value::Null, cx)
                     }))),
             ],
             PanelMenu::Repo => {
                 let has_upstream = self.current_branch_has_upstream();
                 vec![
                     MenuItem::new("rp-fetch", "Fetch")
-                        .on_click(act(Box::new(|this, cx| this.fetch(cx)))),
+                        .on_click(act(Box::new(|this, cx| this.dispatch_fetch(cx)))),
                     MenuItem::new("rp-pull", "Pull")
-                        .on_click(act(Box::new(|this, cx| this.pull(cx)))),
+                        .on_click(act(Box::new(|this, cx| this.dispatch_pull(cx)))),
                     MenuItem::new("rp-push", if has_upstream { "Push" } else { "Publish" })
-                        .on_click(act(Box::new(|this, cx| this.push(cx)))),
+                        .on_click(act(Box::new(|this, cx| this.dispatch_push(cx)))),
                     MenuItem::separator(),
                     MenuItem::new("rp-force", "Force Push\u{2026}")
                         .destructive()
-                        .on_click(act(Box::new(|this, cx| {
-                            this.pending_confirm = Some(PendingConfirm::ForcePush);
-                            cx.notify();
-                        }))),
+                        .on_click(act(Box::new(|this, cx| this.dispatch_force_push(cx)))),
                     MenuItem::separator(),
                     MenuItem::new("rp-branches", "Branches & Tags\u{2026}").on_click(act(
                         Box::new(|this, cx| {
@@ -4229,8 +3824,15 @@ impl GitPanelView {
                         },
                     ))),
                     MenuItem::separator(),
-                    MenuItem::new("rp-graph", "Open Git Graph")
-                        .on_click(act(Box::new(|_this, cx| cx.emit(ScmEvent::OpenGitGraph)))),
+                    MenuItem::new("rp-graph", "Open Git Graph").on_click(act(Box::new(
+                        |_this, cx| {
+                            command_provider::dispatch_panel_command(
+                                cx,
+                                labonair_commands::CommandId::new("git::OpenGraph"),
+                                Value::Null,
+                            )
+                        },
+                    ))),
                 ]
             }
             PanelMenu::Commit => vec![MenuItem::new(
@@ -4272,9 +3874,12 @@ impl Render for GitPanelView {
                 |el| el.bg(c.bg),
             )
             .text_color(c.fg);
+        let confirmation = self.render_confirmation(window, cx);
 
         if !self.is_repo {
-            return root.child(self.render_no_repo(c, cx));
+            return root
+                .child(self.render_no_repo(c, cx))
+                .children(confirmation);
         }
         self.ensure_field_inputs(window, cx);
 
@@ -4317,7 +3922,9 @@ impl Render for GitPanelView {
         );
 
         if self.mode == PanelMode::History {
-            return root.child(self.render_history(c, cx));
+            return root
+                .child(self.render_history(c, cx))
+                .children(confirmation);
         }
 
         let buckets = self
@@ -4332,10 +3939,6 @@ impl Render for GitPanelView {
             });
 
         root = root.child(self.render_changes_header(&buckets, c, cx));
-
-        if let Some(bar) = self.render_confirm(c, cx) {
-            root = root.child(bar);
-        }
 
         if !self.stash_collapsed {
             root = root.child(self.render_stash_panel(c, cx));
@@ -4378,6 +3981,7 @@ impl Render for GitPanelView {
             .child(self.render_commit_composer(c, cx))
             .children(self.render_file_menu(cx))
             .children(self.render_panel_menu(c, cx))
+            .children(confirmation)
     }
 }
 
@@ -4425,7 +4029,7 @@ impl GitPanelView {
         if staged {
             items.push(
                 MenuItem::new("gitm-unstage", "Unstage").on_click(act(Box::new(
-                    move |this, cx| this.unstage_file(p.clone(), cx),
+                    move |this, cx| this.dispatch_unstage_paths(vec![p.clone()], cx),
                 ))),
             );
         } else {
@@ -4433,7 +4037,7 @@ impl GitPanelView {
                 MenuItem::new("gitm-stage", "Stage")
                     .icon(IconName::Plus)
                     .on_click(act(Box::new(move |this, cx| {
-                        this.stage_file(p.clone(), cx)
+                        this.dispatch_stage_paths(vec![p.clone()], cx)
                     }))),
             );
         }
@@ -4444,7 +4048,7 @@ impl GitPanelView {
                     .icon(IconName::Trash)
                     .destructive()
                     .on_click(act(Box::new(move |this, cx| {
-                        this.discard_file(p.clone(), cx)
+                        this.dispatch_discard(p.clone(), cx)
                     }))),
             );
         }
@@ -4526,13 +4130,12 @@ fn dir_prefix(path: &str) -> String {
     }
 }
 
-/// [`Panel`](labonair_panel::Panel) wiring (T17-001).
+/// [`Panel`](labonair_panel::Panel) wiring.
 ///
-/// Source Control docks on the **left** at **300 px** — the reference opens the
-/// staging/diff panel in the left sidebar next to the file tree; 300 px gives
-/// the two-column status list + inline diff room without crowding. It is a
-/// vertical list, so only side docks are valid. Dock move/persistence is
-/// T17-002; [`set_position`] is a no-op until then.
+/// Source Control docks on the **left** at **300 px**, which gives the
+/// two-column status list and inline diff room without crowding. It is a
+/// vertical list, so only side docks are valid. The dock model owns the
+/// position; [`set_position`] is a no-op.
 impl labonair_panel::Panel for GitPanelView {
     fn persistent_name() -> &'static str {
         "source-control"
@@ -4563,7 +4166,7 @@ impl labonair_panel::Panel for GitPanelView {
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) {
-        // T17-002 owns the dock model; nothing to persist here yet.
+        // The dock model owns the position; nothing to persist here.
     }
 
     fn default_size(&self, _cx: &App) -> Pixels {
@@ -4689,49 +4292,6 @@ mod tests {
         ));
         assert!(stash_conflict_message("CONFLICT in a.txt").contains("stash was kept"));
         assert_eq!(stash_conflict_message("plain error"), "plain error");
-    }
-
-    #[test]
-    fn stash_diff_request_opens_the_commit_projection_read_only() {
-        let request = stash_diff_request(
-            "/repo".into(),
-            Some("ssh-session".into()),
-            "stash-hash".into(),
-            "  saved work ",
-        );
-        assert_eq!(request.repo_root, "/repo");
-        assert_eq!(request.session_id.as_deref(), Some("ssh-session"));
-        assert_eq!(
-            request.source,
-            DiffSource::Stash {
-                hash: "stash-hash".into(),
-                subject: "Stash · saved work".into()
-            }
-        );
-        assert!(request.files.is_empty());
-        assert_eq!(request.mode, ProjectDiffMode::Unified);
-    }
-
-    #[test]
-    fn branch_diff_request_uses_the_current_branch_as_merge_base_side() {
-        let request = branch_diff_request(
-            "/repo".into(),
-            Some("ssh-session".into()),
-            "main".into(),
-            "feature".into(),
-        );
-        assert_eq!(request.repo_root, "/repo");
-        assert_eq!(request.session_id.as_deref(), Some("ssh-session"));
-        assert_eq!(
-            request.source,
-            DiffSource::Branch {
-                base: "main".into(),
-                head: "feature".into(),
-                subject: "main → feature".into(),
-            }
-        );
-        assert!(request.files.is_empty());
-        assert_eq!(request.mode, ProjectDiffMode::Unified);
     }
 
     #[test]

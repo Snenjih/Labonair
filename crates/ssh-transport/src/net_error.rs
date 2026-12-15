@@ -3,10 +3,10 @@
 
 /// Heuristic classification of a raw error string as a network-level failure
 /// (dropped connection, dead socket) vs. any other error (permission denied,
-/// file not found, stale session, ...). Shared between the transfer worker
-/// and the SFTP browsing commands so both react identically to a dead
-/// connection — remove the session and let the frontend show a reconnect
-/// affordance instead of a silently stuck pane.
+/// file not found, stale session, ...). Shared between the transfer worker and
+/// the SFTP browsing commands so both react identically to a dead connection:
+/// remove the session and show a reconnect affordance instead of a silently
+/// stuck pane.
 pub fn is_network_error(e: &str) -> bool {
     let lower = e.to_lowercase();
     lower.contains("broken pipe")
@@ -18,9 +18,7 @@ pub fn is_network_error(e: &str) -> bool {
         || lower.contains("no ssh session")
         // Mirrors ssh/pty.rs's humanize_disconnect_reason patterns — a dead
         // SFTP/browsing session surfaces the exact same transport-level
-        // errors an interactive PTY session does, and previously only the
-        // PTY side recognized them here, so a browsing session killed this
-        // way was never removed/reported (see the SSH reliability fix plan).
+        // errors an interactive PTY session does.
         || lower.contains("transport read")
         || lower.contains("transport write")
         || lower.contains("timed out")

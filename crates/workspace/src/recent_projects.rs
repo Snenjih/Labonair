@@ -45,7 +45,7 @@ impl RecentProjectsList {
     /// Record `root` as just-opened: moves it to the front if already
     /// present (refreshing its name/timestamp), otherwise inserts it at the
     /// front. Capped at [`MAX_RECENT_PROJECTS`].
-    pub fn record(&mut self, root: PathBuf) {
+    pub(crate) fn record(&mut self, root: PathBuf) {
         let name = root
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
@@ -68,25 +68,23 @@ impl RecentProjectsList {
 
     /// Drop an entry — offered from the UI for projects that no longer exist
     /// or the user just wants to forget.
-    pub fn remove(&mut self, root: &Path) {
+    pub(crate) fn remove(&mut self, root: &Path) {
         self.0.retain(|e| e.root != root);
     }
 }
 
 // ─────────────────────────────── storage ─────────────────────────────────
 
-fn store_path() -> PathBuf {
-    labonair_filesystem::paths::data_dir().join("recent_projects.json")
-}
+const STORE_FILE: &str = "recent_projects.json";
 
 /// The persisted list, or an empty one if there is none / it is unreadable.
-pub fn load() -> RecentProjectsList {
-    load_from(&store_path())
+pub fn load(data_dir: &Path) -> RecentProjectsList {
+    load_from(&data_dir.join(STORE_FILE))
 }
 
 /// Persist `list` (best-effort; failures are logged, never propagated).
-pub fn save(list: &RecentProjectsList) {
-    save_to(&store_path(), list);
+pub fn save(data_dir: &Path, list: &RecentProjectsList) {
+    save_to(&data_dir.join(STORE_FILE), list);
 }
 
 pub(crate) fn load_from(path: &Path) -> RecentProjectsList {

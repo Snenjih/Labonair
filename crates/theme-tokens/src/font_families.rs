@@ -5,7 +5,7 @@
 //! `labonair-theme::fonts`; the resolver in [`crate::typography`] falls back to
 //! these when a configured family is not installed.
 
-/// Bundled UI-chrome family (static Inter instances; ADR 0017).
+/// Bundled UI-chrome family (static Inter instances; ADR 0010).
 pub const UI_FONT_FAMILY: &str = "Inter";
 
 /// Bundled editor/terminal monospace family (JetBrains Mono).

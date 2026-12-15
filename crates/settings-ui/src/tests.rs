@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Snenjih
 
-//! Field / category / keybind / theme-file unit tests, split out of the old
-//! `crates/ui/src/settings.rs` monolith in T16-007. Ported off the retired
-//! `PreferencesStore` onto the layered `labonair_settings::SettingsStore`.
+//! Field / category / keybind / theme-file unit tests on the layered
+//! `labonair_settings::SettingsStore`.
 
 #[cfg(test)]
 mod cases {
@@ -14,7 +13,7 @@ mod cases {
 
     use crate::schema::{all_fields, FieldControl};
 
-    /// T19-004: every generated field's `json_path` area segment must be one
+    /// every generated field's `json_path` area segment must be one
     /// of `AREAS`' `target_module`s.
     #[test]
     fn every_field_area_matches_an_areas_target_module() {
@@ -104,7 +103,11 @@ mod cases {
         }
 
         let fields = all_fields();
-        for removed in ["appearance.appTheme", "appearance.themeVariantOverrides"] {
+        for removed in [
+            "appearance.lightTheme",
+            "appearance.darkTheme",
+            "appearance.themeVariantOverrides",
+        ] {
             assert!(
                 !fields.iter().any(|field| field.json_path == removed),
                 "management value `{removed}` must not be an editable Settings field"
@@ -150,17 +153,14 @@ mod render {
             &mut surfaces,
             |_| {},
             std::path::PathBuf::new(),
+            |_, _| {},
         )
         .expect("theme surfaces register");
         let services = SettingsServices::new(Arc::new(NoFonts), |_, _, _| {}, surfaces);
         let theme = cx.update(|cx| labonair_theme::theme_store(cx));
         let handle = runtime.handle().clone();
-        let (view, cx): (_, &mut VisualTestContext) = cx.add_window_view(|_window, cx| {
-            let mut view = SettingsView::new(theme, services, handle, cx);
-            view.windowed = true;
-            view.open = true;
-            view
-        });
+        let (view, cx): (_, &mut VisualTestContext) =
+            cx.add_window_view(|_window, cx| SettingsView::new(theme, services, handle, cx));
         let page_count = view.read_with(cx, |view, _| view.pages.len());
         let any: AnyView = view.clone().into();
         for page in 0..page_count {

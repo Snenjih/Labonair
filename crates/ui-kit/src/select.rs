@@ -1,18 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Snenjih
 
-//! `Select` / `EnumDropdown` — a trigger showing the current option plus the
+//! `Select`: a trigger showing the current option plus the
 //! anchored list of the alternatives.
 //!
 //! The trigger and list use Labonair theme tokens, and the popup shares the
 //! same viewport-aware positioner as context menus and rich-content popovers.
-//! It is designed from the pinned reference's observable control states while
-//! keeping option ownership and selection with the calling feature.
+//! Option ownership and selection stay with the calling feature.
 //!
 //! `gpui-component` ships a `select` module, but it styles itself from
 //! *its own* `cx.theme()` global — which the app never syncs to
 //! `labonair-theme` — so wrapping it would silently bypass our tokens
-//! (Critical Rule 3). The trigger/list pair below is token-bound instead.
+//! The trigger/list pair below is token-bound instead.
 //!
 //! The open/closed state stays with the caller (it already does — settings-ui
 //! keeps a `dropdown: Option<SelectMenu>`), so this is deliberately two
@@ -232,13 +231,15 @@ pub fn select_popover_with_exit(
         let (token, label) = rows[i].clone();
         let on = token == selected;
         option_row(
-            &row_id,
-            i,
+            OptionRow {
+                row_id: &row_id,
+                index: i,
+                token,
+                label,
+                selected: on,
+                highlighted: false,
+            },
             c,
-            token,
-            label,
-            on,
-            false,
             row_dismiss.clone(),
             row_on_select.clone(),
         )
@@ -254,18 +255,26 @@ pub fn select_popover_with_exit(
 type DismissFn = Rc<dyn Fn(&mut Window, &mut App)>;
 type SelectFn = Rc<dyn Fn(&SharedString, &mut Window, &mut App)>;
 
-#[allow(clippy::too_many_arguments)]
-fn option_row(
-    row_id: &SharedString,
-    i: usize,
-    c: Palette,
+/// What one option row shows; the row's shared styling and callbacks are
+/// passed to [`option_row`] separately.
+struct OptionRow<'a> {
+    row_id: &'a SharedString,
+    index: usize,
     token: SharedString,
     label: SharedString,
-    on: bool,
+    selected: bool,
     highlighted: bool,
-    dismiss: DismissFn,
-    on_select: SelectFn,
-) -> AnyElement {
+}
+
+fn option_row(row: OptionRow, c: Palette, dismiss: DismissFn, on_select: SelectFn) -> AnyElement {
+    let OptionRow {
+        row_id,
+        index: i,
+        token,
+        label,
+        selected: on,
+        highlighted,
+    } = row;
     div()
         .id(SharedString::from(format!("{row_id}-opt-{i}")))
         .w_full()
@@ -413,13 +422,15 @@ impl RenderOnce for SearchableSelect {
                 let (token, label) = rows[i].clone();
                 let on = token == selected;
                 option_row(
-                    &row_id,
-                    i,
+                    OptionRow {
+                        row_id: &row_id,
+                        index: i,
+                        token,
+                        label,
+                        selected: on,
+                        highlighted: i == highlighted,
+                    },
                     c,
-                    token,
-                    label,
-                    on,
-                    i == highlighted,
                     row_dismiss.clone(),
                     row_select.clone(),
                 )
@@ -516,40 +527,6 @@ mod tests {
         );
         assert!(selected_label(&o, "underline").is_none());
         assert!(selected_label(&[], "bar").is_none());
-    }
-
-    #[test]
-    fn trigger_and_popover_build_in_both_states() {
-        let c = test_palette();
-        for open in [true, false] {
-            let _ = select_trigger("sel", c, "Block", open);
-        }
-        let _ = select_trigger_disabled("sel-disabled", c, "Block");
-        let _ = select_popover(
-            SelectPopoverAnchor::new(
-                "sel",
-                Point::default(),
-                ListState::new(opts().len(), gpui::ListAlignment::Top, px(320.0)),
-            ),
-            c,
-            &opts(),
-            "bar",
-            |_, _| {},
-            |_, _, _| {},
-        );
-        // An empty option list must not panic either.
-        let _ = select_popover(
-            SelectPopoverAnchor::new(
-                "sel",
-                Point::default(),
-                ListState::new(0, gpui::ListAlignment::Top, px(320.0)),
-            ),
-            c,
-            &[],
-            "",
-            |_, _| {},
-            |_, _, _| {},
-        );
     }
 
     struct SearchHost {

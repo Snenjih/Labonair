@@ -85,9 +85,9 @@ impl Workspace {
             dragging: cx.has_active_drag(),
             window_active: window.is_window_active(),
             overlay_open: popup_open
-                || self.confirm_close.is_some()
+                || self.close_prompt().is_some()
                 || self.pending_quit.is_some()
-                || self.ssh_prompt.is_some()
+                || self.ssh_connect.read(cx).has_prompt()
                 || self.rename_tab.is_some()
                 || self.space_rename.is_some()
                 || self.any_menu_mounted(),
@@ -104,17 +104,19 @@ impl Workspace {
         match self.pane_kind(pane, cx) {
             PaneKind::Terminal => self
                 .panes
-                .get(&pane)
+                .terminal(pane)
                 .map(|entry| entry.view.focus_handle(cx)),
             PaneKind::Editor => self
                 .editor_binding(pane, cx)
                 .map(|(editor, _)| editor.focus_handle(cx)),
-            PaneKind::Sftp => self.sftp_views.get(&pane).map(|view| view.focus_handle(cx)),
+            PaneKind::Sftp => self
+                .panes
+                .sftp(pane)
+                .map(|s| &s.view)
+                .map(|view| view.focus_handle(cx)),
             PaneKind::Diff => self.project_diff.as_ref().map(|view| view.focus_handle(cx)),
             PaneKind::GitGraph => self.git_graph.as_ref().map(|view| view.focus_handle(cx)),
-            PaneKind::Keymap => self.keymap.as_ref().map(|view| view.focus_handle(cx)),
             PaneKind::Onboarding => self.onboarding.as_ref().map(|(_, focus)| focus.clone()),
-            _ => None,
         }
     }
 }

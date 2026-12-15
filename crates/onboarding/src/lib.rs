@@ -7,7 +7,7 @@
 //! [`OnboardingRegistry`], persisted [`OnboardingProgress`], the
 //! [`OnboardingView`] page and the built-in Look / Start / Hosts steps. Other
 //! modules add steps by registering them; the shell only hosts the view as a
-//! workspace tab. See ADR 0008.
+//! workspace tab.
 
 pub mod command_provider;
 pub mod host_rows;

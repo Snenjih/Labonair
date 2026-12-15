@@ -11,7 +11,7 @@
 
 use std::path::{Path, PathBuf};
 
-use labonair_command_palette_core::CommandId;
+use labonair_commands_core::CommandId;
 
 pub(crate) fn path() -> PathBuf {
     labonair_filesystem::paths::config_dir().join("command-palette-recent.json")
@@ -40,23 +40,14 @@ pub(crate) fn save_names(path: &Path, names: &[&'static str]) -> std::io::Result
     labonair_util::fs::atomic_write(path, json.as_bytes(), None)
 }
 
-/// Resolve persisted names to ids. `lookup` is the live registry (owner ids);
-/// names it does not know fall back to the built-in table and are otherwise
-/// dropped (a removed command must not resurrect).
+/// Resolve persisted names to ids, dropping commands no longer in the live registry.
 pub(crate) fn resolve(
     names: &[String],
     lookup: &std::collections::HashMap<&str, CommandId>,
 ) -> Vec<CommandId> {
     names
         .iter()
-        .filter_map(|name| {
-            let canonical =
-                labonair_command_palette_core::canonical_action_name(name).unwrap_or(name.as_str());
-            lookup
-                .get(canonical)
-                .copied()
-                .or_else(|| CommandId::from_action_name(name))
-        })
+        .filter_map(|name| lookup.get(name.as_str()).copied())
         .collect()
 }
 
@@ -67,10 +58,10 @@ mod tests {
     #[test]
     fn mru_reorders_dedupes_and_caps() {
         let (a, b, c, d) = (
-            CommandId::NewTerminalTab,
-            CommandId::SplitRight,
-            CommandId::GoToSymbol,
-            CommandId::Find,
+            CommandId::new("tab::Switch"),
+            CommandId::new("pane::SplitRight"),
+            CommandId::new("editor::GoToSymbol"),
+            CommandId::new("search::Toggle"),
         );
         let mut recent = Vec::new();
         for id in [a, b, c] {
@@ -96,39 +87,13 @@ mod tests {
         // `save_names` creates the directory itself.
         save_names(
             &file,
-            &[OWNED.action_name(), "tab::NewTerminal", "gone::Removed"],
+            &[OWNED.action_name(), "tab::Switch", "gone::Removed"],
         )
         .unwrap();
         let names = load_names(&file);
         let lookup = std::collections::HashMap::from([(OWNED.action_name(), OWNED)]);
-        assert_eq!(
-            resolve(&names, &lookup),
-            vec![OWNED, CommandId::NewTerminalTab]
-        );
+        assert_eq!(resolve(&names, &lookup), vec![OWNED]);
         let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn legacy_names_in_recents_resolve_to_the_new_ids() {
-        let names = [
-            "editor.add-cursor",
-            "zed::OpenKeymap",
-            "connections::OpenHosts",
-        ]
-        .map(String::from);
-        // Owner ids (`editor::*`) come from the live registry lookup.
-        let lookup = std::collections::HashMap::from([(
-            "editor::AddCursor",
-            CommandId::new("editor::AddCursor"),
-        )]);
-        assert_eq!(
-            resolve(&names, &lookup),
-            vec![
-                CommandId::new("editor::AddCursor"),
-                CommandId::OpenKeymapJson,
-                CommandId::OpenHosts
-            ]
-        );
     }
 
     #[test]

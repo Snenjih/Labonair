@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Snenjih
 
-//! Local PTY-backed terminal session (T03-001).
+//! Local PTY-backed terminal session.
 //!
 //! Ties a real shell (via [`portable_pty`]) to a [`TerminalEmulator`]. A
 //! dedicated OS thread does the blocking PTY reads and feeds the parser; the UI
@@ -61,15 +61,15 @@ pub struct SessionOptions {
     /// (analogous to Labonair's "startup snippet"). The shell stays interactive
     /// afterwards — this is fed as if the user typed it, not `exec`'d.
     pub startup_command: Option<String>,
-    /// Scrollback history depth. `None` → engine default (T13-003).
+    /// Scrollback history depth. `None` → engine default.
     pub scrollback: Option<usize>,
-    /// Previously-persisted scrollback text (T14-002) fed into the emulator
+    /// Previously-persisted scrollback text fed into the emulator
     /// once, before the fresh shell produces any output, so a restored session
     /// shows its prior history above the new prompt.
     pub replay_scrollback: Option<String>,
-    /// Default cursor shape until a program overrides it (T13-003).
+    /// Default cursor shape until a program overrides it.
     pub cursor_shape: Option<crate::CursorShape>,
-    /// Whether the default cursor blinks (T13-003).
+    /// Whether the default cursor blinks.
     pub cursor_blink: Option<bool>,
     /// Ignore program requests for the cursor shape and blinking
     /// (`terminalCursorForceStyle`). Default `false`.
@@ -103,8 +103,7 @@ impl SessionOptions {
 }
 
 /// A read of the active terminal for the AI companion: working directory,
-/// process title and the tail of the visible buffer (T03-004, consumed in
-/// Phase 10).
+/// process title and the tail of the visible buffer.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TerminalContext {
     pub cwd: Option<String>,
@@ -281,7 +280,7 @@ impl TerminalSession {
             }
         }
 
-        // Replay persisted scrollback (T14-002) straight into the emulator
+        // Replay persisted scrollback straight into the emulator
         // before the reader thread starts, so it lands above the fresh shell
         // output rather than racing with it.
         if let Some(replay) = &options.replay_scrollback {
@@ -616,11 +615,6 @@ impl TerminalSession {
     pub async fn wait_for_events(&self) {
         self.event_notify.notified().await;
     }
-
-    /// Block until the next terminal event (used by the headless smoke test).
-    pub fn recv_event_timeout(&self, timeout: std::time::Duration) -> Option<TerminalEvent> {
-        self.events.recv_timeout(timeout).ok()
-    }
 }
 
 impl Drop for TerminalSession {
@@ -638,7 +632,7 @@ impl Drop for TerminalSession {
 /// The interior-mutable read/selection/scroll surface the GPUI renderer reaches
 /// through `SessionHandle::with` (in `labonair-terminal`). Implemented by the local
 /// [`TerminalSession`] and the transport-backed [`RemoteSession`] alike so the
-/// renderer never needs to know which one backs a tab (T07-001).
+/// renderer never needs to know which one backs a tab.
 pub trait SessionAccess {
     fn render(&self) -> Result<RenderableScreen, String>;
     fn cwd(&self) -> Option<String>;
@@ -649,7 +643,7 @@ pub trait SessionAccess {
     fn clear_selection(&self) -> Result<(), String>;
     fn update_selection(&self, anchor: (usize, usize), head: (usize, usize)) -> Result<(), String>;
     fn ai_context(&self, max_lines: usize) -> Result<TerminalContext, String>;
-    /// Start / update a literal scrollback search (T18-002). Returns
+    /// Start / update a literal scrollback search. Returns
     /// `(current_1_based, total)`.
     fn search_set(&self, query: &str, case_sensitive: bool) -> Result<(usize, usize), String>;
     /// Step to the next / previous match. Returns `(current, total)`.
@@ -720,7 +714,7 @@ pub type RemoteResizer = Arc<dyn Fn(u16, u16) + Send + Sync>;
 
 /// A terminal session whose bytes come from an external transport (SSH) rather
 /// than a local PTY. The [`TerminalEmulator`] is identical to the local case —
-/// only the "wire" differs (T07-001). Output is pushed in via [`RemoteFeed`];
+/// only the "wire" differs. Output is pushed in via [`RemoteFeed`];
 /// user input / resizes go out through the [`RemoteWriter`] / [`RemoteResizer`].
 pub struct RemoteSession {
     emulator: Arc<Mutex<TerminalEmulator>>,
@@ -775,14 +769,30 @@ impl RemoteFeed {
     /// emulator queues are dropped instead of being written back. With
     /// `replay` (a snapshot or resync) the prompt/command events the sniffer
     /// recovers describe history, not activity, and are not forwarded.
+    ///
+    /// Notifications found in the byte stream are dropped: the host forwards
+    /// them.
     pub fn feed_hosted(&self, bytes: &[u8], replay: bool) {
-        self.feed_hosted_filtered(bytes, replay, false);
-    }
-
-    /// Live hosted output. `notifications` is false when this view must not
-    /// raise the notifications found in the byte stream (ADR 0031).
-    pub fn feed_hosted_live(&self, bytes: &[u8], notifications: bool) {
-        self.feed_hosted_filtered(bytes, false, notifications);
+        let Ok(mut guard) = self.emulator.lock() else {
+            return;
+        };
+        let extra = guard.feed(bytes);
+        let _ = guard.take_pty_output();
+        drop(guard);
+        // A snapshot or resync is history, not new output: keep it out of the
+        // agent tap.
+        if !replay && self.agent_tap.receiver_count() > 0 {
+            let _ = self.agent_tap.send(bytes.to_vec());
+        }
+        for ev in extra {
+            if matches!(ev, TerminalEvent::Notification(_)) {
+                continue;
+            }
+            if !replay || matches!(ev, TerminalEvent::Wakeup) {
+                send_event(&self.events, ev);
+            }
+        }
+        self.event_notify.notify_one();
     }
 
     /// A notification the detached host forwarded to this view.
@@ -802,29 +812,6 @@ impl RemoteFeed {
             Err(owner_pid) => TerminalEvent::ProgramResumeRejected { owner_pid },
         };
         send_event(&self.events, event);
-        self.event_notify.notify_one();
-    }
-
-    fn feed_hosted_filtered(&self, bytes: &[u8], replay: bool, notifications: bool) {
-        let Ok(mut guard) = self.emulator.lock() else {
-            return;
-        };
-        let extra = guard.feed(bytes);
-        let _ = guard.take_pty_output();
-        drop(guard);
-        // A snapshot or resync is history, not new output: keep it out of the
-        // agent tap.
-        if !replay && self.agent_tap.receiver_count() > 0 {
-            let _ = self.agent_tap.send(bytes.to_vec());
-        }
-        for ev in extra {
-            if !notifications && matches!(ev, TerminalEvent::Notification(_)) {
-                continue;
-            }
-            if !replay || matches!(ev, TerminalEvent::Wakeup) {
-                send_event(&self.events, ev);
-            }
-        }
         self.event_notify.notify_one();
     }
 
@@ -1026,7 +1013,7 @@ impl SessionAccess for RemoteSession {
     }
 }
 
-/// The user's login shell, falling back to `/bin/zsh` (matches the reference).
+/// The user's login shell, falling back to `/bin/zsh`.
 fn default_shell() -> String {
     std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".to_string())
 }

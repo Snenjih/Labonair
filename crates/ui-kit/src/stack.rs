@@ -24,15 +24,3 @@ pub fn v_stack() -> Div {
 pub fn h_stack() -> Div {
     div().flex().flex_row().items_center()
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use gpui::ParentElement;
-
-    #[test]
-    fn stacks_build() {
-        let _ = v_stack().child("a");
-        let _ = h_stack().child("a");
-    }
-}

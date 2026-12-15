@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Snenjih
 
 //! Pure file-type classification for the Editor's Source/Preview modes
-//! (ADR 0015). No GPUI types: this decides which tabs have a preview, which
+//! No GPUI types: this decides which tabs have a preview, which
 //! mode a file opens in, and whether the text buffer is involved at all.
 
 use std::path::Path;
@@ -82,11 +82,6 @@ pub fn open_mode(path: &Path) -> OpenMode {
         Some(kind) if kind.is_binary() => ViewMode::Preview,
         _ => ViewMode::Source,
     }
-}
-
-/// Whether `path` is a file that only exists in Preview form (no text buffer).
-pub fn is_preview_only(path: &Path) -> bool {
-    open_mode(path) == ViewMode::Preview
 }
 
 #[cfg(test)]

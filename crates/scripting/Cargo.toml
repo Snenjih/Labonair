@@ -7,7 +7,12 @@ license = "GPL-3.0-or-later"
 [dependencies]
 mlua = { version = "0.12.3", features = ["luau", "serde"] }
 labonair-automation-core = { path = "../automation-core" }
+labonair-commands-core = { path = "../commands-core" }
+libc = { workspace = true }
 labonair-settings-content = { path = "../settings-content" }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
+
+[lints]
+workspace = true

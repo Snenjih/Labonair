@@ -19,7 +19,7 @@ use gpui::{
     Window,
 };
 
-use labonair_ui_kit::{Density, IconName, Palette, Tooltip};
+use labonair_ui_kit::{svg_artwork, Density, IconName, Palette, Tooltip};
 
 /// The staging state of a file or an aggregate (section / directory).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -219,10 +219,10 @@ impl IntoElement for GitChangeRow {
             .border_color(box_border)
             .bg(box_bg)
             .when(checked, |x| {
-                x.child(IconName::SquareCheck.svg(c.primary_fg).size(px(10.0)))
+                x.child(IconName::Check.svg(c.primary_fg).size(px(10.0)))
             })
             .when(partial, |x| {
-                x.child(IconName::Minus.svg(c.primary_fg).size(px(10.0)))
+                x.child(IconName::Dash.svg(c.primary_fg).size(px(10.0)))
             });
         if let Some(handler) = self.on_toggle_stage.clone() {
             let next = !checked;
@@ -243,7 +243,7 @@ impl IntoElement for GitChangeRow {
         // File-type glyph: an icon-theme asset path wins over a bare `IconName`.
         let file_glyph = match self.icon_path {
             Some(p) if self.color_icon => {
-                Some(gpui::img(p).size(px(14.0)).flex_none().into_any_element())
+                Some(svg_artwork(p).size(px(14.0)).flex_none().into_any_element())
             }
             Some(p) => Some(
                 gpui::svg()

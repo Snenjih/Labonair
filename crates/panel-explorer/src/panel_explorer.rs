@@ -1,54 +1,48 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Snenjih
 
-//! Sidebar file explorer (T05-001).
+//! Sidebar file explorer.
 //!
-//! Ported from `reference-src/src/modules/explorer/` — the React tree
-//! (`FileExplorer` / `FileTreeNode` / `useFileTree` / `useLocalExplorerStore` /
-//! `buildTreeRows`). The reference keeps a per-directory node map
-//! (`idle | loading | loaded | error`), a `generation` counter that a slow
-//! `readDir` compares against so a stale response can't overwrite a scope the
-//! user has since navigated away from, lazy loading of only the visible
-//! subtree, a `showHidden` toggle that invalidates the cache, and a flatten
-//! pass (`buildTreeRows`) that turns the node map into an ordered row list.
-//! That state machine lives in [`TreeModel`] (pure, unit-tested); [`ExplorerView`]
+//! A per-directory node map (`idle | loading | loaded | error`), a `generation`
+//! counter that a slow `readDir` compares against so a stale response can't
+//! overwrite a scope the user has since navigated away from, lazy loading of
+//! only the visible subtree, a `showHidden` toggle that invalidates the cache,
+//! and a flatten pass that turns the node map into an ordered row list. That
+//! state machine lives in [`TreeModel`] (pure, unit-tested); [`ExplorerView`]
 //! wraps it with the GPUI rendering, async filesystem calls and the watcher.
 //!
-//! The filesystem work runs in-process through
-//! [`labonair_filesystem`] (`tree::read_dir_page` +
-//! `mutate::{create_file_sync, create_dir_sync, rename_sync, delete_sync}`) on
-//! `cx.background_executor()` — no Tauri IPC.
+//! The filesystem work runs in-process through [`labonair_filesystem`]
+//! (`tree::read_dir_page` + `mutate::{create_file_sync, create_dir_sync,
+//! rename_sync, delete_sync}`) on `cx.background_executor()`.
 //!
-//! Deviations from the reference:
-//! * Rows render into a plain `overflow_y_scroll` column rather than
-//!   `@tanstack/react-virtual`. The per-directory 500-entry page cap + lazy
-//!   loading keep the element count bounded; true windowing is a later polish
-//!   pass.
-//! * The directory watcher (`reference-src/src-tauri/src/modules/fs/watcher.rs`)
-//!   is embedded directly in this entity via `notify-debouncer-mini` (300 ms
-//!   debounce, non-recursive, watch-set synced to the loaded directories)
-//!   instead of going through the backend event bus.
+//! * Rows render into a plain `overflow_y_scroll` column. The per-directory
+//!   500-entry page cap and lazy loading keep the element count bounded.
+//! * The directory watcher is embedded in this entity via
+//!   `notify-debouncer-mini` (300 ms debounce, non-recursive, watch-set synced
+//!   to the loaded directories).
 //! * File and folder icons come from the active built-in icon theme.
 
-// Crate root (T16-008): this file is the `labonair-panel-explorer` lib root.
-// The `theme` shim keeps the pre-split `crate::…` paths resolving against its
+// Crate root: this file is the `labonair-panel-explorer` lib root.
+// The `theme` module resolves `crate::…` paths against its
 // new home crate.
 
 pub(crate) mod theme {
-    pub use labonair_theme::store::*;
+    pub(crate) use labonair_theme::store::*;
 }
 
+pub mod command_provider;
+mod problems;
+use labonair_git::{GitService, GitStatus};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use gpui::{
-    canvas, div, px, uniform_list, App, AppContext, ClickEvent, ClipboardItem, Context, Entity,
-    EventEmitter, ExternalPaths, FocusHandle, Focusable, Hsla, InteractiveElement, IntoElement,
-    KeyDownEvent, MouseButton, MouseDownEvent, ParentElement, Pixels, Point, Render,
-    ScrollStrategy, SharedString, StatefulInteractiveElement, Styled, Task,
-    UniformListScrollHandle, Window,
+    canvas, div, px, uniform_list, App, AppContext, ClickEvent, Context, Entity, EventEmitter,
+    ExternalPaths, FocusHandle, Focusable, Hsla, InteractiveElement, IntoElement, KeyDownEvent,
+    MouseButton, MouseDownEvent, ParentElement, Pixels, Point, Render, ScrollStrategy,
+    SharedString, StatefulInteractiveElement, Styled, Task, UniformListScrollHandle, Window,
 };
 
 use labonair_settings::{ExplorerSettings, Settings as _};
@@ -60,13 +54,14 @@ use tokio::runtime::Handle as TokioHandle;
 
 use crate::theme::ThemeStore;
 use labonair_activity_ui::{try_activity_center, ActivityCenter, ActivityDraft, ActivityKind};
-use labonair_explorer_host::ExplorerHost;
+use labonair_commands_core::{CommandId, Decision};
+use labonair_explorer_host::{ExplorerHost, ExplorerRootTarget, RemoteExplorerTarget};
 use labonair_notifications::{notification_center, Notification, NotificationActionEvent};
 use labonair_ui_kit::{
-    button, chevron_icon_path, context_menu, dialog_surface, icon_button_builder, icon_for_path,
-    modal_overlay_with_exit, search_clear_button, search_field, search_input, svg_path, text_input,
-    tree_row, ButtonSize, ButtonVariant, IconName, InputEvent, InputState, MenuClick, MenuItem,
-    Palette, PresenceSlot, TreeRowState,
+    button, chevron_icon_path, context_menu, icon_button_builder, icon_for_path,
+    search_clear_button, search_field, search_input, svg_artwork, svg_path, text_input, tree_row,
+    ButtonSize, ButtonVariant, IconName, InputEvent, InputState, MenuClick, MenuItem, Palette,
+    PresenceSlot, TreeRowState,
 };
 
 const OPEN_DESTINATION_ACTION: &str = "explorer.open-destination";
@@ -84,16 +79,23 @@ const PAGE_LIMIT: usize = tree::DEFAULT_LOCAL_PAGE_LIMIT;
 const INDENT: f32 = 12.0;
 const WATCH_DEBOUNCE: Duration = Duration::from_millis(300);
 const DRAIN_INTERVAL: Duration = Duration::from_millis(400);
-/// Bounds for the Phase 3.2 project-wide search walk — deep enough for a
+/// Bounds for the project-wide search walk — deep enough for a
 /// normal project, capped so a pathological tree can't stall the walk.
 const SEARCH_MAX_DEPTH: usize = 8;
 const SEARCH_MAX_VISITS: usize = 4000;
 
 /// `DraggedPaths` / `shell_quote` / `quote_paths` live in the shared
-/// `labonair-explorer-host` value crate (R07-004) so the terminal view can
+/// `labonair-explorer-host` value crate so the terminal view can
 /// accept explorer-row drops without either module depending on the other.
-/// Re-exported here so `crate::explorer::DraggedPaths` keeps resolving.
 pub use labonair_explorer_host::{quote_paths, shell_quote, DraggedPaths};
+
+fn path_argument(path: &Path) -> String {
+    path.to_string_lossy().into_owned()
+}
+
+fn paths_argument(paths: Vec<PathBuf>) -> Vec<String> {
+    paths.iter().map(|path| path_argument(path)).collect()
+}
 
 /// Build the Explorer contribution for the workspace-owned panel registry.
 pub fn panel_registration(
@@ -131,8 +133,7 @@ impl Render for DragPreview {
     }
 }
 
-/// App-internal copy/cut buffer for the explorer (mirrors the reference
-/// clipboard buffer — lives in the store, not the OS clipboard).
+/// App-internal copy/cut buffer for the explorer (not the OS clipboard).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum ClipOp {
     Copy,
@@ -146,7 +147,7 @@ struct Clipboard {
 }
 
 /// A move/drop is a no-op (already in `dest_dir`) or invalid (into itself or a
-/// descendant). Port of the reference `canDropInto`.
+/// descendant).
 fn can_drop_into(src: &Path, dest_dir: &Path) -> bool {
     if src.parent() == Some(dest_dir) || dest_dir == src {
         return false;
@@ -182,7 +183,7 @@ enum EditMode {
     Rename(PathBuf),
 }
 
-/// One visible line of the flattened tree (mirrors the reference `TreeRow`).
+/// One visible line of the flattened tree.
 enum Row {
     Entry {
         path: PathBuf,
@@ -207,20 +208,16 @@ enum Row {
     },
 }
 
-/// Pure explorer state machine — the port of `useLocalExplorerStore` +
-/// `buildTreeRows`. No GPUI, no IO; unit-tested below.
+/// Pure explorer state machine. No GPUI, no IO; unit-tested below.
 #[derive(Default)]
 struct TreeModel {
     root: Option<PathBuf>,
-    /// SSH session id when `root` is a path on a remote host rather than the
-    /// local disk — set by [`ExplorerView::set_root`], never by `set_root`
-    /// itself, so its identity comparison stays a pure path comparison.
-    remote_ssh_id: Option<String>,
+    remote_target: Option<RemoteExplorerTarget>,
     nodes: HashMap<PathBuf, NodeState>,
     expanded: HashSet<PathBuf>,
     show_hidden: bool,
     /// Bumped on every root/show-hidden change; a slow `read_dir_page` response
-    /// is discarded when it no longer matches (reference `generation`).
+    /// is discarded when it no longer matches.
     generation: u64,
     pending_create: Option<PendingCreate>,
     edit_mode: EditMode,
@@ -254,7 +251,7 @@ impl TreeModel {
     }
 
     /// Lazy-load guard: a directory that is already loaded or in flight is not
-    /// re-requested (reference `useFileTree` dedup).
+    /// re-requested.
     fn needs_load(&self, path: &Path) -> bool {
         !matches!(
             self.nodes.get(path),
@@ -384,7 +381,7 @@ impl TreeModel {
 /// `drop_target`) is resolved here once, not re-derived per row during render.
 /// Optional diagnostic severity for an Explorer row. This is a typed hook —
 /// no in-repo diagnostic source feeds it yet, so the
-/// provider is always empty. TODO: wire an LSP / build diagnostics source.
+/// provider is always empty: no LSP or build diagnostics source is wired up yet.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum DiagnosticSeverity {
     Error,
@@ -407,12 +404,12 @@ pub(crate) enum ExplorerRowData {
         drop_target: bool,
         drag_paths: Vec<PathBuf>,
         drag_label: String,
-        /// The file open in the active editor (Phase 3.5 auto-reveal channel).
+        /// The file open in the active editor (auto-reveal channel).
         active_file: bool,
-        /// Merged Git status letter (Phase 3.7), `None` for clean / untracked-
+        /// Merged Git status letter, `None` for clean / untracked-
         /// ignored paths and for remote roots.
         git: Option<char>,
-        /// Merged diagnostic severity (Phase 3.7) — always `None` today.
+        /// Merged diagnostic severity (always `None`: no source feeds it).
         diag: Option<DiagnosticSeverity>,
     },
     PendingCreate {
@@ -710,34 +707,33 @@ pub(crate) fn bounded_fs_search(
     out
 }
 
-/// Parse `git status --porcelain` (v1) into a `relative-path → status char` map.
-/// Untracked files retain their status. This parser is pure and unit-tested.
-pub(crate) fn parse_git_porcelain(out: &str) -> HashMap<PathBuf, char> {
-    let mut map = HashMap::new();
-    for line in out.lines() {
-        if line.len() < 4 {
-            continue;
-        }
-        let (xy, rest) = line.split_at(2);
-        let x = xy.chars().next().unwrap_or(' ');
-        let y = xy.chars().nth(1).unwrap_or(' ');
-        let path_part = rest.trim_start();
-        // Renames: "R  old -> new" — decorate the new path.
-        let path_str = path_part.rsplit(" -> ").next().unwrap_or(path_part);
-        let path_str = path_str.trim_matches('"');
-        if path_str.is_empty() {
-            continue;
-        }
-        let ch = if x == '?' && y == '?' {
-            '?'
-        } else if y != ' ' {
-            y
-        } else {
-            x
-        };
-        map.insert(PathBuf::from(path_str), ch);
-    }
-    map
+/// One decoration per path: the worktree side wins over the index side.
+pub(crate) fn status_map(status: &GitStatus) -> HashMap<PathBuf, char> {
+    let staged = status.staged.iter().map(|f| (&f.path, f.index_status));
+    let unstaged = status.unstaged.iter().map(|f| (&f.path, f.worktree_status));
+    let untracked = status.untracked.iter().map(|f| (&f.path, '?'));
+    staged
+        .chain(unstaged)
+        .chain(untracked)
+        .map(|(path, ch)| (PathBuf::from(path), ch))
+        .collect()
+}
+
+/// Decorations keyed by paths under `root`. Git reports paths relative to the
+/// repository root, which `prefix` (the opened folder inside it) strips off.
+pub(crate) fn decorations(
+    status: &GitStatus,
+    prefix: &Path,
+    root: &Path,
+) -> HashMap<PathBuf, char> {
+    let below = status_map(status)
+        .into_iter()
+        .filter_map(|(path, ch)| Some((path.strip_prefix(prefix).ok()?.to_path_buf(), ch)))
+        .collect();
+    with_ancestor_status(below)
+        .into_iter()
+        .map(|(path, ch)| (root.join(path), ch))
+        .collect()
 }
 
 /// Severity used when several changed descendants fold into one folder
@@ -786,10 +782,11 @@ fn git_tint(ch: char, c: &Colors) -> Hsla {
 }
 
 pub struct ExplorerView {
+    git: Option<Arc<dyn GitService>>,
     theme: Entity<ThemeStore>,
     /// Narrow open-file / open-terminal / open-preview / active-file contract.
     /// The composition root wires it to the active workspace; this view never
-    /// holds the workspace entity (R07-004).
+    /// holds the workspace entity.
     host: ExplorerHost,
     tokio: TokioHandle,
     model: TreeModel,
@@ -797,37 +794,37 @@ pub struct ExplorerView {
     clipboard: Option<Clipboard>,
     drop_target: Option<PathBuf>,
     edit_buffer: String,
-    /// Real text field backing the inline create/rename row (T16-002 canary).
+    /// Real text field backing the inline create/rename row.
     /// Lazily created on `begin_create` / `begin_rename` (needs a `Window`).
     edit_field: Option<Entity<InputState>>,
-    /// The reference exposes a compact, collapsible file-name filter directly
-    /// below the Explorer toolbar. Keep the native input entity alive while
+    /// Collapsible file-name filter below the Explorer toolbar. Keep the native input entity alive while
     /// it is visible so it retains focus, selection and IME state.
     search_open: bool,
     search_field: Option<Entity<InputState>>,
     context_menu: Option<(PathBuf, Point<Pixels>)>,
-    /// The compact root row's `…` overflow menu anchor (Phase 3.1).
+    /// The compact root row's `…` overflow menu anchor.
     overflow_menu: Option<Point<Pixels>>,
     /// Last painted panel width — decides whether the toolbar actions render
     /// as inline icon buttons or collapse into the `…` overflow menu.
     measured_width: Option<Pixels>,
-    /// Delete confirmation dialog (path + exit-fade state).
-    confirm_delete: PresenceSlot<PathBuf>,
+    /// Delete confirmation dialog (paths + exit-fade state).
+    confirm_delete: PresenceSlot<Vec<PathBuf>>,
+    pending_delete: Option<labonair_commands::DecisionSender>,
     focus: FocusHandle,
     /// Virtual-list scroll handle — drives sticky-ancestor computation and
-    /// active-file reveal (Phase 3.3 / 3.5).
+    /// active-file reveal.
     scroll: UniformListScrollHandle,
-    /// The file open in the active editor (Phase 3.5 auto-reveal).
+    /// The file open in the active editor (for auto-reveal).
     active_file: Option<PathBuf>,
     notification_destinations: HashMap<u64, PathBuf>,
     /// A pending "scroll the tree to this path" request, serviced in `render`.
     pending_reveal: Option<PathBuf>,
-    /// `absolute path → git status char` (Phase 3.7), local roots only.
+    /// `absolute path → git status char`, local roots only.
     git_status: HashMap<PathBuf, char>,
-    /// Typed diagnostic hook — no source feeds it yet (Phase 3.7 TODO).
+    /// Typed diagnostic hook — no source feeds it yet.
     diagnostics: HashMap<PathBuf, DiagnosticSeverity>,
     /// Extra project-wide search hits from the bounded async FS walk
-    /// (Phase 3.2), beyond what the lazily-loaded model already holds.
+    /// beyond what the lazily-loaded model already holds.
     search_hits: Vec<(PathBuf, String, usize, bool)>,
     /// Bumped per walk so a slow response for a stale query is discarded.
     search_gen: u64,
@@ -843,6 +840,12 @@ pub struct ExplorerView {
 impl EventEmitter<ExplorerEvent> for ExplorerView {}
 
 impl ExplorerView {
+    /// Enables Git status decorations for local roots.
+    pub fn with_git(mut self, git: Arc<dyn GitService>) -> Self {
+        self.git = Some(git);
+        self
+    }
+
     pub fn new(
         theme: Entity<ThemeStore>,
         host: ExplorerHost,
@@ -850,9 +853,9 @@ impl ExplorerView {
         cx: &mut Context<Self>,
     ) -> Self {
         cx.observe(&theme, |_, _, cx| cx.notify()).detach();
-        // Phase 3.5: auto-reveal follows the host's active editor. The
+        // Auto-reveal follows the host's active editor. The
         // composition root re-notifies this view when that changes, since the
-        // view no longer observes the workspace entity directly (R07-004).
+        // view no longer observes the workspace entity directly.
 
         let drain = cx.spawn(async move |view, cx| loop {
             cx.background_executor().timer(DRAIN_INTERVAL).await;
@@ -868,7 +871,11 @@ impl ExplorerView {
             theme,
             host,
             tokio,
-            model: TreeModel::default(),
+            git: None,
+            model: TreeModel {
+                show_hidden: Self::settings(cx).show_hidden_by_default(),
+                ..TreeModel::default()
+            },
             selection: Vec::new(),
             clipboard: None,
             drop_target: None,
@@ -880,6 +887,7 @@ impl ExplorerView {
             overflow_menu: None,
             measured_width: None,
             confirm_delete: PresenceSlot::new(),
+            pending_delete: None,
             focus: cx.focus_handle(),
             scroll: UniformListScrollHandle::new(),
             active_file: None,
@@ -911,18 +919,14 @@ impl ExplorerView {
         this
     }
 
-    /// Point the explorer at a new working directory (driven by the active
-    /// terminal's cwd — see [`crate::app_shell`]). `ssh_id` is `Some` when
-    /// `root` is a path on that remote host rather than the local disk. No-op
-    /// if neither changed.
-    pub fn set_root(
-        &mut self,
-        root: Option<PathBuf>,
-        ssh_id: Option<String>,
-        cx: &mut Context<Self>,
-    ) {
-        let remote_changed = self.model.remote_ssh_id != ssh_id;
-        self.model.remote_ssh_id = ssh_id;
+    /// Point the Explorer at the active working directory and retain the host
+    /// identity when that path belongs to an SSH session. No-op if neither
+    /// root nor remote session changed.
+    pub fn set_root(&mut self, target: Option<ExplorerRootTarget>, cx: &mut Context<Self>) {
+        let root = target.as_ref().map(|target| PathBuf::from(&target.path));
+        let remote = target.and_then(|target| target.remote);
+        let remote_changed = self.model.remote_target != remote;
+        self.model.remote_target = remote;
         let root_changed = self.model.set_root(root);
         if !root_changed {
             if !remote_changed {
@@ -935,6 +939,9 @@ impl ExplorerView {
             self.model.expanded.clear();
             self.model.pending_create = None;
             self.model.edit_mode = EditMode::None;
+        }
+        if let Some(reply) = self.pending_delete.take() {
+            reply.send(Decision::Cancelled);
         }
         self.selection.clear();
         self.clipboard = None;
@@ -969,7 +976,7 @@ impl ExplorerView {
         self.reveal_active_file(cx);
     }
 
-    /// Phase 3.5: when auto-reveal is on, expand the active file's ancestor
+    /// When auto-reveal is on, expand the active file's ancestor
     /// directories, mark it, and queue a scroll. No-op when the setting is
     /// off or the file is not under the current root.
     fn reveal_active_file(&mut self, cx: &mut Context<Self>) {
@@ -1009,8 +1016,35 @@ impl ExplorerView {
         cx.notify();
     }
 
-    /// Phase 3.7: refresh Git status decorations for a local root via
-    /// `git status --porcelain`, off the GPUI thread. Remote roots degrade
+    fn dispatch_command(&self, id: CommandId, mut args: serde_json::Value, cx: &mut Context<Self>) {
+        let Some(root) = self.model.root.as_ref() else {
+            return;
+        };
+        let Some(object) = args.as_object_mut() else {
+            return;
+        };
+        object.insert(
+            "root".to_string(),
+            serde_json::Value::String(root.to_string_lossy().into_owned()),
+        );
+        if let Some(remote) = &self.model.remote_target {
+            object.insert(
+                "host".to_string(),
+                serde_json::Value::String(remote.host_id.clone()),
+            );
+        }
+        labonair_commands::dispatch_user(cx, id, args);
+    }
+
+    fn dispatch_delete(&self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        self.dispatch_command(
+            command_provider::DELETE,
+            serde_json::json!({"paths": paths_argument(paths)}),
+            cx,
+        );
+    }
+
+    /// Refresh Git status decorations for a local root off the GPUI thread. Remote roots degrade
     /// gracefully — no decorations, same row geometry.
     fn poll_git(&mut self, cx: &mut Context<Self>) {
         if !Self::settings(cx).git_decorations() || self.is_remote() {
@@ -1023,31 +1057,28 @@ impl ExplorerView {
         if !root.is_absolute() {
             return;
         }
-        let root_c = root.clone();
+        let Some(git) = self.git.clone() else {
+            return;
+        };
+        let request = self.tokio.spawn(async move {
+            let path = root.to_string_lossy().into_owned();
+            let repo = git.repo_root(path.clone(), None).await.ok()?;
+            let status = git.status(path, None).await.ok()?;
+            // Git resolves symlinks in the top level it reports.
+            let real = tokio::fs::canonicalize(&root).await.ok()?;
+            let prefix = real.strip_prefix(repo.trim_end()).ok()?.to_path_buf();
+            Some((root, prefix, status))
+        });
         cx.spawn(async move |view, cx| {
-            let out = cx
-                .background_executor()
-                .spawn(async move {
-                    std::process::Command::new("git")
-                        .arg("-C")
-                        .arg(&root_c)
-                        .args(["status", "--porcelain"])
-                        .output()
-                        .ok()
-                        .filter(|o| o.status.success())
-                        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
-                })
-                .await;
+            let result = request.await.ok().flatten();
             let _ = view.update(cx, |this, cx| {
-                let Some(root) = this.model.root.clone() else {
-                    return;
-                };
-                let mut map = HashMap::new();
-                if let Some(text) = out {
-                    for (rel, ch) in with_ancestor_status(parse_git_porcelain(&text)) {
-                        map.insert(root.join(rel), ch);
+                let map = match result {
+                    Some((root, prefix, status)) if this.model.root.as_ref() == Some(&root) => {
+                        decorations(&status, &prefix, &root)
                     }
-                }
+                    Some(_) => return,
+                    None => HashMap::new(),
+                };
                 if map != this.git_status {
                     this.git_status = map;
                     cx.notify();
@@ -1057,7 +1088,7 @@ impl ExplorerView {
         .detach();
     }
 
-    /// Phase 3.2: kick off a bounded, off-thread FS walk for the current
+    /// Kick off a bounded, off-thread FS walk for the current
     /// query so search reaches directories lazy loading never opened.
     fn spawn_search_walk(&mut self, cx: &mut Context<Self>) {
         let query = self.search_query(cx);
@@ -1106,29 +1137,25 @@ impl ExplorerView {
         .detach();
     }
 
-    pub fn set_root_str(
-        &mut self,
-        root: Option<String>,
-        ssh_id: Option<String>,
-        cx: &mut Context<Self>,
-    ) {
-        self.set_root(root.map(PathBuf::from), ssh_id, cx);
+    /// Whether the current root lives on a remote host rather than the local
+    /// disk. Gates local-only Git decorations, project-wide search, paste and
+    /// drag/drop so a remote path can't be mistaken for a local one.
+    fn is_remote(&self) -> bool {
+        self.model.remote_target.is_some()
     }
 
-    /// Whether the current root lives on a remote host rather than the local
-    /// disk. Gates the local-only affordances (Git decorations, project-wide
-    /// search walk, create/rename/delete/paste/drop) that would otherwise
-    /// silently operate on a local path that happens to share the remote
-    /// path's string, or on nothing at all.
-    fn is_remote(&self) -> bool {
-        self.model.remote_ssh_id.is_some()
+    fn remote_session_id(&self) -> Option<String> {
+        self.model
+            .remote_target
+            .as_ref()
+            .map(|target| target.session_id.clone())
     }
 
     fn notify_remote_unsupported(&self, action: &str, cx: &mut Context<Self>) {
         notification_center(cx).update(cx, |center, cx| {
             center.push(
-                Notification::error(
-                    "Not supported over SSH yet",
+                Notification::problem(
+                    &crate::problems::NOT_SUPPORTED_OVER_SSH_YET,
                     format!("{action} isn't supported for remote folders yet."),
                 )
                 .source("explorer")
@@ -1205,7 +1232,7 @@ impl ExplorerView {
         let show_hidden = self.model.show_hidden;
         let path_str = path.to_string_lossy().to_string();
 
-        if let Some(ssh_id) = self.model.remote_ssh_id.clone() {
+        if let Some(ssh_id) = self.remote_session_id() {
             let remote = self.host.remote_service();
             let label = path.file_name().map_or_else(
                 || path_str.clone(),
@@ -1247,8 +1274,8 @@ impl ExplorerView {
                             let path_label = path.display().to_string();
                             notification_center(cx).update(cx, |center, cx| {
                                 center.push(
-                                    Notification::error(
-                                        "Folder load failed",
+                                    Notification::problem(
+                                        &crate::problems::FOLDER_LOAD_FAILED,
                                         "Could not read the remote directory.",
                                     )
                                     .source("explorer")
@@ -1301,8 +1328,8 @@ impl ExplorerView {
                         let path_label = path.display().to_string();
                         notification_center(cx).update(cx, |center, cx| {
                             center.push(
-                                Notification::error(
-                                    "Folder load failed",
+                                Notification::problem(
+                                    &crate::problems::FOLDER_LOAD_FAILED,
                                     "Could not read the directory.",
                                 )
                                 .source("explorer")
@@ -1403,8 +1430,6 @@ impl ExplorerView {
         }
     }
 
-    // --- copy / cut / paste buffer (T05-002) ---
-
     fn clip_set(&mut self, op: ClipOp, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
         self.context_menu = None;
         if paths.is_empty() {
@@ -1416,95 +1441,6 @@ impl ExplorerView {
 
     fn clip_clear(&mut self, cx: &mut Context<Self>) {
         self.clipboard = None;
-        cx.notify();
-    }
-
-    fn paste_into(&mut self, dir: PathBuf, cx: &mut Context<Self>) {
-        self.context_menu = None;
-        if self.is_remote() {
-            self.notify_remote_unsupported("Paste", cx);
-            return;
-        }
-        let Some(clip) = self.clipboard.clone() else {
-            return;
-        };
-        // Guard against pasting a folder into itself / a descendant.
-        if clip.paths.iter().any(|p| {
-            dir == *p || dir.starts_with(p) || (clip.op == ClipOp::Cut && !can_drop_into(p, &dir))
-        }) {
-            notification_center(cx).update(cx, |c, cx| {
-                c.push(
-                    Notification::error("Paste failed", "Invalid destination".to_string())
-                        .source("explorer")
-                        .toast_for(Duration::from_secs(8)),
-                    cx,
-                );
-            });
-            return;
-        }
-        let mut reload: Vec<PathBuf> = vec![dir.clone()];
-        let op = clip.op;
-        let paths: Vec<String> = clip
-            .paths
-            .iter()
-            .map(|p| p.to_string_lossy().to_string())
-            .collect();
-        let count = paths.len();
-        let (title, verb) = match op {
-            ClipOp::Copy => ("Files copied", "copied"),
-            ClipOp::Cut => ("Files moved", "moved"),
-        };
-        let action_destination = dir.clone();
-        if op == ClipOp::Cut {
-            for p in &clip.paths {
-                if let Some(parent) = p.parent() {
-                    reload.push(parent.to_path_buf());
-                }
-                self.model.expanded.remove(p);
-            }
-            self.clipboard = None;
-        }
-        let dir_s = dir.to_string_lossy().to_string();
-        cx.spawn(async move |view, cx| {
-            let result = cx
-                .background_executor()
-                .spawn(async move {
-                    match op {
-                        ClipOp::Copy => mutate::copy_into_sync(&paths, &dir_s).map(|_| ()),
-                        ClipOp::Cut => {
-                            for p in &paths {
-                                mutate::move_into_sync(p, &dir_s)?;
-                            }
-                            Ok(())
-                        }
-                    }
-                })
-                .await;
-            let _ = view.update(cx, |this, cx| match result {
-                Ok(()) => {
-                    for d in reload {
-                        this.load_dir(d, true, cx);
-                    }
-                    this.notify_file_operation_success(
-                        title,
-                        format!("{count} item{} {verb}.", if count == 1 { "" } else { "s" }),
-                        action_destination,
-                        cx,
-                    );
-                }
-                Err(message) => {
-                    notification_center(cx).update(cx, |c, cx| {
-                        c.push(
-                            Notification::error("Paste failed", message)
-                                .source("explorer")
-                                .toast_for(Duration::from_secs(8)),
-                            cx,
-                        );
-                    });
-                }
-            });
-        })
-        .detach();
         cx.notify();
     }
 
@@ -1560,7 +1496,7 @@ impl ExplorerView {
                 Err(message) => {
                     notification_center(cx).update(cx, |c, cx| {
                         c.push(
-                            Notification::error("Move failed", message)
+                            Notification::problem(&crate::problems::MOVE_FAILED, message)
                                 .source("explorer")
                                 .toast_for(Duration::from_secs(8)),
                             cx,
@@ -1607,7 +1543,7 @@ impl ExplorerView {
                 Err(message) => {
                     notification_center(cx).update(cx, |c, cx| {
                         c.push(
-                            Notification::error("Copy failed", message)
+                            Notification::problem(&crate::problems::COPY_FAILED, message)
                                 .source("explorer")
                                 .toast_for(Duration::from_secs(8)),
                             cx,
@@ -1623,7 +1559,7 @@ impl ExplorerView {
     // --- inline create / rename ---
 
     /// Spins up the real [`InputState`] for the inline row, seeds it with
-    /// `initial`, focuses it and wires Enter → commit (T16-002).
+    /// `initial`, focuses it and wires Enter → commit.
     fn open_edit_field(&mut self, initial: &str, window: &mut Window, cx: &mut Context<Self>) {
         let initial = initial.to_string();
         let field = cx.new(|cx| InputState::new(window, cx).default_value(initial));
@@ -1695,32 +1631,17 @@ impl ExplorerView {
             EditMode::None => {}
             EditMode::Create => {
                 if !name.is_empty() {
-                    if let Some(pc) = pending_create {
-                        let target = pc.parent.join(&name);
-                        let is_dir = pc.is_dir;
-                        if let Some(ssh_id) = self.model.remote_ssh_id.clone() {
-                            let remote = self.host.remote_service();
-                            let path = target.to_string_lossy().to_string();
-                            self.run_remote_op(
-                                pc.parent.clone(),
-                                "Create",
-                                async move { remote.create(ssh_id, path, is_dir).await },
-                                cx,
-                            );
+                    if let Some(pending) = pending_create {
+                        let id = if pending.is_dir {
+                            command_provider::NEW_FOLDER
                         } else {
-                            self.run_fs_op(
-                                pc.parent.clone(),
-                                move || {
-                                    let p = target.to_string_lossy().to_string();
-                                    if is_dir {
-                                        mutate::create_dir_sync(&p)
-                                    } else {
-                                        mutate::create_file_sync(&p)
-                                    }
-                                },
-                                cx,
-                            );
-                        }
+                            command_provider::NEW_FILE
+                        };
+                        self.dispatch_command(
+                            id,
+                            serde_json::json!({"dir": path_argument(&pending.parent), "name": name}),
+                            cx,
+                        );
                     }
                 }
             }
@@ -1728,44 +1649,29 @@ impl ExplorerView {
                 if !name.is_empty()
                     && Some(name.as_str()) != from.file_name().and_then(|n| n.to_str())
                 {
-                    if let Some(parent) = from.parent().map(Path::to_path_buf) {
-                        let to = parent.join(&name);
-                        let from_c = from.clone();
-                        self.model.expanded.remove(&from);
-                        if let Some(ssh_id) = self.model.remote_ssh_id.clone() {
-                            let remote = self.host.remote_service();
-                            let (f, t) = (
-                                from_c.to_string_lossy().to_string(),
-                                to.to_string_lossy().to_string(),
-                            );
-                            self.run_remote_op(
-                                parent,
-                                "Rename",
-                                async move { remote.rename(ssh_id, f, t).await },
-                                cx,
-                            );
-                        } else {
-                            self.run_fs_op(
-                                parent,
-                                move || {
-                                    mutate::rename_sync(
-                                        &from_c.to_string_lossy(),
-                                        &to.to_string_lossy(),
-                                    )
-                                },
-                                cx,
-                            );
-                        }
-                    }
+                    self.dispatch_command(
+                        command_provider::RENAME,
+                        serde_json::json!({"path": path_argument(&from), "name": name}),
+                        cx,
+                    );
                 }
             }
         }
         cx.notify();
     }
 
-    fn request_delete(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+    fn request_delete(
+        &mut self,
+        paths: Vec<PathBuf>,
+        reply: labonair_commands::DecisionSender,
+        cx: &mut Context<Self>,
+    ) {
         self.context_menu = None;
-        self.confirm_delete.open(path);
+        if let Some(pending) = self.pending_delete.take() {
+            pending.send(Decision::Cancelled);
+        }
+        self.pending_delete = Some(reply);
+        self.confirm_delete.open(paths);
         cx.notify();
     }
 
@@ -1773,164 +1679,34 @@ impl ExplorerView {
     fn close_delete_confirm(&mut self, cx: &mut Context<Self>) {
         let motion = Palette::from_theme(self.theme.read(cx)).motion;
         self.confirm_delete.close(&motion);
-        cx.notify();
-    }
-
-    fn confirm_delete_now(&mut self, cx: &mut Context<Self>) {
-        // Ignore a second Enter/click while the dialog is already fading out.
-        let Some(path) = self
-            .confirm_delete
-            .mounted()
-            .filter(|(_, closing)| !closing)
-            .map(|(path, _)| path.clone())
-        else {
-            return;
-        };
-        self.close_delete_confirm(cx);
-        let Some(parent) = path.parent().map(Path::to_path_buf) else {
-            return;
-        };
-        self.model.expanded.remove(&path);
-        self.model.nodes.remove(&path);
-        self.selection.clear();
-        let path_c = path.clone();
-        if let Some(ssh_id) = self.model.remote_ssh_id.clone() {
-            let remote = self.host.remote_service();
-            let p = path_c.to_string_lossy().to_string();
-            self.run_remote_op(
-                parent,
-                "Delete",
-                async move { remote.delete(ssh_id, p).await },
-                cx,
-            );
-        } else {
-            self.run_fs_op(
-                parent,
-                move || mutate::delete_sync(&path_c.to_string_lossy()),
-                cx,
-            );
+        if let Some(reply) = self.pending_delete.take() {
+            reply.send(Decision::Cancelled);
         }
         cx.notify();
     }
 
-    /// Runs a blocking filesystem mutation off-thread, then reloads `reload`
-    /// (stale-guard: the reference re-fetches after every op) or publishes a
-    /// retained notification for the error.
-    fn run_fs_op<F>(&mut self, reload: PathBuf, op: F, cx: &mut Context<Self>)
-    where
-        F: FnOnce() -> Result<(), String> + Send + 'static,
-    {
-        cx.spawn(async move |view, cx| {
-            let result = cx.background_executor().spawn(async move { op() }).await;
-            let _ = view.update(cx, |this, cx| match result {
-                Ok(()) => this.load_dir(reload, true, cx),
-                Err(message) => {
-                    notification_center(cx).update(cx, |c, cx| {
-                        c.push(
-                            Notification::error("File operation failed", message)
-                                .source("explorer")
-                                .toast_for(Duration::from_secs(8)),
-                            cx,
-                        );
-                    });
-                }
-            });
-        })
-        .detach();
-    }
-
-    /// Remote counterpart of [`Self::run_fs_op`]: runs `op` on the tokio
-    /// runtime, then reloads `reload` or publishes an error notification
-    /// naming the failed `action`.
-    fn run_remote_op(
-        &mut self,
-        reload: PathBuf,
-        action: &'static str,
-        op: impl std::future::Future<Output = Result<(), String>> + Send + 'static,
-        cx: &mut Context<Self>,
-    ) {
-        let activity = Self::begin_activity(format!("{action} on remote host\u{2026}"), cx);
-        let jh = self.tokio.spawn(op);
-        cx.spawn(async move |view, cx| {
-            let result = jh.await.unwrap_or_else(|e| Err(e.to_string()));
-            Self::end_activity(activity, cx);
-            let _ = view.update(cx, |this, cx| match result {
-                Ok(()) => this.load_dir(reload, true, cx),
-                Err(message) => {
-                    notification_center(cx).update(cx, |c, cx| {
-                        c.push(
-                            Notification::error(
-                                format!("{action} failed"),
-                                "The remote file operation failed.",
-                            )
-                            .source("explorer")
-                            .details(message)
-                            .toast_for(Duration::from_secs(8)),
-                            cx,
-                        );
-                    });
-                    // Resync with the server; the optimistic edit may be stale.
-                    this.load_dir(reload, true, cx);
-                }
-            });
-        })
-        .detach();
+    fn confirm_delete_now(&mut self, cx: &mut Context<Self>) {
+        let Some(_) = self
+            .confirm_delete
+            .mounted()
+            .filter(|(_, closing)| !closing)
+        else {
+            return;
+        };
+        let motion = Palette::from_theme(self.theme.read(cx)).motion;
+        self.confirm_delete.close(&motion);
+        if let Some(reply) = self.pending_delete.take() {
+            reply.send(Decision::Confirmed);
+        }
+        cx.notify();
     }
 
     // --- context-menu actions ---
-
-    fn copy_path(&mut self, path: &Path, cx: &mut Context<Self>) {
-        self.context_menu = None;
-        cx.write_to_clipboard(ClipboardItem::new_string(
-            path.to_string_lossy().to_string(),
-        ));
-        cx.notify();
-    }
 
     /// The current local root directory, if any.
     pub fn root(&self) -> Option<PathBuf> {
         self.model.root.clone()
     }
-
-    fn open_in_terminal(&mut self, dir: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        self.context_menu = None;
-        if let Some(ssh_id) = self.model.remote_ssh_id.clone() {
-            let dir = dir.to_string_lossy().to_string();
-            if !self.host.open_remote_terminal(ssh_id, dir, window, cx) {
-                self.notify_remote_unsupported("Opening a terminal here", cx);
-            }
-            return;
-        }
-        let cwd = dir.to_string_lossy().to_string();
-        self.host.open_terminal_in(cwd, window, cx);
-        cx.notify();
-    }
-
-    fn open_in_preview(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        self.context_menu = None;
-        if self.is_remote() {
-            self.notify_remote_unsupported("Preview", cx);
-            return;
-        }
-        let target = path.to_string_lossy().to_string();
-        self.host.open_preview(target, window, cx);
-        cx.notify();
-    }
-
-    fn open_file(&mut self, path: &Path, peek: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(ssh_id) = self.model.remote_ssh_id.clone() {
-            let path = path.to_string_lossy().to_string();
-            if !self.host.open_remote_file(ssh_id, path, window, cx) {
-                self.notify_remote_unsupported("Opening remote files", cx);
-            }
-            return;
-        }
-        let path = path.to_string_lossy().to_string();
-        self.host.open_file(path, peek, window, cx);
-        cx.notify();
-    }
-
-    // --- watcher (port of fs/watcher.rs, embedded) ---
 
     fn sync_watchers(&mut self) {
         let target: HashSet<PathBuf> = self
@@ -1950,7 +1726,9 @@ impl ExplorerView {
                 WATCH_DEBOUNCE,
                 move |res: notify_debouncer_mini::DebounceEventResult| {
                     if let Ok(events) = res {
-                        let mut set = dirty.lock().unwrap();
+                        let mut set = dirty
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
                         for ev in events {
                             if let Some(parent) = ev.path.parent() {
                                 set.insert(parent.to_path_buf());
@@ -1981,7 +1759,10 @@ impl ExplorerView {
 
     fn drain_watch_events(&mut self, cx: &mut Context<Self>) {
         let dirs: Vec<PathBuf> = {
-            let mut set = self.dirty.lock().unwrap();
+            let mut set = self
+                .dirty
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             if set.is_empty() {
                 return;
             }
@@ -2064,10 +1845,6 @@ impl Render for ExplorerView {
                 icon_theme.color_icons,
             )
         };
-        // Phase 3.1 / T-responsive-toolbar: when the panel is wide enough the
-        // New File / New Folder / Refresh / hidden-files actions render as
-        // inline icon buttons; when it is too narrow they collapse into the
-        // `…` overflow menu (they always stay in the tree context menu too).
         let show_inline_actions = self.measured_width.is_none_or(|w| w >= px(232.0));
 
         let mut toolbar = div()
@@ -2089,7 +1866,7 @@ impl Render for ExplorerView {
                     .text_size(labonair_ui_kit::ui_text(cx, 12.0))
                     .text_color(c.fg)
                     .child(if color_icons {
-                        gpui::img(root_icon)
+                        svg_artwork(root_icon)
                             .size(px(15.0))
                             .flex_none()
                             .into_any_element()
@@ -2106,7 +1883,7 @@ impl Render for ExplorerView {
                     ),
             )
             .child(
-                icon_button_builder("search", c.palette, IconName::Search)
+                icon_button_builder("search", c.palette, IconName::MagnifyingGlass)
                     .size(ButtonSize::IconXs)
                     .tooltip("Search")
                     .render()
@@ -2143,8 +1920,12 @@ impl Render for ExplorerView {
                         .size(ButtonSize::IconXs)
                         .tooltip("New File")
                         .render()
-                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                            this.begin_create(nf_root.clone(), false, window, cx)
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                            this.dispatch_command(
+                                command_provider::NEW_FILE,
+                                serde_json::json!({"dir": path_argument(&nf_root)}),
+                                cx,
+                            )
                         })),
                 )
                 .child(
@@ -2152,17 +1933,25 @@ impl Render for ExplorerView {
                         .size(ButtonSize::IconXs)
                         .tooltip("New Folder")
                         .render()
-                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                            this.begin_create(nd_root.clone(), true, window, cx)
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                            this.dispatch_command(
+                                command_provider::NEW_FOLDER,
+                                serde_json::json!({"dir": path_argument(&nd_root)}),
+                                cx,
+                            )
                         })),
                 )
                 .child(
-                    icon_button_builder("explorer-refresh", c.palette, IconName::Refresh)
+                    icon_button_builder("explorer-refresh", c.palette, IconName::RotateCw)
                         .size(ButtonSize::IconXs)
                         .tooltip("Refresh")
                         .render()
                         .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
-                            this.load_dir(rf_root.clone(), true, cx)
+                            this.dispatch_command(
+                                command_provider::REFRESH,
+                                serde_json::json!({"root": path_argument(&rf_root)}),
+                                cx,
+                            )
                         })),
                 )
                 .child(
@@ -2211,9 +2000,6 @@ impl Render for ExplorerView {
         } else {
             self.model.rows()
         };
-        // Phase 3.6: fold single-child directory chains (setting; off unless
-        // enabled — preserves the current look). Skipped during search so a
-        // match's real depth stays visible.
         if settings.fold_single_child_dirs() && !searching {
             rows = fold_chains(rows);
         }
@@ -2230,7 +2016,7 @@ impl Render for ExplorerView {
             &cut_paths,
             self.drop_target.as_deref(),
         );
-        // Phase 3.7: merge Git / diagnostic decorations + the active-file
+        // Merge Git / diagnostic decorations + the active-file
         // marker at the presentation boundary (never changes row geometry).
         decorate_rows(
             &mut data,
@@ -2243,7 +2029,7 @@ impl Render for ExplorerView {
         let theme = self.theme.clone();
         let edit_field = self.edit_field.clone();
 
-        // Phase 3.5: service a queued active-file reveal now that `data` is
+        // Service a queued active-file reveal now that `data` is
         // final — expand happened in `reveal_active_file`, this just scrolls.
         if let Some(target) = self.pending_reveal.take() {
             if let Some(ix) = reveal_target_index(&data, &target) {
@@ -2251,7 +2037,7 @@ impl Render for ExplorerView {
             }
         }
 
-        // Phase 3.3: ancestor rows for the current scroll position, pinned
+        // Ancestor rows for the current scroll position, pinned
         // above the virtual list. Independent computation over `data`.
         let indent_guides = settings.indent_guides();
         let sticky: Vec<gpui::AnyElement> = if settings.sticky_ancestors() && !empty_search {
@@ -2288,7 +2074,7 @@ impl Render for ExplorerView {
                 .child("No matches")
                 .into_any_element()
         } else {
-            // Virtualised (§13 Phase 2.3): only the visible `[start..end]`
+            // Virtualised: only the visible `[start..end]`
             // window is turned into elements. The closure gets only
             // `&mut Window, &mut App` — handlers go through `view.update(..)`.
             uniform_list("explorer-rows", data.len(), move |range, _win, cx| {
@@ -2318,7 +2104,7 @@ impl Render for ExplorerView {
             .into_any_element()
         };
 
-        // Phase 3.2: transient in-panel progress hint while the bounded FS
+        // Transient in-panel progress hint while the bounded FS
         // walk runs (walk is off-thread — see `spawn_search_walk`).
         let walk_hint = self.search_walking.then(|| {
             div()
@@ -2329,7 +2115,7 @@ impl Render for ExplorerView {
                 .child("Searching project\u{2026}")
         });
 
-        // Phase 3.3: sticky ancestor strip with a subtle bottom boundary.
+        // Sticky ancestor strip with a subtle bottom boundary.
         let sticky_strip = (!sticky.is_empty()).then(|| {
             div()
                 .flex()
@@ -2490,7 +2276,7 @@ impl ExplorerView {
         out
     }
 
-    /// Phase 3.1: the `…` overflow menu — the actions dropped from the
+    /// The `…` overflow menu — the actions dropped from the
     /// permanent toolbar. Tree-option toggles live in Settings (typed fields,
     /// generated UI) per the settings design contract.
     fn render_overflow_menu(
@@ -2506,6 +2292,7 @@ impl ExplorerView {
                 v.update(cx, |this, cx| {
                     this.overflow_menu = None;
                     f(this, w, cx);
+                    cx.notify();
                 });
             })
         };
@@ -2517,19 +2304,37 @@ impl ExplorerView {
                 .icon(IconName::File)
                 .on_click(win(
                     &view,
-                    Box::new(move |this, w, cx| this.begin_create(r1.clone(), false, w, cx)),
+                    Box::new(move |this, _w, cx| {
+                        this.dispatch_command(
+                            command_provider::NEW_FILE,
+                            serde_json::json!({"dir": path_argument(&r1)}),
+                            cx,
+                        )
+                    }),
                 )),
             MenuItem::new("of-new-dir", "New Folder")
                 .icon(IconName::Folder)
                 .on_click(win(
                     &view,
-                    Box::new(move |this, w, cx| this.begin_create(r2.clone(), true, w, cx)),
+                    Box::new(move |this, _w, cx| {
+                        this.dispatch_command(
+                            command_provider::NEW_FOLDER,
+                            serde_json::json!({"dir": path_argument(&r2)}),
+                            cx,
+                        )
+                    }),
                 )),
             MenuItem::new("of-refresh", "Refresh")
-                .icon(IconName::Refresh)
+                .icon(IconName::RotateCw)
                 .on_click(win(
                     &view,
-                    Box::new(move |this, _w, cx| this.load_dir(r3.clone(), true, cx)),
+                    Box::new(move |this, _w, cx| {
+                        this.dispatch_command(
+                            command_provider::REFRESH,
+                            serde_json::json!({"root": path_argument(&r3)}),
+                            cx,
+                        )
+                    }),
                 )),
             MenuItem::separator(),
             MenuItem::new(
@@ -2565,7 +2370,7 @@ impl ExplorerView {
         )
     }
 
-    /// Explorer-level keyboard: preview / open (Phase 3.8), copy / cut / paste
+    /// Explorer-level keyboard: preview / open, copy / cut / paste
     /// buffer + clear.
     ///
     /// Preview vs permanent open is an explicit contract: single-click and
@@ -2598,7 +2403,11 @@ impl ExplorerView {
                 self.toggle_expanded(primary, cx);
             } else {
                 let peek = ks.key == "space";
-                self.open_file(&primary, peek, window, cx);
+                self.dispatch_command(
+                    command_provider::OPEN,
+                    serde_json::json!({"path": path_argument(&primary), "preview": peek}),
+                    cx,
+                );
             }
             cx.stop_propagation();
             return;
@@ -2609,17 +2418,33 @@ impl ExplorerView {
         let Some(primary) = self.selection.last().cloned() else {
             if ks.key == "v" {
                 if let Some(root) = self.paste_dir() {
-                    self.paste_into(root, cx);
+                    self.dispatch_command(
+                        command_provider::PASTE,
+                        serde_json::json!({"dir": path_argument(&root)}),
+                        cx,
+                    );
                 }
             }
             return;
         };
         match ks.key.as_str() {
-            "c" => self.clip_set(ClipOp::Copy, self.action_paths(&primary), cx),
-            "x" => self.clip_set(ClipOp::Cut, self.action_paths(&primary), cx),
+            "c" => self.dispatch_command(
+                command_provider::COPY,
+                serde_json::json!({"paths": paths_argument(self.action_paths(&primary))}),
+                cx,
+            ),
+            "x" => self.dispatch_command(
+                command_provider::CUT,
+                serde_json::json!({"paths": paths_argument(self.action_paths(&primary))}),
+                cx,
+            ),
             "v" => {
                 if let Some(dir) = self.paste_dir() {
-                    self.paste_into(dir, cx);
+                    self.dispatch_command(
+                        command_provider::PASTE,
+                        serde_json::json!({"dir": path_argument(&dir)}),
+                        cx,
+                    );
                 }
             }
             _ => {}
@@ -2691,7 +2516,11 @@ impl ExplorerView {
                         .child("Paste")
                         .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
                             if let Some(dir) = this.paste_dir() {
-                                this.paste_into(dir, cx);
+                                this.dispatch_command(
+                                    command_provider::PASTE,
+                                    serde_json::json!({"dir": path_argument(&dir)}),
+                                    cx,
+                                );
                             }
                         })),
                 )
@@ -2733,15 +2562,11 @@ impl ExplorerView {
             .file_name()
             .map(|n| n.to_string_lossy().to_string())
             .unwrap_or_default();
-        let can_preview =
-            !is_dir && labonair_explorer_host::is_previewable(&target.to_string_lossy());
+        let is_remote = self.is_remote();
+        let can_preview = !is_remote
+            && !is_dir
+            && labonair_explorer_host::is_previewable(&target.to_string_lossy());
         let has_clip = self.clipboard.is_some();
-        let rel = self
-            .root()
-            .as_ref()
-            .and_then(|r| target.strip_prefix(r).ok())
-            .map(|p| p.to_string_lossy().to_string())
-            .unwrap_or_else(|| target.to_string_lossy().to_string());
         let view = cx.entity();
 
         // Each entry: capture a fresh clone of the path(s) it needs, then run
@@ -2752,6 +2577,7 @@ impl ExplorerView {
                 v.update(cx, |this, cx| {
                     this.context_menu = None;
                     f(this, w, cx);
+                    cx.notify();
                 });
             })
         };
@@ -2764,7 +2590,13 @@ impl ExplorerView {
                     .icon(IconName::File)
                     .on_click(win(
                         &view,
-                        Box::new(move |this, w, cx| this.open_file(&t, false, w, cx)),
+                        Box::new(move |this, _w, cx| {
+                            this.dispatch_command(
+                                command_provider::OPEN,
+                                serde_json::json!({"path": path_argument(&t), "preview": false}),
+                                cx,
+                            )
+                        }),
                     )),
             );
         }
@@ -2772,10 +2604,16 @@ impl ExplorerView {
             let t = target.clone();
             items.push(
                 MenuItem::new("cm-preview", "Open Preview")
-                    .icon(IconName::Globe)
+                    .icon(IconName::Public)
                     .on_click(win(
                         &view,
-                        Box::new(move |this, w, cx| this.open_in_preview(t.clone(), w, cx)),
+                        Box::new(move |this, _w, cx| {
+                            this.dispatch_command(
+                                command_provider::PREVIEW,
+                                serde_json::json!({"path": path_argument(&t)}),
+                                cx,
+                            )
+                        }),
                     )),
             );
         }
@@ -2786,7 +2624,13 @@ impl ExplorerView {
                 .icon(IconName::File)
                 .on_click(win(
                     &view,
-                    Box::new(move |this, w, cx| this.begin_create(d.clone(), false, w, cx)),
+                    Box::new(move |this, _w, cx| {
+                        this.dispatch_command(
+                            command_provider::NEW_FILE,
+                            serde_json::json!({"dir": path_argument(&d)}),
+                            cx,
+                        )
+                    }),
                 )),
         );
         let d = dir_for_ops.clone();
@@ -2795,7 +2639,13 @@ impl ExplorerView {
                 .icon(IconName::Folder)
                 .on_click(win(
                     &view,
-                    Box::new(move |this, w, cx| this.begin_create(d.clone(), true, w, cx)),
+                    Box::new(move |this, _w, cx| {
+                        this.dispatch_command(
+                            command_provider::NEW_FOLDER,
+                            serde_json::json!({"dir": path_argument(&d)}),
+                            cx,
+                        )
+                    }),
                 )),
         );
         let d = dir_for_ops.clone();
@@ -2804,21 +2654,27 @@ impl ExplorerView {
                 .icon(IconName::Terminal)
                 .on_click(win(
                     &view,
-                    Box::new(move |this, w, cx| this.open_in_terminal(d.clone(), w, cx)),
+                    Box::new(move |this, _w, cx| {
+                        this.dispatch_command(
+                            command_provider::OPEN_IN_TERMINAL,
+                            serde_json::json!({"path": path_argument(&d)}),
+                            cx,
+                        )
+                    }),
                 )),
         );
-        {
+        if !is_remote {
             let t = target.clone();
-            let v = view.clone();
-            items.push(MenuItem::new("cm-finder", "Reveal in Finder").on_click(
-                move |_, _w, cx| {
-                    cx.reveal_path(&t);
-                    v.update(cx, |this, cx| {
-                        this.context_menu = None;
-                        cx.notify()
-                    });
-                },
-            ));
+            items.push(MenuItem::new("cm-finder", "Reveal in Finder").on_click(win(
+                &view,
+                Box::new(move |this, _w, cx| {
+                    this.dispatch_command(
+                        command_provider::REVEAL,
+                        serde_json::json!({"path": path_argument(&t)}),
+                        cx,
+                    )
+                }),
+            )));
         }
         items.push(MenuItem::separator());
         let t = target.clone();
@@ -2827,20 +2683,30 @@ impl ExplorerView {
                 .icon(IconName::Copy)
                 .on_click(win(
                     &view,
-                    Box::new(move |this, _w, cx| this.copy_path(&t, cx)),
+                    Box::new(move |this, _w, cx| {
+                        this.dispatch_command(
+                            command_provider::COPY_PATH,
+                            serde_json::json!({"path": path_argument(&t), "relative": false}),
+                            cx,
+                        )
+                    }),
                 )),
         );
         {
-            let rel = rel.clone();
+            let t = target.clone();
             let v = view.clone();
             items.push(
                 MenuItem::new("cm-copy-rel", "Copy Relative Path")
                     .icon(IconName::Copy)
                     .on_click(move |_, _w, cx| {
-                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(rel.clone()));
                         v.update(cx, |this, cx| {
+                            this.dispatch_command(
+                                command_provider::COPY_PATH,
+                                serde_json::json!({"path": path_argument(&t), "relative": true}),
+                                cx,
+                            );
                             this.context_menu = None;
-                            cx.notify()
+                            cx.notify();
                         });
                     }),
             );
@@ -2848,18 +2714,36 @@ impl ExplorerView {
         let cc = self.action_paths(&target);
         items.push(MenuItem::new("cm-clip-copy", "Copy").on_click(win(
             &view,
-            Box::new(move |this, _w, cx| this.clip_set(ClipOp::Copy, cc.clone(), cx)),
+            Box::new(move |this, _w, cx| {
+                this.dispatch_command(
+                    command_provider::COPY,
+                    serde_json::json!({"paths": paths_argument(cc.clone())}),
+                    cx,
+                )
+            }),
         )));
         let cc = self.action_paths(&target);
         items.push(MenuItem::new("cm-clip-cut", "Cut").on_click(win(
             &view,
-            Box::new(move |this, _w, cx| this.clip_set(ClipOp::Cut, cc.clone(), cx)),
+            Box::new(move |this, _w, cx| {
+                this.dispatch_command(
+                    command_provider::CUT,
+                    serde_json::json!({"paths": paths_argument(cc.clone())}),
+                    cx,
+                )
+            }),
         )));
         if has_clip {
             let d = dir_for_ops.clone();
             items.push(MenuItem::new("cm-clip-paste", "Paste").on_click(win(
                 &view,
-                Box::new(move |this, _w, cx| this.paste_into(d.clone(), cx)),
+                Box::new(move |this, _w, cx| {
+                    this.dispatch_command(
+                        command_provider::PASTE,
+                        serde_json::json!({"dir": path_argument(&d)}),
+                        cx,
+                    )
+                }),
             )));
         }
         items.push(MenuItem::separator());
@@ -2869,7 +2753,13 @@ impl ExplorerView {
                 .icon(IconName::Pencil)
                 .on_click(win(
                     &view,
-                    Box::new(move |this, w, cx| this.begin_rename(t.clone(), w, cx)),
+                    Box::new(move |this, _w, cx| {
+                        this.dispatch_command(
+                            command_provider::RENAME,
+                            serde_json::json!({"path": path_argument(&t)}),
+                            cx,
+                        )
+                    }),
                 )),
         );
         let t = target.clone();
@@ -2879,7 +2769,7 @@ impl ExplorerView {
                 .destructive()
                 .on_click(win(
                     &view,
-                    Box::new(move |this, _w, cx| this.request_delete(t.clone(), cx)),
+                    Box::new(move |this, _w, cx| this.dispatch_delete(vec![t.clone()], cx)),
                 )),
         );
 
@@ -2900,62 +2790,34 @@ impl ExplorerView {
 
     fn render_delete_confirm(
         &self,
-        target: PathBuf,
+        targets: Vec<PathBuf>,
         closing: bool,
         c: Colors,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let name = target
-            .file_name()
-            .map(|n| n.to_string_lossy().to_string())
-            .unwrap_or_default();
-        modal_overlay_with_exit(
-            "explorer-delete-overlay",
+        let label = if targets.len() == 1 {
+            targets[0]
+                .file_name()
+                .map(|name| format!("\u{201C}{}\u{201D}", name.to_string_lossy()))
+                .unwrap_or_else(|| "this item".to_string())
+        } else {
+            format!("{} items", targets.len())
+        };
+        let prompt = labonair_ui_kit::ConfirmPrompt::destructive(
+            format!("Delete {label}?"),
+            "This cannot be undone.",
+            "Delete",
+        );
+        let this = cx.entity();
+        let cancel = this.clone();
+        labonair_ui_kit::confirm_dialog(
+            "explorer-delete",
             c.palette,
             closing,
-            dialog_surface("explorer-delete-dialog", c.palette)
-                .w(px(240.0))
-                .child(
-                    div()
-                        .text_size(labonair_ui_kit::ui_text(cx, 14.0))
-                        .text_color(c.fg)
-                        .child(SharedString::from(format!(
-                            "Delete \u{201C}{name}\u{201D}?"
-                        ))),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .justify_end()
-                        .gap_2()
-                        .child(
-                            button(
-                                "del-cancel",
-                                c.palette,
-                                ButtonVariant::Outlined,
-                                ButtonSize::Sm,
-                            )
-                            .child("Cancel")
-                            .on_click(cx.listener(
-                                |this, _: &ClickEvent, _window, cx| this.close_delete_confirm(cx),
-                            )),
-                        )
-                        .child(
-                            button(
-                                "del-ok",
-                                c.palette,
-                                ButtonVariant::TintedError,
-                                ButtonSize::Sm,
-                            )
-                            .child("Delete")
-                            .on_click(cx.listener(
-                                |this, _: &ClickEvent, _window, cx| {
-                                    this.confirm_delete_now(cx);
-                                },
-                            )),
-                        ),
-                ),
+            &prompt,
+            move |_, _, cx| cancel.update(cx, |v, cx| v.close_delete_confirm(cx)),
+            move |_, _, cx| this.update(cx, |v, cx| v.confirm_delete_now(cx)),
+            cx,
         )
     }
 }
@@ -3025,7 +2887,7 @@ fn inline_input_row(
         });
     row = row.child(div().w(px(10.0)).flex_none());
     row = row.child(if color_icons {
-        gpui::img(glyph)
+        svg_artwork(glyph)
             .size(px(14.0))
             .flex_none()
             .into_any_element()
@@ -3143,7 +3005,7 @@ fn explorer_row_element(
             let on_click = {
                 let v = view.clone();
                 let p = path.clone();
-                move |ev: &ClickEvent, window: &mut Window, cx: &mut App| {
+                move |ev: &ClickEvent, _window: &mut Window, cx: &mut App| {
                     let additive = ev.modifiers().secondary() || ev.modifiers().shift;
                     let peek = ev.click_count() < 2;
                     v.update(cx, |this, cx| {
@@ -3154,7 +3016,11 @@ fn explorer_row_element(
                         if is_dir {
                             this.toggle_expanded(p.clone(), cx);
                         } else {
-                            this.open_file(&p, peek, window, cx);
+                            this.dispatch_command(
+                                command_provider::OPEN,
+                                serde_json::json!({"path": path_argument(&p), "preview": peek}),
+                                cx,
+                            );
                         }
                     });
                 }
@@ -3196,7 +3062,7 @@ fn explorer_row_element(
                 })
                 .on_click(on_click)
                 .on_secondary_down(on_right);
-            // Phase 3.7: Git status wins the label-tint channel + a trailing
+            // Git status wins the label-tint channel + a trailing
             // status letter; otherwise ignored files stay muted.
             if let Some(ch) = git {
                 if !cut {
@@ -3248,14 +3114,13 @@ fn explorer_row_element(
     }
 }
 
-/// [`Panel`](labonair_panel::Panel) wiring (T17-001).
+/// [`Panel`](labonair_panel::Panel) wiring.
 ///
-/// The explorer docks on the **left** at **260 px** — the reference
-/// `useLocalExplorerStore` opens the file tree in the left sidebar, and 260 px
-/// sits comfortably above the shell's 180 px `SIDEBAR_MIN` floor (also the
+/// The explorer docks on the **left** at **260 px**, comfortably above the
+/// shell's 180 px `SIDEBAR_MIN` floor (also the
 /// [`min_size`](labonair_panel::Panel::min_size) here). A vertical file tree is
 /// only meaningful in a side dock, so the bottom dock is rejected. Dock
-/// move/persistence is T17-002; until then [`set_position`] is a no-op and
+/// move/persistence is owned by the dock model; [`set_position`] is a no-op and
 /// [`position`] reports the compile-time default.
 impl labonair_panel::Panel for ExplorerView {
     fn persistent_name() -> &'static str {
@@ -3287,7 +3152,7 @@ impl labonair_panel::Panel for ExplorerView {
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) {
-        // T17-002 owns the dock model; nothing to persist here yet.
+        // The dock model owns the position; nothing to persist here.
     }
 
     fn default_size(&self, _cx: &App) -> gpui::Pixels {
@@ -3300,720 +3165,4 @@ impl labonair_panel::Panel for ExplorerView {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn loaded(entries: &[(&str, bool)]) -> NodeState {
-        NodeState::Loaded {
-            entries: entries
-                .iter()
-                .map(|(n, d)| Entry {
-                    name: n.to_string(),
-                    is_dir: *d,
-                    is_ignored: false,
-                })
-                .collect(),
-            has_more: false,
-        }
-    }
-
-    #[test]
-    fn rows_flatten_respects_expanded_and_depth() {
-        let mut m = TreeModel::default();
-        m.set_root(Some(PathBuf::from("/r")));
-        m.set_node(
-            PathBuf::from("/r"),
-            loaded(&[("sub", true), ("a.txt", false)]),
-        );
-        assert_eq!(m.rows().len(), 2);
-
-        assert!(m.toggle_expanded(PathBuf::from("/r/sub")));
-        m.set_node(PathBuf::from("/r/sub"), loaded(&[("nested.txt", false)]));
-        let rows = m.rows();
-        assert_eq!(rows.len(), 3);
-        match &rows[1] {
-            Row::Entry { depth, entry, .. } => {
-                assert_eq!(*depth, 1);
-                assert_eq!(entry.name, "nested.txt");
-            }
-            _ => panic!("expected nested entry at index 1"),
-        }
-        // Collapsing hides the child again.
-        assert!(!m.toggle_expanded(PathBuf::from("/r/sub")));
-        assert_eq!(m.rows().len(), 2);
-    }
-
-    #[test]
-    fn lazy_load_only_requests_unloaded_dirs() {
-        let mut m = TreeModel::default();
-        m.set_root(Some(PathBuf::from("/r")));
-        assert!(m.needs_load(Path::new("/r")));
-        m.mark_loading(PathBuf::from("/r"));
-        assert!(
-            !m.needs_load(Path::new("/r")),
-            "in-flight dir not re-requested"
-        );
-        m.set_node(PathBuf::from("/r"), loaded(&[]));
-        assert!(
-            !m.needs_load(Path::new("/r")),
-            "loaded dir not re-requested"
-        );
-        // A never-touched subdir still needs loading.
-        assert!(m.needs_load(Path::new("/r/other")));
-    }
-
-    #[test]
-    fn set_root_bumps_generation_and_clears_state() {
-        let mut m = TreeModel::default();
-        m.set_root(Some(PathBuf::from("/a")));
-        m.set_node(PathBuf::from("/a"), loaded(&[("x", false)]));
-        m.toggle_expanded(PathBuf::from("/a/d"));
-        let g = m.generation();
-
-        assert!(m.set_root(Some(PathBuf::from("/b"))));
-        assert_eq!(m.generation(), g + 1, "stale responses now discarded");
-        assert!(m.nodes.is_empty() && m.expanded.is_empty());
-        assert!(
-            !m.set_root(Some(PathBuf::from("/b"))),
-            "no-op when unchanged"
-        );
-    }
-
-    #[test]
-    fn toggle_hidden_invalidates_cache_but_keeps_expanded() {
-        let mut m = TreeModel::default();
-        m.set_root(Some(PathBuf::from("/r")));
-        m.set_node(PathBuf::from("/r"), loaded(&[]));
-        m.toggle_expanded(PathBuf::from("/r/sub"));
-        m.set_node(PathBuf::from("/r/sub"), loaded(&[]));
-        let g = m.generation();
-
-        let reload = m.toggle_show_hidden();
-        assert!(m.show_hidden);
-        assert_eq!(m.generation(), g + 1);
-        assert!(m.nodes.is_empty());
-        assert!(m.expanded.contains(Path::new("/r/sub")));
-        assert!(reload.contains(&PathBuf::from("/r")));
-        assert!(reload.contains(&PathBuf::from("/r/sub")));
-    }
-
-    #[test]
-    fn watch_targets_are_the_loaded_directories_only() {
-        let mut m = TreeModel::default();
-        m.set_root(Some(PathBuf::from("/r")));
-        m.mark_loading(PathBuf::from("/r"));
-        m.set_node(PathBuf::from("/r/a"), loaded(&[]));
-        m.set_node(PathBuf::from("/r/b"), NodeState::Error);
-        let t = m.watch_targets();
-        assert!(t.contains(&PathBuf::from("/r")));
-        assert!(t.contains(&PathBuf::from("/r/a")));
-        assert!(!t.contains(&PathBuf::from("/r/b")));
-    }
-
-    #[test]
-    fn failed_directory_load_does_not_create_an_inline_error_row() {
-        let mut m = TreeModel::default();
-        m.set_root(Some(PathBuf::from("/r")));
-        m.set_node(PathBuf::from("/r"), NodeState::Error);
-
-        assert!(m.rows().is_empty());
-    }
-
-    #[test]
-    fn can_drop_into_rejects_noop_and_self_and_descendant() {
-        // Same folder → no-op.
-        assert!(!can_drop_into(Path::new("/r/a/x.txt"), Path::new("/r/a")));
-        // Into itself.
-        assert!(!can_drop_into(Path::new("/r/a"), Path::new("/r/a")));
-        // Into its own descendant.
-        assert!(!can_drop_into(Path::new("/r/a"), Path::new("/r/a/sub")));
-        // Valid: sibling directory.
-        assert!(can_drop_into(Path::new("/r/a/x.txt"), Path::new("/r/b")));
-        assert!(can_drop_into(Path::new("/r/a"), Path::new("/r/b")));
-    }
-
-    #[test]
-    fn shell_quote_wraps_only_when_needed() {
-        assert_eq!(
-            shell_quote(Path::new("/home/me/file.txt")),
-            "/home/me/file.txt"
-        );
-        assert_eq!(
-            shell_quote(Path::new("/home/me/my file.txt")),
-            "'/home/me/my file.txt'"
-        );
-        assert_eq!(shell_quote(Path::new("/a/it's")), "'/a/it'\\''s'");
-        assert_eq!(
-            quote_paths(&[PathBuf::from("/a/b"), PathBuf::from("/c d")]),
-            "/a/b '/c d'"
-        );
-    }
-
-    #[test]
-    fn clipboard_buffer_set_replace_and_holds_multiple() {
-        let mut clip = Some(Clipboard {
-            op: ClipOp::Copy,
-            paths: vec![PathBuf::from("/a"), PathBuf::from("/b")],
-        });
-        assert_eq!(clip.as_ref().unwrap().paths.len(), 2);
-        // A cut replaces the buffer.
-        clip = Some(Clipboard {
-            op: ClipOp::Cut,
-            paths: vec![PathBuf::from("/c")],
-        });
-        assert_eq!(clip.as_ref().unwrap().op, ClipOp::Cut);
-        assert_eq!(clip.as_ref().unwrap().paths, vec![PathBuf::from("/c")]);
-        // Discard.
-        clip = None;
-        assert!(clip.is_none());
-    }
-
-    #[test]
-    fn file_icon_resolves_to_icon_theme_paths() {
-        let t = labonair_theme::IconThemeContent::default();
-        assert_eq!(t.file_icon_path("main.rs"), "icons/file_icons/rust.svg");
-        assert_eq!(t.file_icon_path("data.json"), "icons/file_icons/code.svg");
-        assert_eq!(
-            t.file_icon_path("weird.unknownext"),
-            "icons/file_icons/file.svg"
-        );
-    }
-
-    #[test]
-    fn flatten_preserves_depth_expansion_loading_and_selection_across_ranges() {
-        let mut m = TreeModel::default();
-        m.set_root(Some(PathBuf::from("/r")));
-        m.set_node(
-            PathBuf::from("/r"),
-            loaded(&[("dir", true), ("a.txt", false), ("b.txt", false)]),
-        );
-        m.toggle_expanded(PathBuf::from("/r/dir"));
-        m.set_node(PathBuf::from("/r/dir"), NodeState::Loading);
-
-        let rows = m.rows(); // dir(0), Loading(1), a.txt(0), b.txt(0)
-        let selection = vec![PathBuf::from("/r/a.txt")];
-        let data = flatten_rows(rows, &m.expanded, &selection, &[], None);
-        assert_eq!(data.len(), 4);
-
-        match &data[0] {
-            ExplorerRowData::Entry {
-                path,
-                depth,
-                is_dir,
-                expanded,
-                ..
-            } => {
-                assert_eq!(path, &PathBuf::from("/r/dir"));
-                assert_eq!(*depth, 0);
-                assert!(*is_dir && *expanded);
-            }
-            other => panic!("expected dir entry, got {other:?}"),
-        }
-        assert!(matches!(&data[1], ExplorerRowData::Loading { depth: 1 }));
-
-        // Selection state survives regardless of which viewport window the
-        // virtual list asks for.
-        let window = &data[2..4];
-        match &window[0] {
-            ExplorerRowData::Entry { path, selected, .. } => {
-                assert_eq!(path, &PathBuf::from("/r/a.txt"));
-                assert!(*selected, "selected entry keeps its flag in a sub-range");
-            }
-            other => panic!("expected a.txt entry, got {other:?}"),
-        }
-        assert!(matches!(
-            &window[1],
-            ExplorerRowData::Entry {
-                selected: false,
-                ..
-            }
-        ));
-    }
-
-    #[test]
-    fn flatten_marks_cut_and_drop_target() {
-        let mut m = TreeModel::default();
-        m.set_root(Some(PathBuf::from("/r")));
-        m.set_node(
-            PathBuf::from("/r"),
-            loaded(&[("d", true), ("x.txt", false)]),
-        );
-        let cut = vec![PathBuf::from("/r/x.txt")];
-        let data = flatten_rows(m.rows(), &m.expanded, &[], &cut, Some(Path::new("/r/d")));
-        // dir "d" is the drop target; file "x.txt" is cut.
-        assert!(matches!(
-            &data[0],
-            ExplorerRowData::Entry {
-                drop_target: true,
-                is_dir: true,
-                ..
-            }
-        ));
-        assert!(matches!(&data[1], ExplorerRowData::Entry { cut: true, .. }));
-    }
-
-    #[test]
-    fn search_traverses_collapsed_but_loaded_subtrees() {
-        let mut m = TreeModel::default();
-        m.set_root(Some(PathBuf::from("/r")));
-        m.set_node(PathBuf::from("/r"), loaded(&[("sub", true)]));
-        m.set_node(PathBuf::from("/r/sub"), loaded(&[("needle.rs", false)]));
-        // `sub` was never expanded.
-        assert!(!m.expanded.contains(Path::new("/r/sub")));
-
-        // The viewport source (`rows`) does not descend into the collapsed dir…
-        assert!(!m
-            .rows()
-            .iter()
-            .any(|r| matches!(r, Row::Entry { entry, .. } if entry.name == "needle.rs")));
-        // …but the search source (`all_loaded_rows`) does — so search is not
-        // limited to the rows currently on screen.
-        assert!(m
-            .all_loaded_rows()
-            .iter()
-            .any(|r| matches!(r, Row::Entry { entry, .. } if entry.name == "needle.rs")));
-    }
-
-    /// Build the deep nested fixture `a/b/c/{c.txt,d.txt}` (all expanded).
-    fn nested_model() -> TreeModel {
-        let mut m = TreeModel::default();
-        m.set_root(Some(PathBuf::from("/r")));
-        m.set_node(PathBuf::from("/r"), loaded(&[("a", true)]));
-        m.toggle_expanded(PathBuf::from("/r/a"));
-        m.set_node(PathBuf::from("/r/a"), loaded(&[("b", true)]));
-        m.toggle_expanded(PathBuf::from("/r/a/b"));
-        m.set_node(
-            PathBuf::from("/r/a/b"),
-            loaded(&[("c.txt", false), ("d.txt", false)]),
-        );
-        m
-    }
-
-    #[test]
-    fn sticky_ancestors_are_the_open_dir_chain_for_a_viewport_row() {
-        let m = nested_model();
-        let data = flatten_rows(m.rows(), &m.expanded, &[], &[], None);
-        // rows: a(0), b(1), c.txt(2), d.txt(2)
-        assert_eq!(data.len(), 4);
-
-        // Scrolled so d.txt (index 3) is the first visible row.
-        let anc = sticky_ancestor_indices(&data, 3);
-        assert_eq!(anc, vec![0, 1], "a and b are pinned above d.txt");
-
-        // A top-level row has no ancestors.
-        assert!(sticky_ancestor_indices(&data, 0).is_empty());
-        // b (index 1) only has a as an ancestor.
-        assert_eq!(sticky_ancestor_indices(&data, 1), vec![0]);
-    }
-
-    #[test]
-    fn fold_single_child_chains_compresses_and_is_reversible() {
-        let mut m = TreeModel::default();
-        m.set_root(Some(PathBuf::from("/r")));
-        m.set_node(PathBuf::from("/r"), loaded(&[("a", true)]));
-        m.toggle_expanded(PathBuf::from("/r/a"));
-        m.set_node(PathBuf::from("/r/a"), loaded(&[("b", true)]));
-        m.toggle_expanded(PathBuf::from("/r/a/b"));
-        m.set_node(PathBuf::from("/r/a/b"), loaded(&[("c", true)]));
-        m.toggle_expanded(PathBuf::from("/r/a/b/c"));
-        m.set_node(PathBuf::from("/r/a/b/c"), loaded(&[("f.txt", false)]));
-
-        let folded = fold_chains(m.rows());
-        assert_eq!(folded.len(), 2);
-        match &folded[0] {
-            Row::Entry { path, depth, entry } => {
-                assert_eq!(entry.name, "a/b/c");
-                assert_eq!(*depth, 0);
-                assert_eq!(path, &PathBuf::from("/r/a/b/c"), "real deepest path kept");
-                assert!(entry.is_dir);
-            }
-            _ => panic!("expected compressed dir row"),
-        }
-        match &folded[1] {
-            Row::Entry { entry, depth, .. } => {
-                assert_eq!(entry.name, "f.txt");
-                assert_eq!(*depth, 1);
-            }
-            _ => panic!("expected file row"),
-        }
-
-        // Pure: the model still flattens to the un-folded 4-row list.
-        assert_eq!(m.rows().len(), 4);
-    }
-
-    #[test]
-    fn fold_chains_leaves_multi_child_dirs_untouched() {
-        let mut m = TreeModel::default();
-        m.set_root(Some(PathBuf::from("/r")));
-        m.set_node(PathBuf::from("/r"), loaded(&[("a", true)]));
-        m.toggle_expanded(PathBuf::from("/r/a"));
-        m.set_node(PathBuf::from("/r/a"), loaded(&[("b", true), ("c", true)]));
-        let folded = fold_chains(m.rows());
-        assert_eq!(folded.len(), 3, "a has two children — no folding");
-    }
-
-    #[test]
-    fn reveal_policy_finds_the_entry_or_no_ops() {
-        let m = nested_model();
-        let data = flatten_rows(m.rows(), &m.expanded, &[], &[], None);
-        assert_eq!(
-            reveal_target_index(&data, Path::new("/r/a/b/c.txt")),
-            Some(2)
-        );
-        // Not in the tree → no-op reveal.
-        assert_eq!(reveal_target_index(&data, Path::new("/r/a/z.txt")), None);
-    }
-
-    #[test]
-    fn decorate_rows_merges_git_and_active_file_without_touching_geometry() {
-        let m = nested_model();
-        let mut data = flatten_rows(m.rows(), &m.expanded, &[], &[], None);
-        let mut git = HashMap::new();
-        git.insert(PathBuf::from("/r/a/b/c.txt"), 'M');
-        let diag = HashMap::new();
-        decorate_rows(&mut data, Some(Path::new("/r/a/b/d.txt")), &git, &diag);
-        match &data[2] {
-            ExplorerRowData::Entry {
-                git, active_file, ..
-            } => {
-                assert_eq!(*git, Some('M'));
-                assert!(!active_file);
-            }
-            other => panic!("expected c.txt entry, got {other:?}"),
-        }
-        match &data[3] {
-            ExplorerRowData::Entry {
-                git, active_file, ..
-            } => {
-                assert_eq!(*git, None);
-                assert!(active_file);
-            }
-            other => panic!("expected d.txt entry, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn parse_git_porcelain_maps_worktree_and_index_and_rename() {
-        let out = " M src/main.rs\n?? new.txt\nA  staged.rs\nR  old.rs -> renamed.rs\n D gone.rs\n";
-        let map = parse_git_porcelain(out);
-        assert_eq!(map.get(Path::new("src/main.rs")), Some(&'M'));
-        assert_eq!(map.get(Path::new("new.txt")), Some(&'?'));
-        assert_eq!(map.get(Path::new("staged.rs")), Some(&'A'));
-        assert_eq!(map.get(Path::new("renamed.rs")), Some(&'R'));
-        assert_eq!(map.get(Path::new("gone.rs")), Some(&'D'));
-    }
-
-    #[test]
-    fn ancestor_status_marks_parent_folders_by_severity() {
-        let mut m = HashMap::new();
-        m.insert(PathBuf::from("a/b/new.rs"), '?');
-        m.insert(PathBuf::from("a/c.rs"), 'M');
-        let out = with_ancestor_status(m);
-        assert_eq!(out.get(Path::new("a/b")), Some(&'?'));
-        assert_eq!(out.get(Path::new("a")), Some(&'M'));
-        assert_eq!(out.get(Path::new("")), None);
-    }
-
-    #[test]
-    fn bounded_fs_search_reaches_unloaded_subtrees_and_respects_the_depth_cap() {
-        let nonce = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let root = std::env::temp_dir().join(format!("labonair-exp-search-{nonce}"));
-        std::fs::create_dir_all(root.join("a/b/c")).unwrap();
-        std::fs::write(root.join("a/b/c/needle.rs"), "x").unwrap();
-        std::fs::write(root.join("top_needle.txt"), "x").unwrap();
-
-        let hits = bounded_fs_search(&root, "needle", false, 8, 1000);
-        let names: Vec<&str> = hits.iter().map(|(_, n, _, _)| n.as_str()).collect();
-        assert!(
-            names.contains(&"needle.rs"),
-            "deep unloaded file found: {names:?}"
-        );
-        assert!(names.contains(&"top_needle.txt"));
-        let deep = hits.iter().find(|(_, n, _, _)| n == "needle.rs").unwrap();
-        assert_eq!(deep.2, 3, "reported at its real depth");
-
-        // Depth-capped walk cannot reach the depth-3 file.
-        let shallow = bounded_fs_search(&root, "needle", false, 1, 1000);
-        assert!(shallow.iter().all(|(_, n, _, _)| n != "needle.rs"));
-
-        std::fs::remove_dir_all(&root).ok();
-    }
-
-    // The flatten pass is linear in the model, while per-frame element
-    // construction by the virtual list must be bounded by the viewport,
-    // never by the total row count. These tests pin both halves of that
-    // contract on the pure functions so a regression fails `cargo test` without
-    // needing a GPUI window. Reproduce the live trace with:
-    //   RUST_LOG=labonair::perf=trace cargo run
-    // then scroll the Explorer — `explorer_flatten` fires once per model change,
-    // `explorer_viewport_build` fires per frame with `built` == viewport rows.
-
-    fn synthetic_rows(n: usize) -> Vec<Row> {
-        (0..n)
-            .map(|i| Row::Entry {
-                path: PathBuf::from(format!("/r/dir{}/file{i}.rs", i % 64)),
-                depth: 1 + (i % 4),
-                entry: Entry {
-                    name: format!("file{i}.rs"),
-                    is_dir: false,
-                    is_ignored: false,
-                },
-            })
-            .collect()
-    }
-
-    #[test]
-    fn flatten_on_a_large_tree_is_bounded_and_geometry_stable() {
-        const N: usize = 20_000;
-        let expanded = HashSet::new();
-        let selection = vec![PathBuf::from("/r/dir0/file0.rs")];
-
-        let mut data = flatten_rows(synthetic_rows(N), &expanded, &selection, &[], None);
-        assert_eq!(data.len(), N, "flatten is 1:1 with the model, no fan-out");
-
-        // Decorations merge in place and never add/remove rows (stable geometry
-        // while metadata arrives — §10.5).
-        let mut git = HashMap::new();
-        git.insert(PathBuf::from("/r/dir0/file0.rs"), 'M');
-        decorate_rows(
-            &mut data,
-            Some(Path::new("/r/dir1/file1.rs")),
-            &git,
-            &HashMap::new(),
-        );
-        assert_eq!(data.len(), N, "decorate_rows must not change row count");
-
-        // Exactly one row carries selection, one the active-file marker, one the
-        // git tint — decorations do not smear across the list.
-        let sel = data
-            .iter()
-            .filter(|r| matches!(r, ExplorerRowData::Entry { selected: true, .. }))
-            .count();
-        let active = data
-            .iter()
-            .filter(|r| {
-                matches!(
-                    r,
-                    ExplorerRowData::Entry {
-                        active_file: true,
-                        ..
-                    }
-                )
-            })
-            .count();
-        assert_eq!((sel, active), (1, 1));
-    }
-
-    #[test]
-    fn virtual_list_builds_only_the_viewport_not_the_whole_model() {
-        const N: usize = 20_000;
-        const VIEWPORT: usize = 48;
-        let data = flatten_rows(synthetic_rows(N), &HashSet::new(), &[], &[], None);
-
-        // This is precisely the work the `uniform_list("explorer-rows", …)`
-        // render closure does each frame: map a `Range` -> elements. Assert the
-        // touched-row count tracks the viewport, not `data.len()`.
-        for start in [0usize, 5_000, N - VIEWPORT] {
-            let range = start..start + VIEWPORT;
-            let mut touched = 0usize;
-            let _built: Vec<&ExplorerRowData> = range
-                .map(|i| {
-                    touched += 1;
-                    &data[i]
-                })
-                .collect();
-            assert_eq!(
-                touched, VIEWPORT,
-                "frame cost is viewport-bounded at {start}"
-            );
-        }
-    }
-
-    /// Fake SFTP transport: records ops; fails `delete` when `fail` is set.
-    #[derive(Default)]
-    struct FakeRemote {
-        ops: std::sync::Mutex<Vec<String>>,
-        fail: bool,
-    }
-
-    impl labonair_explorer_host::RemoteExplorerService for FakeRemote {
-        fn read_dir(
-            &self,
-            _: String,
-            _: String,
-        ) -> labonair_explorer_host::RemoteExplorerFuture<
-            Vec<labonair_explorer_host::RemoteExplorerEntry>,
-        > {
-            Box::pin(async { Ok(Vec::new()) })
-        }
-        fn create(
-            &self,
-            _: String,
-            path: String,
-            is_dir: bool,
-        ) -> labonair_explorer_host::RemoteExplorerFuture<()> {
-            self.ops
-                .lock()
-                .unwrap()
-                .push(format!("create {path} {is_dir}"));
-            Box::pin(async { Ok(()) })
-        }
-        fn rename(
-            &self,
-            _: String,
-            from: String,
-            to: String,
-        ) -> labonair_explorer_host::RemoteExplorerFuture<()> {
-            self.ops.lock().unwrap().push(format!("rename {from} {to}"));
-            Box::pin(async { Ok(()) })
-        }
-        fn delete(
-            &self,
-            _: String,
-            path: String,
-        ) -> labonair_explorer_host::RemoteExplorerFuture<()> {
-            self.ops.lock().unwrap().push(format!("delete {path}"));
-            let fail = self.fail;
-            Box::pin(async move {
-                if fail {
-                    Err("denied".into())
-                } else {
-                    Ok(())
-                }
-            })
-        }
-    }
-
-    fn remote_view(
-        cx: &mut gpui::TestAppContext,
-        remote: Arc<FakeRemote>,
-        rt: &tokio::runtime::Runtime,
-    ) -> Entity<ExplorerView> {
-        cx.update(|cx| {
-            labonair_notifications::init(cx);
-            let theme = cx.new(|_| labonair_theme::ThemeStore::new(gpui::WindowAppearance::Dark));
-            let host = ExplorerHost::with_remote_service(
-                |_, _, _, _| {},
-                |_, _, _| {},
-                |_, _, _| {},
-                |_| None,
-                remote,
-            );
-            let handle = rt.handle().clone();
-            let view = cx.new(|cx| ExplorerView::new(theme, host, handle, cx));
-            view.update(cx, |v, cx| {
-                v.set_root_str(Some("/srv".into()), Some("ssh-1".into()), cx)
-            });
-            view
-        })
-    }
-
-    fn settle(cx: &mut gpui::TestAppContext) {
-        for _ in 0..20 {
-            std::thread::sleep(std::time::Duration::from_millis(10));
-            cx.run_until_parked();
-        }
-    }
-
-    #[gpui::test]
-    fn remote_create_rename_delete_reach_the_transport(cx: &mut gpui::TestAppContext) {
-        let rt = tokio::runtime::Runtime::new().unwrap();
-        let remote = Arc::new(FakeRemote::default());
-        let view = remote_view(cx, remote.clone(), &rt);
-        cx.update(|cx| {
-            view.update(cx, |v, cx| {
-                v.model.pending_create = Some(PendingCreate {
-                    parent: PathBuf::from("/srv"),
-                    is_dir: true,
-                });
-                v.model.edit_mode = EditMode::Create;
-                v.edit_buffer = "new".into();
-                v.commit_edit(cx);
-            });
-        });
-        // Each op is async; settle between them so the order is deterministic.
-        settle(cx);
-        cx.update(|cx| {
-            view.update(cx, |v, cx| {
-                v.model.edit_mode = EditMode::Rename(PathBuf::from("/srv/a"));
-                v.edit_buffer = "b".into();
-                v.commit_edit(cx);
-            });
-        });
-        settle(cx);
-        cx.update(|cx| {
-            view.update(cx, |v, cx| {
-                v.confirm_delete.open(PathBuf::from("/srv/b"));
-                v.confirm_delete_now(cx);
-            });
-        });
-        settle(cx);
-        assert_eq!(
-            *remote.ops.lock().unwrap(),
-            vec![
-                "create /srv/new true",
-                "rename /srv/a /srv/b",
-                "delete /srv/b"
-            ]
-        );
-    }
-
-    #[gpui::test]
-    fn empty_create_and_unchanged_rename_exit_inline_edit(cx: &mut gpui::TestAppContext) {
-        let rt = tokio::runtime::Runtime::new().unwrap();
-        let remote = Arc::new(FakeRemote::default());
-        let view = remote_view(cx, remote.clone(), &rt);
-
-        cx.update(|cx| {
-            view.update(cx, |v, cx| {
-                v.model.pending_create = Some(PendingCreate {
-                    parent: PathBuf::from("/srv"),
-                    is_dir: false,
-                });
-                v.model.edit_mode = EditMode::Create;
-                v.edit_buffer.clear();
-                v.commit_edit(cx);
-
-                assert!(matches!(&v.model.edit_mode, EditMode::None));
-                assert!(v.model.pending_create.is_none());
-                assert!(v.edit_field.is_none());
-
-                v.model.edit_mode = EditMode::Rename(PathBuf::from("/srv/a"));
-                v.edit_buffer = "a".into();
-                v.commit_edit(cx);
-
-                assert!(matches!(&v.model.edit_mode, EditMode::None));
-                assert!(v.model.pending_create.is_none());
-                assert!(v.edit_field.is_none());
-                assert!(v.edit_buffer.is_empty());
-            });
-        });
-
-        settle(cx);
-        assert!(remote.ops.lock().unwrap().is_empty());
-    }
-
-    #[gpui::test]
-    fn remote_failure_publishes_notification(cx: &mut gpui::TestAppContext) {
-        let rt = tokio::runtime::Runtime::new().unwrap();
-        let remote = Arc::new(FakeRemote {
-            fail: true,
-            ..Default::default()
-        });
-        let view = remote_view(cx, remote, &rt);
-        cx.update(|cx| {
-            view.update(cx, |v, cx| {
-                v.confirm_delete.open(PathBuf::from("/srv/x"));
-                v.confirm_delete_now(cx);
-            });
-        });
-        settle(cx);
-        cx.update(|cx| {
-            let snaps = notification_center(cx).read(cx).snapshots();
-            assert!(snaps.iter().any(|n| n.title.contains("Delete failed")));
-        });
-    }
-}
+mod tests;

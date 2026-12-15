@@ -13,8 +13,6 @@
 //! `labonair-gpui-ext`.
 //!
 //! The contracts are reduced to what Labonair's fixed four-zone layout needs.
-//! They remain intentionally **unused** until the workspace and status bar
-//! integrations in T17-001/003 are complete.
 
 mod dock;
 mod project_diff;

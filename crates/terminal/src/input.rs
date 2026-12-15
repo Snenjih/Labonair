@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Snenjih
 
-//! Keyboard & mouse → terminal byte-sequence mapping (T03-003).
+//! Keyboard & mouse → terminal byte-sequence mapping.
 //!
 //! This module is render-free and framework-free: it takes plain, GPUI-agnostic
 //! input descriptions ([`KeyInput`], [`MouseInput`], [`WheelInput`]) plus a
@@ -18,12 +18,12 @@
 //! * paste is wrapped in bracketed-paste markers when the mode is set and the
 //!   payload is sanitised so it can't smuggle its own terminator;
 //! * mouse click / drag / wheel encode to SGR (`CSI < b ; x ; y M|m`) or the
-//!   legacy `CSI M` form depending on the active mouse mode.
+//!   X10-style `CSI M` form depending on the active mouse mode.
 //!
 //! Kitty keyboard protocol: we deliberately do **not** advertise or emit Kitty
 //! sequences — the engine reports the flags (so `ModeState::kitty_keyboard` is
 //! observable) but our DA responses never claim support, so shells fall back to
-//! the legacy sequences produced here. See the task notes / warnings.
+//! the sequences produced here.
 
 use crate::engine::ModeState;
 
@@ -202,7 +202,7 @@ fn named_key_bytes(key: NamedKey, m: Modifiers, mode: &ModeState) -> Option<Vec<
     let out = match key {
         Enter => {
             // Shift+Enter → ESC CR so CLIs (Claude Code, …) can tell it apart
-            // from a plain submit (mirrors the reference key handler).
+            // from a plain submit.
             if m.shift && !m.ctrl && !m.alt {
                 return Some(vec![0x1b, b'\r']);
             }
@@ -269,13 +269,12 @@ fn tilde_key(n: u8, m: Modifiers) -> Vec<u8> {
 fn function_key(n: u8, m: Modifiers) -> Option<Vec<u8>> {
     let param = m.csi_param();
     let bytes = match n {
-        1..=4 if param.is_none() => {
-            let final_byte = b'P' + (n - 1);
-            vec![0x1b, b'O', final_byte]
-        }
         1..=4 => {
-            let final_byte = (b'P' + (n - 1)) as char;
-            format!("\x1b[1;{}{final_byte}", param.unwrap()).into_bytes()
+            let final_byte = b'P' + (n - 1);
+            match param {
+                None => vec![0x1b, b'O', final_byte],
+                Some(param) => format!("\x1b[1;{param}{}", final_byte as char).into_bytes(),
+            }
         }
         _ => {
             // xterm code table for F5..F20.
@@ -409,7 +408,7 @@ pub fn mouse_report(input: &MouseInput, mode: &ModeState) -> Option<Vec<u8>> {
         return Some(format!("\x1b[<{cb};{col};{row}{final_byte}").into_bytes());
     }
 
-    // Legacy `CSI M Cb Cx Cy` with +32 bias. Release reports button 3.
+    // X10-style `CSI M Cb Cx Cy` with +32 bias. Release reports button 3.
     let btn = if matches!(input.kind, MouseEventKind::Release) {
         3 + (cb & 0b1110_0000)
     } else {

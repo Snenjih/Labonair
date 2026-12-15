@@ -9,9 +9,14 @@ name = "labonair_notifications"
 path = "src/notifications.rs"
 
 [dependencies]
+serde_json = { workspace = true }
+labonair-commands = { path = "../commands" }
+labonair-commands-core = { path = "../commands-core" }
+tracing = { workspace = true }
 gpui = { workspace = true }
 labonair-notifications-core = { path = "../notifications-core" }
 labonair-panel = { path = "../panel" }
+labonair-problems = { path = "../problems" }
 labonair-theme = { path = "../theme" }
 labonair-ui-kit = { path = "../ui-kit" }
 
@@ -24,3 +29,6 @@ objc2-user-notifications = "0.3"
 
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }
+
+[lints]
+workspace = true

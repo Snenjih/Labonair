@@ -11,20 +11,19 @@ use crate::pane::PaneId;
 use crate::{PaneEntry, Workspace};
 
 impl Workspace {
-    pub(super) fn terminal_pane_spec(&self, pane: PaneId, cx: &App, spec: &mut PaneSpec) {
-        let Some(entry) = self.panes.get(&pane) else {
+    pub(crate) fn terminal_pane_spec(&self, pane: PaneId, cx: &App, spec: &mut PaneSpec) {
+        let Some(entry) = self.panes.terminal(pane) else {
             return;
         };
         let (cwd, process) = entry.view.read(cx).shell_meta();
         // Clear program name wins over the raw shell/OSC title and the cwd name.
         let clear_name = self
-            .agents
-            .get(&pane)
-            .map(|a| a.agent.label())
-            .or_else(|| self.program_names.get(&pane).copied());
+            .panes
+            .record(pane)
+            .and_then(|r| r.agent.as_ref().map(|a| a.agent.label()).or(r.program_name));
         if let Some(name) = clear_name {
             spec.title = SharedString::from(name);
-        } else if let Some(ssh) = self.ssh_tabs.get(&entry.session_id) {
+        } else if let Some(ssh) = self.panes.ssh(pane) {
             let host = self
                 .host_view
                 .host_name(&ssh.host_id, cx)
@@ -56,23 +55,25 @@ impl Workspace {
         pane: PaneId,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let Some(entry) = self.panes.get(&pane) else {
+        let Some(entry) = self.panes.terminal(pane) else {
             return gpui::div().size_full().into_any_element();
         };
         let view = entry.view.clone();
         let blocking = self
-            .ssh_tabs
-            .get(&entry.session_id)
+            .panes
+            .ssh(pane)
             .map(|t| t.ssh_id.clone())
             .and_then(|ssh_id| {
-                self.ssh_connection
+                self.ssh_store(cx)
                     .read(cx)
                     .get(&ssh_id)
                     .filter(|e| e.state.is_blocking())
                     .cloned()
             });
         match blocking {
-            Some(connection) => self.render_ssh_loading(connection, cx),
+            Some(connection) => self
+                .ssh_connect
+                .update(cx, |c, cx| c.screen(connection, cx)),
             None => view.into_any_element(),
         }
     }
@@ -92,11 +93,7 @@ impl Workspace {
             SplitCloneError::Failed("The source terminal is no longer in a tab.".to_string())
         })?;
         let program = launch.and_then(|l| l.program.as_ref());
-        let ssh_host = self
-            .panes
-            .get(&source)
-            .and_then(|entry| self.ssh_tabs.get(&entry.session_id))
-            .map(|t| t.host_id.clone());
+        let ssh_host = self.panes.ssh(source).map(|t| t.host_id.clone());
         if let Some(host_id) = ssh_host {
             let (ssh_id, session_id, feed, handle) =
                 self.new_ssh_session(&host_id, cx).ok_or_else(|| {
@@ -105,10 +102,21 @@ impl Workspace {
                     )
                 })?;
             if let Some(Program::Input(input)) = program {
-                self.pending_input_ssh.insert(ssh_id.clone(), input.clone());
+                self.ssh_connect
+                    .update(cx, |c, _| c.type_when_connected(&ssh_id, input.clone()));
             }
             self.attach_ssh_terminal(
-                host_id, ssh_id, session_id, feed, handle, new_id, tab_id, window, cx,
+                crate::SshPaneSession {
+                    host_id,
+                    ssh_id,
+                    session_id,
+                    feed,
+                    handle,
+                },
+                new_id,
+                tab_id,
+                window,
+                cx,
             );
             return Ok(());
         }
@@ -116,7 +124,7 @@ impl Workspace {
             .and_then(|l| l.cwd.clone())
             .or_else(|| {
                 self.panes
-                    .get(&source)
+                    .terminal(source)
                     .and_then(|entry| entry.view.read(cx).cwd())
             })
             .or_else(|| self.terminal_spawn_cwd(cx));
@@ -133,7 +141,7 @@ impl Workspace {
             let _ = handle.write(input.as_bytes());
         }
         let view = self.new_terminal_view(handle, tab_id, new_id, window, cx);
-        self.panes.insert(
+        self.panes.set_terminal(
             new_id,
             PaneEntry {
                 session_id,
@@ -145,21 +153,18 @@ impl Workspace {
         Ok(())
     }
 
-    /// Close the session and drop the view of a terminal pane.
+    /// Close the session of a removed terminal pane and drop its connection.
     pub(super) fn retire_terminal_pane(
         &mut self,
-        pane: PaneId,
-        closing: Option<crate::host_sessions::ClosingTab>,
+        terminal: Option<PaneEntry>,
+        ssh: Option<crate::SshTab>,
         cx: &mut Context<Self>,
     ) {
-        let session = self.panes.get(&pane).map(|e| e.session_id);
-        let ends = closing.and_then(|closing| self.hosted_session_to_end(pane, closing, cx));
-        self.retire_pane(pane);
-        if let Some(session) = session {
-            self.disconnect_ssh_session(session, cx);
+        if let Some(entry) = terminal {
+            self.registry.close(entry.session_id);
         }
-        if let Some(ends) = ends {
-            self.end_hosted_session(ends, cx);
+        if let Some(link) = ssh {
+            self.disconnect_ssh_link(link, cx);
         }
     }
 }

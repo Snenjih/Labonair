@@ -2,26 +2,25 @@
 // Copyright (C) 2026 Snenjih
 
 //! The `SettingsView` entity: its state struct, construction, lifecycle,
-//! keyboard handling, the page-driven navigation (T19-004: disclosure
-//! sections + scroll-spy + sub-pages + custom top-level chrome, replacing the
-//! old flat `CATEGORIES` sidebar), and the small render helpers + `Palette`.
+//! keyboard handling, the page-driven navigation (disclosure sections, scroll-spy,
+//! sub-pages, custom top-level chrome), and the small render helpers + `Palette`.
 //! The large per-pane render code lives in the sibling `panes/*` modules
 //! (each a separate `impl SettingsView` block).
 
-pub use gpui::prelude::FluentBuilder;
-pub use gpui::{
+pub(crate) use gpui::prelude::FluentBuilder;
+pub(crate) use gpui::{
     canvas, div, list, px, App, AppContext, Bounds, ClickEvent, ClipboardItem, Context, Entity,
     FocusHandle, Focusable, InteractiveElement, IntoElement, KeyDownEvent, ListAlignment,
     ListOffset, ListState, ParentElement, Pixels, Point, Render, SharedString,
     StatefulInteractiveElement, Styled, Subscription, Task, Window,
 };
-pub use serde_json::Value;
-pub use tokio::runtime::Handle as TokioHandle;
+pub(crate) use serde_json::Value;
+pub(crate) use tokio::runtime::Handle as TokioHandle;
 
-pub use labonair_notifications::{notification_center, Notification};
-pub use labonair_settings::{enqueue_user_settings_write, Settings as _, SettingsStore};
-pub use labonair_theme::ThemeStore;
-pub use labonair_ui_kit::{
+pub(crate) use labonair_notifications::{notification_center, Notification};
+pub(crate) use labonair_settings::{enqueue_user_settings_write, SettingsStore, UserSettingsWrite};
+pub(crate) use labonair_theme::ThemeStore;
+pub(crate) use labonair_ui_kit::{
     button, checkbox, h_stack, icon_button_builder, keybinding_hint, number_field,
     search_clear_button, search_field, search_input, segmented_control, select_popover,
     select_trigger, select_trigger_disabled, text_field, text_field_surface, text_input, v_stack,
@@ -29,12 +28,12 @@ pub use labonair_ui_kit::{
     SegmentSize, SegmentVariant, SelectOption, SelectPopoverAnchor, TextFieldState,
     SELECT_SEARCH_THRESHOLD,
 };
-pub use labonair_ui_kit::{
+pub(crate) use labonair_ui_kit::{
     category_icon, preview_tile, preview_tile_group, settings_group, settings_row, slider_control,
-    CategoryIcon, ListItem, SliderEvent, SliderState, SliderValue,
+    CategoryIcon, ListItem, SliderEvent, SliderScale, SliderState,
 };
 
-pub use gpui_component::color_picker::{ColorPicker, ColorPickerEvent, ColorPickerState};
+pub(crate) use gpui_component::color_picker::{ColorPicker, ColorPickerEvent, ColorPickerState};
 
 pub(crate) use crate::apply::*;
 pub(crate) use crate::pages::*;
@@ -45,9 +44,7 @@ pub(crate) use crate::window::*;
 
 use std::collections::{HashMap, HashSet};
 
-/// How long a slider drag waits for a pause before the value is written to the
-/// settings file. The in-memory value (and the live theme) update immediately.
-const SLIDER_COMMIT_DELAY: std::time::Duration = std::time::Duration::from_millis(120);
+mod slider;
 
 const SELECT_MENU_PAGE_SIZE: usize = 10;
 
@@ -164,7 +161,6 @@ pub struct SettingsView {
     pub(crate) theme: Entity<ThemeStore>,
     pub(crate) services: SettingsServices,
     pub(crate) tokio: TokioHandle,
-    pub(crate) open: bool,
     /// Index into `self.pages` — the active visible Settings category.
     pub(crate) active_area: usize,
     /// Index into `self.pages[active_area].sub_pages`, when a `SubPageLink`
@@ -189,9 +185,6 @@ pub struct SettingsView {
     pub(crate) number_input: Option<Entity<InputState>>,
     pub(crate) number_input_key: Option<&'static str>,
     pub(crate) _number_input_subscription: Option<Subscription>,
-    /// `true` when this view is the root of its own OS window (T16-009); `false`
-    /// for the legacy in-`AppShell` modal path (kept for tests only).
-    pub(crate) windowed: bool,
     /// An open `Select` dropdown (json_path + anchor position + options),
     /// drawn as a deferred floating layer so it escapes the scroll clip.
     pub(crate) dropdown: Option<SelectMenu>,
@@ -210,7 +203,6 @@ pub struct SettingsView {
     /// Background-host status block (see `crate::background_host`).
     pub(crate) host: crate::background_host::HostBlock,
     pub(crate) focus: FocusHandle,
-    // ── T19-004: generated settings UI ──────────────────────────────────
     /// Every generated field (`crate::schema::all_fields()`), computed once.
     pub(crate) all_fields: Vec<AnyField>,
     /// Visible field and capability pages composed from the owner registry.
@@ -239,9 +231,8 @@ pub struct SettingsView {
     /// Live terminal sample above the Terminal page, built on first use.
     pub(crate) editor_preview: Option<Entity<crate::editor_preview::EditorPreview>>,
     pub(crate) terminal_preview: Option<Entity<crate::terminal_preview::TerminalPreview>>,
-    // ── T19-007: global settings search ─────────────────────────────────
     /// Every SettingsContent field, indexed once (`open()`) — never rebuilt
-    /// per keystroke (task Warnung).
+    /// per keystroke.
     pub(crate) search_index: SearchIndex,
     /// The current query's scored, category-grouped hits — recomputed
     /// whenever `search` changes, cached so `on_key`'s Up/Down/Enter can act
@@ -266,19 +257,20 @@ pub struct SettingsView {
     /// repaints from creating duplicate notifications while still allowing a
     /// changed problem to be reported again.
     pub(crate) published_diagnostics: Option<String>,
-    // R10-002: grouped cards, sliders, inline owner surfaces, page history.
+    // grouped cards, sliders, inline owner surfaces, page history.
     /// One `SliderState` per slider field, created lazily by the renderer.
     pub(crate) slider_states: HashMap<&'static str, Entity<SliderState>>,
     pub(crate) _slider_subscriptions: Vec<Subscription>,
     /// One `ColorPickerState` per colour field, created lazily by the renderer.
     pub(crate) color_states: HashMap<&'static str, Entity<ColorPickerState>>,
     pub(crate) _color_subscriptions: Vec<Subscription>,
-    /// The latest slider value not yet committed to the store.
-    pub(crate) pending_slider: Option<(&'static str, f64)>,
+    /// Coalesced file write for slider changes already applied to the live store.
+    pub(crate) pending_slider_write: Option<UserSettingsWrite>,
     pub(crate) slider_commit: Task<()>,
     /// Embedded views of inline owner surfaces, built once per window. The
     /// owner keeps all state; these are only the Settings-side handles.
     pub(crate) inline_views: HashMap<SettingsSurfaceId, gpui::AnyView>,
+    pub(crate) command_confirmation: Option<crate::confirmation::PendingCommandConfirmation>,
     /// Visited `(page, sub-page)` locations for the header's back/forward.
     pub(crate) visited: Vec<(usize, Option<usize>)>,
     pub(crate) visited_pos: usize,
@@ -296,7 +288,6 @@ pub(crate) struct SelectMenu {
 }
 
 impl SettingsView {
-    #[allow(clippy::too_many_arguments)]
     pub fn new(
         theme: Entity<ThemeStore>,
         services: SettingsServices,
@@ -304,7 +295,7 @@ impl SettingsView {
         cx: &mut Context<Self>,
     ) -> Self {
         cx.observe(&theme, |_, _, cx| cx.notify()).detach();
-        // The layered `SettingsStore` (T19-002/003) notifies on every write —
+        // The layered `SettingsStore` notifies on every write —
         // including ones this window did not make itself (e.g. a project
         // `.labonair/settings.json` edit) — so override sources / values stay
         // live without a bespoke observer list.
@@ -339,12 +330,13 @@ impl SettingsView {
         let surfaces = services.surfaces();
         let pages = pages(&surfaces);
         let search_index = SearchIndex::build(&all_fields, &pages, &surfaces);
+        // Sessions & Host tops the rail, but the window still opens on General.
+        let home = pages.iter().position(|p| p.key == "general").unwrap_or(0);
         Self {
             theme,
             services,
             tokio,
-            open: false,
-            active_area: 0,
+            active_area: home,
             active_subpage: None,
             scope: SettingsScope::User,
             search: String::new(),
@@ -357,7 +349,6 @@ impl SettingsView {
             number_input: None,
             number_input_key: None,
             _number_input_subscription: None,
-            windowed: false,
             dropdown: None,
             select_list: ListState::new(0, ListAlignment::Top, px(320.0)),
             select_bounds: HashMap::new(),
@@ -392,63 +383,25 @@ impl SettingsView {
             _slider_subscriptions: Vec::new(),
             color_states: HashMap::new(),
             _color_subscriptions: Vec::new(),
-            pending_slider: None,
+            pending_slider_write: None,
             slider_commit: Task::ready(()),
             inline_views: HashMap::new(),
-            visited: vec![(0, None)],
+            command_confirmation: None,
+            visited: vec![(home, None)],
             visited_pos: 0,
         }
     }
 
-    pub fn is_open(&self) -> bool {
-        self.open
-    }
-
-    pub fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.open = true;
-        self.cancel_text_input(cx);
-        self.cancel_number_input(cx);
-        self.scope = SettingsScope::User;
-        self.search.clear();
-        self.search_results.clear();
-        self.search_selected = 0;
-        self.highlight = None;
-        self.pending_scroll = None;
-        window.focus(&self.focus);
-        self.publish_settings_diagnostics(cx);
-        self.load_system_fonts(cx);
-        cx.notify();
-    }
-
-    pub fn close(&mut self, cx: &mut Context<Self>) {
-        self.open = false;
-        self.cancel_text_input(cx);
-        self.cancel_number_input(cx);
-        cx.notify();
-    }
-
-    /// Close request from Esc / the header close button. In windowed mode this
-    /// destroys the OS window (GPUI 0.2.2 has no per-window hide); the shared
-    /// [`PreferencesStore`] keeps all persistent state so the next open is
+    /// Close request from Esc / the header close button. This destroys the OS window (GPUI 0.2.2 has no per-window hide); the shared
+    /// `SettingsStore` keeps all persistent state so the next open is
     /// instant and lossless.
     pub(crate) fn request_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_pending_slider(cx);
-        if self.windowed {
-            cx.set_global(SettingsWindowRef { handle: None });
-            self.cancel_text_input(cx);
-            self.cancel_number_input(cx);
-            window.remove_window();
-        } else {
-            self.close(cx);
-        }
-    }
-
-    pub fn toggle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.open {
-            self.close(cx);
-        } else {
-            self.open(window, cx);
-        }
+        cx.set_global(SettingsWindowRef { handle: None });
+        cx.set_global(SettingsCommandViewRef::default());
+        self.cancel_text_input(cx);
+        self.cancel_number_input(cx);
+        window.remove_window();
     }
 
     pub(crate) fn notify(&self, cx: &mut Context<Self>, n: Notification) {
@@ -460,7 +413,8 @@ impl SettingsView {
     pub(crate) fn notify_error(&self, cx: &mut Context<Self>, title: &'static str, body: String) {
         self.notify(
             cx,
-            Notification::error(title, body).toast_for(std::time::Duration::from_secs(8)),
+            Notification::problem_titled(&crate::problems::OPERATION_FAILED, title, body)
+                .toast_for(std::time::Duration::from_secs(8)),
         );
     }
 
@@ -481,8 +435,8 @@ impl SettingsView {
                 fingerprint.push_str("user-json:");
                 fingerprint.push_str(&details);
                 notifications.push(
-                    Notification::error(
-                        "Settings file syntax error",
+                    Notification::problem(
+                        &crate::problems::SETTINGS_FILE_SYNTAX_ERROR,
                         "config.json could not be parsed. Fix the file before editing settings.",
                     )
                     .source("settings")
@@ -495,8 +449,7 @@ impl SettingsView {
                 fingerprint.push_str("project-json:");
                 fingerprint.push_str(&details);
                 notifications.push(
-                    Notification::error(
-                        "Project settings syntax error",
+                    Notification::problem(&crate::problems::PROJECT_SETTINGS_SYNTAX_ERROR,
                         "The project settings file could not be parsed. Fix it before editing project settings.",
                     )
                     .source("settings")
@@ -510,8 +463,8 @@ impl SettingsView {
                 fingerprint.push_str(error.area);
                 fingerprint.push_str(&details);
                 notifications.push(
-                    Notification::error(
-                        "Invalid settings section",
+                    Notification::problem(
+                        &crate::problems::INVALID_SETTINGS_SECTION,
                         format!(
                             "The `{}` settings section is using its defaults.",
                             error.area
@@ -537,8 +490,8 @@ impl SettingsView {
                     fingerprint.push_str(":schema:");
                     fingerprint.push_str(&details);
                     notifications.push(
-                        Notification::error(
-                            "Invalid setting",
+                        Notification::problem(
+                            &crate::problems::INVALID_SETTING,
                             format!("The {layer} setting `{path}` is using its default."),
                         )
                         .source("settings")
@@ -562,8 +515,8 @@ impl SettingsView {
                     fingerprint.push_str(":warning:");
                     fingerprint.push_str(&details);
                     notifications.push(
-                        Notification::warning(
-                            "Unknown settings key",
+                        Notification::problem(
+                            &crate::problems::UNKNOWN_SETTINGS_KEY,
                             format!("The {layer} key `{path}` was ignored."),
                         )
                         .source("settings")
@@ -576,8 +529,8 @@ impl SettingsView {
                 fingerprint.push_str("project-rejected:");
                 fingerprint.push_str(key);
                 notifications.push(
-                    Notification::warning(
-                        "Project setting ignored",
+                    Notification::problem(
+                        &crate::problems::PROJECT_SETTING_IGNORED,
                         format!("The project key `{key}` is not allowed."),
                     )
                     .source("settings")
@@ -602,8 +555,6 @@ impl SettingsView {
             }
         });
     }
-
-    // ── navigation (T19-004) ────────────────────────────────────────────
 
     /// Resolve a deep-link slug (`"terminal"`, `"terminal/advanced"`) to an
     /// area + optional sub-page and navigate there (rule 7).
@@ -825,8 +776,6 @@ impl SettingsView {
         cx.notify();
     }
 
-    // ── global search (T19-007) ─────────────────────────────────────────
-
     /// Recompute `search_results` from the current query — cheap (index is
     /// ~200 entries), called every render so keyboard/mouse selection always
     /// acts on what's on screen. A no-op (empty results) when the query is
@@ -935,8 +884,6 @@ impl SettingsView {
         .detach();
     }
 
-    // ── visibility (ADR 0051) ───────────────────────────────────────────
-
     /// The effective value of the field at `path`, for visibility rules.
     fn path_value(&self, path: &str, cx: &App) -> Option<Value> {
         self.field_by_path(path)
@@ -953,8 +900,6 @@ impl SettingsView {
             .filter(|row| crate::visibility::hidden_by(row, &value).is_some())
             .collect();
     }
-
-    // ── generic field read/write (T19-004) ──────────────────────────────
 
     pub(crate) fn field_by_path(&self, json_path: &str) -> Option<&AnyField> {
         self.all_fields.iter().find(|f| f.json_path == json_path)
@@ -991,12 +936,22 @@ impl SettingsView {
         value: Value,
         cx: &mut Context<Self>,
     ) {
-        let Some(field) = self.field_by_path(json_path) else {
-            return;
-        };
+        self.commit_pending_slider(cx);
+        if let Some(request) = self.update_field_value(json_path, value, cx) {
+            self.queue_settings_write(request, cx);
+        }
+    }
+
+    fn update_field_value(
+        &mut self,
+        json_path: &'static str,
+        value: Value,
+        cx: &mut Context<Self>,
+    ) -> Option<UserSettingsWrite> {
+        let field = self.field_by_path(json_path)?;
         let set = field.set;
         if !cx.has_global::<SettingsStore>() {
-            return;
+            return None;
         }
         let scope = self.scope;
         let result = match scope {
@@ -1021,18 +976,20 @@ impl SettingsView {
         match result {
             Err(err) => {
                 self.notify_error(cx, "Could not save setting", err);
-                return;
+                None
             }
-            Ok(Some(request)) => self.queue_settings_write(request, cx),
-            Ok(None) => {}
+            Ok(request) => {
+                cx.notify();
+                request
+            }
         }
-        cx.notify();
     }
 
     /// Clear the layer that currently supplies the field. Reset therefore
     /// reveals the next lower-precedence value instead of materializing a
     /// duplicate default in a higher layer.
     pub(crate) fn reset_field(&mut self, json_path: &'static str, cx: &mut Context<Self>) {
+        self.commit_pending_slider(cx);
         let Some(field) = self.field_by_path(json_path) else {
             return;
         };
@@ -1107,8 +1064,8 @@ impl SettingsView {
     }
 
     /// Write an already-clamped `f64` (as produced by the shared
-    /// [`labonair_ui_kit::NumberField`]) as a JSON number. T20-001 moved the
-    /// clamping itself into the primitive, so this is only the store write.
+    /// [`labonair_ui_kit::NumberField`]) as a JSON number. Clamping lives in the
+    /// primitive, so this function is only the store write.
     pub(crate) fn set_float_field(
         &mut self,
         json_path: &'static str,
@@ -1452,109 +1409,6 @@ impl SettingsView {
         state
     }
 
-    // ── sliders (R10-002) ─────────────────────────────────────────────────
-
-    /// The slider entity of `field`, created on first use and re-synced to the
-    /// stored value whenever the user is not mid-drag (a Reset or an external
-    /// edit moves the thumb).
-    pub(crate) fn slider_state(
-        &mut self,
-        field: &AnyField,
-        current: f64,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Option<Entity<SliderState>> {
-        let FieldControl::Slider { min, max, step, .. } = field.control else {
-            return None;
-        };
-        let key = field.json_path;
-        if let Some(state) = self.slider_states.get(key).cloned() {
-            let shown = match state.read(cx).value() {
-                SliderValue::Single(value) => f64::from(value),
-                SliderValue::Range(start, _) => f64::from(start),
-            };
-            if self.pending_slider.is_none() && (shown - current).abs() > step / 2.0 {
-                state.update(cx, |state, cx| state.set_value(current as f32, window, cx));
-            }
-            return Some(state);
-        }
-        let state = cx.new(|_| {
-            SliderState::new()
-                .min(min as f32)
-                .max(max as f32)
-                .step(step as f32)
-                .default_value(current as f32)
-        });
-        let subscription = cx.subscribe(&state, move |this, _, event: &SliderEvent, cx| {
-            if let SliderEvent::Change(SliderValue::Single(value)) = event {
-                this.queue_slider_value(key, f64::from(*value), cx);
-            }
-        });
-        self._slider_subscriptions.push(subscription);
-        self.slider_states.insert(key, state.clone());
-        Some(state)
-    }
-
-    /// Remember the latest dragged value and commit it after a short pause, so
-    /// a drag does not write the settings file on every pixel.
-    fn queue_slider_value(&mut self, key: &'static str, value: f64, cx: &mut Context<Self>) {
-        if let Some((pending_key, _)) = self.pending_slider {
-            if pending_key != key {
-                self.commit_pending_slider(cx);
-            }
-        }
-        self.pending_slider = Some((key, value));
-        self.slider_commit = cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(SLIDER_COMMIT_DELAY).await;
-            let _ = this.update(cx, |this, cx| this.commit_pending_slider(cx));
-        });
-    }
-
-    pub(crate) fn commit_pending_slider(&mut self, cx: &mut Context<Self>) {
-        let Some((key, value)) = self.pending_slider.take() else {
-            return;
-        };
-        self.slider_commit = Task::ready(());
-        self.write_slider_value(key, value, cx);
-    }
-
-    /// Write a slider value through the single field write path, rounding to
-    /// whole numbers for integer fields and to hundredths otherwise.
-    fn write_slider_value(&mut self, key: &'static str, value: f64, cx: &mut Context<Self>) {
-        let Some(FieldControl::Slider { min, max, int, .. }) =
-            self.field_by_path(key).map(|f| f.control)
-        else {
-            return;
-        };
-        let value = value.clamp(min, max);
-        let json = if int {
-            Value::from(value.round() as i64)
-        } else {
-            Value::from((value * 100.0).round() / 100.0)
-        };
-        self.set_field_value(key, json, cx);
-    }
-
-    /// Keyboard adjustment of a focused slider row: one step per arrow press.
-    pub(crate) fn step_slider(
-        &mut self,
-        key: &'static str,
-        direction: f64,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(field) = self.field_by_path(key).copied() else {
-            return;
-        };
-        let FieldControl::Slider { min, step, .. } = field.control else {
-            return;
-        };
-        let current = self
-            .field_value(&field, cx)
-            .and_then(|value| value.as_f64())
-            .unwrap_or(min);
-        self.write_slider_value(key, current + direction * step, cx);
-    }
-
     // ── key handling ──────────────────────────────────────────────────────
 
     pub(crate) fn on_key(
@@ -1888,9 +1742,6 @@ impl Focusable for SettingsView {
 
 impl Render for SettingsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if !self.windowed && !self.open {
-            return div().into_any_element();
-        }
         if self.scope == SettingsScope::Project
             && cx
                 .try_global::<SettingsStore>()
@@ -1910,7 +1761,7 @@ impl Render for SettingsView {
         c.density *= scale;
         c.ui_font_scale *= scale;
         let searching = !self.search.trim().is_empty();
-        // T19-007: recompute every render so Up/Down/Enter and mouse clicks
+        // recompute every render so Up/Down/Enter and mouse clicks
         // always act on what's currently on screen (cheap — ~200 entries).
         self.refresh_search_results(cx);
 
@@ -1956,9 +1807,10 @@ impl Render for SettingsView {
             .collect();
         let mut sidebar_items: Vec<gpui::AnyElement> = Vec::new();
         for (i, (key, title)) in sidebar_pages.into_iter().enumerate() {
-            // Three groups set apart by gaps: look and basics, the other value
-            // categories (from Editor on), and the owner pages.
-            if key == "editor" || i == labonair_settings::FIRST_OWNER_PAGE_INDEX {
+            // Groups set apart by gaps: Sessions & Host, look and
+            // basics, the other value categories (from Editor), the owner pages.
+            if key == "general" || key == "editor" || i == labonair_settings::FIRST_OWNER_PAGE_INDEX
+            {
                 sidebar_items.push(div().h(c.space(14.0)).into_any_element());
             }
             sidebar_items.push(self.render_area_navigation(i, key, title, &c, cx));
@@ -1985,7 +1837,7 @@ impl Render for SettingsView {
             .flex_col()
             .gap(c.space(2.0))
             .px(c.space(10.0))
-            .pt(c.space(if self.windowed { 40.0 } else { 10.0 }))
+            .pt(c.space(40.0))
             .pb(c.space(10.0))
             .overflow_hidden()
             // `docs/settings.md`: the nav rail sits on its own
@@ -2005,7 +1857,6 @@ impl Render for SettingsView {
             );
 
         let body = self.render_body(window, &c, cx);
-        let windowed = self.windowed;
 
         let header = self.render_header(&c, cx);
 
@@ -2037,33 +1888,10 @@ impl Render for SettingsView {
             .text_color(c.fg)
             .on_key_down(cx.listener(Self::on_key))
             .child(content)
-            .children(self.render_dropdown(&c, cx));
+            .children(self.render_overlay(&c, cx))
+            .children(self.render_command_confirmation(window, &c, cx));
 
-        if windowed {
-            return card.size_full().into_any_element();
-        }
-
-        // Legacy in-`AppShell` modal path (kept for tests only).
-        div()
-            .id("settings-overlay")
-            .absolute()
-            .inset_0()
-            .flex()
-            .items_center()
-            .justify_center()
-            .bg(labonair_theme::modal_scrim())
-            .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| this.close(cx)))
-            .child(
-                card.w(px(820.0))
-                    .h(px(560.0))
-                    .rounded_lg()
-                    .bg(c.card)
-                    .border_1()
-                    .border_color(c.border)
-                    .overflow_hidden()
-                    .on_click(|_, _w, cx| cx.stop_propagation()),
-            )
-            .into_any_element()
+        card.size_full().into_any_element()
     }
 }
 
@@ -2207,7 +2035,7 @@ impl SettingsView {
                     .gap(c.space(8.0))
                     .child(scope_control)
                     .child(
-                        // T20-003: `button()` (`Outline`/`Xs`) — the one header action.
+                        // `button()` (`Outline`/`Xs`) — the one header action.
                         button(
                             "settings-open-json",
                             *c,

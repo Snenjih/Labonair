@@ -12,7 +12,7 @@ generated_view = "docs/architecture.md"
 [policy]
 composition_roots = ["labonair", "labonair-shell"]
 ui_kit = "labonair-ui-kit"
-active_queue = "tasks/rework/"
+active_queue = "docs/tasks/"
 acyclic = true
 
 # Transitional edges are deliberately listed with a removal condition.
@@ -22,7 +22,7 @@ from = "labonair-command-palette"
 to = "labonair-settings"
 status = "narrow-when-needed"
 removal_condition = "Replace implementation-level settings access when a concrete provider contract exists."
-removal_task = "tasks/rework/R07-007-transitional-edge-review.md"
+removal_task = "docs/tasks/R07-007-transitional-edge-review.md"
 review_trigger = "Before the next command-palette/settings boundary rebuild."
 last_reviewed = "2026-10-09"
 review_interval_days = 90
@@ -32,7 +32,7 @@ from = "labonair-panel-explorer"
 to = "labonair-settings"
 status = "move-to-feature-contract"
 removal_condition = "Move Explorer behavior reads behind an Explorer-owned settings contract."
-removal_task = "tasks/rework/R07-007-transitional-edge-review.md"
+removal_task = "docs/tasks/R07-007-transitional-edge-review.md"
 review_trigger = "Before the next Explorer settings or remote-boundary rebuild."
 last_reviewed = "2026-10-09"
 review_interval_days = 90
@@ -42,7 +42,7 @@ from = "labonair-panel-scm"
 to = "labonair-editor"
 status = "move-to-feature-contract"
 removal_condition = "Replace direct editor view access with a typed editor capability contract."
-removal_task = "tasks/rework/R07-007-transitional-edge-review.md"
+removal_task = "docs/tasks/R07-007-transitional-edge-review.md"
 review_trigger = "Before the next SCM/editor boundary rebuild."
 last_reviewed = "2026-10-09"
 review_interval_days = 90
@@ -52,18 +52,8 @@ from = "labonair-panel-scm"
 to = "labonair-settings"
 status = "move-to-feature-contract"
 removal_condition = "Replace direct settings implementation reads with an SCM-owned settings contract."
-removal_task = "tasks/rework/R07-007-transitional-edge-review.md"
+removal_task = "docs/tasks/R07-007-transitional-edge-review.md"
 review_trigger = "Before the next SCM/settings boundary rebuild."
-last_reviewed = "2026-10-09"
-review_interval_days = 90
-
-[[transitional_edge]]
-from = "labonair-workspace"
-to = "labonair-ai"
-status = "narrow-when-needed"
-removal_condition = "Move AI context and lifecycle details behind a typed AI bridge contract."
-removal_task = "tasks/rework/R07-007-transitional-edge-review.md"
-review_trigger = "Before the next AI/Workspace lifecycle rebuild."
 last_reviewed = "2026-10-09"
 review_interval_days = 90
 
@@ -72,7 +62,7 @@ from = "labonair-workspace"
 to = "labonair-settings"
 status = "narrow-when-needed"
 removal_condition = "Replace implementation-level global access with a narrow capability snapshot when a concrete boundary exists."
-removal_task = "tasks/rework/R07-007-transitional-edge-review.md"
+removal_task = "docs/tasks/R07-007-transitional-edge-review.md"
 review_trigger = "Before the next Workspace/settings boundary rebuild."
 last_reviewed = "2026-10-09"
 review_interval_days = 90
@@ -82,7 +72,7 @@ from = "labonair-command-palette"
 to = "labonair-filesystem"
 status = "narrow-when-needed"
 removal_condition = "Replace direct history storage access only when a second consumer requires a typed provider."
-removal_task = "tasks/rework/R07-007-transitional-edge-review.md"
+removal_task = "docs/tasks/R07-007-transitional-edge-review.md"
 review_trigger = "Before a second consumer requests command-history storage."
 last_reviewed = "2026-10-09"
 review_interval_days = 90
@@ -161,9 +151,15 @@ role = "contract"
 layer = "foundation"
 
 [[crate]]
-name = "labonair-command-palette-runtime"
-owner = "command-palette"
+name = "labonair-commands"
+owner = "commands"
 role = "service"
+layer = "foundation"
+
+[[crate]]
+name = "labonair-commands-core"
+owner = "commands"
+role = "contract"
 layer = "foundation"
 
 [[crate]]
@@ -293,6 +289,12 @@ role = "contract"
 layer = "foundation"
 
 [[crate]]
+name = "labonair-problems"
+owner = "problems"
+role = "contract"
+layer = "foundation"
+
+[[crate]]
 name = "labonair-onboarding"
 owner = "onboarding"
 role = "capability"
@@ -387,6 +389,12 @@ name = "labonair-sftp-ssh"
 owner = "sftp"
 role = "integration"
 layer = "integration"
+
+[[crate]]
+name = "labonair-sftp-ui"
+owner = "sftp"
+role = "presentation"
+layer = "product"
 
 [[crate]]
 name = "labonair-shell"
@@ -509,6 +517,12 @@ role = "presentation"
 layer = "product"
 
 [[crate]]
+name = "labonair-layout"
+owner = "workspace"
+role = "service"
+layer = "product"
+
+[[crate]]
 name = "labonair-workspace"
 owner = "workspace"
 role = "capability"
@@ -521,75 +535,80 @@ role = "service"
 layer = "product"
 
 [allowed_edges]
-"labonair" = ["labonair-automation-core", "labonair-cli", "labonair-command-palette-core", "labonair-command-palette-runtime", "labonair-filesystem", "labonair-scripting", "labonair-shell", "labonair-terminal", "labonair-theme"]
+"labonair" = ["labonair-automation-core", "labonair-commands", "labonair-commands-core", "labonair-filesystem", "labonair-scripting", "labonair-shell", "labonair-terminal", "labonair-theme"]
 "labonair-automation-core" = []
-"labonair-control" = ["labonair-automation-core", "labonair-util"]
-"labonair-cli" = ["labonair-command-palette-core", "labonair-control", "labonair-settings-content", "labonair-terminal-core"]
-"labonair-scripting" = ["labonair-automation-core", "labonair-settings-content"]
+"labonair-control" = ["labonair-commands-core", "labonair-automation-core", "labonair-util"]
+"labonair-cli" = ["labonair-settings-json", "labonair-filesystem", "labonair-commands-core", "labonair-control", "labonair-settings-content", "labonair-terminal-core"]
+"labonair-scripting" = ["labonair-commands-core", "labonair-automation-core", "labonair-settings-content"]
 "labonair-activity" = []
 "labonair-activity-ui" = ["labonair-activity", "labonair-panel", "labonair-theme", "labonair-ui-kit"]
 "labonair-ai" = ["labonair-filesystem", "labonair-util"]
-"labonair-background" = ["labonair-background-host", "labonair-filesystem", "labonair-settings", "labonair-theme", "labonair-ui-kit"]
+"labonair-background" = ["labonair-settings-json", "labonair-background-host", "labonair-filesystem", "labonair-settings", "labonair-theme", "labonair-ui-kit"]
 "labonair-background-host" = []
-"labonair-command-palette" = ["labonair-command-palette-core", "labonair-command-palette-runtime", "labonair-filesystem", "labonair-keymap", "labonair-settings", "labonair-theme", "labonair-ui-kit", "labonair-util"]
-"labonair-command-palette-core" = []
-"labonair-command-palette-runtime" = ["labonair-command-palette-core"]
+"labonair-command-palette" = ["labonair-command-palette-core", "labonair-commands", "labonair-commands-core", "labonair-filesystem", "labonair-settings", "labonair-theme", "labonair-ui-kit", "labonair-util"]
+"labonair-command-palette-core" = ["labonair-commands-core"]
+"labonair-commands" = ["labonair-commands-core"]
+"labonair-commands-core" = []
 "labonair-credentials" = ["labonair-persistence", "labonair-secrets", "labonair-util"]
-"labonair-editor" = ["labonair-command-palette-core"]
-"labonair-editor-ui" = ["labonair-activity-ui", "labonair-command-palette-core", "labonair-editor", "labonair-explorer-host", "labonair-filesystem", "labonair-notifications", "labonair-panel", "labonair-settings", "labonair-settings-json", "labonair-theme", "labonair-ui-kit"]
+"labonair-editor" = ["labonair-command-palette-core", "labonair-commands-core", "labonair-util"]
+"labonair-editor-ui" = ["labonair-activity-ui", "labonair-command-palette-core", "labonair-commands", "labonair-commands-core", "labonair-editor", "labonair-explorer-host", "labonair-filesystem", "labonair-notifications", "labonair-panel", "labonair-problems", "labonair-settings", "labonair-settings-json", "labonair-theme", "labonair-ui-kit", "labonair-util"]
 "labonair-errors" = []
 "labonair-events" = []
 "labonair-explorer-host" = []
-"labonair-filesystem" = []
-"labonair-forwards" = ["labonair-command-palette-core", "labonair-ssh"]
-"labonair-git" = ["labonair-command-palette-core"]
+"labonair-filesystem" = ["labonair-util"]
+"labonair-forwards" = ["labonair-command-palette-core", "labonair-commands-core", "labonair-ssh"]
+"labonair-git" = ["labonair-command-palette-core", "labonair-commands-core"]
 "labonair-git-transport" = ["labonair-events", "labonair-git", "labonair-ssh-transport"]
 "labonair-gpui-ext" = []
-"labonair-hosts" = ["labonair-command-palette-core", "labonair-errors", "labonair-persistence", "labonair-secrets", "labonair-util"]
+"labonair-hosts" = ["labonair-command-palette-core", "labonair-commands-core", "labonair-errors", "labonair-persistence", "labonair-secrets", "labonair-util"]
 "labonair-hosts-host" = ["labonair-forwards", "labonair-hosts", "labonair-ssh"]
-"labonair-hosts-ui" = ["labonair-command-palette-core", "labonair-command-palette-runtime", "labonair-credentials", "labonair-errors", "labonair-forwards", "labonair-hosts", "labonair-hosts-host", "labonair-notifications", "labonair-persistence", "labonair-secrets", "labonair-settings", "labonair-snippets", "labonair-ssh", "labonair-theme", "labonair-ui-kit"]
-"labonair-keymap" = ["labonair-command-palette-core", "labonair-filesystem"]
-"labonair-keymap-ui" = ["labonair-command-palette-core", "labonair-keymap", "labonair-notifications", "labonair-panel", "labonair-settings", "labonair-theme", "labonair-ui-kit"]
-"labonair-mcp-core" = []
+"labonair-hosts-ui" = ["labonair-commands", "labonair-commands-core", "labonair-credentials", "labonair-errors", "labonair-forwards", "labonair-hosts", "labonair-hosts-host", "labonair-notifications", "labonair-persistence", "labonair-problems", "labonair-secrets", "labonair-settings", "labonair-snippets", "labonair-ssh", "labonair-theme", "labonair-ui-kit"]
+"labonair-keymap" = ["labonair-util", "labonair-commands-core", "labonair-filesystem"]
+"labonair-keymap-ui" = ["labonair-commands", "labonair-commands-core", "labonair-keymap", "labonair-notifications", "labonair-panel", "labonair-problems", "labonair-settings", "labonair-theme", "labonair-ui-kit"]
+"labonair-mcp-core" = ["labonair-settings-json"]
 "labonair-mcp-server" = ["labonair-errors", "labonair-events", "labonair-hosts", "labonair-mcp-core", "labonair-persistence", "labonair-secrets", "labonair-ssh-transport", "labonair-util"]
-"labonair-notifications" = ["labonair-notifications-core", "labonair-panel", "labonair-theme", "labonair-ui-kit"]
+"labonair-notifications" = ["labonair-commands", "labonair-commands-core", "labonair-notifications-core", "labonair-panel", "labonair-problems", "labonair-theme", "labonair-ui-kit"]
 "labonair-notifications-core" = []
-"labonair-onboarding" = ["labonair-command-palette-core", "labonair-command-palette-runtime", "labonair-notifications", "labonair-settings", "labonair-ssh", "labonair-theme", "labonair-ui-kit", "labonair-util"]
+"labonair-onboarding" = ["labonair-commands", "labonair-commands-core", "labonair-notifications", "labonair-settings", "labonair-ssh", "labonair-theme", "labonair-ui-kit", "labonair-util"]
 "labonair-panel" = ["labonair-gpui-ext"]
 "labonair-power" = []
-"labonair-panel-explorer" = ["labonair-activity-ui", "labonair-explorer-host", "labonair-filesystem", "labonair-notifications", "labonair-panel", "labonair-settings", "labonair-theme", "labonair-ui-kit"]
-"labonair-panel-git-graph" = ["labonair-git", "labonair-notifications", "labonair-theme", "labonair-ui-kit"]
-"labonair-panel-scm" = ["labonair-activity-ui", "labonair-command-palette-core", "labonair-command-palette-runtime", "labonair-editor", "labonair-git", "labonair-notifications", "labonair-panel", "labonair-settings", "labonair-theme", "labonair-ui-kit"]
-"labonair-panel-snippets" = ["labonair-command-palette-core", "labonair-command-palette-runtime", "labonair-hosts", "labonair-notifications", "labonair-panel", "labonair-persistence", "labonair-snippets", "labonair-snippets-host", "labonair-theme", "labonair-ui-kit", "labonair-util"]
+"labonair-problems" = ["labonair-notifications-core"]
+"labonair-panel-explorer" = ["labonair-git", "labonair-activity-ui", "labonair-commands", "labonair-commands-core", "labonair-explorer-host", "labonair-filesystem", "labonair-notifications", "labonair-panel", "labonair-problems", "labonair-settings", "labonair-theme", "labonair-ui-kit"]
+"labonair-panel-git-graph" = ["labonair-commands", "labonair-commands-core", "labonair-git", "labonair-notifications", "labonair-problems", "labonair-theme", "labonair-ui-kit", "labonair-util"]
+"labonair-panel-scm" = ["labonair-activity-ui", "labonair-commands", "labonair-editor", "labonair-editor-ui", "labonair-git", "labonair-notifications", "labonair-panel", "labonair-problems", "labonair-settings", "labonair-theme", "labonair-ui-kit", "labonair-util"]
+"labonair-panel-snippets" = ["labonair-commands", "labonair-hosts", "labonair-panel", "labonair-persistence", "labonair-problems", "labonair-snippets", "labonair-snippets-host", "labonair-theme", "labonair-ui-kit", "labonair-util"]
 "labonair-persistence" = []
-"labonair-secrets" = ["labonair-filesystem"]
-"labonair-settings" = ["labonair-command-palette-core", "labonair-command-palette-runtime", "labonair-filesystem", "labonair-settings-content", "labonair-settings-json", "labonair-settings-macros"]
+"labonair-secrets" = ["labonair-util", "labonair-filesystem"]
+"labonair-settings" = ["labonair-command-palette-core", "labonair-commands", "labonair-commands-core", "labonair-filesystem", "labonair-settings-content", "labonair-settings-json", "labonair-settings-macros"]
 "labonair-settings-content" = ["labonair-settings-macros"]
-"labonair-settings-json" = []
+"labonair-settings-json" = ["labonair-util"]
 "labonair-settings-macros" = []
-"labonair-settings-ui" = ["labonair-command-palette", "labonair-command-palette-core", "labonair-command-palette-runtime", "labonair-filesystem", "labonair-gpui-ext", "labonair-notifications", "labonair-settings", "labonair-settings-content", "labonair-theme", "labonair-theme-ui", "labonair-ui-kit"]
+"labonair-settings-ui" = ["labonair-commands", "labonair-commands-core", "labonair-notifications", "labonair-problems", "labonair-settings", "labonair-settings-content", "labonair-terminal", "labonair-theme", "labonair-theme-ui", "labonair-ui-kit", "labonair-util"]
 "labonair-sftp" = ["labonair-errors", "labonair-ssh"]
-"labonair-sftp-ssh" = ["labonair-errors", "labonair-events", "labonair-persistence", "labonair-secrets", "labonair-sftp", "labonair-ssh", "labonair-ssh-transport"]
-"labonair-shell" = ["labonair-activity-ui", "labonair-automation-core", "labonair-background", "labonair-cli", "labonair-command-palette", "labonair-command-palette-core", "labonair-command-palette-runtime", "labonair-control", "labonair-editor", "labonair-editor-ui", "labonair-errors", "labonair-events", "labonair-explorer-host", "labonair-filesystem", "labonair-git", "labonair-git-transport", "labonair-gpui-ext", "labonair-forwards", "labonair-forwards-ui", "labonair-hosts", "labonair-hosts-host", "labonair-hosts-ui", "labonair-keymap", "labonair-keymap-ui", "labonair-mcp-core", "labonair-mcp-server", "labonair-notifications", "labonair-onboarding", "labonair-panel", "labonair-panel-explorer", "labonair-panel-git-graph", "labonair-panel-scm", "labonair-panel-snippets", "labonair-persistence", "labonair-secrets", "labonair-settings", "labonair-settings-ui", "labonair-sftp", "labonair-sftp-ssh", "labonair-snippets", "labonair-snippets-host", "labonair-snippets-ssh", "labonair-ssh", "labonair-ssh-transport", "labonair-terminal", "labonair-terminal-host", "labonair-theme", "labonair-theme-ui", "labonair-transfers", "labonair-transfers-ssh", "labonair-transfers-ui", "labonair-ui-kit", "labonair-updater", "labonair-updater-ui", "labonair-workspace"]
-"labonair-snippets" = ["labonair-command-palette-core", "labonair-errors", "labonair-persistence", "labonair-util"]
+"labonair-sftp-ssh" = ["labonair-errors", "labonair-events", "labonair-sftp", "labonair-ssh", "labonair-ssh-transport", "labonair-util"]
+"labonair-sftp-ui" = ["labonair-activity-ui", "labonair-commands", "labonair-commands-core", "labonair-filesystem", "labonair-notifications", "labonair-problems", "labonair-settings", "labonair-sftp", "labonair-ssh", "labonair-theme", "labonair-transfers", "labonair-ui-kit", "labonair-util"]
+# Test-only dependency: Shell inventories the Scripting-owned static command descriptor.
+"labonair-shell" = ["labonair-activity-ui", "labonair-automation-core", "labonair-background", "labonair-cli", "labonair-command-palette", "labonair-command-palette-core", "labonair-commands", "labonair-commands-core", "labonair-control", "labonair-editor", "labonair-editor-ui", "labonair-errors", "labonair-events", "labonair-explorer-host", "labonair-filesystem", "labonair-forwards", "labonair-forwards-ui", "labonair-git", "labonair-git-transport", "labonair-hosts", "labonair-hosts-host", "labonair-hosts-ui", "labonair-keymap", "labonair-keymap-ui", "labonair-mcp-core", "labonair-mcp-server", "labonair-notifications", "labonair-onboarding", "labonair-panel", "labonair-panel-explorer", "labonair-panel-git-graph", "labonair-panel-scm", "labonair-panel-snippets", "labonair-persistence", "labonair-problems", "labonair-scripting", "labonair-secrets", "labonair-settings", "labonair-settings-ui", "labonair-sftp", "labonair-snippets", "labonair-snippets-host", "labonair-snippets-ssh", "labonair-ssh", "labonair-ssh-transport", "labonair-terminal", "labonair-terminal-host", "labonair-theme", "labonair-theme-ui", "labonair-transfers", "labonair-transfers-ssh", "labonair-transfers-ui", "labonair-ui-kit", "labonair-updater", "labonair-updater-ui", "labonair-workspace"]
+"labonair-snippets" = ["labonair-command-palette-core", "labonair-commands-core", "labonair-errors", "labonair-persistence", "labonair-util"]
 "labonair-snippets-host" = []
-"labonair-snippets-ssh" = ["labonair-events", "labonair-snippets", "labonair-ssh-transport"]
+"labonair-snippets-ssh" = ["labonair-snippets", "labonair-ssh-transport"]
 "labonair-ssh" = ["labonair-errors"]
-"labonair-ssh-transport" = ["labonair-errors", "labonair-events", "labonair-filesystem", "labonair-forwards", "labonair-persistence", "labonair-secrets", "labonair-ssh", "labonair-terminal-integration"]
-"labonair-terminal" = ["labonair-automation-core", "labonair-command-palette-core", "labonair-command-palette-runtime", "labonair-settings-content", "labonair-terminal-core", "labonair-terminal-host", "labonair-theme", "labonair-util"]
+"labonair-ssh-transport" = ["labonair-errors", "labonair-events", "labonair-filesystem", "labonair-forwards", "labonair-persistence", "labonair-secrets", "labonair-ssh", "labonair-terminal-integration", "labonair-util"]
+"labonair-terminal" = ["labonair-control", "labonair-automation-core", "labonair-command-palette-core", "labonair-commands", "labonair-commands-core", "labonair-settings-content", "labonair-problems", "labonair-terminal-core", "labonair-terminal-host", "labonair-theme", "labonair-util"]
 "labonair-terminal-core" = ["labonair-terminal-integration", "labonair-util"]
-"labonair-terminal-host" = ["labonair-errors", "labonair-events", "labonair-persistence", "labonair-secrets", "labonair-sftp", "labonair-sftp-ssh", "labonair-ssh", "labonair-ssh-transport", "labonair-terminal-core", "labonair-transfers", "labonair-transfers-ssh", "labonair-util"]
+"labonair-terminal-host" = ["labonair-errors", "labonair-events", "labonair-layout", "labonair-persistence", "labonair-secrets", "labonair-sftp", "labonair-sftp-ssh", "labonair-ssh", "labonair-ssh-transport", "labonair-terminal-core", "labonair-transfers", "labonair-transfers-ssh", "labonair-util", "labonair-workspace-storage"]
 "labonair-terminal-integration" = []
-"labonair-theme" = ["labonair-command-palette-core", "labonair-theme-tokens"]
+"labonair-theme" = ["labonair-command-palette-core", "labonair-commands-core", "labonair-theme-tokens"]
 "labonair-theme-tokens" = []
-"labonair-theme-ui" = ["labonair-command-palette-core", "labonair-command-palette-runtime", "labonair-settings", "labonair-theme", "labonair-ui-kit"]
+"labonair-theme-ui" = ["labonair-commands", "labonair-settings", "labonair-theme", "labonair-ui-kit"]
 "labonair-transfers" = []
-"labonair-transfers-ssh" = ["labonair-events", "labonair-ssh-transport", "labonair-transfers", "labonair-util"]
-"labonair-forwards-ui" = ["labonair-forwards", "labonair-panel", "labonair-ssh", "labonair-theme", "labonair-ui-kit"]
-"labonair-transfers-ui" = ["labonair-notifications", "labonair-panel", "labonair-theme", "labonair-transfers", "labonair-ui-kit"]
-"labonair-ui-kit" = ["labonair-gpui-ext", "labonair-theme-tokens"]
+"labonair-transfers-ssh" = ["labonair-filesystem", "labonair-events", "labonair-ssh-transport", "labonair-transfers", "labonair-util"]
+"labonair-forwards-ui" = ["labonair-commands", "labonair-commands-core", "labonair-forwards", "labonair-panel", "labonair-ssh", "labonair-theme", "labonair-ui-kit"]
+"labonair-transfers-ui" = ["labonair-commands", "labonair-commands-core", "labonair-notifications", "labonair-panel", "labonair-problems", "labonair-theme", "labonair-transfers", "labonair-ui-kit", "labonair-util"]
+"labonair-ui-kit" = ["labonair-theme-tokens"]
 "labonair-util" = []
 "labonair-updater" = ["labonair-filesystem", "labonair-util"]
-"labonair-updater-ui" = ["labonair-activity-ui", "labonair-command-palette-core", "labonair-command-palette-runtime", "labonair-notifications", "labonair-panel", "labonair-theme", "labonair-ui-kit", "labonair-updater"]
-"labonair-workspace" = ["labonair-activity-ui", "labonair-ai", "labonair-automation-core", "labonair-background-host", "labonair-command-palette", "labonair-command-palette-core", "labonair-command-palette-runtime", "labonair-editor", "labonair-editor-ui", "labonair-explorer-host", "labonair-filesystem", "labonair-git", "labonair-gpui-ext", "labonair-forwards", "labonair-hosts", "labonair-hosts-host", "labonair-hosts-ui", "labonair-keymap", "labonair-keymap-ui", "labonair-mcp-core", "labonair-notifications", "labonair-panel", "labonair-panel-git-graph", "labonair-power", "labonair-settings", "labonair-settings-json", "labonair-sftp", "labonair-ssh", "labonair-terminal", "labonair-theme", "labonair-transfers", "labonair-ui-kit", "labonair-util", "labonair-workspace-storage"]
+"labonair-updater-ui" = ["labonair-activity-ui", "labonair-commands", "labonair-commands-core", "labonair-notifications", "labonair-panel", "labonair-problems", "labonair-theme", "labonair-ui-kit", "labonair-updater", "labonair-util"]
+"labonair-layout" = []
+"labonair-workspace" = ["labonair-activity-ui", "labonair-automation-core", "labonair-background-host", "labonair-command-palette-core", "labonair-commands", "labonair-commands-core", "labonair-editor", "labonair-editor-ui", "labonair-explorer-host", "labonair-filesystem", "labonair-forwards", "labonair-git", "labonair-hosts", "labonair-hosts-host", "labonair-hosts-ui", "labonair-keymap", "labonair-layout", "labonair-mcp-core", "labonair-notifications", "labonair-panel", "labonair-panel-git-graph", "labonair-panel-scm", "labonair-power", "labonair-problems", "labonair-settings", "labonair-settings-json", "labonair-sftp", "labonair-sftp-ui", "labonair-ssh", "labonair-terminal", "labonair-terminal-host", "labonair-theme", "labonair-transfers", "labonair-ui-kit", "labonair-util", "labonair-workspace-storage"]
 "labonair-workspace-storage" = ["labonair-util"]

@@ -7,6 +7,8 @@
 //! snapshots from [`labonair_transfers::TransferRegistry`] and sends user
 //! actions through the injected [`labonair_transfers::TransferService`].
 
+pub mod command_provider;
+mod problems;
 mod status_item;
 mod view;
 

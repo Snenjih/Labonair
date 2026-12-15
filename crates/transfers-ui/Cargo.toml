@@ -9,6 +9,10 @@ name = "labonair_transfers_ui"
 path = "src/lib.rs"
 
 [dependencies]
+labonair-util = { path = "../util" }
+labonair-problems = { path = "../problems" }
+labonair-commands = { path = "../commands" }
+labonair-commands-core = { path = "../commands-core" }
 gpui = { workspace = true }
 serde_json = { workspace = true }
 tokio = { workspace = true }
@@ -18,6 +22,11 @@ labonair-ui-kit = { path = "../ui-kit" }
 labonair-panel = { path = "../panel" }
 labonair-notifications = { path = "../notifications" }
 labonair-transfers = { path = "../transfers" }
+serde.workspace = true
 
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }
+labonair-commands = { path = "../commands", features = ["test-support"] }
+
+[lints]
+workspace = true

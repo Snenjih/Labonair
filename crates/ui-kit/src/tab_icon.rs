@@ -2,10 +2,12 @@
 // Copyright (C) 2026 Snenjih
 
 //! Rendering of tab icons: full-colour app-icon tiles in the same style as
-//! [`crate::category_icon`] (ADR 0052). Which tab gets which icon is decided by
+//! [`crate::category_icon`]. Which tab gets which icon is decided by
 //! the Workspace's tab-icon registry; this module only draws.
 
-use gpui::{div, img, px, Div, Img, ParentElement, Styled};
+use gpui::{div, px, Div, ParentElement, Styled, SvgArtwork};
+
+use crate::svg_artwork;
 
 /// Artwork of one tab icon: an asset path served by the application's asset
 /// source (built-ins live in `assets/tabs/`).
@@ -18,19 +20,19 @@ impl TabIcon {
     }
 }
 
-/// Icon edge length (half the SVGs' intrinsic width: 1:1 pixels on retina).
+/// Icon edge length.
 pub const TAB_ICON_SIZE: f32 = 18.0;
 const STACK_STEP: f32 = 5.0;
 const STACK_INSET: f32 = 1.0;
 /// At most this many icons are stacked.
 pub const MAX_STACKED_ICONS: usize = 3;
 
-fn art(icon: TabIcon, size: f32) -> Img {
-    img(icon.path()).flex_shrink_0().size(px(size))
+fn art(icon: TabIcon, size: f32) -> SvgArtwork {
+    svg_artwork(icon.path()).flex_shrink_0().size(px(size))
 }
 
-/// Render one tab icon. `img`, not `svg`: GPUI tints `svg` to a single colour.
-pub fn tab_icon(icon: TabIcon) -> Img {
+/// Render one full-color tab icon.
+pub fn tab_icon(icon: TabIcon) -> SvgArtwork {
     art(icon, TAB_ICON_SIZE)
 }
 

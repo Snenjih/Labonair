@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Snenjih
 
-//! Self-contained Vim emulation layer over [`Document`] (T06-003).
+//! Self-contained Vim emulation layer over [`Document`].
 //!
 //! Labonair's web build used the CodeMirror `@replit/codemirror-vim` addon.
 //! GPUI has no equivalent drop-in and the crates that exist (`vim`,
@@ -50,7 +50,7 @@ impl VimMode {
     }
 }
 
-/// Vim options fed from the app preferences (Phase 12) — see [`VimOptions`]
+/// Vim options fed from the app preferences — see [`VimOptions`]
 /// defaults for the out-of-the-box values.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct VimOptions {
@@ -1647,7 +1647,10 @@ fn word_end(doc: &Document, p: Position, big: bool) -> Position {
     if o >= end {
         return from_offset(doc, end);
     }
-    let cl = class(char_at(doc, o).unwrap(), big);
+    let Some(first) = char_at(doc, o) else {
+        return from_offset(doc, end);
+    };
+    let cl = class(first, big);
     while o + 1 < end {
         match char_at(doc, o + 1) {
             Some(c) if class(c, big) == cl && !c.is_whitespace() => o += 1,

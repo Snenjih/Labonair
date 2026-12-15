@@ -14,15 +14,10 @@ use std::path::PathBuf;
 pub struct Database(pub std::sync::Arc<std::sync::Mutex<rusqlite::Connection>>);
 
 /// Open the application database, create its shared schema, and apply
-/// idempotent migrations.
+/// idempotent schema upgrades.
 pub fn initialize_database(app_local_data_dir: PathBuf) -> Result<rusqlite::Connection, String> {
     std::fs::create_dir_all(&app_local_data_dir).map_err(|e| e.to_string())?;
-    // Migrate nexum.db → labonair.db on first launch after rename.
     let labonair_path = app_local_data_dir.join("labonair.db");
-    let nexum_path = app_local_data_dir.join("nexum.db");
-    if nexum_path.exists() && !labonair_path.exists() {
-        let _ = std::fs::rename(&nexum_path, &labonair_path);
-    }
 
     let conn = rusqlite::Connection::open(&labonair_path).map_err(|e| e.to_string())?;
     conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA foreign_keys = ON;")
@@ -41,6 +36,8 @@ pub fn initialize_in_memory_database() -> Result<rusqlite::Connection, String> {
     Ok(conn)
 }
 
+// Creates the current schema only. Databases from older builds are not
+// upgraded in place (ADR 0014).
 fn apply_schema(conn: &rusqlite::Connection) -> Result<(), String> {
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS groups (
@@ -48,6 +45,16 @@ fn apply_schema(conn: &rusqlite::Connection) -> Result<(), String> {
             name TEXT NOT NULL,
             icon TEXT,
             color TEXT,
+            created_at INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS credentials (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            cred_type TEXT NOT NULL DEFAULT 'password',
+            key_path TEXT,
+            key_type TEXT,
+            public_key TEXT,
+            has_secret INTEGER NOT NULL DEFAULT 0,
             created_at INTEGER NOT NULL
         );
         CREATE TABLE IF NOT EXISTS hosts (
@@ -61,7 +68,22 @@ fn apply_schema(conn: &rusqlite::Connection) -> Result<(), String> {
             group_id TEXT REFERENCES groups(id) ON DELETE SET NULL,
             tags TEXT,
             created_at INTEGER NOT NULL,
-            last_connected_at INTEGER
+            last_connected_at INTEGER,
+            default_path_ssh TEXT,
+            default_path_sftp TEXT,
+            pin_to_top INTEGER NOT NULL DEFAULT 0,
+            sudo_password_set INTEGER NOT NULL DEFAULT 0,
+            keep_alive_interval INTEGER,
+            keep_alive_tries INTEGER,
+            sort_order INTEGER NOT NULL DEFAULT 0,
+            tunnels TEXT,
+            startup_snippet_id TEXT,
+            startup_snippet_mode TEXT,
+            credential_id TEXT REFERENCES credentials(id) ON DELETE SET NULL,
+            jump_host_id TEXT REFERENCES hosts(id) ON DELETE SET NULL,
+            notes TEXT,
+            icon TEXT,
+            block_agent_access INTEGER NOT NULL DEFAULT 0
         );
         CREATE TABLE IF NOT EXISTS snippet_groups (
             id TEXT PRIMARY KEY,
@@ -89,59 +111,120 @@ fn apply_schema(conn: &rusqlite::Connection) -> Result<(), String> {
     )
     .map_err(|e| e.to_string())?;
 
-    // Idempotent migrations — ignore errors if a column already exists.
-    for sql in &[
-        "ALTER TABLE hosts ADD COLUMN tags TEXT",
-        "ALTER TABLE hosts ADD COLUMN private_key_path TEXT",
-        "ALTER TABLE hosts ADD COLUMN last_connected_at INTEGER",
-        "ALTER TABLE hosts ADD COLUMN default_path_ssh TEXT",
-        "ALTER TABLE hosts ADD COLUMN default_path_sftp TEXT",
-        "ALTER TABLE hosts ADD COLUMN pin_to_top INTEGER NOT NULL DEFAULT 0",
-        "ALTER TABLE hosts ADD COLUMN sudo_password_set INTEGER NOT NULL DEFAULT 0",
-        "ALTER TABLE hosts ADD COLUMN keep_alive_interval INTEGER",
-        "ALTER TABLE hosts ADD COLUMN keep_alive_tries INTEGER",
-        "ALTER TABLE hosts ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0",
-        "ALTER TABLE hosts ADD COLUMN tunnels TEXT",
-        "ALTER TABLE hosts ADD COLUMN startup_snippet_id TEXT",
-        "ALTER TABLE hosts ADD COLUMN startup_snippet_mode TEXT",
-        "ALTER TABLE groups ADD COLUMN icon TEXT",
-        "ALTER TABLE groups ADD COLUMN color TEXT",
-        "ALTER TABLE groups ADD COLUMN created_at INTEGER NOT NULL DEFAULT 0",
-        "CREATE TABLE IF NOT EXISTS credentials (
-            id TEXT PRIMARY KEY,
-            name TEXT NOT NULL,
-            cred_type TEXT NOT NULL DEFAULT 'password',
-            key_path TEXT,
-            key_type TEXT,
-            public_key TEXT,
-            has_secret INTEGER NOT NULL DEFAULT 0,
-            created_at INTEGER NOT NULL
-        )",
-        "ALTER TABLE hosts ADD COLUMN credential_id TEXT REFERENCES credentials(id) ON DELETE SET NULL",
-        "ALTER TABLE hosts ADD COLUMN jump_host_id TEXT REFERENCES hosts(id) ON DELETE SET NULL",
-        "ALTER TABLE hosts ADD COLUMN notes TEXT",
-        "ALTER TABLE hosts ADD COLUMN icon TEXT",
-        "UPDATE hosts SET keep_alive_interval = 25 WHERE keep_alive_interval IS NULL",
-        "UPDATE hosts SET keep_alive_tries = 3 WHERE keep_alive_tries IS NULL",
-        "ALTER TABLE hosts ADD COLUMN block_agent_access INTEGER NOT NULL DEFAULT 0",
-    ] {
-        let _ = conn.execute_batch(sql);
-    }
-
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::{initialize_database, initialize_in_memory_database};
-    use std::time::{SystemTime, UNIX_EPOCH};
+    use rusqlite::types::Value;
+    use std::collections::BTreeMap;
+
+    /// Reads the single row matched by `sql` into a map from column name to
+    /// value, covering every column the query selects.
+    fn row_by_column(conn: &rusqlite::Connection, sql: &str) -> BTreeMap<String, Value> {
+        let mut stmt = conn.prepare(sql).expect("prepare row query");
+        let names: Vec<String> = stmt.column_names().into_iter().map(str::to_owned).collect();
+        stmt.query_row([], |row| {
+            names
+                .iter()
+                .enumerate()
+                .map(|(index, name)| Ok((name.clone(), row.get::<_, Value>(index)?)))
+                .collect::<rusqlite::Result<BTreeMap<_, _>>>()
+        })
+        .expect("row exists")
+    }
+
+    #[test]
+    fn fresh_database_stores_every_host_and_credential_column() {
+        let conn = initialize_in_memory_database().expect("database initializes");
+        conn.execute(
+            "INSERT INTO credentials (id, name, cred_type, key_path, key_type, public_key, has_secret, created_at) \
+             VALUES ('cred-1', 'Deploy key', 'key', '/keys/deploy', 'ed25519', 'ssh-ed25519 AAAA', 1, 1700000000000)",
+            [],
+        )
+        .expect("insert credential");
+        conn.execute(
+            "INSERT INTO groups (id, name, created_at) VALUES ('group-1', 'Prod', 1700000000000)",
+            [],
+        )
+        .expect("insert group");
+        conn.execute(
+            "INSERT INTO hosts (id, name, host_address, username, created_at) \
+             VALUES ('host-0', 'Jump', 'jump.example.test', 'ops', 1700000000000)",
+            [],
+        )
+        .expect("insert jump host");
+        conn.execute(
+            "INSERT INTO hosts (id, name, host_address, port, username, auth_method, private_key_path, group_id, tags, \
+             created_at, last_connected_at, default_path_ssh, default_path_sftp, pin_to_top, sudo_password_set, \
+             keep_alive_interval, keep_alive_tries, sort_order, tunnels, startup_snippet_id, startup_snippet_mode, \
+             credential_id, jump_host_id, notes, icon, block_agent_access) \
+             VALUES ('host-1', 'Build box', 'build.example.test', 2222, 'deploy', 'key', '/keys/host', 'group-1', 'prod,eu', \
+             1700000000000, 1700000001000, '/home/deploy', '/srv', 1, 1, 30, 5, 7, '[]', 'snippet-1', 'before', \
+             'cred-1', 'host-0', 'note', 'server', 1)",
+            [],
+        )
+        .expect("insert host");
+
+        let host = row_by_column(&conn, "SELECT * FROM hosts WHERE id = 'host-1'");
+        let expected_host = [
+            ("id", Value::Text("host-1".into())),
+            ("name", Value::Text("Build box".into())),
+            ("host_address", Value::Text("build.example.test".into())),
+            ("port", Value::Integer(2222)),
+            ("username", Value::Text("deploy".into())),
+            ("auth_method", Value::Text("key".into())),
+            ("private_key_path", Value::Text("/keys/host".into())),
+            ("group_id", Value::Text("group-1".into())),
+            ("tags", Value::Text("prod,eu".into())),
+            ("created_at", Value::Integer(1700000000000)),
+            ("last_connected_at", Value::Integer(1700000001000)),
+            ("default_path_ssh", Value::Text("/home/deploy".into())),
+            ("default_path_sftp", Value::Text("/srv".into())),
+            ("pin_to_top", Value::Integer(1)),
+            ("sudo_password_set", Value::Integer(1)),
+            ("keep_alive_interval", Value::Integer(30)),
+            ("keep_alive_tries", Value::Integer(5)),
+            ("sort_order", Value::Integer(7)),
+            ("tunnels", Value::Text("[]".into())),
+            ("startup_snippet_id", Value::Text("snippet-1".into())),
+            ("startup_snippet_mode", Value::Text("before".into())),
+            ("credential_id", Value::Text("cred-1".into())),
+            ("jump_host_id", Value::Text("host-0".into())),
+            ("notes", Value::Text("note".into())),
+            ("icon", Value::Text("server".into())),
+            ("block_agent_access", Value::Integer(1)),
+        ];
+        assert_eq!(host.len(), expected_host.len(), "hosts column count");
+        for (column, value) in expected_host {
+            assert_eq!(host.get(column), Some(&value), "hosts.{column}");
+        }
+
+        let credential = row_by_column(&conn, "SELECT * FROM credentials WHERE id = 'cred-1'");
+        let expected_credential = [
+            ("id", Value::Text("cred-1".into())),
+            ("name", Value::Text("Deploy key".into())),
+            ("cred_type", Value::Text("key".into())),
+            ("key_path", Value::Text("/keys/deploy".into())),
+            ("key_type", Value::Text("ed25519".into())),
+            ("public_key", Value::Text("ssh-ed25519 AAAA".into())),
+            ("has_secret", Value::Integer(1)),
+            ("created_at", Value::Integer(1700000000000)),
+        ];
+        assert_eq!(
+            credential.len(),
+            expected_credential.len(),
+            "credentials column count"
+        );
+        for (column, value) in expected_credential {
+            assert_eq!(credential.get(column), Some(&value), "credentials.{column}");
+        }
+    }
 
     #[test]
     fn initializes_all_shared_tables() {
-        let unique = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .expect("system clock")
-            .as_nanos();
+        let unique = uuid::Uuid::new_v4();
         let dir = std::env::temp_dir().join(format!("labonair-persistence-{unique}"));
 
         let conn = initialize_database(dir.clone()).expect("database initializes");

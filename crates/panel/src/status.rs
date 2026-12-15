@@ -32,7 +32,7 @@ use labonair_gpui_ext::prelude::*;
 
 /// Click handler for a [`StatusMenuEntry::Action`] — runs on the main thread
 /// when the row is clicked; the status bar closes the menu afterwards.
-pub type StatusMenuHandler = Rc<dyn Fn(&mut Window, &mut App)>;
+pub(crate) type StatusMenuHandler = Rc<dyn Fn(&mut Window, &mut App)>;
 
 /// A custom row a [`StatusItem`] contributes to its own status-bar right-click
 /// menu, merged **above** the shared "Move left / Move right / Hide" block by
@@ -106,7 +106,7 @@ pub enum StatusSide {
     Right,
 }
 
-/// A user-chosen override of one item's side / visibility (T18-005),
+/// A user-chosen override of one item's side / visibility,
 /// persisted through `statusBarItemPlacements`. Absent from
 /// [`StatusItemRegistry`]'s override table means "use the compiled-in
 /// [`StatusItemRegistration::default_side`] and stay visible".
@@ -155,7 +155,7 @@ pub trait StatusItem: Render {
         0
     }
 
-    /// Logical group within a side (T18-004): the status bar draws a divider
+    /// Logical group within a side: the status bar draws a divider
     /// between two consecutive items whose `group` differs, and none within a
     /// group. Groups are only ever compared for equality, so any stable
     /// numbering works; 0 (the default) puts every item that doesn't opt in
@@ -185,8 +185,7 @@ pub trait StatusItem: Render {
         Vec::new()
     }
 
-    /// Whether the user is offered a "hide" affordance for this item. The
-    /// persistence of that choice lands in T18-005; here it is only advisory.
+    /// Whether the user is offered a "hide" affordance for this item.
     fn hideable(&self) -> bool {
         true
     }
@@ -322,7 +321,7 @@ pub struct StatusItemRegistration {
 #[derive(Default)]
 pub struct StatusItemRegistry {
     items: Vec<StatusItemRegistration>,
-    /// User overrides (T18-005), keyed by [`StatusItem::id`]. Loaded from the
+    /// User overrides, keyed by [`StatusItem::id`]. Loaded from the
     /// persisted `statusBarItemPlacements` blob by the workspace layer;
     /// merged over `default_side` by [`Self::resolve_side`] /
     /// [`Self::is_hidden`].
@@ -360,7 +359,7 @@ impl StatusItemRegistry {
     }
 
     /// The side an item renders on: the user's override if one is set
-    /// (T18-005), else its registered
+    ///, else its registered
     /// [`default_side`](StatusItemRegistration::default_side).
     pub fn resolve_side(&self, id: &str) -> StatusSide {
         if let Some(placement) = self.overrides.get(id) {
@@ -369,7 +368,7 @@ impl StatusItemRegistry {
         self.get(id).map_or(StatusSide::Right, |r| r.default_side)
     }
 
-    /// Whether the user has hidden this item (T18-005). Items with no
+    /// Whether the user has hidden this item. Items with no
     /// override are visible.
     pub fn is_hidden(&self, id: &str) -> bool {
         self.overrides.get(id).is_some_and(|p| p.hidden)

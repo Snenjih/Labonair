@@ -1,0 +1,126 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Snenjih
+
+//! The close and quit confirmations, drawn by the shared ui-kit dialog.
+
+use super::*;
+use crate::close_commands::CloseTarget;
+use crate::host_sessions::PendingHostConfirmation;
+use labonair_ui_kit::{confirm_dialog, ConfirmPrompt};
+
+impl Workspace {
+    pub(crate) fn quit_prompt(&self, cx: &App) -> ConfirmPrompt {
+        let unsent = self.unsent_remote_edits(cx);
+        if unsent.is_empty() {
+            return ConfirmPrompt::destructive(
+                "Quit Labonair?",
+                "The Labonair server stops with the app (Settings > Sessions & Host). \
+                 Quitting ends all running sessions.",
+                "Quit",
+            );
+        }
+        ConfirmPrompt::destructive(
+            "Quit Labonair?",
+            format!(
+                "These remote files have changes the server has not received: {}. \
+                 Quitting discards them.",
+                unsent.join(", ")
+            ),
+            "Quit anyway",
+        )
+    }
+
+    pub(crate) fn render_quit_confirm(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let c = Palette::from_theme(self.theme.read(cx));
+        let prompt = self.quit_prompt(cx);
+        let this = cx.entity();
+        let cancel = this.clone();
+        confirm_dialog(
+            "quit-confirm",
+            c,
+            false,
+            &prompt,
+            move |_, window, cx| cancel.update(cx, |v, cx| v.cancel_quit(window, cx)),
+            move |_, _, cx| this.update(cx, |v, cx| v.confirm_quit(cx)),
+            cx,
+        )
+    }
+
+    pub(crate) fn render_confirm(
+        &mut self,
+        target: CloseTarget,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let c = Palette::from_theme(self.theme.read(cx));
+        let (reason, label) = self.close_reason(target, cx);
+        let prompt = crate::session_lifecycle::close_prompt(&reason, &label);
+        let this = cx.entity();
+        let cancel = this.clone();
+        confirm_dialog(
+            "close-confirm",
+            c,
+            false,
+            &prompt,
+            move |_, window, cx| cancel.update(cx, |v, cx| v.cancel_pending_close(window, cx)),
+            move |_, window, cx| this.update(cx, |v, cx| v.confirm_close(target, window, cx)),
+            cx,
+        )
+    }
+
+    pub(crate) fn render_host_confirmation(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> Option<impl IntoElement> {
+        let c = Palette::from_theme(self.theme.read(cx));
+        let pending = self.pending_host_confirmation.as_ref()?;
+        let prompt = match pending {
+            PendingHostConfirmation::RestartBackgroundHost(_) => ConfirmPrompt::destructive(
+                "Restart background host?",
+                "Restarting ends every session in all app windows and instances connected to this host.",
+                "Restart host",
+            ),
+            PendingHostConfirmation::QuitAndStopAllSessions(_) => {
+                let unsent = self.unsent_remote_edits(cx);
+                let body = if unsent.is_empty() {
+                    "Quitting stops every background session and exits Labonair.".to_string()
+                } else {
+                    format!(
+                        "These remote files have changes the server has not received: {}. Quitting stops every background session and discards them.",
+                        unsent.join(", ")
+                    )
+                };
+                ConfirmPrompt::destructive(
+                    "Quit and stop all sessions?",
+                    body,
+                    "Quit and stop all",
+                )
+            }
+            PendingHostConfirmation::KillBackgroundSession { id, label, .. } => {
+                ConfirmPrompt::destructive(
+                    "Kill background session?",
+                    format!("This will end {label} (session {id}) in every attached view."),
+                    "Kill session",
+                )
+            }
+        };
+        let this = cx.entity();
+        let cancel = this.clone();
+        Some(confirm_dialog(
+            "host-command-confirm",
+            c,
+            false,
+            &prompt,
+            move |_, window, cx| {
+                cancel.update(cx, |workspace, cx| {
+                    workspace.cancel_host_confirmation(window, cx)
+                })
+            },
+            move |_, window, cx| {
+                this.update(cx, |workspace, cx| {
+                    workspace.confirm_host_confirmation(window, cx)
+                })
+            },
+            cx,
+        ))
+    }
+}

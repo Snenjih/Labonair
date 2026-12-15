@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Snenjih
 
 //! Finding, installing and starting the `labonair-host` daemon, and the
-//! process-wide [`shared_client`] (ADR 0009, "OS notes").
+//! process-wide [`shared_client`] (ADR 0006, "OS notes").
 //!
 //! The app never spawns the daemon through launchd (TCC attribution would
 //! move to launchd): it copies the helper binary to a versioned path inside
@@ -16,21 +16,20 @@ use std::io;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::sync::mpsc::{self, Receiver};
+use std::sync::{Mutex, OnceLock};
+use std::time::Duration;
 
 use labonair_util::hash::fnv1a;
 
 use crate::client::HostClient;
-use crate::protocol::Hello;
+use crate::link::Link;
+use crate::protocol::{Hello, SkewDirection};
 use crate::server::{ensure_private_dir, HostPaths};
 
 const HELPER_NAME: &str = "labonair-host";
 /// Overrides the helper location (tests, unusual layouts).
 pub const HELPER_ENV: &str = "LABONAIR_HOST_BIN";
-const START_TIMEOUT: Duration = Duration::from_secs(4);
-const START_POLL: Duration = Duration::from_millis(25);
-
 /// Where the helper may live: the `LABONAIR_HOST_BIN` override, next to the
 /// running executable (`target/{debug,release}`, `Contents/MacOS`), or in the
 /// bundle's `Contents/Resources`.
@@ -57,8 +56,8 @@ fn locate_helper() -> Result<PathBuf, String> {
         .cloned()
         .ok_or_else(|| {
             format!(
-                "the `{HELPER_NAME}` helper was not found (looked in {}). Build it with \
-                 `cargo build -p labonair-terminal-host` (dev) or bundle it next to the app \
+                "the `{HELPER_NAME}` helper was not found (looked in {}). Run the app with \
+                 `scripts/dev.sh`, which builds it first, or bundle it next to the app \
                  executable.",
                 candidates
                     .iter()
@@ -103,16 +102,70 @@ fn install_helper(source: &Path, paths: &HostPaths) -> io::Result<PathBuf> {
     Ok(dest)
 }
 
-fn daemon_reachable(paths: &HostPaths) -> bool {
-    std::os::unix::net::UnixStream::connect(&paths.socket).is_ok()
+/// Identity of a helper binary: the hash its installed copy is named by.
+pub fn helper_hash(path: &Path) -> Option<String> {
+    fs::read(path)
+        .ok()
+        .map(|bytes| format!("{:016x}", fnv1a(&bytes)))
 }
 
-/// Make sure a daemon is listening for `data_dir`, starting one if needed.
-pub fn ensure_daemon(data_dir: &Path) -> Result<(), String> {
+/// Hash of the helper this build ships. Read each time: a rebuild while the
+/// app runs changes what the next start installs.
+pub(crate) fn bundled_helper_hash() -> Option<String> {
+    locate_helper().ok().and_then(|path| helper_hash(&path))
+}
+
+/// What `labonair-host status` reports about a running host.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostReport {
+    pub revision: u32,
+    pub build_id: String,
+    pub pid: u32,
+    /// Unix milliseconds.
+    pub started_at: u64,
+    pub helper_hash: Option<String>,
+    pub sessions: u32,
+    /// Which side is out of date; `None` when the revisions are equal.
+    pub skew: Option<SkewDirection>,
+}
+
+/// Ask the host of `data_dir` who it is; `None` when no host answers. Never
+/// starts a host.
+pub fn host_report(data_dir: &Path) -> Option<HostReport> {
+    let client = HostClient::new(
+        data_dir.to_path_buf(),
+        Hello::current(env!("CARGO_PKG_VERSION"), None),
+    );
+    client.reconnect().ok()?;
+    let (info, sessions, skew) = match client.current_link() {
+        Link::Connected { host, .. } => (
+            host,
+            client.list_sessions().map_or(0, |s| s.len() as u32),
+            None,
+        ),
+        Link::Incompatible {
+            host,
+            sessions,
+            direction,
+        } => (host, sessions, Some(direction)),
+        _ => return None,
+    };
+    client.disconnect();
+    Some(HostReport {
+        revision: info.revision,
+        build_id: info.build_id,
+        pid: info.pid,
+        started_at: info.started_at,
+        helper_hash: info.helper_hash,
+        sessions,
+        skew,
+    })
+}
+
+/// Install the bundled helper and start it detached for `data_dir`. The
+/// receiver yields when that process ends.
+pub(crate) fn launch(data_dir: &Path) -> Result<Receiver<Result<(), String>>, String> {
     let paths = HostPaths::new(data_dir);
-    if daemon_reachable(&paths) {
-        return Ok(());
-    }
     ensure_private_dir(&paths.dir)
         .map_err(|e| format!("cannot prepare {}: {e}", paths.dir.display()))?;
     let source = locate_helper()?;
@@ -136,75 +189,73 @@ pub fn ensure_daemon(data_dir: &Path) -> Result<(), String> {
     let mut child = command
         .spawn()
         .map_err(|e| format!("cannot start {}: {e}", helper.display()))?;
-    let started = Instant::now();
-    loop {
-        if daemon_reachable(&paths) {
-            // Reap the child when the daemon eventually exits (no zombie).
-            std::thread::spawn(move || {
-                let _ = child.wait();
-            });
-            return Ok(());
-        }
-        if let Ok(Some(status)) = child.try_wait() {
-            // Exit 0 = another instance won the lock race; check once more.
-            if status.success() && daemon_reachable(&paths) {
-                return Ok(());
-            }
-            return Err(format!(
-                "the session host exited immediately ({status}); see {}",
-                paths.log.display()
-            ));
-        }
-        if started.elapsed() > START_TIMEOUT {
-            std::thread::spawn(move || {
-                let _ = child.wait();
-            });
-            return Err(format!(
-                "the session host did not start in time; see {}",
-                paths.log.display()
-            ));
-        }
-        std::thread::sleep(START_POLL);
-    }
+    let (ended, receiver) = mpsc::channel();
+    let log = paths.log;
+    // Also reaps the child whenever the daemon exits (no zombie).
+    std::thread::spawn(move || {
+        let outcome = match child.wait() {
+            Ok(status) if status.success() => Ok(()),
+            Ok(status) => Err(format!(
+                "the session host exited ({status}); see {}",
+                log.display()
+            )),
+            Err(error) => Err(error.to_string()),
+        };
+        let _ = ended.send(outcome);
+    });
+    Ok(receiver)
+}
+
+/// `general.serverLifetime = tiedToApp`, announced in the shared client's
+/// handshake. The first value set before the first [`shared_client`] call
+/// stays for the whole process, so a change applies from the next app start.
+static TIED_TO_APP: OnceLock<bool> = OnceLock::new();
+
+/// Fix whether the shared client asks the host to exit with the last client.
+pub fn set_tied_to_app(tied: bool) {
+    let _ = TIED_TO_APP.set(tied);
+}
+
+/// What the shared client announces (`false` until set).
+pub fn tied_to_app() -> bool {
+    TIED_TO_APP.get().copied().unwrap_or(false)
 }
 
 /// The cached client. Held only to read or replace it, never across I/O.
 static SHARED: Mutex<Option<HostClient>> = Mutex::new(None);
-/// Serializes (re)connecting and starting the daemon, so concurrent first
-/// callers start it once and never open two connections. Separate from
-/// [`SHARED`]: a slow start or handshake never blocks readers of the cache.
-static CONNECT: Mutex<()> = Mutex::new(());
 
-/// The process-wide client, connected. With `start` a missing daemon is
-/// started first; without it only an already running daemon is used.
-pub fn shared_client(
-    data_dir: &Path,
-    scrollback_lines: u32,
-    start: bool,
-) -> Result<HostClient, String> {
+/// The process-wide client for `data_dir`. Its supervisor looks for an existing
+/// host without starting one; this call never waits for a connection.
+pub fn shared_handle(data_dir: &Path, scrollback_lines: u32) -> HostClient {
     let client = {
         let mut slot = SHARED.lock().unwrap_or_else(|p| p.into_inner());
         match slot.as_ref() {
             Some(client) if client.data_dir() == data_dir => client.clone(),
             _ => {
-                let hello = Hello::current(env!("CARGO_PKG_VERSION"), Some(scrollback_lines));
+                let hello = Hello::current(env!("CARGO_PKG_VERSION"), Some(scrollback_lines))
+                    .tied_to_app(tied_to_app());
                 let client = HostClient::new(data_dir.to_path_buf(), hello);
                 *slot = Some(client.clone());
                 client
             }
         }
     };
-    if !client.is_connected() {
-        let _connecting = CONNECT.lock().unwrap_or_else(|p| p.into_inner());
-        // Another caller may have connected while this one waited.
-        if !client.is_connected() {
-            if start {
-                ensure_daemon(data_dir)?;
-            }
-            client
-                .reconnect()
-                .map_err(|e| format!("cannot reach the background session host: {e}"))?;
-        }
+    client.supervise();
+    client
+}
+
+/// The process-wide client, connected: [`HostClient::ensure`] with `start`,
+/// otherwise [`HostClient::observe`].
+pub fn shared_client(
+    data_dir: &Path,
+    scrollback_lines: u32,
+    start: bool,
+) -> Result<HostClient, String> {
+    let client = shared_handle(data_dir, scrollback_lines);
+    if start {
+        client.ensure()?;
+    } else {
+        client.observe()?;
     }
     Ok(client)
 }
@@ -249,38 +300,6 @@ mod tests {
         install_helper(&b, &paths).unwrap();
         assert!(!a_installed.exists(), "stale helper pruned");
         assert!(b_installed.is_file());
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn a_slow_handshake_does_not_hold_the_shared_cache_lock() {
-        use std::os::unix::net::UnixListener;
-        use std::sync::mpsc;
-
-        let dir = PathBuf::from(format!("/tmp/lsp-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        let paths = HostPaths::new(&dir);
-        ensure_private_dir(&paths.dir).unwrap();
-        // A daemon that accepts and never says hello, until released.
-        let listener = UnixListener::bind(&paths.socket).unwrap();
-        let (accepted_tx, accepted_rx) = mpsc::channel();
-        let (release_tx, release_rx) = mpsc::channel::<()>();
-        let server = std::thread::spawn(move || {
-            let (stream, _) = listener.accept().unwrap();
-            accepted_tx.send(()).unwrap();
-            let _ = release_rx.recv();
-            drop(stream);
-        });
-        let caller_dir = dir.clone();
-        let caller = std::thread::spawn(move || shared_client(&caller_dir, 1000, false));
-
-        accepted_rx.recv().unwrap();
-        // The caller is now inside the handshake: the cache must stay usable.
-        assert!(SHARED.try_lock().is_ok(), "cache lock held across connect");
-
-        release_tx.send(()).unwrap();
-        assert!(caller.join().unwrap().is_err(), "handshake aborted");
-        server.join().unwrap();
         let _ = fs::remove_dir_all(&dir);
     }
 }

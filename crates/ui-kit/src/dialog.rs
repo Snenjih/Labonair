@@ -72,20 +72,3 @@ pub fn dialog_surface(id: impl Into<ElementId>, palette: Palette) -> Stateful<Di
         .bg(palette.popover)
         .text_color(palette.fg)
 }
-
-#[cfg(test)]
-mod tests {
-    use gpui::ParentElement;
-
-    use super::{dialog_surface, modal_overlay, modal_overlay_with_exit};
-    use crate::test_support::test_palette;
-
-    #[test]
-    fn builds_centered_overlay_and_themed_dialog_surface() {
-        let _ = modal_overlay("dialog-overlay");
-        let _ = dialog_surface("dialog-card", test_palette()).child("Content");
-        for closing in [false, true] {
-            let _ = modal_overlay_with_exit("dialog-exit", test_palette(), closing, "Content");
-        }
-    }
-}

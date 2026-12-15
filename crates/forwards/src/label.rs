@@ -3,7 +3,7 @@
 
 //! Display labels for forwards.
 
-use labonair_ssh::{ForwardKind, ForwardSpec};
+use labonair_ssh::{ForwardInfo, ForwardKind, ForwardSpec};
 
 fn hostport(host: &str, port: u16) -> String {
     if host.contains(':') {
@@ -28,6 +28,31 @@ pub fn route_label(spec: &ForwardSpec) -> String {
         ForwardKind::Remote => format!("{} ← {target}", listen_label(spec)),
         ForwardKind::Dynamic => format!("socks5://{}", listen_label(spec)),
     }
+}
+
+/// Ports whose targets are usually HTTP(S) services.
+pub fn looks_like_http(port: u16) -> bool {
+    matches!(
+        port,
+        80 | 443 | 3000 | 3001 | 4200 | 5000 | 5173 | 8000 | 8080 | 8443 | 8888 | 9000
+    )
+}
+
+/// URL for a running local forward to a recognizable HTTP(S) target.
+pub fn browser_url(info: &ForwardInfo) -> Option<String> {
+    if info.spec.kind != ForwardKind::Local
+        || !info.is_running()
+        || !looks_like_http(info.spec.target_port)
+    {
+        return None;
+    }
+    let scheme = if matches!(info.spec.target_port, 443 | 8443) {
+        "https"
+    } else {
+        "http"
+    };
+    let address = info.address_label().replace("0.0.0.0", "127.0.0.1");
+    Some(format!("{scheme}://{address}"))
 }
 
 pub fn kind_glyph(kind: ForwardKind) -> &'static str {

@@ -21,11 +21,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 
-const SCHEMA_VERSION: i64 = 1;
+mod move_tab;
+
+const SCHEMA_VERSION: i64 = 2;
 const DEFAULT_IDENTITY: &str = r#"{"kind":"standalone"}"#;
 const META_LEASE_GENERATION: &str = "lease_generation";
 const META_USAGE_SEQUENCE: &str = "space_usage_sequence";
-const META_LEGACY_IMPORTED: &str = "legacy_snapshot_imported";
 /// Bumped whenever a Space is deleted so `probe` changes even if the catalog
 /// aggregates (count, revisions, usage) happen to coincide afterwards.
 const META_DELETE_EPOCH: &str = "space_delete_epoch";
@@ -38,10 +39,6 @@ macro_rules! id_type {
         impl $name {
             pub fn new() -> Self {
                 Self(Uuid::new_v4())
-            }
-
-            pub fn from_uuid(value: Uuid) -> Self {
-                Self(value)
             }
 
             pub fn as_uuid(self) -> Uuid {
@@ -136,6 +133,8 @@ pub struct SpaceSummary {
     pub last_used_sequence: u64,
     pub participant_count: u32,
     pub tab_count: u32,
+    /// Space revision: changes whenever its tabs or name change.
+    pub revision: u64,
 }
 
 /// Typed structural operation. Every operation is committed at one expected
@@ -152,7 +151,8 @@ pub enum WorkspaceChange {
 }
 
 /// What `leave_and_delete_if_empty` did with the caller's Space.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum LeaveOutcome {
     /// Another live participant remains; the Space and its tabs survive.
     Left,
@@ -184,24 +184,6 @@ pub struct ChangeBatch {
     pub changes: Vec<CommittedChange>,
 }
 
-/// Rows to import from one existing session.json snapshot. The caller assigns
-/// UUIDs once while translating the legacy snapshot and leaves the source file
-/// in place until it verifies the resulting Store state.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct ImportedSpace {
-    pub id: SpaceId,
-    pub name: String,
-    pub identity: Value,
-    pub tabs: Vec<StoredTab>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct GcPermit {
-    pub key: String,
-    pub generation: u64,
-    pub expires_at: i64,
-}
-
 #[derive(Debug)]
 pub enum StoreError {
     Sql(rusqlite::Error),
@@ -218,7 +200,6 @@ pub enum StoreError {
     SpaceNotFound(SpaceId),
     TabNotFound(TabId),
     TabAlreadyExists(TabId),
-    ScrollbackTombstoned(String),
     Invalid(String),
 }
 
@@ -245,12 +226,6 @@ impl fmt::Display for StoreError {
             Self::SpaceNotFound(id) => write!(f, "workspace Space {id} does not exist"),
             Self::TabNotFound(id) => write!(f, "workspace tab {id} does not exist"),
             Self::TabAlreadyExists(id) => write!(f, "workspace tab {id} already exists"),
-            Self::ScrollbackTombstoned(key) => {
-                write!(
-                    f,
-                    "scrollback key {key} is retired and cannot be reintroduced"
-                )
-            }
             Self::Invalid(message) => f.write_str(message),
         }
     }
@@ -439,7 +414,7 @@ impl WorkspaceStorage {
 
     /// Re-claim a Space after a lost lease, but only while no other window
     /// holds a live lease on it (it was merely idle). Otherwise
-    /// `SpaceOccupied`: joining an occupied Space is explicit (ADR 0010).
+    /// `SpaceOccupied`: joining an occupied Space is explicit (ADR 0007).
     pub fn rejoin_if_idle(
         &self,
         instance_id: WorkspaceInstanceId,
@@ -449,6 +424,7 @@ impl WorkspaceStorage {
     ) -> StoreResult<(WorkspaceLease, StoredSpace)> {
         let mut connection = self.connection();
         let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        reap_expired(&tx, now)?;
         let others: i64 = tx.query_row(
             "SELECT COUNT(*) FROM leases WHERE space_id = ?1 AND expires_at > ?2 \
              AND instance_id != ?3",
@@ -606,36 +582,6 @@ impl WorkspaceStorage {
         })
     }
 
-    /// Record an active-Space selection and renew the current lease. This
-    /// advances recency under the same write lock used for claims.
-    pub fn mark_used(
-        &self,
-        lease: &WorkspaceLease,
-        now: i64,
-        lease_ttl: Duration,
-    ) -> StoreResult<WorkspaceLease> {
-        let mut connection = self.connection();
-        let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        validate_lease(&tx, lease, now)?;
-        let expires_at = now.saturating_add(duration_seconds(lease_ttl));
-        tx.execute(
-            "UPDATE leases SET expires_at = ?1 WHERE instance_id = ?2 \
-             AND space_id = ?3 AND generation = ?4",
-            params![
-                expires_at,
-                lease.instance_id.to_string(),
-                lease.space_id.to_string(),
-                lease.generation as i64,
-            ],
-        )?;
-        advance_usage(&tx, lease.space_id)?;
-        tx.commit()?;
-        Ok(WorkspaceLease {
-            expires_at,
-            ..lease.clone()
-        })
-    }
-
     /// Release only the exact lease generation. When restore is disabled, the
     /// final release atomically purges shared Workspace structures and refs.
     pub fn release(
@@ -666,7 +612,7 @@ impl WorkspaceStorage {
     }
 
     /// Leave the caller's Space and delete it in the same transaction when no
-    /// other live participant remains (ADR 0027). Fenced by the exact lease.
+    /// other live participant remains (ADR 0007). Fenced by the exact lease.
     pub fn leave_and_delete_if_empty(
         &self,
         lease: &WorkspaceLease,
@@ -765,23 +711,6 @@ impl WorkspaceStorage {
         read_space(&self.connection(), space_id, now)
     }
 
-    /// Load all persisted Spaces in the same stable order as the picker.
-    pub fn load_spaces(&self, now: i64) -> StoreResult<Vec<StoredSpace>> {
-        let connection = self.connection();
-        let mut statement = connection.prepare(
-            "SELECT space_id FROM spaces ORDER BY last_used_sequence DESC, space_id ASC",
-        )?;
-        let ids = statement
-            .query_map([], |row| row.get::<_, String>(0))?
-            .collect::<Result<Vec<_>, _>>()?;
-        ids.into_iter()
-            .map(|id| {
-                let id = parse_id(&id)?;
-                read_space(&connection, id, now)?.ok_or(StoreError::SpaceNotFound(id))
-            })
-            .collect()
-    }
-
     /// List Spaces ordered by persisted use recency, with active participant
     /// counts suitable for the explicit join surface.
     pub fn list_spaces(&self, now: i64) -> StoreResult<Vec<SpaceSummary>> {
@@ -790,6 +719,7 @@ impl WorkspaceStorage {
             "SELECT s.space_id, s.name, s.identity_json, s.last_used_sequence, \
                     (SELECT COUNT(*) FROM leases l WHERE l.space_id = s.space_id AND l.expires_at > ?1) \
                     , (SELECT COUNT(*) FROM tabs t WHERE t.space_id = s.space_id) \
+                    , s.revision \
              FROM spaces s ORDER BY s.last_used_sequence DESC, s.space_id ASC",
         )?;
         let rows = statement.query_map([now], |row| {
@@ -801,10 +731,11 @@ impl WorkspaceStorage {
                 row.get::<_, i64>(3)?,
                 row.get::<_, i64>(4)?,
                 row.get::<_, i64>(5)?,
+                row.get::<_, i64>(6)?,
             ))
         })?;
         rows.map(|row| {
-            let (id, name, identity, sequence, participants, tab_count) = row?;
+            let (id, name, identity, sequence, participants, tab_count, revision) = row?;
             Ok(SpaceSummary {
                 id: parse_id(&id)?,
                 name,
@@ -812,6 +743,7 @@ impl WorkspaceStorage {
                 last_used_sequence: sequence as u64,
                 participant_count: participants as u32,
                 tab_count: tab_count as u32,
+                revision: revision as u64,
             })
         })
         .collect()
@@ -883,89 +815,6 @@ impl WorkspaceStorage {
         })
     }
 
-    /// Import an existing snapshot once. The active entry receives the highest
-    /// bootstrap usage sequence; all other entries retain stored order. A
-    /// caller retries safely after a crash because the import marker and rows
-    /// commit together.
-    pub fn import_legacy_once(
-        &self,
-        spaces: &[ImportedSpace],
-        active_index: usize,
-    ) -> StoreResult<bool> {
-        let mut connection = self.connection();
-        let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let imported: Option<String> = tx
-            .query_row(
-                "SELECT value FROM meta WHERE key = ?1",
-                [META_LEGACY_IMPORTED],
-                |row| row.get(0),
-            )
-            .optional()?;
-        if imported.is_some() {
-            tx.commit()?;
-            return Ok(false);
-        }
-        if spaces.is_empty() {
-            tx.execute(
-                "INSERT INTO meta(key, value) VALUES (?1, '1') \
-                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                [META_LEGACY_IMPORTED],
-            )?;
-            tx.commit()?;
-            return Ok(true);
-        }
-        if tx.query_row("SELECT COUNT(*) FROM spaces", [], |row| {
-            row.get::<_, i64>(0)
-        })? > 0
-        {
-            // A live Workspace store already has authority over the older
-            // full-snapshot file. Mark the one-time check complete atomically
-            // so enabling restore later cannot make bootstrap fail or replace
-            // newer shared state with stale legacy data.
-            tx.execute(
-                "INSERT INTO meta(key, value) VALUES (?1, '1') \
-                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                [META_LEGACY_IMPORTED],
-            )?;
-            tx.commit()?;
-            return Ok(false);
-        }
-
-        let actual_active = active_index.min(spaces.len() - 1);
-        let mut migration_order: Vec<usize> = (0..spaces.len())
-            .filter(|index| *index != actual_active)
-            .collect();
-        migration_order.push(actual_active);
-        let mut usage_by_index = vec![0_u64; spaces.len()];
-        for (sequence, index) in migration_order.into_iter().enumerate() {
-            usage_by_index[index] = sequence as u64 + 1;
-        }
-        for (index, space) in spaces.iter().enumerate() {
-            let identity = serde_json::to_string(&space.identity)?;
-            tx.execute(
-                "INSERT INTO spaces(space_id, name, identity_json, revision, last_used_sequence) \
-                 VALUES (?1, ?2, ?3, 0, ?4)",
-                params![
-                    space.id.to_string(),
-                    space.name,
-                    identity,
-                    usage_by_index[index] as i64,
-                ],
-            )?;
-            for (position, tab) in space.tabs.iter().enumerate() {
-                insert_tab(&tx, space.id, tab, position as u32)?;
-            }
-        }
-        set_counter(&tx, META_USAGE_SEQUENCE, spaces.len() as u64)?;
-        tx.execute(
-            "INSERT INTO meta(key, value) VALUES (?1, '1') \
-             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-            [META_LEGACY_IMPORTED],
-        )?;
-        tx.commit()?;
-        Ok(true)
-    }
-
     /// All distinct scrollback keys still referenced by shared tabs.
     pub fn referenced_scrollback_keys(&self) -> StoreResult<Vec<String>> {
         let connection = self.connection();
@@ -978,107 +827,31 @@ impl WorkspaceStorage {
         Ok(keys)
     }
 
-    /// Whether a scrollback key (a hosted pane's tag) is referenced by any
-    /// persisted tab other than `tab` of `space`: another Space, or another
-    /// tab. Read-only; the closing tab's own row is ignored because its
-    /// removal is persisted a moment later.
-    pub fn scrollback_key_referenced_outside(
+    /// Scrollback keys referenced by any persisted tab other than `tab` of
+    /// `space`: another Space, or another tab. Read-only; the closing tab's
+    /// own row is ignored because its removal is persisted a moment later.
+    pub fn referenced_scrollback_keys_except(
         &self,
-        key: &str,
         space: SpaceId,
         tab: TabId,
-    ) -> StoreResult<bool> {
-        let refs: i64 = self.connection().query_row(
-            "SELECT COUNT(*) FROM scrollback_refs \
-             WHERE scrollback_key = ?1 AND NOT (space_id = ?2 AND tab_id = ?3)",
-            params![key, space.to_string(), tab.to_string()],
-            |row| row.get(0),
-        )?;
-        Ok(refs > 0)
-    }
-
-    /// Issue a generation-fenced permit only when a key has no Workspace
-    /// references and no live Detached host session owns it. Tombstoning is
-    /// atomic with the reference check, so a stale tab write cannot revive it.
-    pub fn issue_gc_permit(
-        &self,
-        key: &str,
-        live_host_keys: &std::collections::HashSet<String>,
-        now: i64,
-        permit_ttl: Duration,
-    ) -> StoreResult<Option<GcPermit>> {
-        if live_host_keys.contains(key) {
-            return Ok(None);
-        }
-        let mut connection = self.connection();
-        let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let refs: i64 = tx.query_row(
-            "SELECT COUNT(*) FROM scrollback_refs WHERE scrollback_key = ?1",
-            [key],
-            |row| row.get(0),
-        )?;
-        if refs > 0 {
-            tx.commit()?;
-            return Ok(None);
-        }
-        let existing: Option<(i64, i64)> = tx
-            .query_row(
-                "SELECT generation, expires_at FROM gc_permits WHERE scrollback_key = ?1",
-                [key],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .optional()?;
-        if let Some((generation, expires_at)) = existing {
-            if expires_at > now {
-                tx.commit()?;
-                return Ok(Some(GcPermit {
-                    key: key.to_string(),
-                    generation: generation as u64,
-                    expires_at,
-                }));
-            }
-        }
-        let generation = existing.map_or(1, |(generation, _)| generation as u64 + 1);
-        let expires_at = now.saturating_add(duration_seconds(permit_ttl));
-        tx.execute(
-            "INSERT INTO gc_tombstones(scrollback_key, generation) VALUES (?1, ?2) \
-             ON CONFLICT(scrollback_key) DO UPDATE SET generation = excluded.generation",
-            params![key, generation as i64],
-        )?;
-        tx.execute(
-            "INSERT INTO gc_permits(scrollback_key, generation, expires_at) VALUES (?1, ?2, ?3) \
-             ON CONFLICT(scrollback_key) DO UPDATE SET generation = excluded.generation, expires_at = excluded.expires_at",
-            params![key, generation as i64, expires_at],
-        )?;
-        tx.commit()?;
-        Ok(Some(GcPermit {
-            key: key.to_string(),
-            generation,
-            expires_at,
-        }))
-    }
-
-    /// Release a failed or missing-key deletion for a later generation-fenced
-    /// retry. The tombstone remains so retired keys cannot be reintroduced.
-    pub fn release_gc_permit(&self, permit: &GcPermit) -> StoreResult<bool> {
+    ) -> StoreResult<Vec<String>> {
         let connection = self.connection();
-        let changed = connection.execute(
-            "DELETE FROM gc_permits WHERE scrollback_key = ?1 AND generation = ?2",
-            params![permit.key, permit.generation as i64],
+        let mut statement = connection.prepare(
+            "SELECT DISTINCT scrollback_key FROM scrollback_refs \
+             WHERE NOT (space_id = ?1 AND tab_id = ?2) ORDER BY scrollback_key",
         )?;
-        Ok(changed > 0)
-    }
-
-    /// Confirm that the file was deleted. A stale cleaner cannot complete a
-    /// newer permit generation.
-    pub fn confirm_gc(&self, permit: &GcPermit) -> StoreResult<bool> {
-        self.release_gc_permit(permit)
+        let keys = statement
+            .query_map(params![space.to_string(), tab.to_string()], |row| {
+                row.get(0)
+            })?
+            .collect::<Result<Vec<String>, _>>()?;
+        Ok(keys)
     }
 }
 
 fn initialize_schema(connection: &Connection) -> StoreResult<()> {
     let version: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
-    if version > SCHEMA_VERSION {
+    if version != 0 && version != SCHEMA_VERSION {
         return Err(StoreError::UnsupportedSchema(version));
     }
     if version == SCHEMA_VERSION {
@@ -1095,7 +868,7 @@ fn initialize_schema(connection: &Connection) -> StoreResult<()> {
          );\
          CREATE TABLE IF NOT EXISTS leases(\
              instance_id TEXT PRIMARY KEY, space_id TEXT NOT NULL REFERENCES spaces(space_id) ON DELETE CASCADE,\
-             generation INTEGER NOT NULL, expires_at INTEGER NOT NULL\
+             generation INTEGER NOT NULL, expires_at INTEGER NOT NULL, owner_pid INTEGER NOT NULL\
          );\
          CREATE INDEX IF NOT EXISTS leases_by_space ON leases(space_id);\
          CREATE TABLE IF NOT EXISTS tabs(\
@@ -1115,15 +888,9 @@ fn initialize_schema(connection: &Connection) -> StoreResult<()> {
              revision INTEGER NOT NULL, change_json TEXT NOT NULL, committed_at INTEGER NOT NULL,\
              PRIMARY KEY(space_id, revision)\
          );\
-         CREATE TABLE IF NOT EXISTS gc_tombstones(\
-             scrollback_key TEXT PRIMARY KEY, generation INTEGER NOT NULL\
-         );\
-         CREATE TABLE IF NOT EXISTS gc_permits(\
-             scrollback_key TEXT PRIMARY KEY, generation INTEGER NOT NULL, expires_at INTEGER NOT NULL\
-         );\
          INSERT OR IGNORE INTO meta(key, value) VALUES\
              ('lease_generation', '0'), ('space_usage_sequence', '0');\
-         PRAGMA user_version = 1;",
+         PRAGMA user_version = 2;",
     )?;
     tx.commit()?;
     Ok(())
@@ -1169,9 +936,35 @@ fn active_lease_count(tx: &Transaction<'_>, now: i64) -> StoreResult<i64> {
     )?)
 }
 
+/// Delete expired leases and leases whose owning process is gone (ADR 0006).
 fn reap_expired(tx: &Transaction<'_>, now: i64) -> StoreResult<()> {
     tx.execute("DELETE FROM leases WHERE expires_at <= ?1", [now])?;
+    let pids = tx
+        .prepare("SELECT DISTINCT owner_pid FROM leases")?
+        .query_map([], |row| row.get::<_, i64>(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    for pid in pids.into_iter().filter(|pid| !process_alive(*pid)) {
+        tx.execute("DELETE FROM leases WHERE owner_pid = ?1", [pid])?;
+    }
     Ok(())
+}
+
+/// Only a definite "no such process" counts as dead. A reused pid reads as
+/// alive; the lease then ends with its TTL.
+#[cfg(unix)]
+fn process_alive(pid: i64) -> bool {
+    let Ok(pid) = libc::pid_t::try_from(pid) else {
+        return true;
+    };
+    // SAFETY: signal 0 sends nothing; it only checks that the process exists.
+    pid <= 0
+        || unsafe { libc::kill(pid, 0) } == 0
+        || std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
+}
+
+#[cfg(not(unix))]
+fn process_alive(_: i64) -> bool {
+    true
 }
 
 fn purge_workspace_state(tx: &Transaction<'_>) -> StoreResult<()> {
@@ -1271,14 +1064,16 @@ fn claim_lease(
     let generation = next_counter(tx, META_LEASE_GENERATION)?;
     let expires_at = now.saturating_add(duration_seconds(lease_ttl));
     tx.execute(
-        "INSERT INTO leases(instance_id, space_id, generation, expires_at) \
-         VALUES (?1, ?2, ?3, ?4) ON CONFLICT(instance_id) DO UPDATE SET \
-             space_id = excluded.space_id, generation = excluded.generation, expires_at = excluded.expires_at",
+        "INSERT INTO leases(instance_id, space_id, generation, expires_at, owner_pid) \
+         VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT(instance_id) DO UPDATE SET \
+             space_id = excluded.space_id, generation = excluded.generation, \
+             expires_at = excluded.expires_at, owner_pid = excluded.owner_pid",
         params![
             instance_id.to_string(),
             space_id.to_string(),
             generation as i64,
             expires_at,
+            i64::from(std::process::id()),
         ],
     )?;
     Ok(WorkspaceLease {
@@ -1391,22 +1186,7 @@ fn read_space(
     }))
 }
 
-fn check_scrollback_tombstones(tx: &Transaction<'_>, tab: &StoredTab) -> StoreResult<()> {
-    for key in &tab.scrollback_keys {
-        let tombstoned: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM gc_tombstones WHERE scrollback_key = ?1)",
-            [key],
-            |row| row.get(0),
-        )?;
-        if tombstoned {
-            return Err(StoreError::ScrollbackTombstoned(key.clone()));
-        }
-    }
-    Ok(())
-}
-
 fn replace_tab_refs(tx: &Transaction<'_>, space_id: SpaceId, tab: &StoredTab) -> StoreResult<()> {
-    check_scrollback_tombstones(tx, tab)?;
     tx.execute(
         "DELETE FROM scrollback_refs WHERE space_id = ?1 AND tab_id = ?2",
         params![space_id.to_string(), tab.id.to_string()],
@@ -1426,7 +1206,6 @@ fn insert_tab(
     tab: &StoredTab,
     position: u32,
 ) -> StoreResult<()> {
-    check_scrollback_tombstones(tx, tab)?;
     let payload = serde_json::to_string(&tab.payload)?;
     tx.execute(
         "INSERT INTO tabs(space_id, tab_id, position, payload_json) VALUES (?1, ?2, ?3, ?4)",
@@ -1516,7 +1295,6 @@ fn apply_change_rows(
             )?;
         }
         WorkspaceChange::UpdateTab { tab } => {
-            check_scrollback_tombstones(tx, tab)?;
             let payload = serde_json::to_string(&tab.payload)?;
             let changed = tx.execute(
                 "UPDATE tabs SET payload_json = ?1 WHERE space_id = ?2 AND tab_id = ?3",
@@ -1575,6 +1353,33 @@ mod tests {
         #[cfg(unix)]
         fs::set_permissions(&directory, fs::Permissions::from_mode(0o700)).unwrap();
         directory.join("workspace.db")
+    }
+
+    #[test]
+    fn a_live_process_keeps_its_lease() {
+        let path = temp_db();
+        let store = WorkspaceStorage::open(&path).unwrap();
+        let (_, first) = store
+            .claim_startup(
+                WorkspaceInstanceId::new(),
+                1_000,
+                Duration::from_secs(60),
+                true,
+            )
+            .unwrap();
+        let (_, second) = store
+            .claim_startup(
+                WorkspaceInstanceId::new(),
+                1_001,
+                Duration::from_secs(60),
+                true,
+            )
+            .unwrap();
+        assert_ne!(first.id, second.id);
+        drop(store);
+        for suffix in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+        }
     }
 
     #[test]
@@ -1987,119 +1792,6 @@ mod tests {
     }
 
     #[test]
-    fn legacy_import_is_idempotent_and_keeps_active_entry_most_recent() {
-        let store = WorkspaceStorage::in_memory().unwrap();
-        let imported = vec![
-            ImportedSpace {
-                id: SpaceId::new(),
-                name: "One".into(),
-                identity: serde_json::json!({"kind":"project","root":"/one"}),
-                tabs: vec![tab("one")],
-            },
-            ImportedSpace {
-                id: SpaceId::new(),
-                name: "Two".into(),
-                identity: serde_json::json!({"kind":"standalone"}),
-                tabs: Vec::new(),
-            },
-        ];
-        assert!(store.import_legacy_once(&imported, 0).unwrap());
-        assert!(!store.import_legacy_once(&[], 0).unwrap());
-        let spaces = store.list_spaces(NOW).unwrap();
-        assert_eq!(spaces[0].id, imported[0].id);
-        assert!(spaces[0].last_used_sequence > spaces[1].last_used_sequence);
-        assert_eq!(
-            store
-                .load_space(imported[0].id, NOW)
-                .unwrap()
-                .unwrap()
-                .tabs
-                .len(),
-            1
-        );
-    }
-
-    #[test]
-    fn legacy_import_is_skipped_once_live_workspace_rows_exist() {
-        let store = WorkspaceStorage::in_memory().unwrap();
-        let (_, current) = store
-            .claim_startup(WorkspaceInstanceId::new(), NOW, TTL, true)
-            .unwrap();
-        let legacy = vec![ImportedSpace {
-            id: SpaceId::new(),
-            name: "stale snapshot".into(),
-            identity: serde_json::json!({"kind":"standalone"}),
-            tabs: vec![tab("legacy")],
-        }];
-
-        assert!(!store.import_legacy_once(&legacy, 0).unwrap());
-        let spaces = store.list_spaces(NOW).unwrap();
-        assert_eq!(spaces.len(), 1);
-        assert_eq!(spaces[0].id, current.id);
-        assert_eq!(spaces[0].name, "Default");
-        assert!(!store.import_legacy_once(&legacy, 0).unwrap());
-    }
-
-    #[test]
-    fn scrollback_gc_requires_no_refs_and_protects_live_host_keys() {
-        let store = WorkspaceStorage::in_memory().unwrap();
-        let (lease, space) = store
-            .claim_startup(WorkspaceInstanceId::new(), NOW, TTL, true)
-            .unwrap();
-        let mut referenced = tab("terminal");
-        referenced.scrollback_keys.push("session-a".into());
-        store
-            .apply_change(
-                &lease,
-                0,
-                WorkspaceChange::AddTab {
-                    tab: referenced,
-                    position: 0,
-                },
-                NOW,
-            )
-            .unwrap();
-        let live = ["session-a".to_string()].into_iter().collect();
-        assert!(store
-            .issue_gc_permit("session-a", &live, NOW, TTL)
-            .unwrap()
-            .is_none());
-        store
-            .apply_change(
-                &lease,
-                1,
-                WorkspaceChange::RemoveTab {
-                    tab_id: store.load_space(space.id, NOW).unwrap().unwrap().tabs[0].id,
-                },
-                NOW,
-            )
-            .unwrap();
-        let no_live = std::collections::HashSet::new();
-        let permit = store
-            .issue_gc_permit("session-a", &no_live, NOW, TTL)
-            .unwrap()
-            .unwrap();
-        assert!(matches!(
-            store.apply_change(
-                &lease,
-                2,
-                WorkspaceChange::AddTab {
-                    tab: StoredTab {
-                        id: TabId::new(),
-                        payload: serde_json::json!({"kind":"terminal"}),
-                        scrollback_keys: vec!["session-a".into()],
-                    },
-                    position: 0,
-                },
-                NOW,
-            ),
-            Err(StoreError::ScrollbackTombstoned(_))
-        ));
-        assert!(store.confirm_gc(&permit).unwrap());
-        assert!(!store.confirm_gc(&permit).unwrap());
-    }
-
-    #[test]
     fn scrollback_key_reference_ignores_only_the_given_tab() {
         let store = WorkspaceStorage::in_memory().unwrap();
         let (lease, space) = store
@@ -2120,19 +1812,22 @@ mod tests {
             )
             .unwrap();
         // Only the tab itself holds the key.
-        assert!(!store
-            .scrollback_key_referenced_outside("pane-a", space.id, mine_id)
-            .unwrap());
-        // Any other tab or Space holding it counts.
         assert!(store
-            .scrollback_key_referenced_outside("pane-a", space.id, TabId::new())
-            .unwrap());
-        assert!(store
-            .scrollback_key_referenced_outside("pane-a", SpaceId::new(), mine_id)
-            .unwrap());
-        assert!(!store
-            .scrollback_key_referenced_outside("pane-b", space.id, TabId::new())
-            .unwrap());
+            .referenced_scrollback_keys_except(space.id, mine_id)
+            .unwrap()
+            .is_empty());
+        assert_eq!(
+            store
+                .referenced_scrollback_keys_except(space.id, TabId::new())
+                .unwrap(),
+            vec!["pane-a".to_string()]
+        );
+        assert_eq!(
+            store
+                .referenced_scrollback_keys_except(SpaceId::new(), mine_id)
+                .unwrap(),
+            vec!["pane-a".to_string()]
+        );
     }
 
     #[cfg(unix)]

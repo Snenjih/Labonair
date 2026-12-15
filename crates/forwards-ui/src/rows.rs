@@ -3,8 +3,9 @@
 
 //! Pure row model for the forwards popover. GPUI-free.
 
-use labonair_forwards::ForwardsUiEvent;
-use labonair_ssh::{ForwardInfo, ForwardKind, ForwardState};
+use labonair_commands_core::CommandId;
+use labonair_ssh::{ForwardId, ForwardInfo, ForwardState};
+use serde_json::Value;
 
 /// A forward plus the host label and jump route it is shown under.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -50,13 +51,6 @@ pub fn aggregate_health(forwards: &[ForwardInfo]) -> Health {
 }
 
 /// Ports whose targets are usually HTTP(S) services.
-pub fn looks_like_http(port: u16) -> bool {
-    matches!(
-        port,
-        80 | 443 | 3000 | 3001 | 4200 | 5000 | 5173 | 8000 | 8080 | 8443 | 8888 | 9000
-    )
-}
-
 pub fn state_text(state: &ForwardState) -> String {
     match state {
         ForwardState::Starting => "Starting".into(),
@@ -116,41 +110,42 @@ pub fn group_by_host(rows: &[ForwardRow]) -> Vec<HostGroup> {
 }
 
 /// The action Enter triggers on a row.
-pub fn primary_action(row: &ForwardRow) -> ForwardsUiEvent {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PrimaryAction {
+    Prompt(ForwardId),
+    Command { id: CommandId, args: Value },
+}
+
+pub fn primary_action(row: &ForwardRow) -> PrimaryAction {
     let info = &row.info;
     let id = info.spec.id.clone();
     match info.state {
-        ForwardState::AwaitingInput(_) => ForwardsUiEvent::Prompt(id),
-        ForwardState::Failed { .. } | ForwardState::Stopped => ForwardsUiEvent::Restart(id),
+        ForwardState::AwaitingInput(_) => PrimaryAction::Prompt(id),
+        ForwardState::Failed { .. } | ForwardState::Stopped => PrimaryAction::Command {
+            id: labonair_forwards::command_ids::START,
+            args: serde_json::json!({"host": info.spec.host_id, "forward": id.0}),
+        },
         _ => match browser_url(info) {
-            Some(url) => ForwardsUiEvent::OpenInBrowser(url),
-            None => ForwardsUiEvent::CopyAddress(info.address_label()),
+            Some(_) => PrimaryAction::Command {
+                id: labonair_forwards::command_ids::OPEN_IN_BROWSER,
+                args: serde_json::json!({"forward": id.0}),
+            },
+            None => PrimaryAction::Command {
+                id: labonair_forwards::command_ids::COPY_ADDRESS,
+                args: serde_json::json!({"forward": id.0}),
+            },
         },
     }
 }
 
 /// URL for "open in browser": only running local forwards to an HTTP-looking
 /// target port.
-pub fn browser_url(info: &ForwardInfo) -> Option<String> {
-    if info.spec.kind != ForwardKind::Local
-        || !info.is_running()
-        || !looks_like_http(info.spec.target_port)
-    {
-        return None;
-    }
-    let scheme = if matches!(info.spec.target_port, 443 | 8443) {
-        "https"
-    } else {
-        "http"
-    };
-    let address = info.address_label().replace("0.0.0.0", "127.0.0.1");
-    Some(format!("{scheme}://{address}"))
-}
+pub(crate) use labonair_forwards::browser_url;
 
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use labonair_ssh::{ForwardId, ForwardLifetime, ForwardOrigin, ForwardSpec};
+    use labonair_ssh::{ForwardId, ForwardKind, ForwardLifetime, ForwardOrigin, ForwardSpec};
 
     pub(crate) fn info(id: &str, host: &str, state: ForwardState) -> ForwardInfo {
         ForwardInfo {
@@ -192,8 +187,12 @@ pub(crate) mod tests {
 
     #[test]
     fn http_ports() {
-        assert!(looks_like_http(8080) && looks_like_http(443));
-        assert!(!looks_like_http(5432) && !looks_like_http(22));
+        assert!(
+            labonair_forwards::looks_like_http(8080) && labonair_forwards::looks_like_http(443)
+        );
+        assert!(
+            !labonair_forwards::looks_like_http(5432) && !labonair_forwards::looks_like_http(22)
+        );
     }
 
     #[test]
@@ -227,17 +226,26 @@ pub(crate) mod tests {
         let row = |state| build_rows(&[info("a", "h", state)], |_| ("h".into(), vec![])).remove(0);
         assert_eq!(
             primary_action(&row(ForwardState::Active)),
-            ForwardsUiEvent::OpenInBrowser("http://127.0.0.1:8080".into())
+            PrimaryAction::Command {
+                id: labonair_forwards::command_ids::OPEN_IN_BROWSER,
+                args: serde_json::json!({"forward": "a"}),
+            }
         );
         assert_eq!(
             primary_action(&row(failed())),
-            ForwardsUiEvent::Restart(ForwardId("a".into()))
+            PrimaryAction::Command {
+                id: labonair_forwards::command_ids::START,
+                args: serde_json::json!({"host": "h", "forward": "a"}),
+            }
         );
         let mut r = row(ForwardState::Active);
         r.info.spec.target_port = 5432;
         assert_eq!(
             primary_action(&r),
-            ForwardsUiEvent::CopyAddress("127.0.0.1:8080".into())
+            PrimaryAction::Command {
+                id: labonair_forwards::command_ids::COPY_ADDRESS,
+                args: serde_json::json!({"forward": "a"}),
+            }
         );
     }
 }

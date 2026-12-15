@@ -9,6 +9,8 @@ name = "labonair_panel_git_graph"
 path = "src/panel_git_graph.rs"
 
 [dependencies]
+labonair-util = { path = "../util" }
+labonair-problems = { path = "../problems" }
 gpui = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
@@ -16,6 +18,13 @@ labonair-theme = { path = "../theme" }
 labonair-ui-kit = { path = "../ui-kit" }
 labonair-notifications = { path = "../notifications" }
 labonair-git = { path = "../git" }
+labonair-commands = { path = "../commands" }
+labonair-commands-core = { path = "../commands-core" }
+serde_json = { workspace = true }
 
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }
+labonair-commands = { path = "../commands", features = ["test-support"] }
+
+[lints]
+workspace = true

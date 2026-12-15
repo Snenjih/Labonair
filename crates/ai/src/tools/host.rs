@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Snenjih
 
 //! [`ToolHost`] — the filesystem + shell services the AI tools run against
-//! (T11-004). The default [`NativeHost`] delegates to the standalone
+//!. The default [`NativeHost`] delegates to the standalone
 //! `labonair-filesystem` service and runs shell commands via
 //! `std::process::Command` with a timeout, off any UI thread.
 
@@ -67,7 +67,7 @@ pub trait ToolHost: Send + Sync {
     fn run_shell(&self, command: &str, cwd: Option<&str>, timeout: Duration) -> ShellOutput;
 }
 
-/// Largest file the read tool will return (matches the reference `AI_READ_CAP`).
+/// Largest file the read tool will return.
 pub const AI_READ_CAP: usize = 200 * 1024;
 
 /// Production [`ToolHost`] backed by the filesystem capability.
@@ -259,10 +259,7 @@ impl ToolHost for ScratchHost {
             let _ = std::fs::create_dir_all(p);
         }
         std::fs::write(path, content).map_err(|e| e.to_string())?;
-        self.writes
-            .lock()
-            .unwrap()
-            .insert(path.to_string(), content.to_string());
+        labonair_util::sync::lock(&self.writes).insert(path.to_string(), content.to_string());
         Ok(())
     }
 

@@ -11,10 +11,9 @@ use std::sync::Arc;
 use tokio::io::AsyncWriteExt;
 use tokio::process::Command as TokioCommand;
 
-/// The exact error string the local codepath already produces when `git`
-/// isn't on PATH (`Command::spawn`'s `io::ErrorKind::NotFound`) — the
-/// frontend already special-cases this string (`useGitStatus.ts`), so the
-/// remote path re-uses it verbatim instead of inventing a second message.
+/// The exact error string the local codepath produces when `git` isn't on PATH
+/// (`Command::spawn`'s `io::ErrorKind::NotFound`). Callers match on it, so the
+/// remote path re-uses it verbatim.
 pub(crate) const GIT_NOT_INSTALLED: &str = "git is not installed or not in PATH";
 
 /// Runs git either against a local working directory or, via an existing
@@ -451,7 +450,7 @@ async fn run_remote_script(
     session_id: &str,
     script: &str,
 ) -> Result<(Vec<u8>, Vec<u8>, i32), String> {
-    if let Some(result) = run_hosted_script(session_id, script, None).await {
+    if let Some(result) = run_hosted_script(ssh_state, session_id, script, None).await {
         return result;
     }
     let emit_connection_lost = |reason: &str| {
@@ -500,12 +499,8 @@ async fn run_remote_script(
         e
     };
 
-    // One `.wait()` loop interleaves stdout/stderr as they arrive off the same
-    // message stream, mirroring `ssh/exec.rs::ssh_exec_command` and
-    // `sftp/worker.rs::compute_remote_md5` — replaces the old sequential
-    // `read_to_end(stdout)` then `stderr().read_to_end()` pattern, which risked
-    // stalling if the remote process filled its stderr flow-control window
-    // while stdout was still draining.
+    // One `.wait()` loop interleaves stdout and stderr: draining one stream to
+    // the end first can stall once the other fills its flow-control window.
     let exec_via = |shell: &'static str, flag: &'static str| {
         let session = session.clone();
         let cmd = format!("{shell} {flag} {}", shell_quote(script));
@@ -565,7 +560,9 @@ async fn run_remote_script_with_stdin(
     script: &str,
     stdin_bytes: &[u8],
 ) -> Result<(Vec<u8>, Vec<u8>, i32), String> {
-    if let Some(result) = run_hosted_script(session_id, script, Some(stdin_bytes.to_vec())).await {
+    if let Some(result) =
+        run_hosted_script(ssh_state, session_id, script, Some(stdin_bytes.to_vec())).await
+    {
         return result;
     }
     let emit_connection_lost = |reason: &str| {
@@ -669,12 +666,14 @@ async fn run_remote_script_with_stdin(
 /// in-process session map: run the script through the host, with the same
 /// `bash -lc` then `sh -c` fallback. `None` = not a hosted session.
 async fn run_hosted_script(
+    state: &SshState,
     session_id: &str,
     script: &str,
     stdin: Option<Vec<u8>>,
 ) -> Option<Result<(Vec<u8>, Vec<u8>, i32), String>> {
     let via = |shell: &str, flag: &str| format!("{shell} {flag} {}", shell_quote(script));
     let attempt = match labonair_ssh_transport::hosted::try_exec(
+        state,
         session_id,
         via("bash", "-lc"),
         stdin.clone(),
@@ -685,7 +684,8 @@ async fn run_hosted_script(
         Err(error) => return Some(Err(error)),
     };
     if attempt.2 == 127 && shell_missing(&attempt.1, "bash") {
-        return labonair_ssh_transport::hosted::try_exec(session_id, via("sh", "-c"), stdin).await;
+        return labonair_ssh_transport::hosted::try_exec(state, session_id, via("sh", "-c"), stdin)
+            .await;
     }
     Some(Ok(attempt))
 }
@@ -699,8 +699,7 @@ fn shell_missing(stderr: &[u8], shell: &str) -> bool {
 }
 
 /// Maps a non-zero-exit remote failure to the same error strings the local
-/// codepath produces, so the frontend's existing string-based handling
-/// (`useGitStatus.ts`'s "git not installed" branch) fires unchanged.
+/// codepath produces, so string-based handling in callers works for both.
 fn normalize_git_error(exit_code: i32, stderr: &str) -> String {
     if looks_like_missing_git(exit_code, stderr.as_bytes()) {
         return GIT_NOT_INSTALLED.to_string();

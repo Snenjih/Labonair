@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Snenjih
 
-//! Snippet execution host contract (R08-003).
+//! Snippet execution host contract.
 //!
 //! The Snippets panel lives in `labonair-panel-snippets`. To run a snippet it
 //! needs exactly four things from the surrounding application: inject text into
-//! the active terminal, open a local terminal running a command, open an SSH
+//! a resolved terminal pane, open a local terminal running a command, open an SSH
 //! terminal running a command, and look up the active SSH session id for a
 //! host (silent runs).
 //!
@@ -19,9 +19,9 @@ use std::rc::Rc;
 
 use gpui::{App, Window};
 
-type InjectFn = Rc<dyn Fn(&str, &mut App)>;
-type RunLocalFn = Rc<dyn Fn(Option<String>, String, &mut Window, &mut App)>;
-type RunSshTerminalFn = Rc<dyn Fn(String, String, &mut Window, &mut App)>;
+type InjectFn = Rc<dyn Fn(&str, &str, &mut App) -> Result<(), String>>;
+type RunLocalFn = Rc<dyn Fn(Option<String>, String, &mut Window, &mut App) -> Option<String>>;
+type RunSshTerminalFn = Rc<dyn Fn(String, String, &mut Window, &mut App) -> Option<String>>;
 type SshSessionForHostFn = Rc<dyn Fn(&str, &App) -> Option<String>>;
 
 /// Narrow composition contract between the Snippets panel and its host.
@@ -41,9 +41,9 @@ impl SnippetExecutionHost {
     /// Build a host from its four intent callbacks. The composition root wires
     /// these to the active Workspace entity.
     pub fn new(
-        inject: impl Fn(&str, &mut App) + 'static,
-        run_local: impl Fn(Option<String>, String, &mut Window, &mut App) + 'static,
-        run_ssh_terminal: impl Fn(String, String, &mut Window, &mut App) + 'static,
+        inject: impl Fn(&str, &str, &mut App) -> Result<(), String> + 'static,
+        run_local: impl Fn(Option<String>, String, &mut Window, &mut App) -> Option<String> + 'static,
+        run_ssh_terminal: impl Fn(String, String, &mut Window, &mut App) -> Option<String> + 'static,
         ssh_session_for_host: impl Fn(&str, &App) -> Option<String> + 'static,
     ) -> Self {
         Self {
@@ -57,12 +57,22 @@ impl SnippetExecutionHost {
     /// A host that does nothing. Useful for headless views and tests that
     /// never exercise a run.
     pub fn disconnected() -> Self {
-        Self::new(|_, _| {}, |_, _, _, _| {}, |_, _, _, _| {}, |_, _| None)
+        Self::new(
+            |_, _, _| Err("snippet execution host is unavailable".to_string()),
+            |_, _, _, _| None,
+            |_, _, _, _| None,
+            |_, _| None,
+        )
     }
 
-    /// Append `command` to the active terminal (inject mode).
-    pub fn inject_into_active_terminal(&self, command: &str, cx: &mut App) {
-        (self.inject)(command, cx);
+    /// Append `command` to the resolved terminal pane (insert mode).
+    pub fn inject_into_terminal(
+        &self,
+        pane_id: &str,
+        command: &str,
+        cx: &mut App,
+    ) -> Result<(), String> {
+        (self.inject)(pane_id, command, cx)
     }
 
     /// Open a local terminal tab (optionally rooted at `cwd`) running `command`.
@@ -72,8 +82,8 @@ impl SnippetExecutionHost {
         command: String,
         window: &mut Window,
         cx: &mut App,
-    ) {
-        (self.run_local)(cwd, command, window, cx);
+    ) -> Option<String> {
+        (self.run_local)(cwd, command, window, cx)
     }
 
     /// Open an SSH terminal tab to `host_id` running `command`.
@@ -83,8 +93,8 @@ impl SnippetExecutionHost {
         command: String,
         window: &mut Window,
         cx: &mut App,
-    ) {
-        (self.run_ssh_terminal)(host_id, command, window, cx);
+    ) -> Option<String> {
+        (self.run_ssh_terminal)(host_id, command, window, cx)
     }
 
     /// The active SSH session id for `host_id`, if a terminal tab is connected
@@ -107,33 +117,40 @@ mod tests {
             SnippetExecutionHost::new(
                 {
                     let seen = seen.clone();
-                    move |c, _| seen.borrow_mut().push(format!("inject:{c}"))
+                    move |pane, command, _| {
+                        seen.borrow_mut().push(format!("inject:{pane}:{command}"));
+                        Ok(())
+                    }
                 },
                 {
                     let seen = seen.clone();
-                    move |_, c, _, _| seen.borrow_mut().push(format!("local:{c}"))
+                    move |_, c, _, _| {
+                        seen.borrow_mut().push(format!("local:{c}"));
+                        Some("local-run".to_string())
+                    }
                 },
-                |_, _, _, _| {},
+                |_, _, _, _| None,
                 |host, _| (host == "h1").then(|| "sess-1".to_string()),
             )
         };
 
         cx.update(|cx| {
-            host.inject_into_active_terminal("echo hi", cx);
+            host.inject_into_terminal("pane-1", "echo hi", cx)
+                .expect("injected into terminal");
             assert_eq!(
                 host.ssh_session_for_host("h1", cx).as_deref(),
                 Some("sess-1")
             );
             assert_eq!(host.ssh_session_for_host("other", cx), None);
         });
-        assert_eq!(seen.borrow().as_slice(), ["inject:echo hi"]);
+        assert_eq!(seen.borrow().as_slice(), ["inject:pane-1:echo hi"]);
     }
 
     #[gpui::test]
-    fn disconnected_is_inert(cx: &mut gpui::TestAppContext) {
+    fn disconnected_rejects_injection(cx: &mut gpui::TestAppContext) {
         let host = SnippetExecutionHost::disconnected();
         cx.update(|cx| {
-            host.inject_into_active_terminal("x", cx);
+            assert!(host.inject_into_terminal("pane-1", "x", cx).is_err());
             assert_eq!(host.ssh_session_for_host("h", cx), None);
         });
     }

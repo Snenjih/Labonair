@@ -10,43 +10,45 @@
 use std::ops::Range;
 
 use gpui::SharedString;
-use labonair_command_palette_core::{
-    CommandContext, CommandId, CommandSubmenu, PaletteAction, SubmenuAction, SubmenuItem,
-    SubmenuSnapshot,
-};
+use labonair_command_palette_core::{CommandSubmenu, SubmenuAction, SubmenuItem, SubmenuSnapshot};
+use labonair_commands_core::{CommandContext, CommandId, CommandTarget, PreviewRequest};
 use labonair_ui_kit::IconName;
+use serde_json::Value;
 
-use crate::fuzzy::Matcher;
 use crate::learning::LearningProfile;
 use crate::model::{icon_for, Command, PaletteData};
 use crate::smart_search::{self, PaletteMode, SearchIndex, SmartMatch, SmartQuery};
-use crate::KeybindDisplay;
+use labonair_command_palette_core::KeybindDisplay;
+use labonair_util::fuzzy::Matcher;
 
 /// What activating a row does.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum RowKey {
-    /// Run a registered command.
-    Command(CommandId),
-    /// Open a sub-page.
-    Navigate(CommandSubmenu),
-    /// Multi-step pick: open `submenu`, remembering `carry`.
+    /// Run a registered command with arguments.
+    Run {
+        id: CommandId,
+        args: Value,
+        target: CommandTarget,
+    },
+    /// Multi-step pick: open `submenu`, remembering earlier picks.
     Drill {
         submenu: CommandSubmenu,
-        carry: String,
+        carry: Vec<String>,
     },
-    /// Owner action: close and hand it to the composition root.
-    Action(PaletteAction),
 }
 
 impl RowKey {
     pub(crate) fn from_action(action: &SubmenuAction) -> Self {
         match action {
-            SubmenuAction::RunCommand(id) => Self::Command(*id),
+            SubmenuAction::Run { id, args, target } => Self::Run {
+                id: *id,
+                args: args.clone(),
+                target: target.clone(),
+            },
             SubmenuAction::Drill { submenu, carry } => Self::Drill {
                 submenu: *submenu,
                 carry: carry.clone(),
             },
-            SubmenuAction::Owner(action) => Self::Action(action.clone()),
         }
     }
 }
@@ -85,7 +87,7 @@ pub(crate) struct PaletteRow {
     pub key: RowKey,
     pub secondary: Option<Secondary>,
     /// Emitted while the row is highlighted (live preview).
-    pub preview: Option<PaletteAction>,
+    pub preview: Option<PreviewRequest>,
     pub icon: Option<IconName>,
     pub title: SharedString,
     pub title_ranges: Vec<Range<usize>>,
@@ -109,7 +111,7 @@ pub(crate) struct PageRows {
 pub(crate) struct RowContext<'a> {
     pub data: &'a PaletteData,
     pub query: &'a str,
-    pub carry: Option<&'a str>,
+    pub carry: Option<&'a [String]>,
     pub mode: PaletteMode,
     pub search_index: Option<&'a SearchIndex>,
     pub learning: &'a LearningProfile,
@@ -124,6 +126,11 @@ pub(crate) struct RowContext<'a> {
 }
 
 const NO_RESULTS: &str = "No results found. Press Escape to clear the search.";
+
+enum RootCandidate<'a> {
+    Command(&'a Command),
+    Page(&'a SubmenuSnapshot),
+}
 
 /// Breadcrumb label of a page.
 pub(crate) fn page_title(data: &PaletteData, page: Option<CommandSubmenu>) -> SharedString {
@@ -169,33 +176,69 @@ fn command_row(
     cx: &RowContext,
 ) -> PaletteRow {
     PaletteRow {
-        key: command
-            .sub_page
-            .map(RowKey::Navigate)
-            .unwrap_or(RowKey::Command(command.id)),
+        key: RowKey::Run {
+            id: command.id,
+            args: Value::Null,
+            target: labonair_commands_core::CommandTarget::default(),
+        },
         secondary: None,
         preview: None,
         icon: Some(command.icon),
         title: command.title.clone().into(),
         title_ranges,
-        subtitle: command
-            .sub_page
-            .and_then(|page| count_subtitle(cx.data, page)),
+        subtitle: None,
         section,
         keys: cx
             .display
             .keys_for(command.id, command.default_binding.as_deref()),
         badge: (cx.toggle_state)(command.id).map(|on| if on { Badge::On } else { Badge::Off }),
-        has_sub: command.sub_page.is_some(),
+        has_sub: false,
         recent,
     }
 }
 
 /// `"3 open"` for pages whose owner declared a count noun.
-fn count_subtitle(data: &PaletteData, page: CommandSubmenu) -> Option<SharedString> {
-    let snapshot = data.submenus.get(page)?;
-    let label = snapshot.descriptor.count_label.as_ref()?;
-    Some(format!("{} {label}", snapshot.items.len()).into())
+fn page_root_row(snapshot: &SubmenuSnapshot, title_ranges: Vec<Range<usize>>) -> PaletteRow {
+    let descriptor = &snapshot.descriptor;
+    PaletteRow {
+        key: RowKey::Drill {
+            submenu: descriptor.submenu,
+            carry: Vec::new(),
+        },
+        secondary: None,
+        preview: None,
+        icon: Some(icon_for(descriptor.icon)),
+        title: descriptor.title.clone().into(),
+        title_ranges,
+        subtitle: descriptor
+            .count_label
+            .as_ref()
+            .map(|label| format!("{} {label}", snapshot.items.len()).into()),
+        section: descriptor.section.clone().into(),
+        keys: Vec::new(),
+        badge: None,
+        has_sub: true,
+        recent: false,
+    }
+}
+
+fn root_page_descriptors(data: &PaletteData) -> Vec<&SubmenuSnapshot> {
+    let nested: std::collections::HashSet<_> = data
+        .submenus
+        .iter()
+        .flat_map(|snapshot| snapshot.items.iter())
+        .filter_map(|item| match &item.action {
+            SubmenuAction::Drill { submenu, .. } => Some(*submenu),
+            SubmenuAction::Run { .. } => None,
+        })
+        .collect();
+    data.submenus
+        .iter()
+        .filter(|snapshot| {
+            snapshot.descriptor.submenu != CommandSubmenu::RecentHosts
+                && !nested.contains(&snapshot.descriptor.submenu)
+        })
+        .collect()
 }
 
 fn root_rows(cx: &RowContext) -> PageRows {
@@ -231,14 +274,8 @@ fn root_rows(cx: &RowContext) -> PageRows {
     let listed: Vec<CommandId> = rows
         .iter()
         .filter_map(|row| match &row.key {
-            RowKey::Command(id) => Some(*id),
-            RowKey::Navigate(page) => cx
-                .data
-                .commands
-                .iter()
-                .find(|command| command.sub_page == Some(*page))
-                .map(|command| command.id),
-            _ => None,
+            RowKey::Run { id, .. } => Some(*id),
+            RowKey::Drill { .. } => None,
         })
         .collect();
     match cx.mode {
@@ -252,7 +289,8 @@ fn root_rows(cx: &RowContext) -> PageRows {
             } else {
                 Default::default()
             };
-            let mut scored: Vec<(SmartMatch, f64, usize, &Command)> = Vec::new();
+            let pages = root_page_descriptors(cx.data);
+            let mut scored: Vec<(SmartMatch, f64, usize, RootCandidate<'_>)> = Vec::new();
             let mut scratch = smart_search::SmartScratch::default();
             for (index, command) in cx.data.commands.iter().enumerate() {
                 if !command.is_available_in(cx.context) || listed.contains(&command.id) {
@@ -270,7 +308,31 @@ fn root_rows(cx: &RowContext) -> PageRows {
                         score,
                         boosts.get(command.id.action_name()).copied().unwrap_or(0.0),
                         index,
-                        command,
+                        RootCandidate::Command(command),
+                    ));
+                }
+            }
+            for (index, snapshot) in pages.iter().enumerate() {
+                let descriptor = &snapshot.descriptor;
+                let subtitle = descriptor
+                    .count_label
+                    .as_ref()
+                    .map(|label| format!("{} {label}", snapshot.items.len()));
+                let document = smart_search::SearchDocument::new(
+                    &descriptor.title,
+                    &descriptor.aliases,
+                    &descriptor.search_terms,
+                    subtitle.as_deref(),
+                    Some(&descriptor.section),
+                );
+                if let Some(score) =
+                    smart_search::rank_with_scratch(&document, &query, &mut scratch)
+                {
+                    scored.push((
+                        score,
+                        0.0,
+                        cx.data.commands.len() + index,
+                        RootCandidate::Page(snapshot),
                     ));
                 }
             }
@@ -280,20 +342,28 @@ fn root_rows(cx: &RowContext) -> PageRows {
                     .then_with(|| a.0.compare_details(&b.0))
                     .then_with(|| a.2.cmp(&b.2))
             });
-            rows.extend(scored.into_iter().map(|(score, _, _, command)| {
-                command_row(
-                    command,
-                    command.section.clone().into(),
-                    false,
-                    score.title_ranges,
-                    cx,
-                )
-            }));
+            rows.extend(
+                scored
+                    .into_iter()
+                    .map(|(score, _, _, candidate)| match candidate {
+                        RootCandidate::Command(command) => command_row(
+                            command,
+                            command.section.clone().into(),
+                            false,
+                            score.title_ranges,
+                            cx,
+                        ),
+                        RootCandidate::Page(snapshot) => {
+                            page_root_row(snapshot, score.title_ranges)
+                        }
+                    }),
+            );
         }
         PaletteMode::Legacy(mode) => {
             let mut matcher = Matcher::new(mode, cx.query);
             let mut parts: Vec<&str> = Vec::new();
-            let mut scored: Vec<(i64, usize, &Command)> = Vec::new();
+            let pages = root_page_descriptors(cx.data);
+            let mut scored: Vec<(i64, usize, RootCandidate<'_>)> = Vec::new();
             for (index, command) in cx.data.commands.iter().enumerate() {
                 if !command.is_available_in(cx.context) || listed.contains(&command.id) {
                     continue;
@@ -303,18 +373,33 @@ fn root_rows(cx: &RowContext) -> PageRows {
                 parts.push(&command.section);
                 parts.extend(command.aliases.iter().map(String::as_str));
                 if let Some(score) = matcher.score(&parts) {
-                    scored.push((score, index, command));
+                    scored.push((score, index, RootCandidate::Command(command)));
+                }
+            }
+            for (index, snapshot) in pages.iter().enumerate() {
+                parts.clear();
+                parts.push(&snapshot.descriptor.title);
+                parts.push(&snapshot.descriptor.section);
+                parts.extend(snapshot.descriptor.aliases.iter().map(String::as_str));
+                parts.extend(snapshot.descriptor.search_terms.iter().map(String::as_str));
+                if let Some(score) = matcher.score(&parts) {
+                    scored.push((
+                        score,
+                        cx.data.commands.len() + index,
+                        RootCandidate::Page(snapshot),
+                    ));
                 }
             }
             scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
-            rows.extend(scored.into_iter().map(|(_, _, command)| {
-                command_row(
+            rows.extend(scored.into_iter().map(|(_, _, candidate)| match candidate {
+                RootCandidate::Command(command) => command_row(
                     command,
                     command.section.clone().into(),
                     false,
                     Vec::new(),
                     cx,
-                )
+                ),
+                RootCandidate::Page(snapshot) => page_root_row(snapshot, Vec::new()),
             }));
         }
     }
@@ -419,7 +504,7 @@ fn submenu_rows(submenu: CommandSubmenu, cx: &RowContext) -> PageRows {
         .data
         .dynamic_rows
         .as_ref()
-        .map(|hook| (hook.0)(submenu, cx.carry.unwrap_or(""), cx.query))
+        .map(|hook| (hook.0)(submenu, cx.carry.unwrap_or_default(), cx.query))
         .unwrap_or_default();
 
     let empty = if items.is_empty() && dynamic.is_empty() {
@@ -475,7 +560,7 @@ fn submenu_rows(submenu: CommandSubmenu, cx: &RowContext) -> PageRows {
         }),
         PaletteMode::Legacy(_) => {
             scored.sort_by(|a, b| b.1.cmp(&a.1).then(a.2.cmp(&b.2)));
-            // Legacy mode retains its established owner-section grouping.
+            // The strict matcher modes keep owner-section grouping.
             scored.sort_by_key(|(_, _, _, item)| item.section.is_none());
         }
     }
@@ -498,35 +583,42 @@ fn submenu_rows(submenu: CommandSubmenu, cx: &RowContext) -> PageRows {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use labonair_command_palette_core::{
-        CommandDescriptor, CommandIcon, SubmenuDescriptor, SubmenuRegistry,
-    };
+    use labonair_command_palette_core::{SubmenuDescriptor, SubmenuRegistry};
+    use labonair_commands_core::{CommandDescriptor, CommandIcon};
 
     fn commands() -> Vec<Command> {
-        vec![
-            Command::from_descriptor(CommandDescriptor::new(
-                CommandId::NewTerminalTab,
+        [
+            CommandDescriptor::new(
+                CommandId::new("tab::NewTerminal"),
                 "New Terminal Tab",
                 "Layout",
-            )),
-            Command::from_descriptor(
-                CommandDescriptor::new(CommandId::SplitRight, "Split Pane Right", "Layout")
-                    .with_contexts(&[CommandContext::Terminal]),
             ),
-            Command::from_descriptor(
-                CommandDescriptor::new(CommandId::GoToSymbol, "Go to Symbol", "Editor")
-                    .with_contexts(&[CommandContext::Editor]),
-            ),
-            Command::from_descriptor(
-                CommandDescriptor::new(CommandId::SwitchTab, "Switch Tab…", "Tabs")
-                    .with_submenu(CommandSubmenu::Tabs),
-            ),
+            CommandDescriptor::new(
+                CommandId::new("pane::SplitRight"),
+                "Split Pane Right",
+                "Layout",
+            )
+            .with_contexts(&[CommandContext::Terminal]),
+            CommandDescriptor::new(
+                CommandId::new("editor::GoToSymbol"),
+                "Go to Symbol",
+                "Editor",
+            )
+            .with_contexts(&[CommandContext::Editor]),
+            CommandDescriptor::new(CommandId::new("tab::Switch"), "Switch Tab…", "Tabs")
+                .without_palette_row(),
         ]
+        .into_iter()
+        .filter(CommandDescriptor::appears_in_palette)
+        .map(Command::from_descriptor)
+        .collect()
     }
 
     fn tabs_snapshot() -> SubmenuSnapshot {
         SubmenuSnapshot {
             descriptor: SubmenuDescriptor::new("tabs", "Open Tabs", CommandSubmenu::Tabs)
+                .with_section("Tabs")
+                .with_aliases(&["Switch Tab"])
                 .with_icon(CommandIcon::Terminal)
                 .with_empty_hint("No tabs open")
                 .with_count_label("open"),
@@ -534,12 +626,20 @@ mod tests {
                 SubmenuItem::new(
                     "1",
                     "alpha",
-                    SubmenuAction::Owner(PaletteAction::new("workspace", "switch-tab")),
+                    SubmenuAction::Run {
+                        id: CommandId::new("tab::Select"),
+                        args: serde_json::json!({"id": "1"}),
+                        target: labonair_commands_core::CommandTarget::default(),
+                    },
                 ),
                 SubmenuItem::new(
                     "2",
                     "beta",
-                    SubmenuAction::Owner(PaletteAction::new("workspace", "switch-tab")),
+                    SubmenuAction::Run {
+                        id: CommandId::new("tab::Select"),
+                        args: serde_json::json!({"id": "2"}),
+                        target: labonair_commands_core::CommandTarget::default(),
+                    },
                 )
                 .with_section("Pinned")
                 .active(true),
@@ -568,7 +668,7 @@ mod tests {
             data,
             query,
             carry: None,
-            mode: PaletteMode::Legacy(crate::fuzzy::SearchMode::Contains),
+            mode: PaletteMode::Legacy(labonair_util::fuzzy::SearchMode::Contains),
             search_index: None,
             learning: LEARNING.get_or_init(LearningProfile::default),
             personalize: false,
@@ -589,7 +689,7 @@ mod tests {
     fn root_filters_by_context_and_query() {
         let (data, display) = (data(), KeybindDisplay::default());
         let home = build_page(None, &ctx(&data, &display, "", None));
-        assert_eq!(titles(&home), ["New Terminal Tab", "Switch Tab…"]);
+        assert_eq!(titles(&home), ["New Terminal Tab", "Open Tabs"]);
         let term = build_page(
             None,
             &ctx(
@@ -606,24 +706,48 @@ mod tests {
     }
 
     #[test]
-    fn root_row_for_a_submenu_navigates_and_shows_the_owner_count() {
+    fn a_page_root_row_comes_from_the_submenu_descriptor() {
         let (data, display) = (data(), KeybindDisplay::default());
         let rows = build_page(None, &ctx(&data, &display, "switch", None));
         let row = &rows.rows[0];
-        assert_eq!(row.key, RowKey::Navigate(CommandSubmenu::Tabs));
+        assert_eq!(
+            row.key,
+            RowKey::Drill {
+                submenu: CommandSubmenu::Tabs,
+                carry: Vec::new(),
+            }
+        );
         assert!(row.has_sub);
         assert_eq!(row.subtitle.as_ref().map(|s| s.as_ref()), Some("2 open"));
+        assert_eq!(row.title, "Open Tabs");
+        assert_eq!(row.section, "Tabs");
+    }
+
+    #[test]
+    fn a_row_carries_a_command_id_and_arguments() {
+        let (data, display) = (data(), KeybindDisplay::default());
+        let rows = build_page(Some(CommandSubmenu::Tabs), &ctx(&data, &display, "", None));
+        assert_eq!(
+            rows.rows[0].key,
+            RowKey::Run {
+                id: CommandId::new("tab::Select"),
+                args: serde_json::json!({"id": "2"}),
+                target: labonair_commands_core::CommandTarget::default(),
+            }
+        );
     }
 
     #[test]
     fn recents_lead_the_root_only_for_an_empty_query() {
         let (data, display) = (data(), KeybindDisplay::default());
-        let recent = [CommandId::SwitchTab, CommandId::SplitRight];
+        let recent = [
+            CommandId::new("tab::NewTerminal"),
+            CommandId::new("pane::SplitRight"),
+        ];
         let mut c = ctx(&data, &display, "", None);
         c.recent = Some(&recent);
         let rows = build_page(None, &c);
-        // `SplitRight` needs a terminal context, so only SwitchTab leads.
-        assert_eq!(rows.rows[0].title, "Switch Tab…");
+        assert_eq!(rows.rows[0].title, "New Terminal Tab");
         assert_eq!(rows.rows[0].section, "Recently Used");
         let mut c = ctx(&data, &display, "new", None);
         c.recent = Some(&recent);
@@ -634,10 +758,23 @@ mod tests {
     }
 
     #[test]
-    fn toggle_state_becomes_a_badge() {
-        let (data, display) = (data(), KeybindDisplay::default());
-        let mut c = ctx(&data, &display, "new terminal", None);
-        c.toggle_state = &|id| (id == CommandId::NewTerminalTab).then_some(true);
+    fn toggle_state_is_shown_as_on_or_off_in_the_palette() {
+        let mut data = data();
+        let id = CommandId::new("view::ToggleDimInactivePanes");
+        data.commands
+            .push(Command::from_descriptor(CommandDescriptor::new(
+                id,
+                "Toggle: Dim Inactive Panes",
+                "View",
+            )));
+        let display = KeybindDisplay::default();
+        let off = |command| (command == id).then_some(false);
+        let mut c = ctx(&data, &display, "dim inactive", None);
+        c.toggle_state = &off;
+        assert_eq!(build_page(None, &c).rows[0].badge, Some(Badge::Off));
+
+        let on = |command| (command == id).then_some(true);
+        c.toggle_state = &on;
         assert_eq!(build_page(None, &c).rows[0].badge, Some(Badge::On));
     }
 
@@ -707,7 +844,7 @@ mod tests {
                     "Alpha",
                     SubmenuAction::Drill {
                         submenu: CommandSubmenu::ForwardsQuick,
-                        carry: "a".into(),
+                        carry: vec!["a".into()],
                     },
                 )],
             })
@@ -717,14 +854,19 @@ mod tests {
             dynamic_rows: Some(crate::DynamicRows(std::rc::Rc::new(|_, carry, query| {
                 vec![SubmenuItem::new(
                     "dyn",
-                    format!("dynamic {carry} {query}"),
-                    SubmenuAction::RunCommand(CommandId::Find),
+                    format!("dynamic {} {query}", carry.join("/")),
+                    SubmenuAction::Run {
+                        id: CommandId::new("search::Toggle"),
+                        args: Value::Null,
+                        target: labonair_commands_core::CommandTarget::default(),
+                    },
                 )]
             }))),
             ..PaletteData::default()
         };
         let mut c = ctx(&data, &display, "", None);
-        c.carry = Some("host-1");
+        let carry = vec!["host-1".to_string()];
+        c.carry = Some(&carry);
         let rows = build_page(Some(CommandSubmenu::Hosts), &c);
         assert_eq!(titles(&rows), ["dynamic host-1 ", "Alpha"]);
         assert!(!rows.rows[0].has_sub && rows.rows[1].has_sub);
@@ -732,7 +874,7 @@ mod tests {
             rows.rows[1].key,
             RowKey::Drill {
                 submenu: CommandSubmenu::ForwardsQuick,
-                carry: "a".into()
+                carry: vec!["a".into()]
             }
         );
     }
@@ -742,7 +884,7 @@ mod tests {
         let display = KeybindDisplay::default();
         let mut data = data();
         data.commands.push(Command::from_descriptor(
-            CommandDescriptor::new(CommandId::Find, "Search", "Search")
+            CommandDescriptor::new(CommandId::new("search::Toggle"), "Search", "Search")
                 .with_search_terms(&["find in files", "grep"]),
         ));
         let search = SearchIndex::from_data(&data);
@@ -765,15 +907,23 @@ mod tests {
         let data = PaletteData {
             commands: vec![
                 Command::from_descriptor(
-                    CommandDescriptor::new(CommandId::NewTerminalTab, "New Terminal", "Terminal")
-                        .with_search_terms(&["shell"]),
+                    CommandDescriptor::new(
+                        CommandId::new("tab::NewTerminal"),
+                        "New Terminal",
+                        "Terminal",
+                    )
+                    .with_search_terms(&["shell"]),
                 ),
                 Command::from_descriptor(
-                    CommandDescriptor::new(CommandId::SplitRight, "Split Pane", "Layout")
-                        .with_search_terms(&["shell"]),
+                    CommandDescriptor::new(
+                        CommandId::new("pane::SplitRight"),
+                        "Split Pane",
+                        "Layout",
+                    )
+                    .with_search_terms(&["shell"]),
                 ),
                 Command::from_descriptor(CommandDescriptor::new(
-                    CommandId::GoToSymbol,
+                    CommandId::new("editor::GoToSymbol"),
                     "Shell",
                     "Terminal",
                 )),
@@ -782,7 +932,7 @@ mod tests {
         };
         let search = SearchIndex::from_data(&data);
         let mut profile = LearningProfile::default();
-        profile.record(CommandId::SplitRight, "shell", None, 1_000);
+        profile.record(CommandId::new("pane::SplitRight"), "shell", None, 1_000);
         let mut c = ctx(&data, &display, "shell", None);
         c.mode = PaletteMode::Smart;
         c.search_index = Some(&search);
@@ -797,9 +947,12 @@ mod tests {
     }
 
     #[test]
-    fn smart_suggestions_respect_visibility_limit_and_deduplicate_subpages() {
+    fn smart_suggestions_respect_visibility_limit_and_hide_navigators() {
         let (data, display) = (data(), KeybindDisplay::default());
-        let recent = [CommandId::SwitchTab, CommandId::NewTerminalTab];
+        let recent = [
+            CommandId::new("tab::Switch"),
+            CommandId::new("tab::NewTerminal"),
+        ];
         let search = SearchIndex::from_data(&data);
         let mut c = ctx(&data, &display, "", None);
         c.mode = PaletteMode::Smart;
@@ -808,7 +961,14 @@ mod tests {
         c.suggestion_limit = 1;
         let rows = build_page(None, &c);
         assert_eq!(rows.rows[0].section, "Suggested");
-        assert_eq!(rows.rows[0].key, RowKey::Navigate(CommandSubmenu::Tabs));
+        assert_eq!(
+            rows.rows[0].key,
+            RowKey::Run {
+                id: CommandId::new("tab::NewTerminal"),
+                args: Value::Null,
+                target: labonair_commands_core::CommandTarget::default(),
+            }
+        );
         assert_eq!(
             rows.rows
                 .iter()
@@ -816,10 +976,18 @@ mod tests {
                 .count(),
             1
         );
+        c.query = "switch";
+        let rows = build_page(None, &c);
         assert_eq!(
             rows.rows
                 .iter()
-                .filter(|row| row.key == RowKey::Navigate(CommandSubmenu::Tabs))
+                .filter(|row| matches!(
+                    row.key,
+                    RowKey::Drill {
+                        submenu: CommandSubmenu::Tabs,
+                        ..
+                    }
+                ))
                 .count(),
             1
         );

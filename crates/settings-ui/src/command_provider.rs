@@ -3,15 +3,18 @@
 
 //! Settings-UI-owned command execution contributions.
 
-use gpui::App;
-use labonair_command_palette_core::CommandId;
-use labonair_command_palette_runtime::CommandHandlerRegistry;
+use std::rc::Rc;
+
+use gpui::Task;
+use labonair_commands::{Commands, Handler};
+use labonair_commands_core::CommandRegistryError;
+use serde_json::Value;
 
 /// Register the settings window entry point owned by this UI sibling.
-pub fn register_handlers(registry: &mut CommandHandlerRegistry) {
-    registry
-        .register(CommandId::OpenSettings, |_window, cx: &mut App| {
-            super::open_settings_window(None, cx);
-        })
-        .expect("settings UI command handler must have a unique id");
+pub fn register_commands(commands: &mut Commands) -> Result<(), CommandRegistryError> {
+    let open: Handler = Rc::new(|_call, cx| {
+        super::open_settings_window(None, cx);
+        Task::ready(Ok(Value::Null))
+    });
+    commands.register(labonair_settings::command_provider::open_descriptor(), open)
 }

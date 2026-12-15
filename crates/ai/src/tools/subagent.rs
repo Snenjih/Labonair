@@ -1,13 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Snenjih
 
-//! Sub-agent registry + runner interface (T11-004).
+//! Sub-agent registry + runner interface.
 //!
-//! Port of `reference-src/src/modules/ai/agents/registry.ts` +
-//! `runSubagent.ts`. A sub-agent is an isolated, **read-only** helper with a
-//! fresh message history and a restricted toolset. The concrete runner (which
-//! actually calls a model) is injected so this crate stays free of an event
-//! loop; tests use [`NoopSubagentRunner`].
+//! A sub-agent is an isolated, **read-only** helper with a fresh message
+//! history and a restricted toolset. The concrete runner (which actually calls
+//! a model) is injected so this crate stays free of an event loop; tests use
+//! [`NoopSubagentRunner`].
 
 use super::registry::ToolContext;
 

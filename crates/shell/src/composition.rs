@@ -43,7 +43,6 @@ struct AppCompositionInner {
 /// This is a construction bundle, not a service facade: it exposes each
 /// concrete capability through an explicit accessor so a feature constructor
 /// can only be handed the one capability it needs, never the whole bundle
-/// (R08-006 — the old blanket `Deref<Target = AppCompositionInner>` is gone).
 #[derive(Clone)]
 pub struct AppComposition(Arc<AppCompositionInner>);
 
@@ -164,7 +163,13 @@ impl AppComposition {
 
     /// Starts the concrete background workers once at the composition root.
     pub fn spawn_workers(&self) {
-        if let Some(receiver) = self.0.worker_rx.lock().unwrap().take() {
+        if let Some(receiver) = self
+            .0
+            .worker_rx
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+        {
             let ssh = self.0.ssh.clone();
             let events = self.0.events.clone();
             let conflicts = self.0.transfer.conflicts.clone();

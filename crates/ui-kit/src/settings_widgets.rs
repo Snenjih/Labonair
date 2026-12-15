@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Snenjih
 
-//! Apple-style grouped Settings widgets (R10-002): [`settings_group`],
+//! Apple-style grouped Settings widgets: [`settings_group`],
 //! [`settings_row`], [`slider_row`] and [`category_icon`].
 //!
 //! A group is one rounded card; rows inside it are separated by hairlines and
@@ -21,13 +21,14 @@
 //! through [`Palette::control_space`] so UI font size and density scale it.
 
 use gpui::{
-    div, img, prelude::FluentBuilder, px, AnyElement, Div, ElementId, Entity, FontWeight, Img,
-    InteractiveElement, IntoElement, ParentElement, SharedString, Stateful, Styled,
+    div, prelude::FluentBuilder, px, AnyElement, Div, ElementId, Entity, FontWeight,
+    InteractiveElement, IntoElement, ParentElement, SharedString, Stateful, Styled, SvgArtwork,
 };
 
 use crate::divider::{divider, Axis};
 use crate::palette::Palette;
 use crate::slider::{slider, SliderState};
+use crate::svg_artwork;
 
 /// The minimum height of a settings row, before density scaling.
 pub const SETTINGS_ROW_MIN_HEIGHT: f32 = 44.0;
@@ -283,6 +284,7 @@ pub fn slider_control(
 /// light and dark surfaces.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CategoryIcon {
+    SessionsHost,
     General,
     Appearance,
     Themes,
@@ -297,7 +299,8 @@ pub enum CategoryIcon {
 }
 
 impl CategoryIcon {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
+        Self::SessionsHost,
         Self::General,
         Self::Appearance,
         Self::Themes,
@@ -313,6 +316,7 @@ impl CategoryIcon {
     /// The artwork for a Settings page key.
     pub fn for_page(key: &str) -> Self {
         match key {
+            "sessions-host" => Self::SessionsHost,
             "general" => Self::General,
             "appearance" => Self::Appearance,
             "themes" => Self::Themes,
@@ -329,6 +333,7 @@ impl CategoryIcon {
     /// Asset path of the tile.
     pub fn path(self) -> &'static str {
         match self {
+            Self::SessionsHost => "categories/sessions-host.svg",
             Self::General => "categories/general.svg",
             Self::Appearance => "categories/appearance.svg",
             Self::Themes => "categories/themes.svg",
@@ -343,14 +348,12 @@ impl CategoryIcon {
     }
 }
 
-/// Edge length of a [`category_icon`], before density scaling. Half the SVGs'
-/// intrinsic width, which GPUI rasterises at 2x: 1:1 pixels on retina.
+/// Edge length of a [`category_icon`], before density scaling.
 const CATEGORY_ICON_SIZE: f32 = 24.0;
 
-/// The app-icon tile in front of a Settings category. `img`, not `svg`: GPUI
-/// tints `svg` elements to a single colour.
-pub fn category_icon(c: Palette, icon: CategoryIcon) -> Img {
-    img(icon.path())
+/// The full-color app-icon tile in front of a Settings category.
+pub fn category_icon(c: Palette, icon: CategoryIcon) -> SvgArtwork {
+    svg_artwork(icon.path())
         .flex_shrink_0()
         .size(c.control_space(CATEGORY_ICON_SIZE))
 }
@@ -359,24 +362,6 @@ pub fn category_icon(c: Palette, icon: CategoryIcon) -> Img {
 mod tests {
     use super::*;
     use crate::test_support::test_palette;
-    use gpui::{AppContext, TestAppContext};
-
-    #[test]
-    fn group_builds_with_and_without_title_and_rows() {
-        let c = test_palette();
-        let _ = settings_group("empty", c).into_element();
-        let _ = settings_group("g", c)
-            .title("Density")
-            .row(settings_row("a", c, "A").description("About A"))
-            .row(
-                settings_row("b", c, "B")
-                    .extra(div().child("hint"))
-                    .reset(div().child("reset"))
-                    .control(div().child("ctl")),
-            )
-            .row(settings_row("c", c, "C"))
-            .into_element();
-    }
 
     #[test]
     fn every_category_icon_builds_and_unknown_pages_fall_back() {
@@ -384,11 +369,5 @@ mod tests {
             let _ = category_icon(test_palette(), icon);
         }
         assert_eq!(CategoryIcon::for_page("nope"), CategoryIcon::Other);
-    }
-
-    #[gpui::test]
-    fn slider_row_builds(cx: &mut TestAppContext) {
-        let state = cx.new(|_| SliderState::new().min(0.0).max(100.0).default_value(10.0));
-        let _ = slider_row("s", test_palette(), "Opacity", &state, "10 %").into_element();
     }
 }

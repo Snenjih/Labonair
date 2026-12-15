@@ -2,11 +2,10 @@
 // Copyright (C) 2026 Snenjih
 
 //! Live-bridge: lazy access to the *currently active* terminal's context
-//! (cwd + last N lines of the buffer) for the agent (T11-004).
+//! (cwd + last N lines of the buffer) for the agent.
 //!
-//! Port of `reference-src/src/modules/ai/lib/useAiLiveBridge.ts`'s `setLive`
-//! callbacks. The bridge is queried **on demand** (not snapshotted at message
-//! time) because the active tab can change while the agent is thinking.
+//! The bridge is queried **on demand** (not snapshotted at message time)
+//! because the active tab can change while the agent is thinking.
 
 /// The host-app hooks the agent uses to observe / drive the live UI.
 ///

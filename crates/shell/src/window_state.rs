@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Snenjih
 
-//! Minimal window position/size persistence (T04-003).
+//! Minimal window position/size persistence.
 //!
-//! The original app uses Tauri's `window-state` plugin to remember the main
-//! window's geometry across restarts. GPUI has no equivalent, so we persist a
+//! The main window's geometry is remembered across restarts. GPUI has no equivalent, so we persist a
 //! tiny JSON blob (`<data_dir>/labonair/window.json`) ourselves: the windowed
 //! bounds are restored on launch and re-saved whenever they change.
 //!
-//! This is deliberately small — full session persistence (open tabs, layout,
-//! panel state) lands in T14-001, which builds on top of this.
+//! This is deliberately small: it only stores the window bounds.
 
 use std::path::PathBuf;
 

@@ -92,12 +92,12 @@ pub fn revoke_agent_access(
     Ok(())
 }
 
-/// One granted (or previously-granted) tab, keyed by the frontend's numeric
-/// tab id (stringified) in `McpState::grants` — deliberately *not* keyed by
-/// `session_id`, since an SSH tab can rebind to a new `session_id` across a
-/// jump-host reconnect while remaining the same tab the user granted access
-/// to. The frontend re-pushes this (same `tab_id`, new `session_id`) on every
-/// reconnect so a grant never silently goes stale.
+/// One granted (or previously-granted) tab, keyed by the numeric tab id
+/// (stringified) in `McpState::grants`, deliberately *not* by `session_id`: an
+/// SSH tab can rebind to a new `session_id` across a jump-host reconnect while
+/// remaining the same tab the user granted access to. The grant is re-pushed
+/// (same `tab_id`, new `session_id`) on every reconnect so it never silently
+/// goes stale.
 #[derive(Clone, Default, serde::Serialize)]
 pub struct SessionGrant {
     pub tab_id: String,
@@ -211,14 +211,6 @@ fn build_status(state: &McpState, token: Option<String>) -> McpStatus {
     }
 }
 
-pub async fn mcp_get_status(
-    state: &McpState,
-    secrets: &labonair_secrets::SecretsState,
-) -> Result<McpStatus, String> {
-    let token = labonair_secrets::get_password(secrets, MCP_SERVICE, MCP_TOKEN_ACCOUNT)?;
-    Ok(build_status(state, token))
-}
-
 /// Enables or disables the MCP bridge. Enabling generates a bearer token on
 /// first use (persisted via the app's own secrets store, not SQLite — same
 /// rule the rest of the app follows for credentials) and starts the
@@ -257,21 +249,6 @@ pub async fn mcp_set_enabled(
     }
 }
 
-/// Regenerates the bearer token (invalidating any previously configured
-/// `claude mcp add` setup) and, if the bridge is currently enabled, restarts
-/// the listener so the new token takes effect immediately.
-pub async fn mcp_regenerate_token(
-    access: McpServerAccess,
-    state: &McpState,
-) -> Result<McpStatus, String> {
-    let token = generate_token();
-    labonair_secrets::store_password(&access.secrets, MCP_SERVICE, MCP_TOKEN_ACCOUNT, &token)?;
-    if state.enabled.load(Ordering::Relaxed) {
-        server::ensure_started(access, state.clone(), token.clone());
-    }
-    Ok(build_status(state, Some(token)))
-}
-
 /// Changes the port the bridge listens on. If currently enabled, restarts
 /// the listener immediately so the change takes effect without requiring a
 /// separate disable/enable cycle.
@@ -307,17 +284,19 @@ pub async fn mcp_set_auto_revoke_minutes(minutes: u32, state: &McpState) -> Resu
 /// *and* on every SSH reconnect (with the same `tab_id`, new `session_id`) so
 /// a grant never silently goes stale across a jump-host rebind. Refuses to
 /// grant an SSH tab whose host has "Block AI Agent Access" enabled.
-#[allow(clippy::too_many_arguments)]
 pub async fn mcp_set_session_grant(
-    tab_id: String,
-    session_id: String,
-    granted: bool,
-    label: String,
-    kind: SessionKind,
-    host_id: Option<String>,
+    request: labonair_mcp_core::SessionGrantRequest,
     hosts_db: &labonair_persistence::Database,
     state: &McpState,
 ) -> Result<(), String> {
+    let labonair_mcp_core::SessionGrantRequest {
+        tab_id,
+        session_id,
+        granted,
+        label,
+        kind,
+        host_id,
+    } = request;
     if granted {
         if let Some(hid) = &host_id {
             if host_blocks_agent_access(hosts_db, hid)? {
@@ -345,9 +324,9 @@ pub async fn mcp_set_session_grant(
     Ok(())
 }
 
-/// Completes a pending `open_tab`/`close_tab` request the frontend was asked
-/// to perform via the `mcp_open_tab_request`/`mcp_close_tab_request` events —
-/// see `server.rs`'s `open_tab`/`close_tab` tool implementations.
+/// Completes a pending `open_tab`/`close_tab` request raised through the
+/// `mcp_open_tab_request`/`mcp_close_tab_request` events; see `server.rs`'s
+/// `open_tab`/`close_tab` tool implementations.
 pub async fn mcp_tab_op_response(
     request_id: String,
     result: TabOpResult,
@@ -367,11 +346,10 @@ pub async fn mcp_tab_op_response(
 }
 
 /// Background sweep, started once at app startup regardless of whether the
-/// bridge is currently enabled (cheap no-op when `auto_revoke_minutes == 0`
-/// or there are no grants). Revokes any tab whose last grant/activity
-/// timestamp is older than the configured window and notifies the frontend
-/// via `mcp_grant_expired` so its local mirror (badge, context-menu checkbox)
-/// clears without waiting for the user to notice.
+/// bridge is currently enabled (cheap no-op when `auto_revoke_minutes == 0` or
+/// there are no grants). Revokes any tab whose last grant/activity timestamp is
+/// older than the configured window and sends `mcp_grant_expired` so the badge
+/// and context-menu checkbox clear.
 pub fn spawn_auto_revoke_sweeper(events: EventBus, state: McpState) {
     tokio::spawn(async move {
         loop {

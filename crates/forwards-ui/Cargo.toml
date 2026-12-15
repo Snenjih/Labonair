@@ -12,9 +12,15 @@ path = "src/lib.rs"
 gpui = { workspace = true }
 labonair-ssh = { path = "../ssh" }
 labonair-forwards = { path = "../forwards" }
+labonair-commands = { path = "../commands" }
+labonair-commands-core = { path = "../commands-core" }
+serde_json.workspace = true
 labonair-theme = { path = "../theme" }
 labonair-ui-kit = { path = "../ui-kit" }
 labonair-panel = { path = "../panel" }
 
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }
+
+[lints]
+workspace = true

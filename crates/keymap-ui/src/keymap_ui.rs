@@ -5,18 +5,21 @@
 //!
 //! This crate owns presentation only. The keymap domain supplies the
 //! lossless document, diagnostics, effective command rows, override state, and
-//! conflict data; the tab owner (`labonair-workspace`) constructs and hosts
-//! [`KeymapManagementView`] as a workspace tab, supplies the composition
-//! callback that opens the raw JSONC document, and drives [`reload`] when the
-//! file changes on disk. No command execution, file parsing, tab lifecycle, or
-//! feature state belongs here.
+//! conflict data; Settings hosts [`KeymapManagementView`] as the full-page
+//! Keymap surface, and the workspace opens the raw JSONC document in an Editor
+//! tab. No command execution, tab lifecycle, or feature state belongs here.
 
 pub mod hints;
 mod keystroke;
 pub mod modes;
+mod problems;
 pub mod status_item;
 
-use std::time::{Duration, Instant};
+use std::{
+    cell::RefCell,
+    rc::Rc,
+    time::{Duration, Instant},
+};
 
 use gpui::{
     div, prelude::FluentBuilder, px, AnyElement, App, AppContext, ClickEvent, Context, Entity,
@@ -25,7 +28,8 @@ use gpui::{
     WeakEntity, Window,
 };
 
-use labonair_command_palette_core::{CommandContext, CommandDescriptor, CommandId};
+use labonair_commands::Commands;
+use labonair_commands_core::{CommandContext, CommandDescriptor, CommandId};
 use labonair_keymap::{
     adapter, file, management,
     management::{KeymapCommandRow, KeymapManagementSnapshot, OverrideState, RowFilter},
@@ -36,7 +40,7 @@ use labonair_settings::{
     SettingsSurface, SettingsSurfaceContribution, SettingsSurfaceId, SettingsSurfacePage,
     SettingsSurfaceRegistry,
 };
-use labonair_theme::ThemeStore;
+use labonair_theme::{theme_store, ThemeStore};
 use labonair_ui_kit::{
     banner, button, context_menu, kbd_row, segmented_control, text_field_surface_sized, text_input,
     ButtonSize, ButtonVariant, InputEvent, InputState, MenuItem, Palette, SegmentVariant, Severity,
@@ -58,16 +62,18 @@ pub fn set_script_binding_lines(
     cx.set_global(ScriptBindingLines(lines));
 }
 
-/// Composition callback that opens the raw user `keymap.json` document. Its
-/// tab lifecycle belongs to the workspace, so the owner injects it.
-pub type OpenRawCallback = Box<dyn FnMut(&mut Window, &mut App) + 'static>;
+/// Composition callback that opens the raw user `keymap.json` document in an
+/// Editor tab.
+pub type OpenRawCallback = Rc<dyn Fn(&mut Window, &mut App) + 'static>;
 
-/// Contribute the Keymap-owned editor to the pinned Settings navigation.
+/// Contribute the Keymap-owned editor as a full-page Settings surface.
 pub fn register_settings_surfaces(
     registry: &mut SettingsSurfaceRegistry,
+    open_raw: OpenRawCallback,
     open_keymap: impl Fn(&mut App) + 'static,
 ) -> Result<(), String> {
-    registry.register(SettingsSurfaceContribution::new(
+    let view: Rc<RefCell<Option<Entity<KeymapManagementView>>>> = Rc::new(RefCell::new(None));
+    registry.register(SettingsSurfaceContribution::inline(
         SettingsSurface::new(
             SettingsSurfaceId::new("keymap"),
             "Keyboard shortcuts",
@@ -79,12 +85,39 @@ pub fn register_settings_surfaces(
                 "Keyboard shortcuts",
                 labonair_settings::FIRST_OWNER_PAGE_INDEX,
             ),
-        ),
+        )
+        .full_page(),
         open_keymap,
+        move |window, cx| {
+            if let Some(view) = view.borrow().as_ref() {
+                return view.clone().into();
+            }
+            let all = all_command_descriptors(cx);
+            let theme = theme_store(cx);
+            let management =
+                cx.new(|cx| KeymapManagementView::new(theme, all, open_raw.clone(), window, cx));
+            let view_for_commands = management.downgrade();
+            cx.observe_global::<Commands>(move |cx| {
+                let all = all_command_descriptors(cx);
+                let _ = view_for_commands.update(cx, |view, cx| view.set_descriptors(all, cx));
+            })
+            .detach();
+            let view_for_watch = management.downgrade();
+            labonair_settings::watch_file(cx, file::user_keymap_path(), move |cx| {
+                let _ = view_for_watch.update(cx, |view, cx| view.reload(cx));
+            });
+            *view.borrow_mut() = Some(management.clone());
+            management.into()
+        },
     ))
 }
 
-/// The keymap tab's view state.
+fn all_command_descriptors(cx: &App) -> Vec<CommandDescriptor> {
+    cx.try_global::<Commands>()
+        .map_or_else(Vec::new, |commands| commands.descriptors().to_vec())
+}
+
+/// The keymap Settings surface's view state.
 pub struct KeymapManagementView {
     theme: Entity<ThemeStore>,
     descriptors: Vec<CommandDescriptor>,
@@ -277,7 +310,7 @@ impl KeymapManagementView {
         }
         notification_center(cx).update(cx, |center, cx| {
             center.push(
-                Notification::error(title, summary)
+                Notification::problem_titled(&crate::problems::OPERATION_FAILED, title, summary)
                     .details(details.clone())
                     .dedupe_key(format!("keymap:{title}:{details}")),
                 cx,
@@ -310,9 +343,9 @@ impl KeymapManagementView {
         }
         notification_center(cx).update(cx, |center, cx| {
             let notification = if error_count > 0 {
-                Notification::error("Keymap diagnostics", summary)
+                Notification::problem(&crate::problems::KEYMAP_DIAGNOSTICS, summary)
             } else {
-                Notification::warning("Keymap diagnostics", summary)
+                Notification::problem(&crate::problems::KEYMAP_DIAGNOSTICS_WARNING, summary)
             };
             center.push(
                 notification
@@ -605,7 +638,7 @@ impl KeymapManagementView {
     }
 
     fn open_raw_document(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(callback) = self.open_raw.as_mut() {
+        if let Some(callback) = self.open_raw.as_ref() {
             callback(window, cx);
         }
     }
@@ -684,7 +717,7 @@ impl KeymapManagementView {
             variant,
             ButtonSize::Sm,
         )
-        .min_w(px(72.0))
+        .min_w(palette.control_space(72.0))
         .child(
             div()
                 .text_color(if index.is_none() && !recording {
@@ -754,11 +787,11 @@ impl KeymapManagementView {
                 command.action_name()
             )))
             .w_full()
-            .px(px(14.0))
-            .py(px(8.0))
+            .px(palette.control_space(14.0))
+            .py(palette.control_space(8.0))
             .flex()
             .flex_col()
-            .gap(px(4.0))
+            .gap(palette.control_space(4.0))
             .when(!first, |row| row.border_t_1().border_color(palette.border))
             .on_mouse_down(
                 MouseButton::Right,
@@ -776,12 +809,12 @@ impl KeymapManagementView {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .gap(px(12.0))
+                    .gap(palette.control_space(12.0))
                     .child(
                         div()
                             .flex()
                             .items_center()
-                            .gap(px(8.0))
+                            .gap(palette.control_space(8.0))
                             .min_w_0()
                             .child(
                                 div()
@@ -795,7 +828,14 @@ impl KeymapManagementView {
                                     .child(text)
                             })),
                     )
-                    .child(div().flex().items_center().gap(px(6.0)).children(pills)),
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .flex_wrap()
+                            .gap(palette.control_space(6.0))
+                            .children(pills),
+                    ),
             )
             .children(error.map(|error| {
                 div()
@@ -868,29 +908,36 @@ impl KeymapManagementView {
 impl Render for KeymapManagementView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = Palette::from_theme(self.theme.read(cx));
+        let compact = window.bounds().size.width < palette.control_space(900.0);
 
         let header = div()
             .flex()
-            .items_center()
+            .flex_wrap()
+            .items_start()
             .justify_between()
-            .px(px(24.0))
-            .pt(px(18.0))
-            .pb(px(10.0))
+            .gap(palette.control_space(12.0))
+            .px(palette.control_space(24.0))
+            .pt(palette.control_space(18.0))
+            .pb(palette.control_space(10.0))
+            .when(compact, |header| header.flex_col().items_start())
             .child(
                 div()
                     .flex()
                     .flex_col()
+                    .min_w_0()
+                    .when(compact, |intro| intro.w_full())
                     .child(
                         div()
-                            .text_size(labonair_ui_kit::ui_text(cx, 16.0))
-                            .child("Keymap"),
+                            .text_size(labonair_ui_kit::ui_text(cx, 12.0))
+                            .text_color(palette.muted)
+                            .child("Click a shortcut to rebind it. Shift-click adds another."),
                     )
                     .child(
                         div()
-                            .mt(px(3.0))
+                            .mt(palette.control_space(3.0))
                             .text_size(labonair_ui_kit::ui_text(cx, 11.0))
                             .text_color(palette.muted)
-                            .child("Click a shortcut to rebind it. Shift-click adds another."),
+                            .child("Right-click a binding for reset, add, or remove."),
                     ),
             )
             .child(
@@ -901,6 +948,7 @@ impl Render for KeymapManagementView {
                     ButtonSize::Sm,
                 )
                 .child("Edit keymap.json")
+                .when(compact, |button| button.w_full())
                 .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                     this.open_raw_document(window, cx);
                 })),
@@ -920,7 +968,8 @@ impl Render for KeymapManagementView {
             text_input(&self.search, palette),
         )
         .flex_1()
-        .min_w_0();
+        .min_w_0()
+        .when(compact, |search| search.w_full());
         let filters = segmented_control(
             "keymap-filter",
             palette,
@@ -931,7 +980,11 @@ impl Render for KeymapManagementView {
                 RowFilter::Unbound => "unbound",
             },
         )
-        .variant(SegmentVariant::Solid)
+        .variant(if compact {
+            SegmentVariant::Flat
+        } else {
+            SegmentVariant::Solid
+        })
         .segments([
             ("all", "All"),
             ("customized", "Modified"),
@@ -948,13 +1001,19 @@ impl Render for KeymapManagementView {
             cx.notify();
         }));
         let toolbar = div()
-            .px(px(24.0))
-            .pb(px(12.0))
+            .px(palette.control_space(24.0))
+            .pb(palette.control_space(12.0))
             .flex()
             .items_center()
-            .gap(px(12.0))
+            .gap(palette.control_space(12.0))
+            .when(compact, |toolbar| toolbar.flex_col().items_start())
             .child(search)
-            .child(div().flex_shrink_0().child(filters));
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .when(compact, |filters| filters.w_full())
+                    .child(filters),
+            );
 
         let mut root = div()
             .track_focus(&self.focus)
@@ -1040,13 +1099,18 @@ impl Render for KeymapManagementView {
                     .flex()
                     .flex_1()
                     .justify_center()
-                    .py(px(42.0))
+                    .py(palette.control_space(42.0))
                     .text_size(labonair_ui_kit::ui_text(cx, 12.0))
                     .text_color(palette.muted)
                     .child(SharedString::from(empty_message(self.row_filter)))
                     .into_any_element()
             } else {
-                let mut column = div().flex().flex_col().gap(px(20.0)).max_w(px(760.0));
+                let mut column = div()
+                    .flex()
+                    .flex_col()
+                    .gap(palette.control_space(20.0))
+                    .w_full()
+                    .max_w(palette.control_space(760.0));
                 for (name, indices) in group_sections(&sections) {
                     let rows: Vec<AnyElement> = indices
                         .iter()
@@ -1066,10 +1130,10 @@ impl Render for KeymapManagementView {
                         div()
                             .flex()
                             .flex_col()
-                            .gap(px(6.0))
+                            .gap(palette.control_space(6.0))
                             .child(
                                 div()
-                                    .px(px(4.0))
+                                    .px(palette.control_space(4.0))
                                     .text_size(labonair_ui_kit::ui_text(cx, 11.0))
                                     .text_color(palette.muted)
                                     .child(SharedString::from(name)),
@@ -1094,8 +1158,9 @@ impl Render for KeymapManagementView {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .px(px(24.0))
-                    .pb(px(24.0))
+                    .px(palette.control_space(24.0))
+                    .pb(palette.control_space(24.0))
+                    .items_center()
                     .child(column)
                     .into_any_element()
             }
@@ -1104,7 +1169,7 @@ impl Render for KeymapManagementView {
                 .flex()
                 .flex_1()
                 .justify_center()
-                .py(px(42.0))
+                .py(palette.control_space(42.0))
                 .text_size(labonair_ui_kit::ui_text(cx, 12.0))
                 .text_color(palette.muted)
                 .child("Loading keymap…")
@@ -1151,8 +1216,8 @@ fn render_mode(mode: &management::KeymapMode, palette: Palette, cx: &App) -> Any
             .flex()
             .items_center()
             .justify_between()
-            .px(px(12.0))
-            .py(px(6.0))
+            .px(palette.control_space(12.0))
+            .py(palette.control_space(6.0))
             .text_size(labonair_ui_kit::ui_text(cx, 12.0))
             .child(SharedString::from(label))
             .child(kbd_row(chord_chips(&binding.keystrokes), palette))
@@ -1160,10 +1225,10 @@ fn render_mode(mode: &management::KeymapMode, palette: Palette, cx: &App) -> Any
     div()
         .flex()
         .flex_col()
-        .gap(px(6.0))
+        .gap(palette.control_space(6.0))
         .child(
             div()
-                .px(px(4.0))
+                .px(palette.control_space(4.0))
                 .text_size(labonair_ui_kit::ui_text(cx, 11.0))
                 .text_color(palette.muted)
                 .child(SharedString::from(title)),
@@ -1193,10 +1258,32 @@ fn empty_message(filter: RowFilter) -> &'static str {
 mod tests {
     use super::*;
 
+    #[gpui::test]
+    fn keymap_descriptor_snapshot_includes_new_runtime_commands(cx: &mut gpui::TestAppContext) {
+        let id =
+            labonair_commands_core::CommandId::intern("user::Dynamic").expect("runtime command id");
+        let mut commands = Commands::default();
+        commands
+            .register_runtime(
+                "user-script",
+                CommandDescriptor::new(id, "Dynamic", "User")
+                    .with_access(labonair_commands_core::Access::Execute)
+                    .with_scope(labonair_commands_core::Scope::App),
+                Rc::new(|_, _| {
+                    gpui::Task::ready(Err(labonair_commands_core::CommandError::cancelled()))
+                }),
+            )
+            .expect("register dynamic command");
+        cx.update(|cx| cx.set_global(commands));
+
+        let descriptors = cx.update(|cx| all_command_descriptors(cx));
+        assert!(descriptors.iter().any(|descriptor| descriptor.id == id));
+    }
+
     #[test]
     fn keymap_settings_surface_is_registered_by_its_owner() {
         let mut registry = SettingsSurfaceRegistry::default();
-        register_settings_surfaces(&mut registry, |_| {}).unwrap();
+        register_settings_surfaces(&mut registry, Rc::new(|_, _| {}), |_| {}).unwrap();
         let surface = registry.surface(SettingsSurfaceId::new("keymap")).unwrap();
         assert_eq!(surface.page.slug, "keymap");
         assert_eq!(

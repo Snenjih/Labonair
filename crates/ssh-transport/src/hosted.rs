@@ -5,34 +5,40 @@
 //!
 //! Remote git, snippet runs and the MCP bridge read the in-process session map
 //! directly, which cannot see a session the daemon owns. They ask this module
-//! first and fall back to their in-process path when it answers `None`, so
-//! app-bound sessions behave exactly as before. The composition root installs
-//! the router once; without one (app mode, tests) every lookup is `None`.
+//! first and fall back to their in-process path when it answers `None`. The
+//! composition root hands the router to the [`SshState`] those consumers
+//! already receive; without one (tests) every lookup is `None`.
 
 use std::sync::{Arc, OnceLock};
 
 use labonair_ssh::{SshHostedAccess, SshSessionId};
 
-static ACCESS: OnceLock<Arc<dyn SshHostedAccess>> = OnceLock::new();
+use crate::SshState;
 
-/// Install the access once at composition; later calls are ignored.
-pub fn install(access: Arc<dyn SshHostedAccess>) {
-    let _ = ACCESS.set(access);
-}
+pub(crate) type HostedSlot = Arc<OnceLock<Arc<dyn SshHostedAccess>>>;
 
-/// The access, when `session_id` is owned by the detached host.
-pub fn for_session(session_id: &str) -> Option<&'static Arc<dyn SshHostedAccess>> {
-    ACCESS.get().filter(|access| access.is_hosted(session_id))
+impl SshState {
+    /// Sets the host access of every clone of this state; later calls are
+    /// ignored.
+    pub fn set_hosted(&self, access: Arc<dyn SshHostedAccess>) {
+        let _ = self.1.set(access);
+    }
+
+    /// The access, when `session_id` is owned by the detached host.
+    pub fn hosted_for(&self, session_id: &str) -> Option<&Arc<dyn SshHostedAccess>> {
+        self.1.get().filter(|access| access.is_hosted(session_id))
+    }
 }
 
 /// Run `command` (with optional stdin) on a hosted session as
 /// `(stdout, stderr, exit code)`; `None` when the session is not hosted.
 pub async fn try_exec(
+    state: &SshState,
     session_id: &str,
     command: String,
     stdin: Option<Vec<u8>>,
 ) -> Option<Result<(Vec<u8>, Vec<u8>, i32), String>> {
-    let access = for_session(session_id)?;
+    let access = state.hosted_for(session_id)?;
     let result = access
         .exec(SshSessionId::new(session_id), command, stdin)
         .await;
@@ -40,12 +46,19 @@ pub async fn try_exec(
 }
 
 /// Live PTY output of a hosted session (the MCP `agent_tap`).
-pub fn agent_tap(session_id: &str) -> Option<tokio::sync::broadcast::Receiver<String>> {
-    for_session(session_id)?.agent_tap(session_id)
+pub fn agent_tap(
+    state: &SshState,
+    session_id: &str,
+) -> Option<tokio::sync::broadcast::Receiver<String>> {
+    state.hosted_for(session_id)?.agent_tap(session_id)
 }
 
 /// Type `data` into a hosted session's PTY; `None` when it is not hosted.
-pub async fn try_write(session_id: &str, data: String) -> Option<Result<(), String>> {
-    let access = for_session(session_id)?;
+pub async fn try_write(
+    state: &SshState,
+    session_id: &str,
+    data: String,
+) -> Option<Result<(), String>> {
+    let access = state.hosted_for(session_id)?;
     Some(access.write_pty(SshSessionId::new(session_id), data).await)
 }

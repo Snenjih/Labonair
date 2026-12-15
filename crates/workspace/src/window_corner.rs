@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Snenjih
 
-//! Window chrome without a titlebar (`tabsLocation == "sidebar"`, ADR 0050).
+//! Window chrome without a titlebar (`tabsLocation == "sidebar"`, ADR 0002).
 //!
 //! The OS window controls float over one top corner. Exactly one surface owns
 //! that corner (the side dock on that edge, else the pane area) and insets
@@ -18,7 +18,7 @@ use gpui::{
 };
 use labonair_panel::DockPosition;
 use labonair_settings::Settings as _;
-use labonair_ui_kit::{icon_button_builder, ButtonSize, IconName, Palette};
+use labonair_ui_kit::{icon_button_builder, ButtonSize, Density, IconName, Palette};
 
 use crate::pane::{PaneId, SplitAxis};
 use crate::pane_group::Member;
@@ -91,25 +91,39 @@ fn controls_width(platform: Platform, fullscreen: bool) -> f32 {
 }
 
 /// The pane touching the top-left / top-right corner of a pane tree.
-pub(crate) fn corner_pane(node: &Member, side: ControlsSide) -> PaneId {
+pub(crate) fn corner_pane(node: &Member, side: ControlsSide) -> Option<PaneId> {
     match node {
-        Member::Pane(id) => *id,
+        Member::Pane(id) => Some(*id),
         Member::Axis(axis) => {
             let member = match (axis.axis, side) {
                 (SplitAxis::Horizontal, ControlsSide::Right) => axis.members.last(),
                 _ => axis.members.first(),
             };
-            corner_pane(member.expect("an axis has members"), side)
+            member.and_then(|member| corner_pane(member, side))
         }
     }
 }
+
+/// Whether `pane` has no pane above it in the tree rooted at `node`.
+pub(crate) fn touches_top(node: &Member, pane: PaneId) -> bool {
+    match node {
+        Member::Pane(id) => *id == pane,
+        Member::Axis(axis) => match axis.axis {
+            SplitAxis::Horizontal => axis.members.iter().any(|m| touches_top(m, pane)),
+            SplitAxis::Vertical => axis.members.first().is_some_and(|m| touches_top(m, pane)),
+        },
+    }
+}
+
+/// Turns an element into a window-move handle.
+pub type DragRegion = Rc<dyn Fn(Stateful<Div>) -> Stateful<Div>>;
 
 /// Window chrome the composition root lends to the workspace: the platform
 /// drag handlers and the global menu button.
 #[derive(Clone)]
 pub struct WindowChrome {
     pub menu: AnyView,
-    pub drag_region: Rc<dyn Fn(Stateful<Div>) -> Stateful<Div>>,
+    pub drag_region: DragRegion,
 }
 
 /// The corner inset of the current frame.
@@ -187,7 +201,13 @@ impl Workspace {
                         .size(ButtonSize::Icon)
                         .tooltip("Show Tabs Sidebar")
                         .render()
-                        .on_click(cx.listener(|this, _, _, cx| this.open_panel("tabs", cx))),
+                        .on_click(cx.listener(|_, _, _, cx| {
+                            labonair_commands::dispatch_user(
+                                cx,
+                                crate::command_ids::SET_DOCK_VISIBLE,
+                                serde_json::json!({"dock": "tabs", "visible": true}),
+                            )
+                        })),
                 )
                 .children(
                     self.window_chrome
@@ -226,6 +246,39 @@ impl Workspace {
         )
     }
 
+    /// The window-move decoration for surfaces at the window top, only without
+    /// a titlebar.
+    pub(crate) fn window_drag_region(&self, cx: &gpui::App) -> Option<DragRegion> {
+        self.window_chrome
+            .as_ref()
+            .filter(|_| Self::tabs_in_sidebar(cx))
+            .map(|chrome| chrome.drag_region.clone())
+    }
+
+    /// The top strip of a side dock: the window-controls inset on the corner
+    /// dock, a plain window-drag strip on the other one.
+    pub(crate) fn dock_top_strip(
+        &mut self,
+        owner: CornerOwner,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::AnyElement> {
+        if let Some(strip) = self.corner_strip(owner, cx) {
+            return Some(strip.into_any_element());
+        }
+        let drag = self.window_drag_region(cx)?;
+        let c = Palette::from_theme(self.theme.read(cx));
+        let id = match owner {
+            CornerOwner::LeftDock => "left-dock-drag",
+            _ => "right-dock-drag",
+        };
+        let strip = div()
+            .id(id)
+            .w_full()
+            .flex_shrink_0()
+            .h(Density::from_palette(&c).pane_bar_height());
+        Some(drag(strip).into_any_element())
+    }
+
     /// The inset for the pane bar in the corner, when the pane area owns it.
     pub(crate) fn corner_bar_inset(
         &mut self,
@@ -261,6 +314,25 @@ mod tests {
     }
 
     #[test]
+    fn only_panes_with_nothing_above_touch_the_top() {
+        let column = Member::Axis(PaneAxis::new(
+            2,
+            SplitAxis::Vertical,
+            vec![Member::Pane(20), Member::Pane(21)],
+        ));
+        let tree = Member::Axis(PaneAxis::new(
+            1,
+            SplitAxis::Horizontal,
+            vec![Member::Pane(10), column],
+        ));
+        let top: Vec<_> = [10, 20, 21]
+            .into_iter()
+            .filter(|pane| touches_top(&tree, *pane))
+            .collect();
+        assert_eq!(top, [10, 20]);
+    }
+
+    #[test]
     fn corner_pane_follows_rows_to_the_side_and_columns_to_the_top() {
         let column = |id, a, b| {
             Member::Axis(PaneAxis::new(
@@ -274,7 +346,7 @@ mod tests {
             SplitAxis::Horizontal,
             vec![column(2, 10, 11), column(3, 20, 21)],
         ));
-        assert_eq!(corner_pane(&tree, ControlsSide::Left), 10);
-        assert_eq!(corner_pane(&tree, ControlsSide::Right), 20);
+        assert_eq!(corner_pane(&tree, ControlsSide::Left), Some(10));
+        assert_eq!(corner_pane(&tree, ControlsSide::Right), Some(20));
     }
 }

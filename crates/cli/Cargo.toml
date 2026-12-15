@@ -4,10 +4,17 @@ version.workspace = true
 edition = "2021"
 license = "GPL-3.0-or-later"
 
+[[bin]]
+name = "labonair-cli"
+path = "src/main.rs"
+
 [dependencies]
+uuid = { workspace = true }
 labonair-control = { path = "../control" }
-labonair-command-palette-core = { path = "../command-palette-core" }
+labonair-filesystem = { path = "../filesystem" }
+labonair-commands-core = { path = "../commands-core" }
 labonair-settings-content = { path = "../settings-content" }
+labonair-settings-json = { path = "../settings-json" }
 labonair-terminal-core = { path = "../terminal-core" }
 dirs = { workspace = true }
 libc = { workspace = true }
@@ -16,3 +23,6 @@ serde_json = { workspace = true }
 serde = { workspace = true }
 tokio = { workspace = true }
 thiserror = { workspace = true }
+
+[lints]
+workspace = true

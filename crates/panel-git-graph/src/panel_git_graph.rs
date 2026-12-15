@@ -1,17 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Snenjih
 
-//! Git-Graph — commit-graph view (T10-001).
+//! Git-Graph — commit-graph view.
 //!
-//! [`GitGraphView`] is the GPUI-native port of the reference web app's
-//! `src/modules/git-graph/` module (`GitGraphPane` + `GitGraphCanvas` +
-//! `GraphRail` + `CommitDetailPanel`, layout from `lib/graphLayout.ts`).
+//! [`GitGraphView`] renders the commit graph rail and the commit detail panel.
 //!
-//! The lane-assignment algorithm ([`build_graph_layout`]) is a direct,
-//! behaviour-preserving port of `buildGraphLayout` — a stateful left-to-right
-//! sweep that assigns every commit a lane (column) and emits the top/bottom
-//! half graph edges (straight pass-throughs, merge collapses, branch fan-outs)
-//! needed to paint the rail.
+//! The lane-assignment algorithm ([`build_graph_layout`]) is a stateful
+//! left-to-right sweep that assigns every commit a lane (column) and emits the
+//! top/bottom half graph edges (straight pass-throughs, merge collapses, branch
+//! fan-outs) needed to paint the rail.
 //!
 //! The rail itself is painted with plain absolutely-positioned GPUI `div`s
 //! (vertical lane segments + horizontal connectors + a node dot) rather than a
@@ -22,34 +19,31 @@
 //! Every call is dispatched onto the tokio runtime and folded back on the GPUI
 //! thread; a generation guard (`gen`, bumped on every root/session/reload
 //! change) drops stale responses.
-//!
-//! Crate root (T16-008): this file is the `labonair-panel-git-graph` lib root.
-//! The `theme` shim keeps the pre-split `crate::theme::…` paths resolving
-//! against `labonair_theme::store`.
 
-pub(crate) mod theme {
-    pub use labonair_theme::store::*;
-}
-
+pub mod command_provider;
+mod problems;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    div, px, uniform_list, App, AppContext as _, ClickEvent, ClipboardItem, Context, Div, Entity,
-    EventEmitter, FocusHandle, Focusable, Font, Hsla, InteractiveElement, IntoElement,
-    KeyDownEvent, MouseButton, MouseDownEvent, ParentElement, Pixels, Point, Render, SharedString,
-    Stateful, StatefulInteractiveElement, Styled, Subscription, Window,
+    div, px, uniform_list, App, AppContext as _, ClickEvent, Context, Div, Entity, FocusHandle,
+    Focusable, Font, Hsla, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
+    MouseDownEvent, ParentElement, Pixels, Point, Render, SharedString, Stateful,
+    StatefulInteractiveElement, Styled, Subscription, Window,
 };
+use labonair_commands::dispatch_user;
+use labonair_commands_core::CommandId;
 use labonair_git::{CommitInfo, GitGraphService};
+use serde_json::json;
 use tokio::runtime::Handle as TokioHandle;
 
-use crate::theme::ThemeStore;
+use labonair_theme::store::ThemeStore;
 use labonair_ui_kit::{
     button, context_menu, icon_button_builder, keybinding_hint, text_field, text_field_surface,
-    text_input, ButtonSize, ButtonVariant, IconName, InputEvent, InputState, ListItem, MenuItem,
-    Palette, TextFieldState, Tooltip,
+    text_input, ButtonSize, ButtonVariant, HeaderAction, HeaderContribution, IconName, InputEvent,
+    InputState, ListItem, MenuItem, Palette, TextFieldState, Tooltip,
 };
 
 // ── geometry ───────────────────────────────────────────────────────────────
@@ -66,31 +60,21 @@ const AGE_TICK: Duration = Duration::from_secs(30);
 
 // ── colours ────────────────────────────────────────────────────────────────
 
-/// Lane colours — the reference `LANE_COLORS` (Tailwind `*-400`), as packed RGB.
-const LANE_HEX: [u32; 8] = [
-    0x60a5fa, 0xc084fc, 0x34d399, 0xfbbf24, 0xf472b6, 0x22d3ee, 0xfb923c, 0xa3e635,
-];
-
-/// Colour for lane `color_index` (wraps at 8, matching the reference).
-pub fn lane_color(color_index: usize) -> Hsla {
-    gpui::rgb(LANE_HEX[color_index % LANE_HEX.len()]).into()
+/// Theme chart colour for a graph lane.
+fn lane_color(color_index: usize, charts: &[Hsla; 5]) -> Hsla {
+    charts[color_index % charts.len()]
 }
 
-/// Avatar fallback colours — the reference `AVATAR_COLORS`.
-const AVATAR_HEX: [u32; 8] = [
-    0x60a5fa, 0xa78bfa, 0x34d399, 0xfb923c, 0xf472b6, 0x22d3ee, 0xfbbf24, 0x818cf8,
-];
-
-/// Deterministic avatar colour for an author name — port of `getAvatarColor`.
-pub fn avatar_color(name: &str) -> Hsla {
+/// Deterministic theme chart colour for an author name.
+fn avatar_color(name: &str, charts: &[Hsla; 5]) -> Hsla {
     let mut hash: u32 = 0;
     for b in name.bytes() {
         hash = hash.wrapping_mul(31).wrapping_add(b as u32) & 0xffff;
     }
-    gpui::rgb(AVATAR_HEX[(hash % AVATAR_HEX.len() as u32) as usize]).into()
+    charts[(hash % charts.len() as u32) as usize]
 }
 
-/// One/two-letter initials for an author name (port of the reference logic).
+/// One/two-letter initials for an author name.
 pub fn initials(name: &str) -> String {
     let parts: Vec<&str> = name.split_whitespace().collect();
     match parts.as_slice() {
@@ -152,7 +136,7 @@ pub enum GraphEdge {
     },
 }
 
-/// A commit decorated with its graph position — port of `LayoutCommit`.
+/// A commit decorated with its graph position.
 #[derive(Debug, Clone)]
 pub struct LayoutCommit {
     pub info: CommitInfo,
@@ -177,7 +161,7 @@ fn trim_trailing(lanes: &mut Vec<Option<String>>) {
     }
 }
 
-/// Lane-assignment sweep — a direct port of `buildGraphLayout`.
+/// Lane-assignment sweep.
 ///
 /// `commits` must be topologically ordered newest-first (as `git log` emits).
 pub fn build_graph_layout(commits: &[CommitInfo]) -> Vec<LayoutCommit> {
@@ -298,7 +282,7 @@ pub fn build_graph_layout(commits: &[CommitInfo]) -> Vec<LayoutCommit> {
 
 // ── pure helpers ───────────────────────────────────────────────────────────
 
-/// First-page size — port of `initialGraphPageSize` (smaller for remote).
+/// First-page size (smaller for remote).
 pub fn initial_graph_page_size(session_id: Option<&str>) -> u32 {
     if session_id.is_some() {
         200
@@ -315,8 +299,7 @@ pub struct FileStat {
     pub removed: u32,
 }
 
-/// Parse `additions\tdeletions\tpath` lines — port of `parseNumstat`.
-/// Binary files (`-`) count as zero.
+/// Parse `additions\tdeletions\tpath` lines. Binary files (`-`) count as zero.
 pub fn parse_numstat(raw: &str) -> Vec<FileStat> {
     let mut out = Vec::new();
     for line in raw.lines() {
@@ -351,7 +334,7 @@ pub fn parse_numstat(raw: &str) -> Vec<FileStat> {
 }
 
 /// Whether a backend error means "there is no repository here" (vs. a real
-/// failure) — port of `isNoRepoError`.
+/// failure).
 pub fn is_no_repo_error(err: &str) -> bool {
     let l = err.to_lowercase();
     l.contains("not a git repo")
@@ -360,15 +343,6 @@ pub fn is_no_repo_error(err: &str) -> bool {
         || l.contains("no such file or directory")
         || l.contains("repository not found")
         || (l.contains("fatal") && l.contains("git"))
-}
-
-/// `"12s ago"` / `"3m ago"` — port of the reference `RefreshAge` label.
-pub fn relative_age(secs: u64) -> String {
-    if secs < 60 {
-        format!("{secs}s ago")
-    } else {
-        format!("{}m ago", (secs + 30) / 60)
-    }
 }
 
 /// `"Mar 07 2024"` (UTC) — self-contained days→civil, no `chrono`.
@@ -393,7 +367,7 @@ pub fn format_commit_date(secs: i64) -> String {
     format!("{} {:02} {}", M[(month - 1) as usize], d, year)
 }
 
-/// Ref-badge classification — port of the inline logic in `GitGraphCanvas`.
+/// Ref-badge classification.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RefKind {
     Tag,
@@ -446,8 +420,9 @@ struct Colors {
     success: Hsla,
     error: Hsla,
     info: Hsla,
+    charts: [Hsla; 5],
     /// The full token snapshot the ui-kit primitives (`button`, `ListItem`, …)
-    /// are styled from (T20-003).
+    /// are styled from.
     palette: Palette,
 }
 
@@ -459,19 +434,6 @@ enum GraphState {
     NoRepo,
     Error(String),
     Loaded,
-}
-
-/// Events the Git-Graph tab emits for the shell to translate into workspace
-/// actions — keeps `labonair-workspace` free of a dependency on this crate.
-#[derive(Clone, Debug)]
-pub enum GitGraphEvent {
-    /// Open / focus the workspace Diff item for one commit, rendered read-only.
-    OpenCommitDiff {
-        repo_root: String,
-        session_id: Option<String>,
-        hash: String,
-        subject: String,
-    },
 }
 
 pub struct GitGraphView {
@@ -486,6 +448,7 @@ pub struct GitGraphView {
     file_history_path: Option<String>,
     /// Remote SSH session backing `root`, if any.
     session_id: Option<String>,
+    host_id: Option<String>,
     /// Resolved repository root (`git rev-parse --show-toplevel`).
     repo_path: Option<String>,
 
@@ -512,10 +475,16 @@ pub struct GitGraphView {
     detail_numstat: Option<Vec<FileStat>>,
     /// Open commit right-click menu: `(commit row index, cursor anchor)`.
     commit_menu: Option<(usize, Point<Pixels>)>,
-    /// In-progress "Create Branch Here…" prompt: `(commit row index, native input)`.
-    branch_prompt: Option<(usize, Entity<InputState>)>,
+    branch_prompt: Option<BranchPrompt>,
     branch_prompt_focused: bool,
     _branch_prompt_input_subscription: Option<Subscription>,
+}
+
+struct BranchPrompt {
+    hash: String,
+    repo: String,
+    host: Option<String>,
+    input: Entity<InputState>,
 }
 
 impl GitGraphView {
@@ -551,6 +520,7 @@ impl GitGraphView {
             root: None,
             file_history_path: None,
             session_id: None,
+            host_id: None,
             repo_path: None,
             state: GraphState::Idle,
             gen: 0,
@@ -599,12 +569,15 @@ impl GitGraphView {
         }
     }
 
-    /// Point the graph at a remote SSH session (or back to local with `None`).
-    pub fn set_session(&mut self, session_id: Option<String>, cx: &mut Context<Self>) {
-        if self.session_id == session_id {
+    /// Point the graph at a remote SSH target (or back to local with `None`).
+    pub fn set_remote_target(&mut self, remote: Option<(String, String)>, cx: &mut Context<Self>) {
+        let host_id = remote.as_ref().map(|(host, _)| host.clone());
+        let session_id = remote.map(|(_, session)| session);
+        if self.session_id == session_id && self.host_id == host_id {
             return;
         }
         self.session_id = session_id;
+        self.host_id = host_id;
         self.reset_and_load(cx);
     }
 
@@ -667,7 +640,7 @@ impl GitGraphView {
             0
         });
         // Over-fetch by one so `has_more` is exact even when the repo has
-        // exactly `limit` commits left (port of `fetchPage`).
+        // exactly `limit` commits left.
         let fetch = limit + 1;
 
         let jh = self.tokio.spawn(async move {
@@ -736,8 +709,8 @@ impl GitGraphView {
                                 cx,
                                 |center, cx| {
                                     center.push(
-                                        labonair_notifications::Notification::error(
-                                            "Git history load failed",
+                                        labonair_notifications::Notification::problem(
+                                            &crate::problems::GIT_HISTORY_LOAD_FAILED,
                                             "Could not load the repository history.",
                                         )
                                         .source("git-graph")
@@ -800,8 +773,8 @@ impl GitGraphView {
                     Err(error) => {
                         labonair_notifications::notification_center(cx).update(cx, |center, cx| {
                             center.push(
-                                labonair_notifications::Notification::error(
-                                    "Commit statistics failed",
+                                labonair_notifications::Notification::problem(
+                                    &crate::problems::COMMIT_STATISTICS_FAILED,
                                     "Could not load the selected commit statistics.",
                                 )
                                 .source("git-graph")
@@ -835,6 +808,7 @@ impl GitGraphView {
             success: t.status_success(),
             error: t.status_error(),
             info: t.status_info(),
+            charts: t.theme().core.charts,
             palette: Palette::from_theme(t),
         }
     }
@@ -845,98 +819,74 @@ impl GitGraphView {
 
     // ── rendering ──────────────────────────────────────────────────────────
 
-    fn render_toolbar(&self, c: Colors, cx: &mut Context<Self>) -> Div {
+    /// The graph's entries in its pane header.
+    pub fn pane_header(&mut self, cx: &mut Context<Self>) -> HeaderContribution {
+        let c = self.colors(cx);
         let repo = self.repo_path.clone().unwrap_or_default();
         let name = repo.rsplit('/').next().unwrap_or(&repo).to_string();
         let parent = repo.strip_suffix(&name).unwrap_or("").to_string();
         let remote = self.session_id.is_some();
-        let age = self
-            .last_refreshed
-            .map(|t| relative_age(t.elapsed().as_secs()));
+        let history = self.file_history_path.as_deref().map(|path| {
+            let name = Path::new(path)
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or(path);
+            format!("File History · {name}")
+        });
 
-        div()
+        let detail = div()
             .flex()
             .items_center()
-            .justify_between()
-            .gap(px(8.0))
-            .h(px(28.0))
-            .px(px(10.0))
-            .border_b_1()
-            .border_color(c.border)
+            .gap(px(6.0))
+            .min_w_0()
+            .whitespace_nowrap()
+            .text_size(c.palette.text(11.0))
             .child(
                 div()
                     .flex()
-                    .items_center()
-                    .gap(px(6.0))
                     .min_w_0()
-                    .child(
-                        div()
-                            .flex()
-                            .min_w_0()
-                            .text_size(c.palette.text(11.0))
-                            .child(div().text_color(c.muted).child(SharedString::from(parent)))
-                            .child(div().text_color(c.fg).child(SharedString::from(name))),
-                    )
-                    .when(remote, |d| {
-                        d.child(
-                            div()
-                                .flex_shrink_0()
-                                .rounded(px(3.0))
-                                .border_1()
-                                .border_color(c.border)
-                                .px(px(4.0))
-                                .text_size(c.palette.text(9.0))
-                                .text_color(c.muted)
-                                .child(SharedString::from("Remote")),
-                        )
-                    }),
+                    .child(div().text_color(c.muted).child(SharedString::from(parent)))
+                    .child(div().text_color(c.fg).child(SharedString::from(name))),
             )
-            .when_some(self.file_history_path.as_deref(), |toolbar, path| {
-                let name = Path::new(path)
-                    .file_name()
-                    .and_then(|name| name.to_str())
-                    .unwrap_or(path);
-                toolbar.child(
+            .when(remote, |d| {
+                d.child(
                     div()
                         .flex_shrink_0()
-                        .text_size(c.palette.text(10.0))
-                        .text_color(c.accent)
-                        .child(SharedString::from(format!("File History · {name}"))),
+                        .rounded(px(3.0))
+                        .border_1()
+                        .border_color(c.border)
+                        .px(px(4.0))
+                        .text_size(c.palette.text(9.0))
+                        .text_color(c.muted)
+                        .child(SharedString::from("Remote")),
                 )
             })
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.0))
-                    .flex_shrink_0()
-                    .when_some(age, |d, a| {
-                        d.child(
-                            div()
-                                .text_size(c.palette.text(10.0))
-                                .text_color(c.muted)
-                                .child(SharedString::from(a)),
-                        )
-                    })
-                    .child(
-                        button(
-                            "git-graph-refresh",
-                            c.palette,
-                            ButtonVariant::Subtle,
-                            ButtonSize::IconXs,
-                        )
-                        .child(if self.loading {
-                            div()
-                                .text_size(c.palette.text(11.0))
-                                .text_color(c.muted)
-                                .child(SharedString::from("\u{2026}"))
-                                .into_any_element()
-                        } else {
-                            IconName::Refresh.svg(c.muted).into_any_element()
-                        })
-                        .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| this.reload(cx))),
-                    ),
-            )
+            .when_some(history, |d, history| {
+                d.child(
+                    div()
+                        .flex_shrink_0()
+                        .text_color(c.accent)
+                        .child(SharedString::from(history)),
+                )
+            });
+
+        let mut header = HeaderContribution {
+            detail: Some(detail.into_any_element()),
+            items: Vec::new(),
+        };
+        if let Some(refreshed) = self.last_refreshed {
+            let now = labonair_util::time::now_secs();
+            let age = labonair_util::time::ago(now - refreshed.elapsed().as_secs() as i64, now);
+            header.status(div().text_size(c.palette.text(10.0)).child(age));
+        }
+        let view = cx.entity();
+        header.action(
+            HeaderAction::icon("refresh", IconName::RotateCw, "Refresh", move |_, _, cx| {
+                view.update(cx, |this, cx| this.reload(cx));
+            })
+            .disabled(self.loading),
+        );
+        header
     }
 
     fn render_rows(&self, c: Colors, cx: &mut Context<Self>) -> Div {
@@ -1032,9 +982,9 @@ impl GitGraphView {
                     .items_center()
                     .justify_center()
                     .rounded(px(999.0))
-                    .bg(avatar_color(&info.author_name))
+                    .bg(avatar_color(&info.author_name, &c.charts))
                     .text_size(c.palette.text(18.0))
-                    .text_color(c.bg)
+                    .text_color(c.fg)
                     .child(SharedString::from(initials(&info.author_name))),
             )
             .child(
@@ -1075,8 +1025,8 @@ impl GitGraphView {
                 .child(SharedString::from(info.hash.clone()))
                 .on_click({
                     let h = info.hash.clone();
-                    cx.listener(move |_this, _: &ClickEvent, _w, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(h.clone()));
+                    cx.listener(move |this, _: &ClickEvent, _w, cx| {
+                        this.dispatch_copy_hash(h.clone(), cx);
                     })
                 }),
             )
@@ -1216,9 +1166,15 @@ impl GitGraphView {
                     ButtonSize::Xs,
                 )
                 .child(SharedString::from("View Changes"))
-                .on_click(
-                    cx.listener(move |this, _: &ClickEvent, _w, cx| this.emit_commit_diff(idx, cx)),
-                ),
+                .on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
+                    if let Some(hash) = this.commit_hash(idx) {
+                        this.dispatch_repo_command(
+                            command_provider::OPEN_COMMIT_DIFF,
+                            json!({"hash": hash}),
+                            cx,
+                        );
+                    }
+                })),
             )
             .child(nav_btn(
                 "git-graph-next",
@@ -1259,7 +1215,7 @@ impl GitGraphView {
                     .h(px(24.0))
                     .px(px(8.0))
                     .child(
-                        icon_button_builder("git-graph-detail-close", c.palette, IconName::X)
+                        icon_button_builder("git-graph-detail-close", c.palette, IconName::Close)
                             .size(ButtonSize::IconXs)
                             .tooltip("Close")
                             .render()
@@ -1315,123 +1271,57 @@ impl Focusable for GitGraphView {
     }
 }
 
-impl EventEmitter<GitGraphEvent> for GitGraphView {}
-
 impl GitGraphView {
     fn commit_hash(&self, idx: usize) -> Option<String> {
         self.commits.get(idx).map(|c| c.info.hash.clone())
     }
 
-    /// Ask the workspace to open the read-only Diff tab for commit `idx`.
-    fn emit_commit_diff(&mut self, idx: usize, cx: &mut Context<Self>) {
-        let (Some(repo_root), Some(commit)) = (self.repo_path.clone(), self.commits.get(idx))
-        else {
-            return;
-        };
-        cx.emit(GitGraphEvent::OpenCommitDiff {
-            repo_root,
-            session_id: self.session_id.clone(),
-            hash: commit.info.hash.clone(),
-            subject: commit.info.subject.clone(),
-        });
-    }
-
-    /// Run one git subcommand against the repo, then reload the graph.
-    fn run_git_op(
-        &mut self,
-        label: &'static str,
-        op: impl FnOnce(
-                String,
-                Option<String>,
-                Arc<dyn GitGraphService>,
-            ) -> std::pin::Pin<
-                Box<dyn std::future::Future<Output = Result<(), String>> + Send>,
-            > + Send
-            + 'static,
+    fn dispatch_repo_command(
+        &self,
+        id: CommandId,
+        mut args: serde_json::Value,
         cx: &mut Context<Self>,
     ) {
         let Some(repo) = self.repo_path.clone() else {
             return;
         };
-        let session = self.session_id.clone();
-        let git = self.git.clone();
-        let jh = self
-            .tokio
-            .spawn(async move { op(repo, session, git).await });
-        cx.spawn(async move |this, cx| {
-            let res = jh.await.unwrap_or_else(|e| Err(e.to_string()));
-            let _ = this.update(cx, |this, cx| {
-                match res {
-                    Ok(()) => this.reload(cx),
-                    Err(e) => {
-                        labonair_notifications::notification_center(cx).update(cx, |n, cx| {
-                            n.push(
-                                labonair_notifications::Notification::error(
-                                    label,
-                                    "The Git operation could not be completed.",
-                                )
-                                .source("git-graph")
-                                .details(e.clone())
-                                .dedupe_key(format!("git-graph:op:{label}:{e}"))
-                                .toast_for(Duration::from_secs(8)),
-                                cx,
-                            );
-                        })
-                    }
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    fn checkout_commit(&mut self, idx: usize, cx: &mut Context<Self>) {
-        let Some(hash) = self.commit_hash(idx) else {
-            return;
-        };
-        self.run_git_op(
-            "Checkout failed",
-            move |repo, session, git| {
-                Box::pin(async move { git.checkout(repo, hash, session).await })
-            },
-            cx,
-        );
-    }
-
-    fn cherry_pick_commit(&mut self, idx: usize, cx: &mut Context<Self>) {
-        let Some(hash) = self.commit_hash(idx) else {
-            return;
-        };
-        self.run_git_op(
-            "Cherry-pick failed",
-            move |repo, session, git| {
-                Box::pin(async move { git.cherry_pick(repo, hash, session).await })
-            },
-            cx,
-        );
-    }
-
-    fn create_branch_at(&mut self, idx: usize, name: String, cx: &mut Context<Self>) {
-        let Some(hash) = self.commit_hash(idx) else {
-            return;
-        };
-        let name = name.trim().to_string();
-        if name.is_empty() {
-            return;
+        args["repo"] = json!(repo);
+        if let Some(host) = &self.host_id {
+            args["host"] = json!(host);
         }
-        self.run_git_op(
-            "Create branch failed",
-            move |repo, session, git| {
-                Box::pin(async move {
-                    git.create_branch(repo, name, Some(hash), true, session)
-                        .await
-                })
-            },
-            cx,
-        );
+        dispatch_user(cx, id, args);
+    }
+
+    fn dispatch_copy_hash(&self, hash: String, cx: &mut Context<Self>) {
+        dispatch_user(cx, command_provider::COPY_HASH, json!({"hash": hash}));
+    }
+
+    fn run_git_op(
+        &mut self,
+        operation: labonair_git::GitFuture<()>,
+        map_error: fn(String) -> labonair_commands_core::CommandError,
+        cx: &mut Context<Self>,
+    ) -> gpui::Task<labonair_commands_core::CommandResult> {
+        let operation = self.tokio.spawn(operation);
+        cx.spawn(async move |this, cx| {
+            let result = match operation.await {
+                Ok(Ok(())) => {
+                    let _ = this.update(cx, |this, cx| this.reload(cx));
+                    Ok(serde_json::Value::Null)
+                }
+                Ok(Err(error)) => Err(map_error(error)),
+                Err(error) => Err(labonair_commands_core::CommandError::failed(
+                    error.to_string(),
+                )),
+            };
+            result
+        })
     }
 
     fn open_branch_prompt(&mut self, idx: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(hash), Some(repo)) = (self.commit_hash(idx), self.repo_path.clone()) else {
+            return;
+        };
         let input = cx.new(|cx| text_field(window, cx).placeholder("Branch name"));
         let subscription =
             cx.subscribe(&input, |this, _input, event: &InputEvent, cx| match event {
@@ -1445,7 +1335,12 @@ impl GitGraphView {
                 }
                 _ => {}
             });
-        self.branch_prompt = Some((idx, input.clone()));
+        self.branch_prompt = Some(BranchPrompt {
+            hash,
+            repo,
+            host: self.host_id.clone(),
+            input: input.clone(),
+        });
         self._branch_prompt_input_subscription = Some(subscription);
         input.update(cx, |state, cx| state.focus(window, cx));
         cx.notify();
@@ -1459,14 +1354,20 @@ impl GitGraphView {
     }
 
     fn submit_branch_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((idx, input)) = self.branch_prompt.take() else {
+        let Some(prompt) = self.branch_prompt.take() else {
             return;
         };
-        let name = input.read(cx).value().to_string();
+        let name = prompt.input.read(cx).value().to_string();
         self._branch_prompt_input_subscription = None;
         self.branch_prompt_focused = false;
         window.focus(&self.focus);
-        self.create_branch_at(idx, name, cx);
+        if !name.trim().is_empty() {
+            let mut args = json!({"name": name.trim(), "from": prompt.hash, "repo": prompt.repo});
+            if let Some(host) = prompt.host {
+                args["host"] = json!(host);
+            }
+            dispatch_user(cx, labonair_git::command_provider::CREATE_BRANCH, args);
+        }
         cx.notify();
     }
 
@@ -1491,7 +1392,13 @@ impl GitGraphView {
                 move |_, _w, cx| {
                     v.update(cx, |this, cx| {
                         this.commit_menu = None;
-                        this.emit_commit_diff(idx, cx);
+                        if let Some(hash) = this.commit_hash(idx) {
+                            this.dispatch_repo_command(
+                                command_provider::OPEN_COMMIT_DIFF,
+                                json!({"hash": hash}),
+                                cx,
+                            );
+                        }
                     })
                 }
             }),
@@ -1501,7 +1408,13 @@ impl GitGraphView {
                 move |_, _w, cx| {
                     v.update(cx, |this, cx| {
                         this.commit_menu = None;
-                        this.checkout_commit(idx, cx)
+                        if let Some(hash) = this.commit_hash(idx) {
+                            this.dispatch_repo_command(
+                                labonair_git::command_provider::CHECKOUT,
+                                json!({"ref": hash}),
+                                cx,
+                            );
+                        }
                     })
                 }
             }),
@@ -1522,7 +1435,13 @@ impl GitGraphView {
                 move |_, _w, cx| {
                     v.update(cx, |this, cx| {
                         this.commit_menu = None;
-                        this.cherry_pick_commit(idx, cx)
+                        if let Some(hash) = this.commit_hash(idx) {
+                            this.dispatch_repo_command(
+                                command_provider::CHERRY_PICK,
+                                json!({"hash": hash}),
+                                cx,
+                            );
+                        }
                     })
                 }
             }),
@@ -1531,9 +1450,10 @@ impl GitGraphView {
                 .icon(IconName::Copy)
                 .on_click({
                     let full = full.clone();
+                    let v = view.clone();
                     let close = close.clone();
                     move |_, _w, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(full.clone()));
+                        v.update(cx, |this, cx| this.dispatch_copy_hash(full.clone(), cx));
                         close(cx);
                     }
                 }),
@@ -1541,9 +1461,10 @@ impl GitGraphView {
                 .icon(IconName::Copy)
                 .on_click({
                     let short = short.clone();
+                    let v = view.clone();
                     let close = close.clone();
                     move |_, _w, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(short.clone()));
+                        v.update(cx, |this, cx| this.dispatch_copy_hash(short.clone(), cx));
                         close(cx);
                     }
                 }),
@@ -1566,7 +1487,7 @@ impl GitGraphView {
     }
 
     fn render_branch_prompt(&self, c: Colors, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
-        let (_, input) = self.branch_prompt.as_ref()?;
+        let input = &self.branch_prompt.as_ref()?.input;
         Some(
             div()
                 .absolute()
@@ -1574,7 +1495,7 @@ impl GitGraphView {
                 .flex()
                 .items_center()
                 .justify_center()
-                .bg(crate::theme::modal_scrim())
+                .bg(labonair_theme::store::modal_scrim())
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|this, _: &MouseDownEvent, window, cx| {
@@ -1668,7 +1589,6 @@ impl Render for GitGraphView {
             )
             .text_color(c.fg)
             .font(self.theme.read(cx).ui_font())
-            .child(self.render_toolbar(c, cx))
             .child(
                 div()
                     .flex()
@@ -1767,7 +1687,7 @@ fn rail(commit: &LayoutCommit, max_lanes: usize, active: bool, c: Colors) -> Div
     for e in &commit.top_edges {
         match *e {
             GraphEdge::Straight { lane, color_index } => {
-                let col = lane_color(color_index).opacity(0.85);
+                let col = lane_color(color_index, &c.charts).opacity(0.85);
                 root = root.child(v_seg(lane_x(lane), 0.0, ROW_H / 2.0, col));
             }
             GraphEdge::Merge {
@@ -1775,7 +1695,7 @@ fn rail(commit: &LayoutCommit, max_lanes: usize, active: bool, c: Colors) -> Div
                 to_lane,
                 color_index,
             } => {
-                let col = lane_color(color_index).opacity(0.85);
+                let col = lane_color(color_index, &c.charts).opacity(0.85);
                 root = root
                     .child(v_seg(lane_x(from_lane), 0.0, 8.0, col))
                     .child(h_seg(lane_x(from_lane), lane_x(to_lane), 8.0, col))
@@ -1787,7 +1707,7 @@ fn rail(commit: &LayoutCommit, max_lanes: usize, active: bool, c: Colors) -> Div
     for e in &commit.bottom_edges {
         match *e {
             GraphEdge::Straight { lane, color_index } => {
-                let col = lane_color(color_index).opacity(0.85);
+                let col = lane_color(color_index, &c.charts).opacity(0.85);
                 root = root.child(v_seg(lane_x(lane), ROW_H / 2.0, ROW_H / 2.0, col));
             }
             GraphEdge::Branch {
@@ -1795,7 +1715,7 @@ fn rail(commit: &LayoutCommit, max_lanes: usize, active: bool, c: Colors) -> Div
                 to_lane,
                 color_index,
             } => {
-                let col = lane_color(color_index).opacity(0.85);
+                let col = lane_color(color_index, &c.charts).opacity(0.85);
                 root = root
                     .child(v_seg(lane_x(from_lane), 16.0, 8.0, col))
                     .child(h_seg(lane_x(from_lane), lane_x(to_lane), 24.0, col))
@@ -1813,14 +1733,13 @@ fn rail(commit: &LayoutCommit, max_lanes: usize, active: bool, c: Colors) -> Div
         .w(px(DOT))
         .h(px(DOT))
         .rounded(px(999.0))
-        .bg(lane_color(commit.color_index));
+        .bg(lane_color(commit.color_index, &c.charts));
     if active {
         node = node.border_1().border_color(c.fg);
     }
     root.child(node)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn commit_row(
     idx: usize,
     c: Colors,
@@ -1838,7 +1757,7 @@ fn commit_row(
         let is_head = head == Some(r.as_str());
         let tint = match kind {
             RefKind::Tag => c.info,
-            _ => lane_color(commit.color_index),
+            _ => lane_color(commit.color_index, &c.charts),
         };
         let dim = matches!(kind, RefKind::Remote) && !is_head;
         div()
@@ -1949,6 +1868,23 @@ mod tests {
             Ok(("/repo/src".to_string(), "lib.rs".to_string()))
         );
         assert!(file_history_query("src/lib.rs").is_err());
+    }
+
+    #[test]
+    fn graph_and_author_colors_follow_theme_chart_tokens() {
+        let charts = labonair_theme::Theme::dark().core.charts;
+        for index in 0..charts.len() * 2 {
+            assert_eq!(lane_color(index, &charts), charts[index % charts.len()]);
+        }
+
+        let name = "Ada Lovelace";
+        let hash = name.bytes().fold(0u32, |hash, byte| {
+            hash.wrapping_mul(31).wrapping_add(byte as u32) & 0xffff
+        });
+        assert_eq!(
+            avatar_color(name, &charts),
+            charts[(hash % charts.len() as u32) as usize]
+        );
     }
 
     #[test]
@@ -2064,13 +2000,6 @@ mod tests {
         assert!(!is_no_repo_error(
             "could not read Username for 'https://github.com'"
         ));
-    }
-
-    #[test]
-    fn relative_age_switches_from_seconds_to_minutes() {
-        assert_eq!(relative_age(12), "12s ago");
-        assert_eq!(relative_age(59), "59s ago");
-        assert_eq!(relative_age(90), "2m ago");
     }
 
     #[test]

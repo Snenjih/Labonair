@@ -8,6 +8,9 @@ license = "GPL-3.0-or-later"
 name = "labonair_ssh_transport"
 path = "src/lib.rs"
 
+[features]
+test-support = []
+
 [dependencies]
 labonair-errors = { path = "../errors" }
 labonair-events = { path = "../events" }
@@ -17,6 +20,7 @@ labonair-persistence = { path = "../persistence" }
 labonair-secrets = { path = "../secrets" }
 labonair-ssh = { path = "../ssh" }
 labonair-terminal-integration = { path = "../terminal-integration" }
+labonair-util = { path = "../util" }
 rusqlite = { workspace = true }
 russh = { workspace = true }
 russh-sftp = { workspace = true }
@@ -32,3 +36,6 @@ dirs = { workspace = true }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }
+
+[lints]
+workspace = true

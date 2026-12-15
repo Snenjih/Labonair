@@ -3,20 +3,17 @@
 
 //! The settings OS window: `open_settings_window`, `settings_bounds`, and the
 //! GPUI globals it is driven by (`SettingsDeps`, `SettingsWindowRef`,
-//! `SettingsTarget`). Split out of the old `crates/ui/src/settings.rs` monolith
-//! in T16-007 (mechanical move — no logic change).
+//! `SettingsTarget`).
 //!
-//! **GPUI 0.2.2 limitations vs. the reference Tauri window** (unportable):
-//! `WindowOptions` has no always-on-top / window-level field, no max-size, and
-//! no parent-window handle — so the reference `always_on_top(true)`,
-//! `max_inner_size(1400, 900)` and `parent(main)` lifecycle tie have no
-//! equivalent. There is also no per-window hide, so `request_close` destroys the
-//! window; all persistent state lives in the shared `SettingsStore` / theme
-//! / background entities, so the next open rebuilds it losslessly.
+//! **GPUI 0.2.2 limitations:** `WindowOptions` has no always-on-top /
+//! window-level field, no max-size, and no parent-window handle. There is also
+//! no per-window hide, so `request_close` destroys the window; all persistent
+//! state lives in the shared `SettingsStore` / theme / background entities, so
+//! the next open rebuilds it losslessly.
 
 use gpui::{
-    point, px, size, App, AppContext, Bounds, Global, SharedString, TitlebarOptions, WindowBounds,
-    WindowHandle, WindowKind, WindowOptions,
+    point, px, size, App, AppContext, Bounds, Global, SharedString, TitlebarOptions, WeakEntity,
+    WindowBounds, WindowHandle, WindowId, WindowKind, WindowOptions,
 };
 use gpui_component::Root;
 use tokio::runtime::Handle as TokioHandle;
@@ -43,6 +40,14 @@ pub(crate) struct SettingsWindowRef {
 
 impl Global for SettingsWindowRef {}
 
+#[derive(Default)]
+pub(crate) struct SettingsCommandViewRef {
+    pub(crate) window_id: Option<WindowId>,
+    pub(crate) view: Option<WeakEntity<SettingsView>>,
+}
+
+impl Global for SettingsCommandViewRef {}
+
 /// The target a pending Settings deep-link wants to show.
 #[derive(Clone, Default)]
 pub(crate) enum SettingsTarget {
@@ -56,7 +61,6 @@ impl Global for SettingsTarget {}
 
 /// Publish the shared handles the settings window builds from. Call once from
 /// `AppShell::new` after `labonair_settings::init` has run.
-#[allow(clippy::too_many_arguments)]
 pub fn set_settings_deps(services: SettingsServices, tokio: TokioHandle, cx: &mut App) {
     cx.set_global(SettingsDeps { services, tokio });
 }
@@ -70,7 +74,7 @@ fn settings_bounds(cx: &mut App) -> Bounds<gpui::Pixels> {
 
 /// Open the settings window, or focus it if it is already open, optionally
 /// deep-linking to `tab`. Replaces the old in-`AppShell` modal overlay
-/// (T16-009). The window destroys on close and is cheaply rebuilt on the next
+///. The window destroys on close and is cheaply rebuilt on the next
 /// open (GPUI 0.2.2 has no per-window hide); shared state lives in the
 /// `SettingsStore` / theme / background entities, so nothing is lost.
 pub fn open_settings_window(slug: Option<&'static str>, cx: &mut App) {
@@ -153,10 +157,9 @@ fn open_settings_target(target: SettingsTarget, cx: &mut App) {
         move |window, cx| {
             let theme = labonair_theme::theme_store(cx);
             labonair_theme_ui::apply_window_blur(window, cx);
+            let window_id = window.window_handle().window_id();
             let view = cx.new(|cx| {
                 let mut v = SettingsView::new(theme, deps.services.clone(), deps.tokio.clone(), cx);
-                v.windowed = true;
-                v.open = true;
                 match cx
                     .try_global::<SettingsTarget>()
                     .cloned()
@@ -173,6 +176,10 @@ fn open_settings_target(target: SettingsTarget, cx: &mut App) {
                 v.load_system_fonts(cx);
                 window.focus(&v.focus);
                 v
+            });
+            cx.set_global(SettingsCommandViewRef {
+                window_id: Some(window_id),
+                view: Some(view.downgrade()),
             });
             let view: gpui::AnyView = view.into();
             cx.new(|cx| Root::new(view, window, cx))

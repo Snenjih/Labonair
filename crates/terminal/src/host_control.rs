@@ -2,28 +2,29 @@
 // Copyright (C) 2026 Snenjih
 
 //! [`HostControl`]: the one asynchronous control contract of the detached
-//! session host daemon (ADR 0025). Settings, the workspace and the command
+//! session host daemon (ADR 0006). Settings, the workspace and the command
 //! palette call it; none of them touches the daemon socket directly.
 //!
-//! Every method is a runtime-agnostic `async fn`: the socket work runs on its
-//! own std thread and the answer comes back through a oneshot channel, so the
-//! future can be awaited on the GPUI executor (which is not a tokio runtime)
-//! without ever blocking the UI thread. Every call has a hard overall timeout;
-//! a hung daemon yields `Err`, never a hang.
+//! Every control method that does socket work is a runtime-agnostic `async fn`:
+//! the work runs on its own std thread and the answer comes back through a
+//! oneshot channel, so it never blocks the GPUI thread. `status` only reads the
+//! shared link state. Socket operations have a hard timeout; a hung daemon
+//! yields `Err`, never a hang.
 
+use labonair_terminal_host::link::Link;
+use labonair_terminal_host::spawn::{shared_client, shared_handle};
 use std::path::PathBuf;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use crate::{BackgroundSession, DaemonHost, HostState};
+use crate::HostedSshSession;
+use crate::{BackgroundSession, DaemonHost};
 
-/// Hard bound of every call except [`HostControl::restart`].
+/// Hard bound of host I/O calls except [`HostControl::start`] and
+/// [`HostControl::restart`]. Reading [`HostControl::status`] is local.
 pub const CALL_TIMEOUT: Duration = Duration::from_secs(3);
-/// Hard bound of [`HostControl::restart`]: stop (<= 2 s) + retry window + one
-/// last start attempt.
-pub const RESTART_TIMEOUT: Duration = Duration::from_secs(10);
-/// The old host may still hold its socket for a moment: starting is retried.
-const RESTART_RETRY: Duration = Duration::from_secs(4);
-const RESTART_PAUSE: Duration = Duration::from_millis(250);
+/// Hard bound of [`HostControl::start`] and [`HostControl::restart`]: stop,
+/// kill a hung host, start and wait for the handshake.
+pub const RESTART_TIMEOUT: Duration = Duration::from_secs(20);
 
 #[derive(Clone)]
 pub struct HostControl {
@@ -45,13 +46,20 @@ impl HostControl {
         DaemonHost::connect(&self.data_dir, self.scrollback_lines, false)
     }
 
-    /// No reachable host is a state, not an error.
-    pub async fn status(&self) -> Result<HostState, String> {
-        let this = self.clone();
-        run(CALL_TIMEOUT, move || {
-            Ok(this.running().map_or(HostState::NotRunning, |h| h.state()))
-        })
-        .await
+    /// The latest link; starts background supervision without waiting for a connection.
+    pub fn link(&self) -> tokio::sync::watch::Receiver<Link> {
+        shared_handle(&self.data_dir, self.scrollback_lines).link()
+    }
+
+    /// The daemon's log file.
+    pub fn log_path(&self) -> PathBuf {
+        self.data_dir.join("host").join("host.log")
+    }
+
+    /// What the link owner currently knows. Looking for a host happens in its
+    /// supervisor, so reading status never waits for a socket handshake.
+    pub async fn status(&self) -> Link {
+        shared_handle(&self.data_dir, self.scrollback_lines).current_link()
     }
 
     /// Every session of the running host; empty when there is none.
@@ -60,6 +68,29 @@ impl HostControl {
         run(CALL_TIMEOUT, move || match this.running() {
             Ok(host) => host.list_sessions(),
             Err(_) => Ok(Vec::new()),
+        })
+        .await
+    }
+
+    /// The SSH sessions of the running host; empty when there is none.
+    pub async fn list_ssh(&self) -> Result<Vec<HostedSshSession>, String> {
+        let this = self.clone();
+        run(CALL_TIMEOUT, move || {
+            if this.running().is_err() {
+                return Ok(Vec::new());
+            }
+            let sessions = shared_client(&this.data_dir, this.scrollback_lines, false)?
+                .list_ssh_sessions_blocking()?;
+            Ok(sessions
+                .into_iter()
+                .map(|info| HostedSshSession {
+                    wire_id: info.session,
+                    ssh_id: info.ssh_session_id,
+                    host_id: info.host_id,
+                    connected: info.connected,
+                    pane_tag: info.pane_tag,
+                })
+                .collect())
         })
         .await
     }
@@ -118,52 +149,33 @@ impl HostControl {
         .await
     }
 
-    /// Kill every session and stop the host. Resolves once the host closed
-    /// the connection, or after a short bound.
+    /// Kill every session and stop the host; it stays stopped.
     pub async fn stop_all(&self) -> Result<(), String> {
         let this = self.clone();
-        run(CALL_TIMEOUT, move || {
-            this.running()?.shutdown();
-            Ok(())
+        run(RESTART_TIMEOUT, move || {
+            shared_handle(&this.data_dir, this.scrollback_lines).stop()
         })
         .await
     }
 
-    /// The one restart: stop the host if there is one (ending its sessions),
-    /// then start a fresh one, retrying until a deadline. Callers that must
-    /// save scrollback do so before.
+    /// Start a host if none runs; a running one is left alone.
+    pub async fn start(&self) -> Result<(), String> {
+        let this = self.clone();
+        run(RESTART_TIMEOUT, move || {
+            DaemonHost::connect(&this.data_dir, this.scrollback_lines, true).map(|_| ())
+        })
+        .await
+    }
+
+    /// Stop the host if there is one (ending its sessions, killing a hung
+    /// one), then start a fresh one. Callers that must save scrollback do so
+    /// before. A newer host is refused with its notice.
     pub async fn restart(&self) -> Result<(), String> {
         let this = self.clone();
         run(RESTART_TIMEOUT, move || {
-            restart_loop(
-                || {
-                    if let Ok(old) = this.running() {
-                        old.shutdown();
-                    }
-                },
-                || DaemonHost::connect(&this.data_dir, this.scrollback_lines, true).map(|_| ()),
-                RESTART_RETRY,
-                RESTART_PAUSE,
-            )
+            shared_handle(&this.data_dir, this.scrollback_lines).restart()
         })
         .await
-    }
-}
-
-fn restart_loop(
-    stop: impl FnOnce(),
-    mut start: impl FnMut() -> Result<(), String>,
-    retry_for: Duration,
-    pause: Duration,
-) -> Result<(), String> {
-    stop();
-    let deadline = Instant::now() + retry_for;
-    loop {
-        match start() {
-            Ok(()) => return Ok(()),
-            Err(error) if Instant::now() >= deadline => return Err(error),
-            Err(_) => std::thread::sleep(pause),
-        }
     }
 }
 
@@ -190,43 +202,4 @@ async fn run<T: Send + 'static>(
     });
     rx.await
         .unwrap_or_else(|_| Err("the host control thread ended unexpectedly".into()))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::cell::Cell;
-
-    #[test]
-    fn restart_stops_first_then_retries_until_the_deadline() {
-        let order = Cell::new(0);
-        let mut attempts = 0;
-        let result = restart_loop(
-            || order.set(order.get() + 1),
-            || {
-                attempts += 1;
-                assert_eq!(order.get(), 1, "stopped before the first start");
-                if attempts < 3 {
-                    Err("socket still held".into())
-                } else {
-                    Ok(())
-                }
-            },
-            Duration::from_secs(5),
-            Duration::ZERO,
-        );
-        assert_eq!((result, attempts), (Ok(()), 3));
-
-        let mut attempts = 0;
-        let result = restart_loop(
-            || {},
-            || {
-                attempts += 1;
-                Err("no helper".to_string())
-            },
-            Duration::ZERO,
-            Duration::ZERO,
-        );
-        assert_eq!((result, attempts), (Err("no helper".to_string()), 1));
-    }
 }

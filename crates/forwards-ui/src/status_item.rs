@@ -12,7 +12,8 @@ use gpui::{
     Focusable, InteractiveElement, IntoElement, ParentElement, Pixels, Point, Render, SharedString,
     StatefulInteractiveElement, Styled, Window,
 };
-use labonair_forwards::{kind_glyph, route_label, ForwardsUiEvent};
+use labonair_commands_core::CommandId;
+use labonair_forwards::{command_ids, kind_glyph, route_label};
 use labonair_panel::{AnyStatusItemHandle, StatusItem, StatusItemRegistration, StatusSide};
 use labonair_ssh::ForwardState;
 use labonair_theme::store::ThemeStore;
@@ -77,12 +78,21 @@ impl ForwardsStatusItem {
         cx.notify();
     }
 
-    /// Emit a request from a popover control; `close` also dismisses the popover.
-    fn send(&mut self, event: ForwardsUiEvent, close: bool, cx: &mut Context<Self>) {
-        self.view.update(cx, |view, cx| view.request(event, cx));
+    fn run_command(
+        &mut self,
+        id: CommandId,
+        args: serde_json::Value,
+        close: bool,
+        cx: &mut Context<Self>,
+    ) {
+        labonair_commands::dispatch_user(cx, id, args);
         if close {
             self.close(cx);
         }
+    }
+
+    fn request_prompt(&mut self, id: labonair_ssh::ForwardId, cx: &mut Context<Self>) {
+        self.view.update(cx, |view, cx| view.request_prompt(id, cx));
     }
 
     fn row_button(
@@ -91,16 +101,17 @@ impl ForwardsStatusItem {
         icon: IconName,
         tip: &'static str,
         palette: Palette,
-        event: ForwardsUiEvent,
+        command: (CommandId, serde_json::Value),
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let (id, args) = command;
         icon_button_builder(SharedString::from(key), palette, icon)
             .size(ButtonSize::IconXxs)
             .tooltip(tip)
             .render()
             .on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
                 cx.stop_propagation();
-                this.send(event.clone(), false, cx);
+                this.run_command(id, args.clone(), false, cx);
             }))
             .into_any_element()
     }
@@ -115,6 +126,7 @@ impl ForwardsStatusItem {
     ) -> AnyElement {
         let info = &row.info;
         let id = info.spec.id.clone();
+        let forward_id = id.0.clone();
         let health = crate::aggregate_health(std::slice::from_ref(info));
         let mut title = route_label(&info.spec);
         if let Some(name) = info.spec.name.as_deref().filter(|n| !n.is_empty()) {
@@ -142,7 +154,7 @@ impl ForwardsStatusItem {
                     let id = id.clone();
                     move |this, _: &ClickEvent, _w, cx| {
                         cx.stop_propagation();
-                        this.send(ForwardsUiEvent::Prompt(id.clone()), false, cx);
+                        this.request_prompt(id.clone(), cx);
                     }
                 })),
             );
@@ -152,16 +164,22 @@ impl ForwardsStatusItem {
             IconName::Copy,
             "Copy address",
             palette,
-            ForwardsUiEvent::CopyAddress(info.address_label()),
+            (
+                command_ids::COPY_ADDRESS,
+                serde_json::json!({"forward": forward_id}),
+            ),
             cx,
         ));
-        if let Some(url) = browser_url(info) {
+        if browser_url(info).is_some() {
             actions = actions.child(self.row_button(
                 format!("fwd-open-{index}"),
                 IconName::ArrowUpRight,
                 "Open in browser",
                 palette,
-                ForwardsUiEvent::OpenInBrowser(url),
+                (
+                    command_ids::OPEN_IN_BROWSER,
+                    serde_json::json!({"forward": forward_id}),
+                ),
                 cx,
             ));
         }
@@ -171,19 +189,25 @@ impl ForwardsStatusItem {
         ) {
             actions = actions.child(self.row_button(
                 format!("fwd-restart-{index}"),
-                IconName::Refresh,
+                IconName::RotateCw,
                 "Restart",
                 palette,
-                ForwardsUiEvent::Restart(id.clone()),
+                (
+                    command_ids::START,
+                    serde_json::json!({"host": info.spec.host_id, "forward": forward_id}),
+                ),
                 cx,
             ));
         }
         actions = actions.child(self.row_button(
             format!("fwd-close-{index}"),
-            IconName::X,
+            IconName::Close,
             "Close forward",
             palette,
-            ForwardsUiEvent::Close(id),
+            (
+                command_ids::STOP,
+                serde_json::json!({"forward": forward_id}),
+            ),
             cx,
         ));
         ListItem::new(SharedString::from(format!("fwd-row-{index}")), palette)
@@ -248,11 +272,9 @@ impl ForwardsStatusItem {
                 button("fwd-new", palette, ButtonVariant::Subtle, ButtonSize::Xs)
                     .child("New\u{2026}")
                     .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
-                        this.send(
-                            ForwardsUiEvent::New {
-                                host_id: None,
-                                quick: None,
-                            },
+                        this.run_command(
+                            labonair_forwards::palette::OPEN_EDITOR_COMMAND,
+                            serde_json::json!({"host": null}),
                             true,
                             cx,
                         );
@@ -267,7 +289,7 @@ impl ForwardsStatusItem {
                 )
                 .child("Stop all")
                 .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
-                    this.send(ForwardsUiEvent::StopAll, false, cx);
+                    this.run_command(command_ids::STOP_ALL, serde_json::Value::Null, false, cx);
                 })),
             );
         let mut list = div()
@@ -325,7 +347,7 @@ impl ForwardsStatusItem {
                 button("fwd-manage", palette, ButtonVariant::Subtle, ButtonSize::Xs)
                     .child("Manage in Hosts")
                     .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
-                        this.send(ForwardsUiEvent::Manage { host_id: None }, true, cx);
+                        this.run_command(command_ids::MANAGE, serde_json::Value::Null, true, cx);
                     })),
             );
         div()

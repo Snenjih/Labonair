@@ -239,8 +239,7 @@ impl SelectionSet {
                         && range.0 == range.1
                         && previous_start == range.0)
             });
-            if overlaps {
-                let previous = unique.pop().expect("overlap implies a previous selection");
+            if let Some(previous) = overlaps.then(|| unique.pop()).flatten() {
                 let start = previous
                     .anchor
                     .offset()
@@ -283,13 +282,6 @@ impl SelectionSet {
 
     pub fn get(&self, index: usize) -> Option<Selection> {
         self.selections.get(index).copied()
-    }
-
-    pub fn with_primary(mut self, primary: usize) -> Self {
-        if !self.selections.is_empty() {
-            self.primary = primary.min(self.selections.len() - 1);
-        }
-        self
     }
 
     /// Resolve all selections against one immutable buffer snapshot.

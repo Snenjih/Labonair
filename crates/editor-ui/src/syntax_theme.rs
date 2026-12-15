@@ -1,15 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Snenjih
 
-//! Editor syntax colour schemes (T06-002).
+//! Editor syntax colour schemes.
 //!
 //! An [`EditorPalette`] maps every [`HighlightKind`] to a concrete [`Hsla`].
 //! [`EditorPalette::resolve`] builds one for the current [`EditorThemeId`]:
 //!
 //! * [`EditorThemeId::Auto`] derives the colours from the active app theme's
 //!   tokens, so it follows light/dark and imported themes automatically.
-//! * The named schemes mirror Labonair's CodeMirror theme set
-//!   (`reference-src/src/modules/editor/lib/themes.ts`) with fixed palettes.
+//! * The named schemes use fixed palettes.
 //!
 //! The editor view re-reads the palette every render and already observes the
 //! [`ThemeStore`], so a theme change repaints the buffer with new colours.

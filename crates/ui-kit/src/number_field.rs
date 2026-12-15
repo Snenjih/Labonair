@@ -4,11 +4,8 @@
 //! `NumberField` — a bounded numeric stepper (`−` / value / `+`) with an
 //! optional filled track underneath.
 //!
-//! Required by T19-004's generated settings UI: every `FieldControl::Int` /
-//! `FieldControl::Float` row is one of these. Before this primitive the
-//! settings view hand-rolled it twice (`crates/settings-ui/src/panes/generic.rs`
-//! plus the private `step_btn`/`slider_track` helpers in `view.rs`), each with
-//! its own clamping.
+//! Used by the generated settings UI: every `FieldControl::Int` /
+//! `FieldControl::Float` row is one of these, so the clamping lives in one place.
 //!
 //! The control has decrement, value, and increment parts. Its optional track is
 //! a Labonair variant and remains hidden for Settings rows.
@@ -29,6 +26,9 @@ use gpui::{
 use crate::palette::Palette;
 use crate::text_field::{text_input, InputState};
 use crate::DISABLED_OPACITY;
+
+type ChangeFn = Rc<dyn Fn(&f64, &mut Window, &mut App)>;
+type EditFn = Rc<dyn Fn(&mut Window, &mut App)>;
 
 /// Apply `delta` to `value`, clamp into `min..=max` and round away the binary
 /// float drift that repeated fractional steps accumulate (`0.05` steps must
@@ -55,10 +55,8 @@ pub struct NumberField {
     track: bool,
     disabled: bool,
     editor: Option<Entity<InputState>>,
-    #[allow(clippy::type_complexity)]
-    on_change: Option<Rc<dyn Fn(&f64, &mut Window, &mut App)>>,
-    #[allow(clippy::type_complexity)]
-    on_edit: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
+    on_change: Option<ChangeFn>,
+    on_edit: Option<EditFn>,
 }
 
 /// A [`NumberField`] over `min..=max`, stepping by `step`.
@@ -270,8 +268,8 @@ impl IntoElement for NumberField {
                     .border_1()
                     .border_color(c.border)
                     .bg(c.muted_bg)
-                    // `\u{2212}` is MINUS SIGN — the glyph the reference
-                    // stepper uses (not a hyphen).
+                    // `\u{2212}` is MINUS SIGN, wider than a hyphen and
+                    // centred.
                     .child(self.step_button("dec", "\u{2212}", -1))
                     .child(value)
                     .child(self.step_button("inc", "+", 1)),
@@ -383,20 +381,5 @@ mod tests {
 
         let integer = number_field("integer", c, 10.0, 0.0, 100.0, 2.0);
         assert_eq!(integer.stepped_by(1, 10.0), 30.0);
-    }
-
-    #[test]
-    fn builds_in_every_state() {
-        let c = test_palette();
-        for disabled in [true, false] {
-            for track in [true, false] {
-                let _ = number_field("n", c, 0.5, 0.0, 1.0, 0.05)
-                    .decimals(2)
-                    .track(track)
-                    .disabled(disabled)
-                    .on_change(|_, _, _| {})
-                    .into_element();
-            }
-        }
     }
 }

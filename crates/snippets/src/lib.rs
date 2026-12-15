@@ -7,6 +7,7 @@
 //! execution is supplied by the UI-free `labonair-snippets-ssh` integration
 //! sibling through the typed SSH capability contracts.
 
+pub mod command_ids;
 pub mod exec;
 pub mod store;
 

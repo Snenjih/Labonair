@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Snenjih
 
+use super::host_auth::resolve_host_auth;
 use super::prompts::{HopPromptCtx, HopPrompts};
 use labonair_errors::LabonairError;
 use labonair_events::{EventBus, EventChannel};
+pub use labonair_ssh::MAX_JUMP_HOPS;
 use labonair_ssh::{HopInfo, PromptAnswer, PromptKind};
 use std::sync::Arc;
 use std::time::Duration;
@@ -51,10 +53,7 @@ impl From<russh::Error> for ClientHandlerError {
     }
 }
 
-/// Result of checking a server's host key against `known_hosts`. Direct
-/// analog of the previous SSH library's host-key check-result type, minus
-/// the `Failure` variant (folded into `NotFound` here, matching how this
-/// code already treated the two identically before this migration).
+/// Result of checking a server's host key against `known_hosts`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum KnownHostStatus {
     Match,
@@ -62,50 +61,70 @@ enum KnownHostStatus {
     NotFound,
 }
 
-/// Checks `pubkey` against `known_hosts_path` for `host_address:port`.
-/// Preserves the pre-migration lookup convention: check the port-qualified name
-/// first (bare hostname if port==22, else `[host]:port` — this is exactly
-/// what `russh::keys::check_known_hosts_path` does internally), then fall
-/// back to the bare hostname if that lookup finds nothing and port != 22
-/// (forced by re-querying with port=22, which makes the helper look up the
-/// bare host). A `KeyChanged` error at either step means a mismatch; any
-/// other error is treated as not-found, same as today.
+/// Checks `pubkey` against the keys recorded for `host_address:port`. Any
+/// recorded key that is not `pubkey`, whatever its algorithm, is a mismatch.
+/// A port other than 22 without an entry of its own falls back to the bare
+/// host name, where only a key of the same algorithm can contradict. A file
+/// that exists but cannot be read or parsed is an error, never "not found".
 fn check_known_host(
-    known_hosts_path: &Option<std::path::PathBuf>,
+    path: &std::path::Path,
     host_address: &str,
-    port: i64,
+    port: u16,
     pubkey: &russh::keys::PublicKey,
-) -> KnownHostStatus {
-    let Some(path) = known_hosts_path else {
-        return KnownHostStatus::NotFound;
+) -> Result<KnownHostStatus, String> {
+    let failed = |e: String| format!("cannot verify host key, {}: {e}", path.display());
+    // russh reports a file it cannot open as empty, so readability is checked here.
+    match std::fs::read(path) {
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(KnownHostStatus::NotFound),
+        Err(e) => return Err(failed(e.to_string())),
+    }
+    let recorded = |port| {
+        russh::keys::known_hosts::known_host_keys_path(host_address, port, path)
+            .map_err(|e| failed(e.to_string()))
     };
-    if !path.exists() {
-        return KnownHostStatus::NotFound;
+    let own = recorded(port)?;
+    if !own.is_empty() {
+        return Ok(if own.iter().any(|(_, key)| key == pubkey) {
+            KnownHostStatus::Match
+        } else {
+            KnownHostStatus::Mismatch
+        });
     }
-    match russh::keys::check_known_hosts_path(host_address, port as u16, pubkey, path) {
-        Ok(true) => KnownHostStatus::Match,
-        Ok(false) => {
-            if port != 22 {
-                match russh::keys::check_known_hosts_path(host_address, 22, pubkey, path) {
-                    Ok(true) => KnownHostStatus::Match,
-                    Ok(false) => KnownHostStatus::NotFound,
-                    Err(russh::keys::Error::KeyChanged { .. }) => KnownHostStatus::Mismatch,
-                    Err(_) => KnownHostStatus::NotFound,
-                }
-            } else {
-                KnownHostStatus::NotFound
-            }
+    if port != 22 {
+        let bare = recorded(22)?;
+        if bare.iter().any(|(_, key)| key == pubkey) {
+            return Ok(KnownHostStatus::Match);
         }
-        Err(russh::keys::Error::KeyChanged { .. }) => KnownHostStatus::Mismatch,
-        Err(_) => KnownHostStatus::NotFound,
+        if bare
+            .iter()
+            .any(|(_, key)| key.algorithm() == pubkey.algorithm())
+        {
+            return Ok(KnownHostStatus::Mismatch);
+        }
     }
+    Ok(KnownHostStatus::NotFound)
 }
 
-/// MD5 hex-colon fingerprint over a public key's encoded wire bytes — the
-/// same format the previous SSH library's MD5 host-key hash produced.
-/// `ssh_key`'s `HashAlg` has no MD5 variant, so this is computed manually
-/// (the `md5` crate is already a dependency) to preserve the exact string
-/// format users see today.
+/// Replaces what `known_hosts` records for exactly this host and port.
+fn replace_known_host(
+    path: &std::path::Path,
+    host_address: &str,
+    port: u16,
+    pubkey: &russh::keys::PublicKey,
+) {
+    let name = if port == 22 {
+        host_address.to_string()
+    } else {
+        format!("[{host_address}]:{port}")
+    };
+    drop_known_host_entry(path, &name);
+    let _ = russh::keys::known_hosts::learn_known_hosts_path(host_address, port, pubkey, path);
+}
+
+/// MD5 hex-colon fingerprint over a public key's encoded wire bytes, the
+/// string known-hosts trust compares. `ssh_key`'s `HashAlg` has no MD5
+/// variant, so it is computed manually.
 fn md5_fingerprint(key_bytes: &[u8]) -> String {
     let digest = md5::compute(key_bytes);
     digest
@@ -116,7 +135,7 @@ fn md5_fingerprint(key_bytes: &[u8]) -> String {
 }
 
 /// OpenSSH-standard `SHA256:<base64>` fingerprint (what `ssh-keygen -lf`
-/// prints). Shown in addition to the legacy MD5 string; never used for trust.
+/// prints). Shown in addition to the MD5 string; never used for trust.
 fn sha256_fingerprint(key: &russh::keys::PublicKey) -> String {
     key.fingerprint(russh::keys::HashAlg::Sha256).to_string()
 }
@@ -168,6 +187,8 @@ impl ClientHandler {
                 .await;
             return Ok(matches!(answer, Some(PromptAnswer::Trust(true))));
         }
+        // The waiter exists before the prompt is visible, so no answer is lost.
+        let answer = register_trust_waiter(&self.session_id, &self.trust_state)?;
         self.events
             .emit(
                 "known_hosts_warning",
@@ -178,7 +199,7 @@ impl ClientHandler {
                 }),
             )
             .map_err(|e| ClientHandlerError::Other(e.to_string()))?;
-        Ok(wait_for_trust(&self.session_id, &self.trust_state).await)
+        Ok(wait_for_trust(&self.session_id, &self.trust_state, answer).await)
     }
 }
 
@@ -197,22 +218,17 @@ impl russh::client::Handler for ClientHandler {
         let fingerprint = md5_fingerprint(&key_bytes);
         let sha256 = sha256_fingerprint(server_public_key);
 
-        let known_hosts_path = dirs::home_dir().map(|h| h.join(".ssh").join("known_hosts"));
-        // Only needed for the mismatch-cleanup path below — the actual
-        // check/learn calls let russh's known_hosts helpers derive this
-        // lookup name themselves.
-        let known_host_check_name = if self.port == 22 {
-            self.host_address.clone()
-        } else {
-            format!("[{}]:{}", self.host_address, self.port)
-        };
-
+        let known_hosts_path = dirs::home_dir()
+            .map(|h| h.join(".ssh").join("known_hosts"))
+            .ok_or_else(|| ClientHandlerError::Other("Cannot determine home directory".into()))?;
+        let port = self.port as u16;
         let status = check_known_host(
             &known_hosts_path,
             &self.host_address,
-            self.port,
+            port,
             server_public_key,
-        );
+        )
+        .map_err(ClientHandlerError::Other)?;
 
         match status {
             KnownHostStatus::Match => {
@@ -241,16 +257,12 @@ impl russh::client::Handler for ClientHandler {
                         .to_string(),
                     ));
                 }
-                if let Some(ref path) = known_hosts_path {
-                    drop_known_host_entry(path, &known_host_check_name);
-                    drop_known_host_entry(path, &self.host_address);
-                    let _ = russh::keys::known_hosts::learn_known_hosts_path(
-                        &self.host_address,
-                        self.port as u16,
-                        server_public_key,
-                        path,
-                    );
-                }
+                replace_known_host(
+                    &known_hosts_path,
+                    &self.host_address,
+                    port,
+                    server_public_key,
+                );
                 log_step!(
                     self.events,
                     self.session_id,
@@ -280,14 +292,12 @@ impl russh::client::Handler for ClientHandler {
                         .to_string(),
                     ));
                 }
-                if let Some(ref path) = known_hosts_path {
-                    let _ = russh::keys::known_hosts::learn_known_hosts_path(
-                        &self.host_address,
-                        self.port as u16,
-                        server_public_key,
-                        path,
-                    );
-                }
+                let _ = russh::keys::known_hosts::learn_known_hosts_path(
+                    &self.host_address,
+                    port,
+                    server_public_key,
+                    &known_hosts_path,
+                );
                 log_step!(
                     self.events,
                     self.session_id,
@@ -352,128 +362,138 @@ impl russh::client::Handler for ClientHandler {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-pub async fn ssh_connect(
+/// A connect request for a saved host (`hosts` row), before the host record,
+/// credential and jump route are resolved.
+pub struct SavedHostConnect {
+    pub session_id: String,
+    pub host_id: String,
+    pub passphrase: Option<String>,
+    pub password_override: Option<String>,
+    pub initial_cols: Option<u32>,
+    pub initial_rows: Option<u32>,
+    pub blocks: bool,
+    pub connect_timeout_secs: Option<u64>,
+    pub default_keepalive_interval_secs: Option<u64>,
+    pub default_keepalive_max_failures: Option<u32>,
+    pub prompts: Option<HopPrompts>,
+    pub route_override: Option<Vec<String>>,
+}
+
+/// Shared services a saved-host connect reads from and registers into.
+pub struct ConnectServices<'a> {
+    pub state: &'a super::SshState,
+    pub trust_state: &'a super::TrustState,
+    pub hosts_db: &'a labonair_persistence::Database,
+    pub secrets: &'a labonair_secrets::SecretsState,
+    pub events: EventBus,
+}
+
+/// Fully-resolved inputs for [`ssh_connect_async`]: where to connect, how to
+/// authenticate, and the shell to open.
+struct ShellConnect {
     session_id: String,
-    host_id: String,
     passphrase: Option<String>,
-    password_override: Option<String>,
-    initial_cols: Option<u32>,
-    initial_rows: Option<u32>,
+    host_address: String,
+    port: i64,
+    username: String,
+    auth_method: String,
+    private_key_path: Option<String>,
+    keep_alive_interval: Option<i64>,
+    keep_alive_tries: Option<i64>,
+    default_path_ssh: Option<String>,
+    password: Option<String>,
+    initial_cols: u32,
+    initial_rows: u32,
+    jump: Vec<JumpHostParams>,
     blocks: bool,
-    on_event: EventChannel<super::pty::SshPtyEvent>,
-    state: &super::SshState,
-    trust_state: &super::TrustState,
-    hosts_db: &labonair_persistence::Database,
-    secrets: &labonair_secrets::SecretsState,
-    events: EventBus,
     connect_timeout_secs: Option<u64>,
-    default_keepalive_interval_secs: Option<u64>,
-    default_keepalive_max_failures: Option<u32>,
     prompts: Option<HopPrompts>,
-    route_override: Option<Vec<String>>,
+}
+
+/// Where and how to authenticate one SSH session.
+#[derive(Clone, Copy)]
+pub struct AuthTarget<'a> {
+    pub host_address: &'a str,
+    pub port: i64,
+    pub username: &'a str,
+    pub auth_method: &'a str,
+    pub private_key_path: Option<&'a str>,
+    pub keep_alive_interval: Option<i64>,
+    pub keep_alive_tries: Option<i64>,
+    pub password: Option<&'a str>,
+    pub passphrase: Option<&'a str>,
+}
+
+/// Per-session handshake behaviour for
+/// [`establish_authenticated_session_from_stream`].
+pub(crate) struct SessionHooks {
+    pub fail_fast_untrusted_host: bool,
+    pub disconnect_reason: Arc<std::sync::Mutex<Option<String>>>,
+    pub interactive_hop: Option<HopPromptCtx>,
+    pub disconnect_notify: Option<Arc<tokio::sync::Notify>>,
+    pub remote_dispatch: Option<super::forwards::RemoteForwardDispatch>,
+}
+
+/// Transport and session options for
+/// [`establish_authenticated_session_notify`].
+pub struct SessionOptions {
+    pub fail_fast_untrusted_host: bool,
+    pub jump: Vec<JumpHostParams>,
+    pub connect_timeout_secs: Option<u64>,
+    pub disconnect_notify: Option<Arc<tokio::sync::Notify>>,
+    pub remote_dispatch: Option<super::forwards::RemoteForwardDispatch>,
+    pub prompts: Option<HopPrompts>,
+}
+
+/// A host to reach: address and port.
+#[derive(Clone, Copy)]
+struct Endpoint<'a> {
+    address: &'a str,
+    port: i64,
+}
+
+/// A saved-host connectivity test (see [`ssh_test_connection`]).
+pub struct TestConnectionRequest {
+    pub host_id: String,
+    pub passphrase: Option<String>,
+    pub password_override: Option<String>,
+    pub connect_timeout_secs: Option<u64>,
+}
+
+pub async fn ssh_connect(
+    request: SavedHostConnect,
+    on_event: EventChannel<super::pty::SshPtyEvent>,
+    services: &ConnectServices<'_>,
 ) -> Result<(), LabonairError> {
-    // Step 1: Fetch host from SQLite (fast, sync — do before spawn_blocking)
+    let SavedHostConnect {
+        session_id,
+        host_id,
+        passphrase,
+        password_override,
+        initial_cols,
+        initial_rows,
+        blocks,
+        connect_timeout_secs,
+        default_keepalive_interval_secs,
+        default_keepalive_max_failures,
+        prompts,
+        route_override,
+    } = request;
+    let ConnectServices {
+        state,
+        trust_state,
+        hosts_db,
+        secrets,
+        events,
+    } = services;
+    let events = events.clone();
     log_step!(events, session_id, "Reading host configuration…");
-    let (
-        host_address,
-        port,
-        username,
-        auth_method,
-        private_key_path,
-        keep_alive_interval,
-        keep_alive_tries,
-        default_path_ssh,
-        credential_id,
-        jump_host_id,
-    ) = {
-        let conn = hosts_db
-            .0
-            .lock()
-            .map_err(|e| LabonairError::Internal(e.to_string()))?;
-        let mut stmt = conn
-            .prepare(
-                "SELECT host_address, port, username, auth_method, private_key_path, \
-                 keep_alive_interval, keep_alive_tries, default_path_ssh, credential_id, jump_host_id \
-                 FROM hosts WHERE id = ?1",
-            )?;
-        stmt.query_row(rusqlite::params![host_id], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, i64>(1)?,
-                row.get::<_, String>(2)?,
-                row.get::<_, String>(3)?,
-                row.get::<_, Option<String>>(4)?,
-                row.get::<_, Option<i64>>(5)?,
-                row.get::<_, Option<i64>>(6)?,
-                row.get::<_, Option<String>>(7)?,
-                row.get::<_, Option<String>>(8)?,
-                row.get::<_, Option<String>>(9)?,
-            ))
-        })?
-    };
-
-    // Step 1b: Resolve credential — if the host references a credential, override auth fields.
-    let (auth_method, private_key_path) = if let Some(cid) = &credential_id {
-        log_step!(events, session_id, "Resolving credential…");
-        let (cred_type, cred_key_path, cred_has_secret): (String, Option<String>, bool) = {
-            let conn = hosts_db
-                .0
-                .lock()
-                .map_err(|e| LabonairError::Internal(e.to_string()))?;
-            conn.query_row(
-                "SELECT cred_type, key_path, has_secret FROM credentials WHERE id=?1",
-                rusqlite::params![cid],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, i64>(2).map(|v| v != 0).unwrap_or(false))),
-            )
-            .map_err(|_| LabonairError::Internal(format!("Credential '{}' not found — it may have been deleted. Please update the host's auth settings.", cid)))?
-        };
-        let _ = cred_has_secret; // used below for password fetch
-        (cred_type, cred_key_path)
-    } else {
-        (auth_method, private_key_path)
-    };
-
-    // Step 2: Fetch password — use override if provided, else local store.
-    // When using a credential, fetch the credential's secret instead of the host's.
-    let password: Option<String> = if auth_method == "password" {
-        if password_override.is_some() {
-            password_override.clone()
-        } else {
-            log_step!(
-                events,
-                session_id,
-                "Retrieving credentials from local store…"
-            );
-            if let Some(cid) = &credential_id {
-                labonair_secrets::get_password(secrets, "labonair-cred", cid)
-                    .ok()
-                    .flatten()
-            } else {
-                labonair_secrets::get_password(secrets, "labonair-app", &host_id)
-                    .ok()
-                    .flatten()
-            }
-        }
-    } else {
-        None
-    };
-
-    // For key auth via credential, the passphrase may be stored in the credential's secret.
-    let passphrase = if credential_id.is_some() && auth_method == "key" && passphrase.is_none() {
-        if let Some(cid) = &credential_id {
-            labonair_secrets::get_password(secrets, "labonair-cred", cid)
-                .ok()
-                .flatten()
-        } else {
-            passphrase
-        }
-    } else {
-        passphrase
-    };
+    let auth = resolve_host_auth(hosts_db, secrets, &host_id)?
+        .ok_or_else(|| LabonairError::Internal(format!("Host '{host_id}' not found")))?
+        .with_overrides(password_override, passphrase);
 
     // Step 3: Resolve jump host fields (if any).
-    let jump = if jump_host_id.is_some() || route_override.is_some() {
+    let jump = if auth.jump_host_id.is_some() || route_override.is_some() {
         log_step!(events, session_id, "Resolving jump route…");
         resolve_jump_chain(hosts_db, secrets, &host_id, route_override.as_deref())?
     } else {
@@ -482,37 +502,41 @@ pub async fn ssh_connect(
 
     // A host record's own keep-alive fields win; a global Settings default
     // (`ConnectionsSettings`) only fills in what the host record left unset.
-    let keep_alive_interval =
-        keep_alive_interval.or(default_keepalive_interval_secs.map(|v| v as i64));
-    let keep_alive_tries = keep_alive_tries.or(default_keepalive_max_failures.map(|v| v as i64));
+    let keep_alive_interval = auth
+        .keep_alive_interval
+        .or(default_keepalive_interval_secs.map(|v| v as i64));
+    let keep_alive_tries = auth
+        .keep_alive_tries
+        .or(default_keepalive_max_failures.map(|v| v as i64));
 
-    let state_inner = state.clone();
-    let trust_inner = trust_state.clone();
+    let state_inner = (*state).clone();
+    let trust_inner = (*trust_state).clone();
     let cols = initial_cols.unwrap_or(220);
     let rows = initial_rows.unwrap_or(50);
     let result = ssh_connect_async(
-        session_id,
-        host_id.clone(),
-        passphrase,
-        host_address,
-        port,
-        username,
-        auth_method,
-        private_key_path,
-        keep_alive_interval,
-        keep_alive_tries,
-        default_path_ssh,
-        password,
-        cols,
-        rows,
-        jump,
-        blocks,
+        ShellConnect {
+            session_id,
+            passphrase: auth.passphrase,
+            host_address: auth.address,
+            port: auth.port,
+            username: auth.username,
+            auth_method: auth.auth_method,
+            private_key_path: auth.private_key_path,
+            keep_alive_interval,
+            keep_alive_tries,
+            default_path_ssh: auth.default_path_ssh,
+            password: auth.password,
+            initial_cols: cols,
+            initial_rows: rows,
+            jump,
+            blocks,
+            connect_timeout_secs,
+            prompts,
+        },
         state_inner,
         trust_inner,
         events.clone(),
         on_event,
-        connect_timeout_secs,
-        prompts,
     )
     .await;
 
@@ -541,59 +565,8 @@ fn classify_ssh_error(s: String) -> LabonairError {
     LabonairError::classify(s)
 }
 
-/// Quick-connect: initiate an SSH connection without a saved host record.
-/// Password is provided directly; no keyring lookup.
-#[allow(clippy::too_many_arguments)]
-pub async fn ssh_connect_quick(
-    session_id: String,
-    username: String,
-    host_address: String,
-    port: u16,
-    password: String,
-    passphrase: Option<String>,
-    initial_cols: Option<u32>,
-    initial_rows: Option<u32>,
-    blocks: bool,
-    on_event: EventChannel<super::pty::SshPtyEvent>,
-    state: &super::SshState,
-    trust_state: &super::TrustState,
-    events: EventBus,
-    connect_timeout_secs: Option<u64>,
-) -> Result<(), String> {
-    let state_inner = state.clone();
-    let trust_inner = trust_state.clone();
-    let cols = initial_cols.unwrap_or(220);
-    let rows = initial_rows.unwrap_or(50);
-    ssh_connect_async(
-        session_id,
-        String::new(), // no host_id — quick connect has no DB record
-        passphrase,
-        host_address,
-        port as i64,
-        username,
-        "password".to_string(),
-        None,
-        None,
-        None,
-        None,
-        Some(password),
-        cols,
-        rows,
-        // No jump host for quick connect — no host_id/DB record to resolve one from.
-        Vec::new(),
-        blocks,
-        state_inner,
-        trust_inner,
-        events,
-        on_event,
-        connect_timeout_secs,
-        None,
-    )
-    .await
-}
-
-/// Signal the backend to accept or reject a host's fingerprint.
-/// Called by the frontend after the user acts on the trust dialog.
+/// Accept or reject a host's fingerprint, after the user acts on the trust
+/// dialog.
 pub async fn ssh_trust_host(
     session_id: String,
     accepted: bool,
@@ -609,34 +582,18 @@ pub async fn ssh_trust_host(
     Ok(())
 }
 
-/// Remove all known_hosts entries for a given host address.
-/// Used when a host key mismatch is confirmed by the user.
-pub async fn ssh_remove_known_host(host_address: String) -> Result<(), String> {
-    let path = dirs::home_dir()
-        .map(|h| h.join(".ssh").join("known_hosts"))
-        .ok_or_else(|| "Cannot determine home directory".to_string())?;
-
-    if !path.exists() {
-        return Ok(());
-    }
-
-    let content = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
-    let filtered: Vec<&str> = content
-        .lines()
-        .filter(|line| {
-            let trimmed = line.trim();
-            if trimmed.starts_with('#') || trimmed.is_empty() {
-                return true;
-            }
-            // Each line: "hostname[,hostname2] key-type base64-key [comment]"
-            // Reject lines whose first field matches the host address.
-            let first_field = trimmed.split_whitespace().next().unwrap_or("");
-            !first_field.split(',').any(|h| h == host_address)
-        })
-        .collect();
-    let new_content = filtered.join("\n") + "\n";
-    std::fs::write(&path, new_content).map_err(|e| e.to_string())?;
-    Ok(())
+/// Opens the slot [`ssh_trust_host`] answers into.
+fn register_trust_waiter(
+    session_id: &str,
+    trust_state: &super::TrustState,
+) -> Result<tokio::sync::oneshot::Receiver<bool>, ClientHandlerError> {
+    let (tx, rx) = tokio::sync::oneshot::channel::<bool>();
+    trust_state
+        .0
+        .lock()
+        .map_err(|e| ClientHandlerError::Other(e.to_string()))?
+        .insert(session_id.to_string(), tx);
+    Ok(rx)
 }
 
 /// Waits for the user to accept or reject an unknown/changed host key, or for
@@ -644,17 +601,13 @@ pub async fn ssh_remove_known_host(host_address: String) -> Result<(), String> {
 /// from `TrustState` before returning, so the map never leaks even if the
 /// dialog is dismissed without a response. Returns `true` = trusted, `false`
 /// = rejected or timed out.
-async fn wait_for_trust(session_id: &str, trust_state: &super::TrustState) -> bool {
-    let (tx, rx) = tokio::sync::oneshot::channel::<bool>();
-    {
-        let Ok(mut map) = trust_state.0.lock() else {
-            return false;
-        };
-        map.insert(session_id.to_string(), tx);
-    }
-
+async fn wait_for_trust(
+    session_id: &str,
+    trust_state: &super::TrustState,
+    answer: tokio::sync::oneshot::Receiver<bool>,
+) -> bool {
     let trusted = matches!(
-        tokio::time::timeout(Duration::from_secs(300), rx).await,
+        tokio::time::timeout(Duration::from_secs(300), answer).await,
         Ok(Ok(true))
     );
 
@@ -664,7 +617,7 @@ async fn wait_for_trust(session_id: &str, trust_state: &super::TrustState) -> bo
     trusted
 }
 
-/// Like `establish_authenticated_session` but accepts an already-connected
+/// Handshake, host-key check and authentication over an already-connected
 /// async stream (e.g. a jump-host bridge's `ChannelStream`).
 ///
 /// `fail_fast_untrusted_host`: when true, an unknown/mismatched host key
@@ -673,33 +626,38 @@ async fn wait_for_trust(session_id: &str, trust_state: &super::TrustState) -> bo
 /// (the sidebar Explorer's lazy SFTP session) — without this they'd hang
 /// for up to 5 minutes on first connect to a not-yet-trusted host. The
 /// interactive terminal/SFTP-tab connect flow always passes `false` for its
-/// *main* hop since it owns a real trust dialog (`SshLoadingScreen`). A jump
+/// *main* hop since it owns a real trust dialog (the connecting screen). A jump
 /// hop (see `connect_via_jump`) always passes `true` regardless of the main
 /// hop's policy — it has no trust-prompt UI of its own either way.
-#[allow(clippy::too_many_arguments)]
 pub(crate) async fn establish_authenticated_session_from_stream<R>(
     session_id: &str,
     tcp: R,
-    host_address: &str,
-    port: i64,
-    username: &str,
-    auth_method: &str,
-    private_key_path: Option<&str>,
-    keep_alive_interval: Option<i64>,
-    keep_alive_tries: Option<i64>,
-    password: Option<&str>,
-    passphrase: Option<&str>,
+    target: AuthTarget<'_>,
     trust_state: &super::TrustState,
     events: &EventBus,
-    fail_fast_untrusted_host: bool,
-    disconnect_reason: Arc<std::sync::Mutex<Option<String>>>,
-    interactive_hop: Option<HopPromptCtx>,
-    disconnect_notify: Option<Arc<tokio::sync::Notify>>,
-    remote_dispatch: Option<super::forwards::RemoteForwardDispatch>,
+    hooks: SessionHooks,
 ) -> Result<Arc<russh::client::Handle<ClientHandler>>, String>
 where
     R: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
 {
+    let AuthTarget {
+        host_address,
+        port,
+        username,
+        auth_method,
+        private_key_path,
+        keep_alive_interval,
+        keep_alive_tries,
+        password,
+        passphrase,
+    } = target;
+    let SessionHooks {
+        fail_fast_untrusted_host,
+        disconnect_reason,
+        interactive_hop,
+        disconnect_notify,
+        remote_dispatch,
+    } = hooks;
     log_step!(events, session_id, "TCP connection established.");
 
     // SSH handshake
@@ -733,15 +691,7 @@ where
     // Authentication
     log_step!(events, session_id, "Authenticating…");
     let authenticated = if auth_method == "key" {
-        let key_path = private_key_path
-            .map(std::path::Path::new)
-            .ok_or("private_key_path not set for key auth")?;
-        if !key_path.exists() {
-            return Err(format!(
-                "Private key file not found: {}",
-                key_path.display()
-            ));
-        }
+        let key_path = crate::host_auth::private_key_file(private_key_path)?;
 
         let agent_ok = try_agent_auth(&mut handle, username, session_id, events).await;
         if agent_ok {
@@ -751,7 +701,7 @@ where
                 .map_err(|e| format!("Failed to read private key file: {e}"))?;
             log_step!(events, session_id, "Authenticating with public key file…");
             // `russh::keys::Error::KeyIsEncrypted` is only ever raised by the
-            // legacy OpenSSH-format and PKCS#5 ("-----BEGIN RSA PRIVATE
+            // OpenSSH-format and PKCS#5 ("-----BEGIN RSA PRIVATE
             // KEY-----" with a DEK-Info header) decoders — never by the
             // PKCS#8 path, which is what `credential_generate_keypair`
             // actually produces (`-----BEGIN ENCRYPTED PRIVATE KEY-----`).
@@ -803,15 +753,15 @@ where
                         }
                     }
                 }
-                // The key is encrypted and no passphrase was supplied — prompt
+                // The key is encrypted and no passphrase was supplied: prompt
                 // for one instead of surfacing a generic auth failure. If a
                 // passphrase WAS supplied and is simply wrong, russh reports
                 // this the same way (it can't distinguish "wrong passphrase"
-                // from "encrypted, no passphrase given" at decode time), so
-                // it also lands here — the frontend re-prompts either way.
-                // The PKCS#8-encrypted case (see `is_pkcs8_encrypted` above)
-                // gets the same treatment for any decode failure, since it
-                // never surfaces as `KeyIsEncrypted` at all.
+                // from "encrypted, no passphrase given" at decode time), so it
+                // also lands here and the UI re-prompts either way. The
+                // PKCS#8-encrypted case (see `is_pkcs8_encrypted` above) gets
+                // the same treatment for any decode failure, since it never
+                // surfaces as `KeyIsEncrypted` at all.
                 Err(russh::keys::Error::KeyIsEncrypted) => {
                     log_step!(
                         events,
@@ -916,9 +866,6 @@ where
     Ok(Arc::new(handle))
 }
 
-/// Maximum number of jump hops in a route (ADR 0016).
-pub const MAX_JUMP_HOPS: usize = 8;
-
 /// Why a jump route could not be built.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum JumpRouteError {
@@ -981,7 +928,9 @@ pub struct JumpHostParams {
     pub auth_method: String,
     pub private_key_path: Option<String>,
     pub password: Option<String>,
+    pub passphrase: Option<String>,
     pub keep_alive_interval: Option<i64>,
+    pub keep_alive_tries: Option<i64>,
 }
 
 /// Validates a one-off route (outermost hop first) for `host_id`: no hop may be
@@ -1032,96 +981,31 @@ pub fn resolve_jump_chain(
         .collect()
 }
 
-#[allow(clippy::type_complexity)]
 fn resolve_jump_hop(
     hosts_db: &labonair_persistence::Database,
     secrets: &labonair_secrets::SecretsState,
     jump_host_id: &str,
 ) -> Result<JumpHostParams, LabonairError> {
-    let (jh_name, jh_addr, jh_port, jh_user, jh_auth, jh_key, jh_kai, jh_cred_id): (
-        Option<String>,
-        String,
-        i64,
-        String,
-        String,
-        Option<String>,
-        Option<i64>,
-        Option<String>,
-    ) = {
-        let conn = hosts_db
-            .0
-            .lock()
-            .map_err(|e| LabonairError::Internal(e.to_string()))?;
-        conn.query_row(
-            "SELECT name, host_address, port, username, auth_method, private_key_path, \
-             keep_alive_interval, credential_id FROM hosts WHERE id = ?1",
-            rusqlite::params![jump_host_id],
-            |row| {
-                Ok((
-                    row.get(0)?,
-                    row.get(1)?,
-                    row.get(2)?,
-                    row.get(3)?,
-                    row.get(4)?,
-                    row.get(5)?,
-                    row.get(6)?,
-                    row.get(7)?,
-                ))
-            },
-        )
-        .map_err(|_| JumpRouteError::Missing(jump_host_id.to_string()))
-        .map_err(|e| LabonairError::Internal(e.to_string()))?
-    };
-    let label = jh_name
-        .filter(|n| !n.is_empty())
-        .unwrap_or_else(|| jh_addr.clone());
-
-    // Resolve credential for jump host if needed
-    let (jh_auth, jh_key) = if let Some(ref jcid) = jh_cred_id {
-        let (cred_type, cred_key_path): (String, Option<String>) = {
-            let conn = hosts_db
-                .0
-                .lock()
-                .map_err(|e| LabonairError::Internal(e.to_string()))?;
-            conn.query_row(
-                "SELECT cred_type, key_path FROM credentials WHERE id=?1",
-                rusqlite::params![jcid],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .map_err(|_| {
-                LabonairError::Internal(format!("Jump host credential '{}' not found", jcid))
-            })?
-        };
-        (cred_type, cred_key_path)
+    let auth = resolve_host_auth(hosts_db, secrets, jump_host_id)?.ok_or_else(|| {
+        LabonairError::Internal(JumpRouteError::Missing(jump_host_id.to_string()).to_string())
+    })?;
+    let label = if auth.name.is_empty() {
+        auth.address.clone()
     } else {
-        (jh_auth, jh_key)
+        auth.name
     };
-
-    // Fetch jump host password from keyring
-    let jh_pw: Option<String> = if jh_auth == "password" {
-        if let Some(ref jcid) = jh_cred_id {
-            labonair_secrets::get_password(secrets, "labonair-cred", jcid)
-                .ok()
-                .flatten()
-        } else {
-            labonair_secrets::get_password(secrets, "labonair-app", jump_host_id)
-                .ok()
-                .flatten()
-        }
-    } else {
-        None
-    };
-
     Ok(JumpHostParams {
         host_id: jump_host_id.to_string(),
         label,
-        address: jh_addr,
-        port: jh_port,
-        username: jh_user,
-        auth_method: jh_auth,
-        private_key_path: jh_key,
-        password: jh_pw,
-        keep_alive_interval: jh_kai,
+        address: auth.address,
+        port: auth.port,
+        username: auth.username,
+        auth_method: auth.auth_method,
+        private_key_path: auth.private_key_path,
+        password: auth.password,
+        passphrase: auth.passphrase,
+        keep_alive_interval: auth.keep_alive_interval,
+        keep_alive_tries: auth.keep_alive_tries,
     })
 }
 
@@ -1168,18 +1052,20 @@ impl tokio::io::AsyncWrite for ChainedStream {
 /// Opens the transport stream for a connection — either a direct TCP socket,
 /// or one bridged through the jump chain via `connect_via_jump`. Shared by the
 /// terminal path (`ssh_connect_async`) and the SFTP/tunnels path
-/// (`establish_authenticated_session`).
-#[allow(clippy::too_many_arguments)]
+/// (`establish_authenticated_session_notify`).
 async fn connect_transport_maybe_via_jump(
     session_id: &str,
-    host_address: &str,
-    port: i64,
+    endpoint: Endpoint<'_>,
     jump: &[JumpHostParams],
     trust_state: &super::TrustState,
     events: &EventBus,
     connect_timeout_secs: u64,
     prompts: Option<&HopPrompts>,
 ) -> Result<Box<dyn AsyncStream>, String> {
+    let Endpoint {
+        address: host_address,
+        port,
+    } = endpoint;
     if jump.is_empty() {
         return Ok(Box::new(
             tcp_connect_async(host_address, port, connect_timeout_secs).await?,
@@ -1195,8 +1081,7 @@ async fn connect_transport_maybe_via_jump(
     let stream = connect_via_jump(
         session_id,
         jump,
-        host_address,
-        port,
+        endpoint,
         trust_state,
         events,
         connect_timeout_secs,
@@ -1211,36 +1096,32 @@ async fn connect_transport_maybe_via_jump(
 /// authenticated `Handle`. Thin wrapper around
 /// `establish_authenticated_session_from_stream` that first opens the
 /// transport. Used by SFTP connect and tunnels.
-#[allow(clippy::too_many_arguments)]
 pub async fn establish_authenticated_session_notify(
     session_id: &str,
-    host_address: &str,
-    port: i64,
-    username: &str,
-    auth_method: &str,
-    private_key_path: Option<&str>,
-    keep_alive_interval: Option<i64>,
-    keep_alive_tries: Option<i64>,
-    password: Option<&str>,
-    passphrase: Option<&str>,
+    target: AuthTarget<'_>,
     trust_state: &super::TrustState,
     events: &EventBus,
-    fail_fast_untrusted_host: bool,
-    jump: Vec<JumpHostParams>,
-    connect_timeout_secs: Option<u64>,
-    disconnect_notify: Option<Arc<tokio::sync::Notify>>,
-    remote_dispatch: Option<super::forwards::RemoteForwardDispatch>,
-    prompts: Option<HopPrompts>,
+    options: SessionOptions,
 ) -> Result<Arc<russh::client::Handle<ClientHandler>>, String> {
+    let SessionOptions {
+        fail_fast_untrusted_host,
+        jump,
+        connect_timeout_secs,
+        disconnect_notify,
+        remote_dispatch,
+        prompts,
+    } = options;
     log_step!(
         events,
         session_id,
-        format!("TCP connecting to {}:{}…", host_address, port)
+        format!("TCP connecting to {}:{}…", target.host_address, target.port)
     );
     let tcp = connect_transport_maybe_via_jump(
         session_id,
-        host_address,
-        port,
+        Endpoint {
+            address: target.host_address,
+            port: target.port,
+        },
         &jump,
         trust_state,
         events,
@@ -1255,69 +1136,21 @@ pub async fn establish_authenticated_session_notify(
     establish_authenticated_session_from_stream(
         session_id,
         tcp,
-        host_address,
-        port,
-        username,
-        auth_method,
-        private_key_path,
-        keep_alive_interval,
-        keep_alive_tries,
-        password,
-        passphrase,
+        target,
         trust_state,
         events,
-        fail_fast_untrusted_host,
-        Arc::new(std::sync::Mutex::new(None)),
-        // Main hop of a prompting connect (forward sessions) asks like a hop, unlabelled.
-        prompts.map(|p| HopPromptCtx {
-            prompts: p,
-            base_session_id: session_id.to_string(),
-            info: None,
-        }),
-        disconnect_notify,
-        remote_dispatch,
-    )
-    .await
-}
-
-/// `establish_authenticated_session_notify` without a disconnect notifier.
-#[allow(clippy::too_many_arguments)]
-pub async fn establish_authenticated_session(
-    session_id: &str,
-    host_address: &str,
-    port: i64,
-    username: &str,
-    auth_method: &str,
-    private_key_path: Option<&str>,
-    keep_alive_interval: Option<i64>,
-    keep_alive_tries: Option<i64>,
-    password: Option<&str>,
-    passphrase: Option<&str>,
-    trust_state: &super::TrustState,
-    events: &EventBus,
-    fail_fast_untrusted_host: bool,
-    jump: Vec<JumpHostParams>,
-    connect_timeout_secs: Option<u64>,
-) -> Result<Arc<russh::client::Handle<ClientHandler>>, String> {
-    establish_authenticated_session_notify(
-        session_id,
-        host_address,
-        port,
-        username,
-        auth_method,
-        private_key_path,
-        keep_alive_interval,
-        keep_alive_tries,
-        password,
-        passphrase,
-        trust_state,
-        events,
-        fail_fast_untrusted_host,
-        jump,
-        connect_timeout_secs,
-        None,
-        None,
-        None,
+        SessionHooks {
+            fail_fast_untrusted_host,
+            disconnect_reason: Arc::new(std::sync::Mutex::new(None)),
+            // Main hop of a prompting connect (forward sessions) asks like a hop, unlabelled.
+            interactive_hop: prompts.map(|p| HopPromptCtx {
+                prompts: p,
+                base_session_id: session_id.to_string(),
+                info: None,
+            }),
+            disconnect_notify,
+            remote_dispatch,
+        },
     )
     .await
 }
@@ -1378,105 +1211,24 @@ fn extract_token(msg: &str, marker: &str) -> Option<String> {
 /// changed host key is reported back as an informational
 /// `TestConnectionResult` variant instead of hanging on (or silently
 /// resolving) a trust prompt.
-#[allow(clippy::too_many_arguments)]
 pub async fn ssh_test_connection(
-    host_id: String,
-    passphrase: Option<String>,
-    password_override: Option<String>,
+    request: TestConnectionRequest,
     trust_state: &super::TrustState,
     hosts_db: &labonair_persistence::Database,
     secrets: &labonair_secrets::SecretsState,
     events: EventBus,
-    connect_timeout_secs: Option<u64>,
 ) -> Result<TestConnectionResult, LabonairError> {
-    // Step 1: fetch host configuration (same shape as `ssh_connect`'s step 1).
-    let (
-        host_address,
-        port,
-        username,
-        auth_method,
-        private_key_path,
-        keep_alive_interval,
-        keep_alive_tries,
-        credential_id,
-        jump_host_id,
-    ) = {
-        let conn = hosts_db
-            .0
-            .lock()
-            .map_err(|e| LabonairError::Internal(e.to_string()))?;
-        conn.query_row(
-            "SELECT host_address, port, username, auth_method, private_key_path, \
-             keep_alive_interval, keep_alive_tries, credential_id, jump_host_id \
-             FROM hosts WHERE id = ?1",
-            rusqlite::params![host_id],
-            |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, i64>(1)?,
-                    row.get::<_, String>(2)?,
-                    row.get::<_, String>(3)?,
-                    row.get::<_, Option<String>>(4)?,
-                    row.get::<_, Option<i64>>(5)?,
-                    row.get::<_, Option<i64>>(6)?,
-                    row.get::<_, Option<String>>(7)?,
-                    row.get::<_, Option<String>>(8)?,
-                ))
-            },
-        )?
-    };
+    let TestConnectionRequest {
+        host_id,
+        passphrase,
+        password_override,
+        connect_timeout_secs,
+    } = request;
+    let auth = resolve_host_auth(hosts_db, secrets, &host_id)?
+        .ok_or_else(|| LabonairError::Internal(format!("Host '{host_id}' not found")))?
+        .with_overrides(password_override, passphrase);
 
-    // Step 1b: resolve credential — same override as `ssh_connect`.
-    let (auth_method, private_key_path) = if let Some(cid) = &credential_id {
-        let (cred_type, cred_key_path): (String, Option<String>) = {
-            let conn = hosts_db
-                .0
-                .lock()
-                .map_err(|e| LabonairError::Internal(e.to_string()))?;
-            conn.query_row(
-                "SELECT cred_type, key_path FROM credentials WHERE id=?1",
-                rusqlite::params![cid],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .map_err(|_| LabonairError::Internal(format!("Credential '{}' not found — it may have been deleted. Please update the host's auth settings.", cid)))?
-        };
-        (cred_type, cred_key_path)
-    } else {
-        (auth_method, private_key_path)
-    };
-
-    // Step 2: password — explicit override wins, else keyring lookup.
-    let password: Option<String> = if auth_method == "password" {
-        if password_override.is_some() {
-            password_override
-        } else if let Some(cid) = &credential_id {
-            labonair_secrets::get_password(secrets, "labonair-cred", cid)
-                .ok()
-                .flatten()
-        } else {
-            labonair_secrets::get_password(secrets, "labonair-app", &host_id)
-                .ok()
-                .flatten()
-        }
-    } else {
-        None
-    };
-
-    // Same credential-sourced-passphrase fallback as `ssh_connect`.
-    let passphrase = if credential_id.is_some() && auth_method == "key" && passphrase.is_none() {
-        if let Some(cid) = &credential_id {
-            labonair_secrets::get_password(secrets, "labonair-cred", cid)
-                .ok()
-                .flatten()
-        } else {
-            passphrase
-        }
-    } else {
-        passphrase
-    };
-
-    // Step 3: jump host, if any.
-    let jump = if jump_host_id.is_some() {
+    let jump = if auth.jump_host_id.is_some() {
         resolve_jump_chain(hosts_db, secrets, &host_id, None)?
     } else {
         Vec::new()
@@ -1491,8 +1243,10 @@ pub async fn ssh_test_connection(
     let attempt: Result<Arc<russh::client::Handle<ClientHandler>>, String> = async {
         let tcp = connect_transport_maybe_via_jump(
             &session_id,
-            &host_address,
-            port,
+            Endpoint {
+                address: &auth.address,
+                port: auth.port,
+            },
             &jump,
             trust_state,
             &events,
@@ -1503,22 +1257,17 @@ pub async fn ssh_test_connection(
         establish_authenticated_session_from_stream(
             &session_id,
             tcp,
-            &host_address,
-            port,
-            &username,
-            &auth_method,
-            private_key_path.as_deref(),
-            keep_alive_interval,
-            keep_alive_tries,
-            password.as_deref(),
-            passphrase.as_deref(),
+            auth.target(),
             trust_state,
             &events,
-            true, // fail_fast_untrusted_host — never waits on, or auto-accepts, a trust dialog
-            Arc::new(std::sync::Mutex::new(None)),
-            None,
-            None,
-            None,
+            SessionHooks {
+                // Never waits on, or auto-accepts, a trust dialog.
+                fail_fast_untrusted_host: true,
+                disconnect_reason: Arc::new(std::sync::Mutex::new(None)),
+                interactive_hop: None,
+                disconnect_notify: None,
+                remote_dispatch: None,
+            },
         )
         .await
     }
@@ -1559,37 +1308,40 @@ pub async fn ssh_test_connection(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn ssh_connect_async(
-    session_id: String,
-    _host_id: String,
-    passphrase: Option<String>,
-    host_address: String,
-    port: i64,
-    username: String,
-    auth_method: String,
-    private_key_path: Option<String>,
-    keep_alive_interval: Option<i64>,
-    keep_alive_tries: Option<i64>,
-    default_path_ssh: Option<String>,
-    password: Option<String>,
-    initial_cols: u32,
-    initial_rows: u32,
-    jump: Vec<JumpHostParams>,
-    blocks: bool,
+    connect: ShellConnect,
     state: super::SshState,
     trust_state: super::TrustState,
     events: EventBus,
     on_event: EventChannel<super::pty::SshPtyEvent>,
-    connect_timeout_secs: Option<u64>,
-    prompts: Option<HopPrompts>,
 ) -> Result<(), String> {
+    let ShellConnect {
+        session_id,
+        passphrase,
+        host_address,
+        port,
+        username,
+        auth_method,
+        private_key_path,
+        keep_alive_interval,
+        keep_alive_tries,
+        default_path_ssh,
+        password,
+        initial_cols,
+        initial_rows,
+        jump,
+        blocks,
+        connect_timeout_secs,
+        prompts,
+    } = connect;
     // Establish the transport stream — either a direct TCP connection or a
     // channel bridged through a jump host.
     let tcp = connect_transport_maybe_via_jump(
         &session_id,
-        &host_address,
-        port,
+        Endpoint {
+            address: &host_address,
+            port,
+        },
         &jump,
         &trust_state,
         &events,
@@ -1602,22 +1354,26 @@ async fn ssh_connect_async(
     let handle = establish_authenticated_session_from_stream(
         &session_id,
         tcp,
-        &host_address,
-        port,
-        &username,
-        &auth_method,
-        private_key_path.as_deref(),
-        keep_alive_interval,
-        keep_alive_tries,
-        password.as_deref(),
-        passphrase.as_deref(),
+        AuthTarget {
+            host_address: &host_address,
+            port,
+            username: &username,
+            auth_method: &auth_method,
+            private_key_path: private_key_path.as_deref(),
+            keep_alive_interval,
+            keep_alive_tries,
+            password: password.as_deref(),
+            passphrase: passphrase.as_deref(),
+        },
         &trust_state,
         &events,
-        false,
-        disconnect_reason.clone(),
-        None,
-        None,
-        None,
+        SessionHooks {
+            fail_fast_untrusted_host: false,
+            disconnect_reason: disconnect_reason.clone(),
+            interactive_hop: None,
+            disconnect_notify: None,
+            remote_dispatch: None,
+        },
     )
     .await?;
 
@@ -1646,9 +1402,11 @@ async fn ssh_connect_async(
         session_id.clone(),
         events.clone(),
         state.clone(),
-        initial_cols,
-        initial_rows,
-        blocks,
+        super::pty::ShellOptions {
+            cols: initial_cols,
+            rows: initial_rows,
+            blocks,
+        },
         on_event,
     )
     .await
@@ -1677,17 +1435,19 @@ async fn ssh_connect_async(
 /// on an unknown/mismatched host key unless `prompts` is set, in which case
 /// host keys and missing/wrong credentials are asked through the broker.
 /// Errors read `Hop i/n (label): cause`.
-#[allow(clippy::too_many_arguments)]
 async fn connect_via_jump(
     session_id: &str,
     jump: &[JumpHostParams],
-    target_host: &str,
-    target_port: i64,
+    target: Endpoint<'_>,
     trust_state: &super::TrustState,
     events: &EventBus,
     connect_timeout_secs: u64,
     prompts: Option<&HopPrompts>,
 ) -> Result<ChainedStream, String> {
+    let Endpoint {
+        address: target_host,
+        port: target_port,
+    } = target;
     let n = jump.len();
     let mut handles: Vec<Arc<russh::client::Handle<ClientHandler>>> = Vec::with_capacity(n);
     let mut prev_stream: Option<russh::ChannelStream<russh::client::Msg>> = None;
@@ -1757,23 +1517,27 @@ where
     establish_authenticated_session_from_stream(
         hop_id,
         stream,
-        &jh.address,
-        jh.port,
-        &jh.username,
-        &jh.auth_method,
-        jh.private_key_path.as_deref(),
-        jh.keep_alive_interval,
-        None,
-        jh.password.as_deref(),
-        None,
+        AuthTarget {
+            host_address: &jh.address,
+            port: jh.port,
+            username: &jh.username,
+            auth_method: &jh.auth_method,
+            private_key_path: jh.private_key_path.as_deref(),
+            keep_alive_interval: jh.keep_alive_interval,
+            keep_alive_tries: jh.keep_alive_tries,
+            password: jh.password.as_deref(),
+            passphrase: jh.passphrase.as_deref(),
+        },
         trust_state,
         events,
-        // Fail fast on an untrusted host key unless `interactive` can ask.
-        true,
-        Arc::new(std::sync::Mutex::new(None)),
-        interactive,
-        None,
-        None,
+        SessionHooks {
+            // Fail fast on an untrusted host key unless `interactive` can ask.
+            fail_fast_untrusted_host: true,
+            disconnect_reason: Arc::new(std::sync::Mutex::new(None)),
+            interactive_hop: interactive,
+            disconnect_notify: None,
+            remote_dispatch: None,
+        },
     )
     .await
 }
@@ -1840,7 +1604,7 @@ async fn tcp_connect_async(
 
 tokio::task_local! {
     /// Agent socket of the connection being established (per connect, never
-    /// process-global; ADR 0024). Everything inside `ssh_connect` runs on the
+    /// process-global; ADR 0006). Everything inside `ssh_connect` runs on the
     /// scoped task, jump hops included.
     static AGENT_SOCK: Option<String>;
 }
@@ -1865,8 +1629,8 @@ fn agent_sock_path(param: Option<&str>, env: Option<&str>) -> Option<String> {
 /// Tries to authenticate via the running ssh-agent (SSH_AUTH_SOCK).
 /// Returns true if authentication succeeded, false if agent unavailable or all
 /// identities were rejected — never panics. Certificates offered by the agent
-/// are skipped (not supported via this path, matching the pre-migration
-/// behavior — only plain public-key identities are tried).
+/// are skipped (not supported via this path: only plain public-key
+/// identities are tried).
 #[cfg(unix)]
 async fn try_agent_auth(
     handle: &mut russh::client::Handle<ClientHandler>,
@@ -1895,7 +1659,7 @@ async fn try_agent_auth(
         };
         // For RSA identities, negotiate the signature hash the server actually
         // accepts (`rsa-sha2-256`/`-512`) rather than always requesting the
-        // legacy `ssh-rsa`/SHA-1 combination, which OpenSSH >= 8.8 rejects by
+        // the `ssh-rsa`/SHA-1 combination, which OpenSSH >= 8.8 rejects by
         // default. Irrelevant (ignored) for non-RSA key types.
         let hash_alg = handle
             .best_supported_rsa_hash()
@@ -1926,27 +1690,30 @@ async fn try_agent_auth(
     false
 }
 
-/// Remove all known_hosts lines matching `host_address` via file rewrite.
-pub fn drop_known_host_entry(path: &std::path::Path, host_address: &str) {
-    if !path.exists() {
-        return;
-    }
+/// Removes `name` from every `known_hosts` line, dropping lines left without
+/// a host name.
+fn drop_known_host_entry(path: &std::path::Path, name: &str) {
     let Ok(content) = std::fs::read_to_string(path) else {
         return;
     };
-    let filtered: Vec<&str> = content
+    let kept: Vec<String> = content
         .lines()
-        .filter(|line| {
-            let trimmed = line.trim();
-            if trimmed.starts_with('#') || trimmed.is_empty() {
-                return true;
+        .filter_map(|line| {
+            let trimmed = line.trim_start();
+            if trimmed.starts_with('#') {
+                return Some(line.to_string());
             }
-            let first_field = trimmed.split_whitespace().next().unwrap_or("");
-            !first_field.split(',').any(|h| h == host_address)
+            let Some((hosts, rest)) = trimmed.split_once(char::is_whitespace) else {
+                return Some(line.to_string());
+            };
+            if !hosts.split(',').any(|h| h == name) {
+                return Some(line.to_string());
+            }
+            let others: Vec<&str> = hosts.split(',').filter(|h| *h != name).collect();
+            (!others.is_empty()).then(|| format!("{} {rest}", others.join(",")))
         })
         .collect();
-    let new_content = filtered.join("\n") + "\n";
-    let _ = std::fs::write(path, new_content);
+    let _ = std::fs::write(path, kept.join("\n") + "\n");
 }
 
 pub async fn ssh_disconnect(session_id: String, state: &super::SshState) -> Result<(), String> {
@@ -1984,6 +1751,63 @@ mod tests {
             md5_fingerprint(&key.to_bytes().unwrap()),
             "52:4f:f9:b3:0e:ce:01:8c:8f:7e:91:b4:f0:26:32:c8"
         );
+    }
+
+    const RSA: &str = "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQCrFwnKfj8VL0eNxs3CaBPm0VctY+AeE2cpeIYQdcjBF6gxeCr/M3lyA1MbsDI/yPkOdBTBl3JpGcMTNPiJAgGjtgZc8YrmFApgAGMM+FLW+xaY0IdnjFoDb1emFcScVZPp+uhmtcbcK7lY9Hq2L80I7H1jMl3qcZoKVkS3k7tAWVp9vtVQmADhdySBm2qBoaGVTr6MCFlVamBG6bN+gOWcRn/9yr2PHZCrTMv5DVcxMpEzQirsrx7vtkA2WvkHKdxpW+CCbhDTlgBkJ7hb1QTwn/TEz8pX1/ax3PsFhxeU2K7xeCS3lqL9ohnVQPh0EWyyfzepOHTGUlCEkVT5ykL5";
+
+    fn known_hosts_file(content: &str) -> std::path::PathBuf {
+        let path = std::env::temp_dir().join(format!("labonair-kh-{}", uuid::Uuid::new_v4()));
+        std::fs::write(&path, content).unwrap();
+        path
+    }
+
+    #[test]
+    fn another_algorithm_than_the_recorded_one_is_a_mismatch() {
+        let ed = russh::keys::PublicKey::from_openssh(PUB).unwrap();
+        let rsa = russh::keys::PublicKey::from_openssh(RSA).unwrap();
+        let path = known_hosts_file(&format!("h {PUB}\n[h]:2222 {PUB}\n"));
+        for port in [22, 2222] {
+            assert_eq!(
+                check_known_host(&path, "h", port, &ed),
+                Ok(KnownHostStatus::Match)
+            );
+            assert_eq!(
+                check_known_host(&path, "h", port, &rsa),
+                Ok(KnownHostStatus::Mismatch)
+            );
+        }
+        assert_eq!(
+            check_known_host(&path, "other", 22, &rsa),
+            Ok(KnownHostStatus::NotFound)
+        );
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn unreadable_or_corrupt_known_hosts_fails_closed() {
+        let key = russh::keys::PublicKey::from_openssh(PUB).unwrap();
+        assert!(check_known_host(&std::env::temp_dir(), "h", 22, &key).is_err());
+        let corrupt = known_hosts_file("h ssh-ed25519 !!!notbase64\n");
+        assert!(check_known_host(&corrupt, "h", 22, &key).is_err());
+        std::fs::remove_file(&corrupt).unwrap();
+        assert_eq!(
+            check_known_host(&corrupt, "h", 22, &key),
+            Ok(KnownHostStatus::NotFound)
+        );
+    }
+
+    #[test]
+    fn replacing_a_port_specific_key_keeps_the_port_22_entry() {
+        let rsa = russh::keys::PublicKey::from_openssh(RSA).unwrap();
+        let path = known_hosts_file(&format!("h {PUB}\n[h]:2222,alias {PUB}\n"));
+        replace_known_host(&path, "h", 2222, &rsa);
+        let content = std::fs::read_to_string(&path).unwrap();
+        assert!(content.starts_with(&format!("h {PUB}\nalias {PUB}\n")));
+        assert_eq!(
+            check_known_host(&path, "h", 2222, &rsa),
+            Ok(KnownHostStatus::Match)
+        );
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]
@@ -2167,24 +1991,28 @@ mod tests {
         let app = test_capabilities();
         let on_event: EventChannel<super::super::pty::SshPtyEvent> = EventChannel::null();
         let res = ssh_connect(
-            "sess-x".to_string(),
-            "does-not-exist".to_string(),
-            None,
-            None,
-            Some(80),
-            Some(24),
-            false,
+            SavedHostConnect {
+                session_id: "sess-x".to_string(),
+                host_id: "does-not-exist".to_string(),
+                passphrase: None,
+                password_override: None,
+                initial_cols: Some(80),
+                initial_rows: Some(24),
+                blocks: false,
+                connect_timeout_secs: Some(1),
+                default_keepalive_interval_secs: None,
+                default_keepalive_max_failures: None,
+                prompts: None,
+                route_override: None,
+            },
             on_event,
-            &app.ssh,
-            &app.trust,
-            &app.db,
-            &app.secrets,
-            app.events.clone(),
-            Some(1),
-            None,
-            None,
-            None,
-            None,
+            &ConnectServices {
+                state: &app.ssh,
+                trust_state: &app.trust,
+                hosts_db: &app.db,
+                secrets: &app.secrets,
+                events: app.events.clone(),
+            },
         )
         .await;
         assert!(

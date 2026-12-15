@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Snenjih
 
-//! Step — should terminals and connections outlive the app? Unix only.
+//! Step — should the session server outlive the app? Unix only.
 
 use gpui::{
     div, prelude::*, AnyView, App, AppContext, ClickEvent, Context, Entity, IntoElement, Render,
     SharedString, Window,
 };
-use labonair_settings::content::terminal::SessionHostMode;
-use labonair_settings::{Settings, TerminalSettings};
+use labonair_settings::content::general::ServerLifetime;
+use labonair_settings::{GeneralSettings, Settings};
 use labonair_theme::store::ThemeStore;
 use labonair_ui_kit::{option_card, Palette};
 
@@ -41,7 +41,8 @@ impl OnboardingStep for SessionsStep {
     }
 
     fn hint(&self) -> SharedString {
-        "Applies to sessions you open from now on.".into()
+        "Sessions always live in the server; this only decides whether it stops with the app."
+            .into()
     }
 
     /// The background session host is unix-only.
@@ -51,8 +52,8 @@ impl OnboardingStep for SessionsStep {
 
     fn build(&self, _window: &mut Window, cx: &mut App) -> StepInstance {
         let theme = self.theme.clone();
-        let selected = TerminalSettings::try_get(cx)
-            .map(|s| s.session_host())
+        let selected = GeneralSettings::try_get(cx)
+            .map(|s| s.server_lifetime())
             .unwrap_or_default();
         StepInstance {
             view: AnyView::from(cx.new(|_| SessionsView { theme, selected })),
@@ -63,19 +64,19 @@ impl OnboardingStep for SessionsStep {
 
 struct SessionsView {
     theme: Entity<ThemeStore>,
-    selected: SessionHostMode,
+    selected: ServerLifetime,
 }
 
-const OPTIONS: [(SessionHostMode, &str, &str); 2] = [
+const OPTIONS: [(ServerLifetime, &str, &str); 2] = [
     (
-        SessionHostMode::App,
-        "Tied to the app",
-        "Sessions end when you quit Labonair.",
+        ServerLifetime::TiedToApp,
+        "Stop with the app",
+        "The server and its sessions end when you quit Labonair.",
     ),
     (
-        SessionHostMode::Detached,
+        ServerLifetime::Detached,
         "Keep running in the background",
-        "Quitting Labonair leaves sessions running; reopen it to pick them up again.",
+        "Quitting Labonair leaves the server and its sessions running; reopen it to pick them up again.",
     ),
 ];
 
@@ -93,7 +94,7 @@ impl Render for SessionsView {
             )
             .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
                 this.selected = mode;
-                write_user_setting(cx, move |s| s.terminal.session_host = Some(mode));
+                write_user_setting(cx, move |s| s.general.server_lifetime = Some(mode));
                 cx.notify();
             }))
         });
@@ -107,9 +108,9 @@ impl Render for SessionsView {
                     .text_size(labonair_ui_kit::ui_text(cx, 14.0))
                     .text_color(c.muted)
                     .child(
-                        "In the background, terminals, SSH and SFTP sessions and file transfers \
-                     keep running after you quit and can be re-attached when you open \
-                     Labonair again. You can change this later in Settings > Terminal.",
+                        "Terminals, SSH and SFTP sessions and file transfers always live in the \
+                     Labonair server. This only decides whether the server stops when you \
+                     quit. You can change it later in Settings > Sessions & Host.",
                     ),
             )
     }

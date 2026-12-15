@@ -6,13 +6,15 @@ license = "GPL-3.0-or-later"
 
 [dependencies]
 gpui = { workspace = true }
-palette = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 tracing = { workspace = true }
-tokio = { workspace = true }
 labonair-command-palette-core = { path = "../command-palette-core" }
+labonair-commands-core = { path = "../commands-core" }
 labonair-theme-tokens = { path = "../theme-tokens" }
 
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }
+
+[lints]
+workspace = true

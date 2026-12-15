@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Snenjih
 
 //! Step 2 — colour scheme, interface material, pane layout. Applied live: each
-//! choice is only a settings write, the settings bridge (ADR 0017) does the rest.
+//! choice is only a settings write, the settings bridge (ADR 0010) does the rest.
 
 use gpui::{
     div, AnyView, App, AppContext, Context, Entity, IntoElement, ParentElement, Render,

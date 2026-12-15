@@ -222,26 +222,29 @@ impl LanguageServiceRuntime {
     ) -> Result<(), LanguageServiceError> {
         let language = process.language();
         let server = process.server_id();
-        self.inner
-            .processes
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .insert(language, Arc::clone(&process));
-        self.set_state(
-            language,
-            RuntimeState {
-                status: LanguageServiceRuntimeStatus::Running,
-                detail: None,
-                capabilities: LanguageServiceCapabilities::SYNTAX_DERIVED,
-                server,
-            },
-        );
+        for served in process.languages() {
+            self.inner
+                .processes
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .insert(served, Arc::clone(&process));
+            self.set_state(
+                served,
+                RuntimeState {
+                    status: LanguageServiceRuntimeStatus::Running,
+                    detail: None,
+                    capabilities: LanguageServiceCapabilities::SYNTAX_DERIVED,
+                    server: server.clone(),
+                },
+            );
+        }
         // Registering a concrete, already-validated process is the explicit
         // opt-in. The default runtime remains disabled until this call.
         let mut policy = self.policy();
         policy.enabled = true;
         self.set_policy(policy);
-        self.monitor_process(language, process);
+        debug_assert!(process.languages().any(|served| served == language));
+        self.monitor_process(process);
         Ok(())
     }
 
@@ -282,15 +285,17 @@ impl LanguageServiceRuntime {
         };
         self.register_process(Arc::clone(&process))?;
         let capabilities = process.capabilities().await;
-        self.set_state(
-            language,
-            RuntimeState {
-                status: LanguageServiceRuntimeStatus::Running,
-                detail: None,
-                capabilities,
-                server: process.server_id(),
-            },
-        );
+        for served in process.languages() {
+            self.set_state(
+                served,
+                RuntimeState {
+                    status: LanguageServiceRuntimeStatus::Running,
+                    detail: None,
+                    capabilities,
+                    server: process.server_id(),
+                },
+            );
+        }
         Ok(process)
     }
 
@@ -758,15 +763,31 @@ impl LanguageServiceRuntime {
             .insert(language, state);
     }
 
-    fn monitor_process(&self, language: LanguageId, process: Arc<LocalLanguageServiceProcess>) {
+    /// Operational events of the process serving `language`.
+    pub fn subscribe(
+        &self,
+        language: LanguageId,
+    ) -> Option<tokio::sync::broadcast::Receiver<LanguageServiceEvent>> {
+        self.process_for(language)
+            .map(|process| process.subscribe())
+    }
+
+    fn monitor_process(&self, process: Arc<LocalLanguageServiceProcess>) {
         let Some(handle) = self.process_handle() else {
             return;
         };
         let mut events = process.subscribe();
-        let runtime = self.clone();
+        let languages = process.languages().collect::<Vec<_>>();
+        let inner = Arc::downgrade(&self.inner);
         handle.spawn(async move {
             while let Ok(event) = events.recv().await {
-                runtime.apply_process_event(language, &event);
+                let Some(inner) = inner.upgrade() else {
+                    break;
+                };
+                let runtime = Self { inner };
+                for language in &languages {
+                    runtime.apply_process_event(*language, &event);
+                }
             }
         });
     }
@@ -812,7 +833,8 @@ impl LanguageServiceRuntime {
             LanguageServiceEvent::MalformedFrame { detail, .. } => {
                 next.detail = Some(detail.clone());
             }
-            LanguageServiceEvent::Diagnostics { .. } => {}
+            LanguageServiceEvent::Diagnostics { .. }
+            | LanguageServiceEvent::DiagnosticsRefresh { .. } => {}
         }
         self.set_state(language, next);
     }

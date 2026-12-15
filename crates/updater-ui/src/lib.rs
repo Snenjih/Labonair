@@ -1,32 +1,32 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Snenjih
 
-//! In-app auto-updater (T15-005).
+//! In-app auto-updater.
 //!
-//! Port of `reference-src/src/modules/updater/` (`updaterStore.ts`,
-//! `UpdaterDialog.tsx`, `useUpdater.ts`) which drove `tauri-plugin-updater`.
-//! Tauri is gone, so the flow is reimplemented on top of the standalone
-//! `labonair-updater` capability crate:
+//! The update dialog and its state, on top of the `labonair-updater` capability
+//! crate:
 //!
 //! * check — fetch `latest.json`, compare versions (6 h auto-cadence, or
 //!   forced from the menu / settings);
 //! * install — download the artifact with a progress bar, verify its minisign
 //!   signature, swap the `.app` bundle, then offer an explicit restart;
-//! * every failure is surfaced through the notification system (T04-004).
+//! * every failure is surfaced through the notification system.
 //!
-//! The dialog markup mirrors the reference `UpdaterDialog` states
-//! (available / downloading / ready) and its exact button labels.
+//! The dialog has three states: available, downloading, ready.
 
 pub mod command_provider;
+mod problems;
 pub mod status_item;
 
 pub use status_item::{registration, UpdaterStatusItem};
 
+use labonair_util::size::format_bytes;
+use std::path::PathBuf;
 use std::time::Duration;
 
 use gpui::{
-    div, px, ClickEvent, Context, Entity, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Window,
+    div, px, ClickEvent, Context, Entity, EventEmitter, FontWeight, InteractiveElement,
+    IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Window,
 };
 use labonair_updater as updater;
 use labonair_updater::AvailableUpdate;
@@ -39,7 +39,7 @@ use labonair_ui_kit::{button, ButtonSize, ButtonVariant, Palette};
 
 const RESTART_ACTION: &str = "updater.restart";
 
-/// Mirrors the reference `UpdaterStatus` union.
+/// Where the update flow currently is.
 #[derive(Debug, Clone)]
 pub enum UpdaterStatus {
     Idle,
@@ -65,7 +65,15 @@ enum InstallMsg {
     Done(Result<(), String>),
 }
 
+/// The installed update wants the app restarted. The composition root runs the
+/// normal quit path and relaunches the bundle only if that quit goes through.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RestartRequested(pub PathBuf);
+
+impl EventEmitter<RestartRequested> for UpdaterView {}
+
 pub struct UpdaterView {
+    bundle: Option<PathBuf>,
     tokio: TokioHandle,
     theme: Entity<ThemeStore>,
     status: UpdaterStatus,
@@ -86,6 +94,7 @@ impl UpdaterView {
         })
         .detach();
         Self {
+            bundle: updater::current_app_bundle(),
             tokio,
             theme,
             status: UpdaterStatus::Idle,
@@ -146,13 +155,15 @@ impl UpdaterView {
         if !matches!(self.status, UpdaterStatus::Ready) {
             return;
         }
-        if let Some(bundle) = updater::current_app_bundle() {
-            updater::relaunch(&bundle);
+        if let Some(bundle) = self.bundle.clone() {
+            self.close_dialog(cx);
+            cx.emit(RestartRequested(bundle));
+            return;
         }
         notification_center(cx).update(cx, |center, cx| {
             center.push(
-                Notification::error(
-                    "Could not restart Labonair",
+                Notification::problem(
+                    &crate::problems::COULD_NOT_RESTART_LABONAIR,
                     "The installed app bundle could not be found.",
                 )
                 .source("updater")
@@ -162,8 +173,18 @@ impl UpdaterView {
         });
     }
 
+    /// Relaunch the installed bundle after this process ends, and quit.
+    pub fn relaunch_on_quit(&mut self, cx: &mut Context<Self>) {
+        if let Some(bundle) = &self.bundle {
+            if let Err(error) = updater::relaunch_after_exit(bundle) {
+                tracing::warn!(%error, "could not schedule the relaunch");
+            }
+        }
+        cx.quit();
+    }
+
     /// Whether the "update available / downloading / ready" dialog should be
-    /// on screen. The shell mirrors this into its `ModalLayer` (T17-005).
+    /// on screen. The shell mirrors this into its `ModalLayer`.
     pub fn dialog_visible(&self) -> bool {
         self.dialog_open
             && matches!(
@@ -174,7 +195,7 @@ impl UpdaterView {
             )
     }
 
-    /// Statusbar `updater` item click (T18-004 point 6): a known update is
+    /// Statusbar `updater` item click: a known update is
     /// already loaded (`Available`/`Downloading`/`Ready` — the only states
     /// that item renders in), so reopen its existing dialog instead of
     /// re-running the network check that `run_check` would otherwise start.
@@ -195,8 +216,8 @@ impl UpdaterView {
     /// unless an update is found.
     pub fn run_check(&mut self, manual: bool, cx: &mut Context<Self>) {
         if self.status.is_busy() {
-            // A check / download is already running (reference: bail on
-            // `checking | downloading | ready`). Resurface the dialog for a
+            // A check / download is already running
+            // (`checking | downloading | ready`). Resurface the dialog for a
             // manual trigger so the user sees the in-flight install.
             if manual
                 && matches!(
@@ -257,9 +278,12 @@ impl UpdaterView {
                         if manual {
                             notification_center(cx).update(cx, |c, cx| {
                                 c.push(
-                                    Notification::error("Update check failed", err)
-                                        .source("updater")
-                                        .toast_for(Duration::from_secs(8)),
+                                    Notification::problem(
+                                        &crate::problems::UPDATE_CHECK_FAILED,
+                                        err,
+                                    )
+                                    .source("updater")
+                                    .toast_for(Duration::from_secs(8)),
                                     cx,
                                 );
                             });
@@ -335,7 +359,7 @@ impl UpdaterView {
                             this.dialog_open = false;
                             notification_center(cx).update(cx, |c, cx| {
                                 c.push(
-                                    Notification::error("Update failed", err)
+                                    Notification::problem(&crate::problems::UPDATE_FAILED, err)
                                         .source("updater")
                                         .toast_for(Duration::from_secs(8)),
                                     cx,
@@ -375,8 +399,8 @@ async fn install_flow(
         .map_err(|e| format!("install task crashed: {e}"))?
 }
 
-/// Release-notes line for the "available" state — trimmed, capped at 120 chars
-/// with an ellipsis, matching the reference `UpdaterDialog`.
+/// Release-notes line for the "available" state: trimmed, capped at 120 chars
+/// with an ellipsis.
 fn notes_summary(notes: Option<&str>) -> String {
     match notes.map(str::trim).filter(|s| !s.is_empty()) {
         Some(s) if s.chars().count() > 120 => {
@@ -384,16 +408,6 @@ fn notes_summary(notes: Option<&str>) -> String {
         }
         Some(s) => s.to_string(),
         None => "A new version is ready to install.".to_string(),
-    }
-}
-
-fn format_bytes(n: u64) -> String {
-    if n < 1024 {
-        format!("{n} B")
-    } else if n < 1024 * 1024 {
-        format!("{:.1} KB", n as f64 / 1024.0)
-    } else {
-        format!("{:.1} MB", n as f64 / (1024.0 * 1024.0))
     }
 }
 
@@ -578,7 +592,6 @@ impl UpdaterView {
     /// Thin wrapper over the shared [`labonair_ui_kit::button`] builder
     /// (`Xs` size; `Default` variant for primary actions, `Outline`
     /// otherwise) — replaces the hand-rolled action-button `div()`.
-    #[allow(clippy::type_complexity)]
     fn btn(
         &self,
         id: &'static str,
@@ -684,6 +697,30 @@ mod tests {
             assert!(v.dialog_open);
             assert!(matches!(v.status, UpdaterStatus::Downloading { .. }));
         });
+    }
+
+    #[gpui::test]
+    fn restart_asks_the_composition_root_instead_of_exiting(cx: &mut TestAppContext) {
+        let (view, _rt) = view(cx);
+        let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let sink = seen.clone();
+        let _subscription = cx.update(|cx| {
+            cx.subscribe(&view, move |_, event: &RestartRequested, _| {
+                sink.borrow_mut().push(event.clone())
+            })
+        });
+        view.update(cx, |v, cx| {
+            v.bundle = Some("/Applications/X.app".into());
+            v.status = UpdaterStatus::Ready;
+            v.dialog_open = true;
+            v.restart(cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            *seen.borrow(),
+            [RestartRequested("/Applications/X.app".into())]
+        );
+        view.read_with(cx, |v, _| assert!(!v.dialog_open));
     }
 
     #[gpui::test]

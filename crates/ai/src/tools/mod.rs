@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Snenjih
 
-//! Agent / tool system + live-bridge (T11-004).
+//! Agent / tool system + live-bridge.
 //!
 //! Gives the AI companion the ability to interact with the app and the system:
 //! filesystem tools (read/write/edit/search), shell execution, terminal
@@ -10,9 +10,7 @@
 //! read and write) and a lazy live-bridge that exposes the currently active
 //! terminal's cwd + buffer to the agent.
 //!
-//! Pure-Rust port of `reference-src/src/modules/ai/tools/*`,
-//! `agents/*` and `lib/{security,todos,useAiLiveBridge}.ts`. Framework-agnostic:
-//! the GPUI wiring lives in `labonair-ui`.
+//! Agent tools, sub-agents, path security and todos. Framework-agnostic.
 
 pub mod host;
 pub mod live_bridge;

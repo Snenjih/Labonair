@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Snenjih
 
 //! Shared anchored dropdown/popover primitive for statusbar-style info items
-//! (T18-004).
+//!.
 //!
 //! [`context_menu`](crate::context_menu) covers flat `MenuItem` lists
 //! anchored at a click point; the statusbar info items (Notifications,

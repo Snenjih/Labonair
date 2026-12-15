@@ -1,19 +1,22 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Snenjih
 
-//! CI guard for the Block A icon purge (T16-003).
+//! CI guard against pictograph icons.
 //!
-//! The reference app never uses emoji or geometric glyphs as icons — every
-//! glyph is an SVG. This test greps the crate sources for the pseudo-icon
-//! characters the port used to substitute (see `vergleichsbericht-subagent-3.md`
-//! §2b) and fails if any survive in real code.
+//! Icons are SVGs, never emoji or geometric glyphs.
 //!
-//! Line comments (`//` / `//!`) and the trailing `#[cfg(test)]` module of each
-//! file are excluded — decorative glyphs there (`→`, `·`, `▲`, status dots)
+//! Line comments (`//` / `//!`) and `#[cfg(test)]` items
+//! are excluded — decorative glyphs there (`→`, `·`, `▲`, status dots)
 //! are explicitly allowed by the audit.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "integration test: a panic is the failure signal"
+)]
+
+mod common;
 
 use std::fs;
-use std::path::Path;
 
 /// Characters that must never appear as a rendered icon.
 ///
@@ -49,47 +52,20 @@ fn is_emoji(c: char) -> bool {
 
 #[test]
 fn no_pictograph_icons_in_sources() {
-    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut offenders = Vec::new();
-    visit(&src, &mut offenders);
-    assert!(
-        offenders.is_empty(),
-        "pseudo-icon glyphs found in crate sources (use `crate::components::IconName`):\n{}",
-        offenders.join("\n")
-    );
-}
-
-fn visit(dir: &Path, out: &mut Vec<String>) {
-    for entry in fs::read_dir(dir).unwrap() {
-        let path = entry.unwrap().path();
-        if path.is_dir() {
-            visit(&path, out);
-        } else if path.extension().is_some_and(|e| e == "rs") {
-            scan_file(&path, out);
-        }
-    }
-}
-
-fn scan_file(path: &Path, out: &mut Vec<String>) {
-    let text = fs::read_to_string(path).unwrap();
-    for (n, line) in text.lines().enumerate() {
-        let trimmed = line.trim_start();
-        if trimmed.starts_with("//") {
-            continue;
-        }
-        if trimmed.starts_with("#[cfg(test)]") {
-            // Colocated unit tests live at the end of the file — stop here.
-            return;
-        }
-        for c in line.chars() {
-            if is_emoji(c) || FORBIDDEN.contains(&c) {
-                out.push(format!(
-                    "{}:{}: U+{:04X} {c}",
-                    path.file_name().unwrap().to_string_lossy(),
-                    n + 1,
-                    c as u32
-                ));
+    for path in common::sources(&[]) {
+        let text = fs::read_to_string(&path).unwrap();
+        for (n, line) in common::production_lines(&text) {
+            for c in line.chars() {
+                if is_emoji(c) || FORBIDDEN.contains(&c) {
+                    offenders.push(format!("{}:{n}: U+{:04X} {c}", path.display(), c as u32));
+                }
             }
         }
     }
+    assert!(
+        offenders.is_empty(),
+        "pseudo-icon glyphs found in crate sources (use `labonair_ui_kit::IconName`):\n{}",
+        offenders.join("\n")
+    );
 }

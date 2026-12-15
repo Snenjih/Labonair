@@ -14,7 +14,7 @@ use gpui::{AnyView, App, SharedString, Task, Window};
 
 /// What a step hands the card once it is built for one onboarding session.
 /// Deferred work a step runs when the flow is finished.
-pub type OnFinish = Box<dyn FnOnce(&mut App)>;
+pub(crate) type OnFinish = Box<dyn FnOnce(&mut App)>;
 
 pub struct StepInstance {
     /// The step body (the card supplies title, hint and navigation).

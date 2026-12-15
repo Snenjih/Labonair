@@ -1,37 +1,40 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Snenjih
 
-//! Wire protocol between the app and the detached session host (ADR 0009).
+//! Wire protocol between the app and the detached session host (ADR 0006).
 //!
 //! A connection is a stream of length-prefixed frames, all integers
 //! little-endian:
 //!
 //! * **data frame** (hot path, no serialization):
 //!   `kind:u8 | session:u64 | len:u32 | bytes` — [`DataKind::Output`],
-//!   [`DataKind::Input`], [`DataKind::Snapshot`], [`DataKind::Resync`].
+//!   [`DataKind::SequencedInput`], [`DataKind::Snapshot`], [`DataKind::Resync`].
 //! * **control frame**: `0x80 | len:u32 | JSON` — one [`Message`].
 //!
 //! The protocol is additive: new control messages are new [`Message`]
 //! variants; a peer that does not know one decodes it as [`Message::Unknown`]
-//! and ignores it. New frame *kinds* require a `proto_version` bump.
+//! and ignores it.
 //!
-//! Version history: v3 adds interactive jump-hop prompts (`hop_prompt` bus
-//! event, [`RpcCall::SshAnswerPrompt`]) and port forwards ([`RpcCall::SshForwardOpen`]
-//! and friends; the daemon pushes `forward_reset` / `forward_changed` /
-//! `forward_removed` bus events to subscribers, see [`FORWARD_RESET`]).
+//! Compatibility is one number, [`API_REVISION`]: equal means compatible,
+//! anything else gets the restricted recovery requests (ADR 0006). The
+//! handshake itself must stay readable across revisions, so every field added
+//! to [`Hello`] or [`HelloAck`] is optional.
 
 use std::io::{self, Read};
 
+pub use crate::skew::SkewDirection;
+use labonair_layout::tree_intent::TreeIntent;
+use labonair_workspace_storage::{
+    ChangeBatch, CommittedChange, LeaveOutcome, SpaceId, SpaceSummary, StoredSpace, TabId,
+    WorkspaceChange, WorkspaceInstanceId,
+};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncReadExt};
 
-/// Protocol version this build speaks.
-pub const PROTO_VERSION: u32 = 4;
-/// Oldest peer version this build still understands.
-pub const MIN_COMPAT: u32 = 1;
-/// Version floor required by this app build. The daemon keeps `MIN_COMPAT`
-/// at v1 so existing apps can continue using a v2 host safely.
-pub const CLIENT_MIN_COMPAT: u32 = 2;
+/// Revision of the app <-> host API. Raise it for every change of a message,
+/// a wire type or their meaning; `scripts/lint-repo.py` enforces the review.
+pub const API_REVISION: u32 = 16;
+
 /// Largest accepted frame payload. Bigger frames are a protocol error.
 pub const MAX_FRAME_LEN: usize = 32 * 1024 * 1024;
 
@@ -43,8 +46,6 @@ pub const FORWARD_RESET: &str = "forward_reset";
 pub const FORWARD_CHANGED: &str = "forward_changed";
 /// Bus event, payload `{ "id": "<forward id>" }`: a forward is gone.
 pub const FORWARD_REMOVED: &str = "forward_removed";
-/// First protocol version that carries port forwards.
-pub const FORWARDS_PROTO: u32 = 3;
 
 /// Wire id of a hosted session (unique within one daemon lifetime).
 pub type SessionId = u64;
@@ -78,8 +79,6 @@ const CONTROL_HEADER_LEN: usize = 1 + 4;
 pub enum DataKind {
     /// Daemon -> client: live PTY output.
     Output = 0x01,
-    /// Client -> daemon: user input for the PTY.
-    Input = 0x02,
     /// Daemon -> client: emulator state as escape sequences, sent right after
     /// [`Message::Attached`]. Feed into a fresh emulator of the attach size.
     Snapshot = 0x03,
@@ -96,7 +95,6 @@ impl DataKind {
     fn from_byte(byte: u8) -> Option<Self> {
         Some(match byte {
             0x01 => Self::Output,
-            0x02 => Self::Input,
             0x03 => Self::Snapshot,
             0x04 => Self::Resync,
             0x05 => Self::SequencedInput,
@@ -106,8 +104,10 @@ impl DataKind {
 }
 
 /// One frame on the wire.
-// Control messages are rare; boxing would only make the client API clumsy.
-#[allow(clippy::large_enum_variant)]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "control messages are rare; boxing would only make the client API clumsy"
+)]
 #[derive(Debug, Clone, PartialEq)]
 pub enum Frame {
     Data {
@@ -165,7 +165,7 @@ pub fn data_frame(kind: DataKind, session: SessionId, data: &[u8]) -> Vec<u8> {
     out
 }
 
-/// Build a v2 input frame. `sequence` starts at one and is contiguous per
+/// Build an input frame. `sequence` starts at one and is contiguous per
 /// attachment. The payload after the header is opaque terminal input.
 pub fn sequenced_input_frame(
     session: SessionId,
@@ -180,7 +180,7 @@ pub fn sequenced_input_frame(
     data_frame(DataKind::SequencedInput, session, &payload)
 }
 
-/// Decode the v2 input payload. Rejects truncated attachment/sequence
+/// Decode an input payload. Rejects truncated attachment/sequence
 /// headers before exposing any bytes to the PTY.
 pub fn decode_sequenced_input(payload: &[u8]) -> Option<(TerminalAttachmentId, u64, &[u8])> {
     if payload.len() < 24 {
@@ -245,10 +245,10 @@ impl Frame {
             return Ok(None);
         };
         if tag == CONTROL_TAG {
-            if buf.len() < CONTROL_HEADER_LEN {
+            let Some(&len) = buf[1..].first_chunk::<4>() else {
                 return Ok(None);
-            }
-            let len = u32::from_le_bytes(buf[1..5].try_into().unwrap()) as usize;
+            };
+            let len = u32::from_le_bytes(len) as usize;
             check_len(len)?;
             let total = CONTROL_HEADER_LEN + len;
             if buf.len() < total {
@@ -258,11 +258,10 @@ impl Frame {
             return Ok(Some((Frame::Control(message), total)));
         }
         let kind = DataKind::from_byte(tag).ok_or(ProtocolError::UnknownFrameType(tag))?;
-        if buf.len() < DATA_HEADER_LEN {
+        let Some(&header) = buf[1..].first_chunk::<12>() else {
             return Ok(None);
-        }
-        let session = u64::from_le_bytes(buf[1..9].try_into().unwrap());
-        let len = u32::from_le_bytes(buf[9..13].try_into().unwrap()) as usize;
+        };
+        let (session, len) = split_data_header(header);
         check_len(len)?;
         let total = DATA_HEADER_LEN + len;
         if buf.len() < total {
@@ -313,8 +312,7 @@ pub async fn read_frame<R: AsyncRead + Unpin>(
     let kind = DataKind::from_byte(tag[0]).ok_or(ProtocolError::UnknownFrameType(tag[0]))?;
     let mut header = [0u8; 12];
     reader.read_exact(&mut header).await?;
-    let session = u64::from_le_bytes(header[..8].try_into().unwrap());
-    let len = u32::from_le_bytes(header[8..].try_into().unwrap()) as usize;
+    let (session, len) = split_data_header(header);
     check_len(len)?;
     let mut data = vec![0u8; len];
     reader.read_exact(&mut data).await?;
@@ -323,6 +321,15 @@ pub async fn read_frame<R: AsyncRead + Unpin>(
         session,
         data,
     }))
+}
+
+/// Split the 12 header bytes after a data tag into `(session, payload length)`.
+fn split_data_header(header: [u8; 12]) -> (u64, usize) {
+    let [s0, s1, s2, s3, s4, s5, s6, s7, l0, l1, l2, l3] = header;
+    (
+        u64::from_le_bytes([s0, s1, s2, s3, s4, s5, s6, s7]),
+        u32::from_le_bytes([l0, l1, l2, l3]) as usize,
+    )
 }
 
 /// Blocking twin of [`read_frame`] for non-async clients.
@@ -343,8 +350,7 @@ pub fn read_frame_blocking<R: Read>(reader: &mut R) -> Result<Option<Frame>, Pro
     let kind = DataKind::from_byte(tag[0]).ok_or(ProtocolError::UnknownFrameType(tag[0]))?;
     let mut header = [0u8; 12];
     reader.read_exact(&mut header)?;
-    let session = u64::from_le_bytes(header[..8].try_into().unwrap());
-    let len = u32::from_le_bytes(header[8..].try_into().unwrap()) as usize;
+    let (session, len) = split_data_header(header);
     check_len(len)?;
     let mut data = vec![0u8; len];
     reader.read_exact(&mut data)?;
@@ -362,8 +368,17 @@ pub fn read_frame_blocking<R: Read>(reader: &mut R) -> Result<Option<Frame>, Pro
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 #[non_exhaustive]
-#[allow(clippy::large_enum_variant)] // rare control frames, see `Frame`
+#[allow(
+    clippy::large_enum_variant,
+    reason = "rare control frames, see `Frame`"
+)]
 pub enum Message {
+    /// Liveness probe, answered by [`Message::Pong`].
+    Ping,
+    Pong,
+    /// Pushed to every client before a requested stop, so none of them treats
+    /// the closed connection as a crash.
+    Stopping,
     // client -> daemon
     /// First frame of every connection.
     Hello(Hello),
@@ -385,8 +400,7 @@ pub enum Message {
         session: SessionId,
         cols: u16,
         rows: u16,
-        #[serde(default)]
-        attachment_id: Option<TerminalAttachmentId>,
+        attachment_id: TerminalAttachmentId,
     },
     /// Stop receiving output; the session keeps running.
     Detach {
@@ -427,6 +441,9 @@ pub enum Message {
     },
     /// Kill every session and stop the daemon ("Quit and stop all sessions").
     Shutdown,
+    /// Stop the daemon only if it holds no session, connection, transfer or
+    /// forward; otherwise ignored (replacement of a stale host, ADR 0006).
+    ShutdownIfIdle,
 
     // daemon -> client
     HelloAck(HelloAck),
@@ -438,13 +455,10 @@ pub enum Message {
         session: SessionId,
         cols: u16,
         rows: u16,
-        #[serde(default)]
-        attachment_id: Option<TerminalAttachmentId>,
-        #[serde(default)]
+        attachment_id: TerminalAttachmentId,
         attached_count: u32,
         #[serde(default)]
         resize_controller: Option<TerminalAttachmentId>,
-        #[serde(default)]
         acknowledged_input_sequence: u64,
     },
     /// The active view count or resize controller changed.
@@ -468,7 +482,7 @@ pub enum Message {
         reason: String,
     },
     Sessions {
-        /// Echo of [`Message::ListSessions::req_id`] (absent for v<4 peers).
+        /// Echo of [`Message::ListSessions::req_id`].
         #[serde(default, skip_serializing_if = "Option::is_none")]
         req_id: Option<u64>,
         sessions: Vec<SessionInfo>,
@@ -491,7 +505,7 @@ pub enum Message {
         result: ProgramResumeResult,
     },
     /// A program asked for a notification (OSC 9 / 777). Sent only to the
-    /// attachment holding the resize lease (ADR 0031).
+    /// attachment holding the resize lease.
     TerminalNotification {
         session: SessionId,
         #[serde(default)]
@@ -513,7 +527,7 @@ pub enum Message {
         req_id: Option<u64>,
         #[serde(default)]
         session: Option<SessionId>,
-        /// v4: what the error means. Absent (`Unknown`) from older daemons.
+        /// What the error means; omitted when `Unknown`.
         #[serde(default, skip_serializing_if = "ErrorKind::is_unknown")]
         kind: ErrorKind,
         message: String,
@@ -560,12 +574,134 @@ pub enum Message {
         reason: String,
     },
 
+    // Workspace Spaces (client -> daemon). Leases are bound to the connection
+    // (ADR 0007): the daemon releases them when the connection closes.
+    /// Claim the startup Space for this connection (`restore` as in
+    /// `WorkspaceStorage::claim_startup`). Answered by [`Message::WorkspaceClaimed`].
+    WorkspaceClaim {
+        req_id: u64,
+        instance_id: WorkspaceInstanceId,
+        restore: bool,
+    },
+    /// Move this connection's lease to an existing Space (also an occupied one).
+    /// Answered by [`Message::WorkspaceClaimed`].
+    WorkspaceJoin {
+        req_id: u64,
+        space_id: SpaceId,
+    },
+    /// Create an empty Space and move this connection's lease to it.
+    /// Answered by [`Message::WorkspaceClaimed`].
+    WorkspaceCreateSpace {
+        req_id: u64,
+    },
+    WorkspaceListSpaces {
+        req_id: u64,
+    },
+    /// Read one Space's full snapshot without joining it: no lease needed,
+    /// the Space's revision and participants stay unchanged and it is not
+    /// marked used. Answered by [`Message::WorkspaceClaimed`] with
+    /// `generation` 0 (no lease is granted).
+    WorkspaceReadSpace {
+        req_id: u64,
+        space_id: SpaceId,
+    },
+    /// Delete a Space this connection does not hold. The connection must hold
+    /// some lease; a Space another connection holds is refused with
+    /// [`ErrorKind::WorkspaceSpaceOccupied`]. Answered by
+    /// [`Message::WorkspaceLeft`] with `Deleted`.
+    WorkspaceDeleteSpace {
+        req_id: u64,
+        space_id: SpaceId,
+    },
+    /// Commit one change at `expected_revision`; the connection must hold the
+    /// lease on `space_id`.
+    WorkspaceApply {
+        req_id: u64,
+        space_id: SpaceId,
+        expected_revision: u64,
+        change: WorkspaceChange,
+    },
+    /// Atomically move a tab from the held Space to another existing Space.
+    /// The caller's source lease authorizes both change-log entries.
+    WorkspaceMoveTab {
+        req_id: u64,
+        source_space: SpaceId,
+        expected_source_revision: u64,
+        destination_space: SpaceId,
+        tab_id: TabId,
+        position: u32,
+    },
+    /// Apply a pane-tree intent to one tab at `expected_revision`; the
+    /// connection must hold the lease on `space_id`. The host commits the
+    /// result as `UpdateTab` (or `RemoveTab` when the last pane closed) and
+    /// answers [`Message::WorkspaceApplied`].
+    WorkspaceTreeIntent {
+        req_id: u64,
+        space_id: SpaceId,
+        tab_id: TabId,
+        expected_revision: u64,
+        intent: TreeIntent,
+    },
+    /// Leave the held Space, deleting it when nobody else is in it.
+    WorkspaceLeave {
+        req_id: u64,
+    },
+    /// Scrollback keys referenced by persisted tabs of every Space, ignoring
+    /// the tab `except` (space, tab) when given. Answered by
+    /// [`Message::WorkspaceScrollbackKeys`]; needs no lease.
+    WorkspaceScrollbackRefs {
+        req_id: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        except: Option<(SpaceId, TabId)>,
+    },
+
+    // Workspace Spaces (daemon -> client)
+    WorkspaceClaimed {
+        req_id: u64,
+        space: StoredSpace,
+        generation: u64,
+    },
+    WorkspaceSpaces {
+        req_id: u64,
+        spaces: Vec<SpaceSummary>,
+    },
+    WorkspaceApplied {
+        req_id: u64,
+        committed: CommittedChange,
+    },
+    WorkspaceMovedTab {
+        req_id: u64,
+        source: CommittedChange,
+        destination: CommittedChange,
+    },
+    WorkspaceLeft {
+        req_id: u64,
+        outcome: LeaveOutcome,
+    },
+    WorkspaceScrollbackKeys {
+        req_id: u64,
+        keys: Vec<String>,
+    },
+    /// Pushed to every connection holding a lease on `space_id` (the author
+    /// included) after a successful [`Message::WorkspaceApply`].
+    WorkspaceChanged {
+        space_id: SpaceId,
+        batch: ChangeBatch,
+    },
+
+    /// Pushed to every connection that holds a Workspace lease whenever the
+    /// Space catalog changes (create, delete, rename, tab changes, participant
+    /// join/leave/disconnect). Carries the complete current list.
+    WorkspaceSpacesChanged {
+        spaces: Vec<SpaceSummary>,
+    },
+
     /// A message from a newer peer that this build does not know. Ignore it.
     #[serde(other)]
     Unknown,
 }
 
-/// Meaning of a [`Message::Error`] (ADR 0023).
+/// Meaning of a [`Message::Error`] (ADR 0006).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ErrorKind {
@@ -577,6 +713,14 @@ pub enum ErrorKind {
     /// The request was refused (no resize lease, queue full, not attached,
     /// session still running ...); the session itself is fine.
     Rejected,
+    /// Workspace: the Space moved past `expected_revision`.
+    WorkspaceConflict,
+    /// Workspace: this connection does not hold the lease it needs.
+    WorkspaceLeaseLost,
+    /// Workspace: the Space does not exist.
+    WorkspaceSpaceNotFound,
+    /// Workspace: another connection holds the Space.
+    WorkspaceSpaceOccupied,
 }
 
 impl ErrorKind {
@@ -588,46 +732,69 @@ impl ErrorKind {
 /// Version handshake sent by the client.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Hello {
-    pub proto_version: u32,
-    pub min_compat: u32,
+    #[serde(default)]
+    pub revision: u32,
+    #[serde(default)]
     pub build_id: String,
     /// Default daemon-side scrollback (lines) for sessions created without an
     /// explicit `scrollback`; also bounds snapshots.
     #[serde(default)]
     pub scrollback_lines: Option<u32>,
+    /// The client wants the host to exit when the last client closes (the
+    /// `general.serverLifetime = tiedToApp` setting, ADR 0007). The host acts
+    /// on it only if it was the last client and asked for it.
+    #[serde(default)]
+    pub tied_to_app: bool,
 }
 
 impl Hello {
     /// The handshake for this build.
     pub fn current(build_id: impl Into<String>, scrollback_lines: Option<u32>) -> Self {
         Self {
-            proto_version: PROTO_VERSION,
-            min_compat: CLIENT_MIN_COMPAT,
+            revision: API_REVISION,
             build_id: build_id.into(),
             scrollback_lines,
+            tied_to_app: false,
         }
+    }
+
+    /// The same handshake with the lifetime preference set.
+    pub fn tied_to_app(mut self, tied: bool) -> Self {
+        self.tied_to_app = tied;
+        self
     }
 }
 
 /// Daemon answer to [`Hello`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct HelloAck {
-    pub proto_version: u32,
-    pub min_compat: u32,
+    #[serde(default)]
+    pub revision: u32,
+    #[serde(default)]
     pub build_id: String,
+    #[serde(default)]
     pub pid: u32,
-    /// Both sides accept each other's version. When `false` the daemon only
-    /// serves `ListSessions`, `Kill` and `Shutdown` so the app can offer
-    /// "restart host (N sessions end)".
+    /// Both sides speak the same [`API_REVISION`]. When `false` the daemon
+    /// only serves listing, killing and stopping, so the app can offer a
+    /// restart.
+    #[serde(default)]
     pub compatible: bool,
+    #[serde(default)]
     pub session_count: u32,
-    /// The daemon sends [`Message::TerminalNotification`] (ADR 0031).
+    /// The daemon sends [`Message::TerminalNotification`].
     #[serde(default)]
     pub terminal_notifications: bool,
+    /// Daemon start, Unix milliseconds. With `pid` it identifies one daemon
+    /// lifetime (session ids restart with each).
+    #[serde(default)]
+    pub started_at: u64,
+    /// Content hash of the daemon binary (ADR 0006).
+    #[serde(default)]
+    pub helper_hash: Option<String>,
 }
 
 /// Upper bound for daemon-side scrollback per session; equals the maximum of
-/// the `terminal.detachedScrollbackLines` setting (ADR 0024).
+/// the `terminal.detachedScrollbackLines` setting (ADR 0006).
 pub const MAX_SCROLLBACK_LINES: u32 = 200_000;
 
 /// Clamp a requested scrollback to `1..=MAX_SCROLLBACK_LINES`.
@@ -747,9 +914,7 @@ pub struct SessionInfo {
     pub exit_code: Option<i32>,
     /// A client is currently attached.
     pub attached: bool,
-    /// Number of currently attached views. Defaults to the legacy boolean for
-    /// protocol-v1 hosts.
-    #[serde(default)]
+    /// Number of currently attached views.
     pub attached_count: u32,
     /// Opaque attachment that currently owns PTY resize control.
     #[serde(default)]
@@ -761,6 +926,10 @@ pub struct SessionInfo {
     pub foreground: Option<String>,
     /// Key under which scrollback is persisted on SIGTERM.
     pub persist_key: String,
+    /// The host recreated this session from its snapshot after a restart
+    /// (ADR 0008); `pane_tag` is the restore key.
+    #[serde(default)]
+    pub restored: bool,
 }
 
 /// Semantic session events mirrored to the attached client (the client's own
@@ -795,8 +964,6 @@ pub enum ProgramResumeResult {
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum DetachReason {
-    /// Legacy protocol-v1 reason; protocol-v2 no longer steals attachments.
-    Stolen,
     /// The daemon is shutting down.
     Shutdown,
     /// Reserved: the client could not keep up even after resync.
@@ -918,7 +1085,7 @@ pub struct SshConnectParams {
     /// Palette for the shadow emulator; xterm defaults when `None`.
     pub colors: Option<WireColors>,
     /// The app's `SSH_AUTH_SOCK` at connect time; the daemon authenticates
-    /// with this agent instead of its own environment (ADR 0024). `None` =
+    /// with this agent instead of its own environment (ADR 0006). `None` =
     /// fall back to the daemon's environment (older clients).
     pub auth_sock: Option<String>,
 }
@@ -1027,7 +1194,10 @@ pub struct SshSessionInfo {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "call", rename_all = "snake_case")]
 #[non_exhaustive]
-#[allow(clippy::large_enum_variant)]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "rare RPC calls; boxing would only make the client API clumsy"
+)]
 pub enum RpcCall {
     /// Start receiving [`Message::BusEvent`]s. The daemon first replays its
     /// current state as events (per live SSH session `session_established`
@@ -1094,7 +1264,7 @@ pub enum RpcCall {
         auto_reconnect: bool,
     },
 
-    // SshPtyService (the hot path is `DataKind::Input` / `Message::Resize` on
+    // SshPtyService (the hot path is `DataKind::SequencedInput` / `Message::Resize` on
     // the wire id; these are the by-ssh-id equivalents)
     SshPtyWrite {
         session_id: String,
@@ -1139,6 +1309,7 @@ pub enum RpcCall {
         session_id: String,
         remote_path: String,
         local_temp_path: String,
+        overwrite_changed: bool,
     },
     SshCleanupRemoteEditTemp {
         local_temp_path: String,
@@ -1184,6 +1355,7 @@ pub enum RpcCall {
     /// paths are rejected.
     TransferEnqueue {
         session_id: String,
+        host_id: String,
         src_path: String,
         dest_path: String,
         direction: labonair_transfers::TransferDirection,
@@ -1224,6 +1396,8 @@ pub enum RpcValue {
     /// Reply to `SftpOpen`: the handle string.
     SftpHandle(String),
     Entries(Vec<labonair_sftp::RemoteEntry>),
+    /// Reply to `SshSaveRemoteEdit`.
+    RemoteSave(labonair_ssh::SshRemoteSave),
     /// Reply to `TransferEnqueue`.
     JobId(String),
     Transfers(Vec<WireTransferSnapshot>),
@@ -1322,6 +1496,15 @@ mod tests {
     use super::*;
 
     fn sample_messages() -> Vec<Message> {
+        let source_space = "00000000-0000-0000-0000-000000000001"
+            .parse()
+            .expect("valid source Space id");
+        let destination_space = "00000000-0000-0000-0000-000000000002"
+            .parse()
+            .expect("valid destination Space id");
+        let tab_id = "00000000-0000-0000-0000-000000000003"
+            .parse()
+            .expect("valid tab id");
         vec![
             Message::Hello(Hello::current("test", Some(5000))),
             Message::CreateSession {
@@ -1340,13 +1523,13 @@ mod tests {
                 session: 3,
                 cols: 100,
                 rows: 30,
-                attachment_id: Some(TerminalAttachmentId([7; 16])),
+                attachment_id: TerminalAttachmentId([7; 16]),
             },
             Message::Attached {
                 session: 3,
                 cols: 100,
                 rows: 30,
-                attachment_id: Some(TerminalAttachmentId([7; 16])),
+                attachment_id: TerminalAttachmentId([7; 16]),
                 attached_count: 2,
                 resize_controller: Some(TerminalAttachmentId([7; 16])),
                 acknowledged_input_sequence: 4,
@@ -1384,6 +1567,7 @@ mod tests {
                     rows: 24,
                     foreground: None,
                     persist_key: "k".into(),
+                    restored: true,
                 }],
             },
             Message::Event {
@@ -1392,7 +1576,7 @@ mod tests {
             },
             Message::Detached {
                 session: 1,
-                reason: DetachReason::Stolen,
+                reason: DetachReason::Shutdown,
             },
             Message::Shutdown,
             Message::ListSessions { req_id: Some(3) },
@@ -1445,6 +1629,7 @@ mod tests {
                     job: labonair_transfers::TransferJob {
                         id: "j".into(),
                         session_id: "s".into(),
+                        host_id: "host-1".into(),
                         src_path: "/a".into(),
                         dest_path: "/b".into(),
                         direction: labonair_transfers::TransferDirection::Upload,
@@ -1468,6 +1653,34 @@ mod tests {
             Message::BusEvent {
                 name: "file_conflict".into(),
                 payload: serde_json::json!({ "job_id": "j" }),
+            },
+            Message::WorkspaceMoveTab {
+                req_id: 14,
+                source_space,
+                expected_source_revision: 3,
+                destination_space,
+                tab_id,
+                position: 2,
+            },
+            Message::WorkspaceMovedTab {
+                req_id: 15,
+                source: labonair_workspace_storage::CommittedChange {
+                    space_id: source_space,
+                    revision: 4,
+                    change: labonair_workspace_storage::WorkspaceChange::RemoveTab { tab_id },
+                },
+                destination: labonair_workspace_storage::CommittedChange {
+                    space_id: destination_space,
+                    revision: 5,
+                    change: labonair_workspace_storage::WorkspaceChange::AddTab {
+                        tab: labonair_workspace_storage::StoredTab {
+                            id: tab_id,
+                            payload: serde_json::json!({ "title": "moved" }),
+                            scrollback_keys: vec!["scrollback-key".into()],
+                        },
+                        position: 2,
+                    },
+                },
             },
             Message::ConnectionLost {
                 session: 4,
@@ -1496,7 +1709,7 @@ mod tests {
                     ..Default::default()
                 }],
                 secrets: vec![SecretEntry {
-                    service: "labonair-app".into(),
+                    service: labonair_secrets::HOST_SERVICE.into(),
                     account: "host-1".into(),
                     value: "hunter2-secret".into(),
                 }],
@@ -1509,7 +1722,6 @@ mod tests {
         let mut frames: Vec<Frame> = sample_messages().into_iter().map(Frame::Control).collect();
         for kind in [
             DataKind::Output,
-            DataKind::Input,
             DataKind::Snapshot,
             DataKind::Resync,
             DataKind::SequencedInput,
@@ -1574,32 +1786,6 @@ mod tests {
             Some((attachment, 42, &[0, 0xff, b'\n'][..]))
         );
         assert!(decode_sequenced_input(&data[..23]).is_none());
-    }
-
-    #[test]
-    fn v1_attached_and_session_shapes_use_v2_defaults() {
-        let attached: Message =
-            serde_json::from_str(r#"{"type":"attached","session":9,"cols":80,"rows":24}"#)
-                .expect("v1 attach reply remains readable");
-        assert_eq!(
-            attached,
-            Message::Attached {
-                session: 9,
-                cols: 80,
-                rows: 24,
-                attachment_id: None,
-                attached_count: 0,
-                resize_controller: None,
-                acknowledged_input_sequence: 0,
-            }
-        );
-
-        let session: SessionInfo = serde_json::from_str(
-            r#"{"id":9,"pane_tag":null,"label":null,"cwd":null,"title":null,"status":"running","exit_code":null,"attached":true,"cols":80,"rows":24,"foreground":null,"persist_key":"k"}"#,
-        )
-        .expect("v1 session list remains readable");
-        assert!(session.attached);
-        assert_eq!(session.attached_count, 0);
     }
 
     #[test]
@@ -1795,73 +1981,11 @@ mod tests {
         assert_eq!(labonair_terminal_core::TerminalColors::from(&wire), colors);
     }
 
-    /// Payloads as v1..v3 peers see and send them (ADR 0023).
     #[test]
-    fn v4_additions_are_wire_compatible_both_ways() {
-        // Old frames, no `kind` / `req_id`: new decoders default them.
-        let old_error = br#"{"type":"error","session":4,"message":"no such session"}"#;
-        assert!(matches!(
-            parse_control(old_error).unwrap(),
-            Message::Error {
-                kind: ErrorKind::Unknown,
-                session: Some(4),
-                ..
-            }
-        ));
-        assert_eq!(
-            parse_control(br#"{"type":"list_sessions"}"#).unwrap(),
-            Message::ListSessions { req_id: None }
-        );
-        assert!(matches!(
-            parse_control(br#"{"type":"sessions","sessions":[]}"#).unwrap(),
-            Message::Sessions { req_id: None, .. }
-        ));
-        // Old requests omit the new fields instead of sending nulls.
-        let json = serde_json::to_string(&Message::ListSessions { req_id: None }).unwrap();
-        assert_eq!(json, r#"{"type":"list_sessions"}"#);
-
-        // A v3 decoder (unit `ListSessions`, no `kind`/`req_id`) accepts new frames.
-        #[derive(Deserialize)]
-        #[serde(tag = "type", rename_all = "snake_case")]
-        #[allow(dead_code)]
-        enum V3 {
-            ListSessions,
-            Sessions {
-                sessions: Vec<SessionInfo>,
-            },
-            Error {
-                req_id: Option<u64>,
-                session: Option<SessionId>,
-                message: String,
-            },
-            #[serde(other)]
-            Unknown,
-        }
-        for message in [
-            Message::ListSessions { req_id: Some(8) },
-            Message::Sessions {
-                req_id: Some(8),
-                sessions: vec![],
-            },
-            Message::Error {
-                req_id: None,
-                session: Some(1),
-                kind: ErrorKind::Gone,
-                message: "x".into(),
-            },
-        ] {
-            let json = serde_json::to_vec(&message).unwrap();
-            assert!(
-                !matches!(serde_json::from_slice::<V3>(&json).unwrap(), V3::Unknown),
-                "{message:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn proto_v4_keeps_the_compat_floors() {
-        assert_eq!(PROTO_VERSION, 4);
-        assert_eq!(MIN_COMPAT, 1);
-        assert_eq!(CLIENT_MIN_COMPAT, 2);
+    fn the_handshake_stays_readable_across_revisions() {
+        let bare: HelloAck = serde_json::from_str("{}").unwrap();
+        assert_eq!(bare.revision, 0);
+        let newer: Hello = serde_json::from_str(r#"{"revision":99,"later_field":1}"#).unwrap();
+        assert_eq!(newer.revision, 99);
     }
 }

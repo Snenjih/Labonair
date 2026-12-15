@@ -217,7 +217,6 @@ pub struct MultiBuffer {
     files: Vec<FileBuffer>,
     file_indices: HashMap<PathBuf, usize>,
     excerpts: Vec<Excerpt>,
-    next_excerpt_id: u64,
     revision: u64,
     undo: Vec<HistoryFrame>,
     redo: Vec<HistoryFrame>,
@@ -334,7 +333,6 @@ impl MultiBuffer {
             files,
             file_indices,
             excerpts,
-            next_excerpt_id,
             revision: 0,
             undo: Vec::new(),
             redo: Vec::new(),
@@ -471,10 +469,6 @@ impl MultiBuffer {
             .collect()
     }
 
-    pub fn excerpt_count(&self) -> usize {
-        self.excerpts.len()
-    }
-
     pub fn is_dirty(&self, path: &Path) -> Result<bool, MultiBufferError> {
         let file_index = self.file_index(path)?;
         let file = &self.files[file_index];
@@ -540,32 +534,6 @@ impl MultiBuffer {
                 })
             })
             .collect()
-    }
-
-    /// Add another view onto an existing source file without duplicating its buffer.
-    pub fn add_excerpt(
-        &mut self,
-        path: &Path,
-        range: TextRange,
-    ) -> Result<ExcerptId, MultiBufferError> {
-        let file_index = self.file_index(path)?;
-        let text = self.files[file_index].buffer.text();
-        if !valid_utf8_range(&text, range) {
-            return Err(MultiBufferError::InvalidExcerptRange {
-                path: path.to_path_buf(),
-                range,
-            });
-        }
-        let id = ExcerptId(self.next_excerpt_id);
-        self.next_excerpt_id = self.next_excerpt_id.saturating_add(1);
-        self.excerpts.push(Excerpt {
-            id,
-            file_index,
-            start: Anchor::new(range.start, AnchorAffinity::Before),
-            end: Anchor::new(range.end, AnchorAffinity::After),
-        });
-        self.revision = self.revision.saturating_add(1);
-        Ok(id)
     }
 
     /// Apply edits in their excerpt-local coordinates as one multi-file transaction.

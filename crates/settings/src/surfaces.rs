@@ -21,10 +21,10 @@ impl SettingsSurfaceId {
 }
 
 /// Navigation index of the first owner page (Keymap, Hosts): the generated main
-/// categories (General, Appearance, Themes, Editor, Terminal,
-/// Languages & Tools, Search & Files) come first. `labonair-settings-ui`'s page tests pin
+/// categories (Sessions & Host, General, Appearance, Themes, Editor,
+/// Terminal, Languages & Tools, Search & Files) come first. `labonair-settings-ui`'s page tests pin
 /// this to the number of generated pages.
-pub const FIRST_OWNER_PAGE_INDEX: usize = 7;
+pub const FIRST_OWNER_PAGE_INDEX: usize = 8;
 
 /// How the Settings window presents an owner surface.
 ///
@@ -34,7 +34,7 @@ pub const FIRST_OWNER_PAGE_INDEX: usize = 7;
 /// * [`Self::Inline`]: the Settings window embeds the owner's view in the page
 ///   section, built on demand by the owner's inline builder
 ///   ([`SettingsSurfaceContribution::inline`]). The owner keeps all state and
-///   persistence; Settings only hosts the view (ADR 0006). The `open` callback
+///   persistence; Settings only hosts the view (ADR 0003). The `open` callback
 ///   stays valid as the fallback for hosts that cannot embed.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum SettingsSurfaceMode {

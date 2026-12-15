@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Snenjih
 
-//! The tab-icon registry (ADR 0052): the single source of truth for which icon
+//! The tab-icon registry: the single source of truth for which icon
 //! a pane, tab, drag chip or tab list row shows.
 //!
 //! A [`TabIconRule`] says "when this matches, show this art". Rules are ranked
@@ -258,7 +258,7 @@ impl Global for TabIconRegistry {}
 static BUILTIN: LazyLock<TabIconRegistry> = LazyLock::new(TabIconRegistry::builtin);
 
 impl TabIconRegistry {
-    pub fn register(&mut self, rule: TabIconRule) -> Result<(), TabIconRuleError> {
+    fn register(&mut self, rule: TabIconRule) -> Result<(), TabIconRuleError> {
         if self.rules.iter().any(|r| r.id == rule.id) {
             return Err(TabIconRuleError::DuplicateId(rule.id));
         }
@@ -318,14 +318,6 @@ fn builtin_rules() -> Vec<TabIconRule> {
         rule!("kind.sftp", Kind, K(PaneKind::Sftp), "sftp"),
         rule!("kind.git-graph", Kind, K(PaneKind::GitGraph), "git-graph"),
         rule!("kind.diff", Kind, K(PaneKind::Diff), "diff"),
-        rule!(
-            "kind.commit-diff",
-            Kind,
-            K(PaneKind::CommitDiff),
-            "commit-diff"
-        ),
-        rule!("kind.ai-diff", Kind, K(PaneKind::AiDiff), "ai-diff"),
-        rule!("kind.keymap", Kind, K(PaneKind::Keymap), "keymap"),
         rule!(
             "kind.onboarding",
             Kind,

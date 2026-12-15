@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Snenjih
 
-//! Client side of the detached session host (ADR 0009): ONE socket connection
+//! Client side of the detached session host (ADR 0006): ONE socket connection
 //! per app process, shared by every hosted session.
 //!
 //! The client is deliberately synchronous and GPUI-free: a reader thread and a
@@ -20,23 +20,30 @@ use std::collections::{HashMap, VecDeque};
 use std::io::{self, Write};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use labonair_util::sync::lock;
 
+use crate::link::{Launcher, Link, Restarts, Timing, Wake};
 use crate::protocol::{
     control_frame, read_frame_blocking, sequenced_input_frame, CreateOptions, DataKind,
     DetachReason, ErrorKind, Frame, Hello, HelloAck, Message, ProgramResumeResult, RpcCall,
-    RpcValue, SessionEvent, SessionId, SessionInfo, TerminalAttachmentId, WireColors, WireError,
+    RpcValue, SessionEvent, SessionId, SessionInfo, SkewDirection, TerminalAttachmentId,
+    WireColors, WireError,
 };
 use crate::server::HostPaths;
+use labonair_layout::tree_intent::TreeIntent;
+use labonair_workspace_storage::{
+    ChangeBatch, CommittedChange, LeaveOutcome, SpaceId, SpaceSummary, StoredSpace, TabId,
+    WorkspaceChange, WorkspaceInstanceId,
+};
 
 /// Upper bound for one request/response round trip.
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
-const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
+const HELLO_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Receives everything the daemon sends for one session. Called on the
 /// client's reader thread: implementations must be quick and must not block.
@@ -50,6 +57,8 @@ pub trait SessionSink: Send + Sync {
     fn output(&self, data: &[u8]);
     /// The child exited; the session stays until acknowledged.
     fn exited(&self, exit_code: Option<i32>);
+    /// No usable host is reachable any more; `link` says why.
+    fn unavailable(&self, _link: &Link) {}
     /// The daemon stopped sending output to this client.
     fn detached(&self, reason: DetachReason);
     /// The daemon (or this client) refused a request for this session.
@@ -65,8 +74,7 @@ pub trait SessionSink: Send + Sync {
     /// Private report lifecycle update. Implementations must not publish the
     /// accepted command in the public automation event catalog.
     fn program_resume_update(&self, _result: ProgramResumeResult) {}
-    /// A program notification forwarded to this view as lease holder
-    /// (ADR 0031).
+    /// A program notification forwarded to this view as lease holder.
     fn notification(&self, _title: Option<String>, _body: String) {}
     /// Number of active views and whether this view owns the shared PTY's
     /// resize lease.
@@ -74,11 +82,30 @@ pub trait SessionSink: Send + Sync {
     /// The SSH connection behind a hosted SSH session dropped; `reason` is the
     /// humanized text. The session stays in the daemon until acknowledged.
     fn connection_lost(&self, _reason: &str) {}
+    /// The key a restarted host's recreated session carries as `pane_tag`
+    /// (ADR 0008). `None`: this session is never restored.
+    fn restore_key(&self) -> Option<String> {
+        None
+    }
+    /// The host restarted and recreated this session as `session`; the client
+    /// attaches it right after this call.
+    fn rebound(&self, _session: SessionId) {}
 }
 
 /// Receives the service events (`ssh_connect_log`, `transfer_progress`, ...)
 /// of [`Message::BusEvent`]. Called on the reader thread: must not block.
 pub type BusSink = Arc<dyn Fn(String, serde_json::Value) + Send + Sync>;
+
+/// Receives [`Message::WorkspaceChanged`] pushes. Called on the reader thread:
+/// must not block.
+pub type WorkspaceSink = Arc<dyn Fn(SpaceId, ChangeBatch) + Send + Sync>;
+
+/// Receives [`Message::WorkspaceSpacesChanged`] pushes. Called on the reader
+/// thread: must not block.
+pub type SpacesSink = Arc<dyn Fn(Vec<SpaceSummary>) + Send + Sync>;
+
+/// Answer to one workspace request: the reply message, or the daemon's typed error.
+type WorkspaceReply = Result<Message, (ErrorKind, String)>;
 
 type RpcResult = Result<RpcValue, WireError>;
 
@@ -109,17 +136,23 @@ fn not_connected(error: ClientError) -> WireError {
     }
 }
 
-/// State of the connection, for the UI.
+/// What the last handshake said about the daemon.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum HostStatus {
-    Connected,
-    /// A daemon is running but speaks an incompatible protocol; the UI offers
-    /// a restart (`sessions` sessions end).
-    Incompatible {
-        sessions: u32,
-        build_id: String,
-    },
-    Disconnected,
+pub struct DaemonInfo {
+    pub revision: u32,
+    pub pid: u32,
+    pub build_id: String,
+    /// Unix milliseconds.
+    pub started_at: u64,
+    pub helper_hash: Option<String>,
+}
+
+/// Why the open connection only allows recovery requests.
+#[derive(Debug, Clone)]
+struct Skew {
+    sessions: u32,
+    build_id: String,
+    direction: SkewDirection,
 }
 
 #[derive(Debug)]
@@ -129,9 +162,17 @@ pub enum ClientError {
     Incompatible {
         sessions: u32,
         build_id: String,
+        direction: SkewDirection,
     },
+    /// The session ended with an earlier daemon lifetime.
+    SessionGone,
     /// The daemon answered with an error.
     Host(String),
+    /// A workspace request failed; `kind` says how (conflict, lease lost, ...).
+    Workspace {
+        kind: ErrorKind,
+        message: String,
+    },
     Io(io::Error),
 }
 
@@ -140,12 +181,19 @@ impl std::fmt::Display for ClientError {
         match self {
             Self::NotConnected => write!(f, "not connected to the background session host"),
             Self::Timeout => write!(f, "the background session host did not answer in time"),
-            Self::Incompatible { sessions, build_id } => write!(
-                f,
-                "the running background session host ({build_id}, {sessions} sessions) is \
-                 incompatible with this version; restart it to continue"
-            ),
-            Self::Host(message) => write!(f, "{message}"),
+            Self::Incompatible {
+                sessions,
+                direction,
+                ..
+            } => {
+                write!(f, "{}", direction.notice(*sessions))?;
+                if direction.can_restart() {
+                    write!(f, " Restart it to continue.")?;
+                }
+                Ok(())
+            }
+            Self::SessionGone => write!(f, "the session no longer exists in the host"),
+            Self::Host(message) | Self::Workspace { message, .. } => write!(f, "{message}"),
             Self::Io(error) => write!(f, "{error}"),
         }
     }
@@ -166,8 +214,10 @@ struct Conn {
 
 struct State {
     conn: Option<Conn>,
-    status: HostStatus,
+    skew: Option<Skew>,
     generation: u64,
+    /// The host announced a requested stop on this connection.
+    stopping: bool,
     sinks: HashMap<SessionId, Arc<dyn SessionSink>>,
     attachments: HashMap<SessionId, ClientAttachment>,
     creates: HashMap<u64, SyncSender<Result<SessionId, String>>>,
@@ -182,11 +232,14 @@ struct State {
     /// Outstanding [`HostClient::rpc`] calls. Answers may arrive in any order.
     rpcs: HashMap<u64, RpcReply>,
     bus: Option<BusSink>,
+    /// Outstanding workspace requests by request id.
+    workspace_calls: HashMap<u64, SyncSender<WorkspaceReply>>,
+    workspace_sink: Option<WorkspaceSink>,
+    spaces_sink: Option<SpacesSink>,
     /// Re-subscribe to service events after every (re)connect.
     events_wanted: bool,
     /// Protocol version the daemon announced in its handshake (0 = none yet).
-    daemon_proto: u32,
-    daemon_notifications: bool,
+    daemon: Option<DaemonInfo>,
 }
 
 struct ClientAttachment {
@@ -229,35 +282,77 @@ impl ClientAttachment {
     }
 }
 
-struct Inner {
-    paths: HostPaths,
-    data_dir: PathBuf,
+pub(crate) struct Inner {
+    pub(crate) paths: HostPaths,
+    pub(crate) data_dir: PathBuf,
     hello: Hello,
     next_req: AtomicU64,
     state: Mutex<State>,
+    /// Serializes [`HostClient::reconnect`]: several panes retry at once.
+    connecting: Mutex<()>,
+    pub(crate) link: tokio::sync::watch::Sender<Link>,
+    /// Serializes the link operations (ensure, restart, recovery, ...).
+    pub(crate) driving: Mutex<()>,
+    /// A crashed host is to be started again.
+    pub(crate) wanted: AtomicBool,
+    /// [`HostClient::disconnect`] was called: nothing reconnects by itself.
+    pub(crate) closed: AtomicBool,
+    /// Last connection generation checked for replacement.
+    pub(crate) checked: AtomicU64,
+    pub(crate) restarts: Mutex<Restarts>,
+    /// When the last frame arrived.
+    pub(crate) heard: Mutex<Instant>,
+    pub(crate) launcher: Mutex<Launcher>,
+    on_connect: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+    pub(crate) bundled_hash: Mutex<fn() -> Option<String>>,
+    timing: Mutex<Timing>,
+    pub(crate) wake: Sender<Wake>,
+    pub(crate) wake_rx: Mutex<Option<Receiver<Wake>>>,
+}
+
+impl Inner {
+    pub(crate) fn timing(&self) -> Timing {
+        *lock(&self.timing)
+    }
 }
 
 /// Handle to the daemon connection. Cheap to clone; all clones share one
 /// socket.
 #[derive(Clone)]
 pub struct HostClient {
-    inner: Arc<Inner>,
+    pub(crate) inner: Arc<Inner>,
 }
 
 impl HostClient {
     /// A client for the daemon of `data_dir`. Does not connect; call
     /// [`Self::reconnect`].
     pub fn new(data_dir: PathBuf, hello: Hello) -> Self {
+        let (wake, wake_rx) = mpsc::channel();
         Self {
             inner: Arc::new(Inner {
                 paths: HostPaths::new(&data_dir),
                 data_dir,
                 hello,
                 next_req: AtomicU64::new(1),
+                connecting: Mutex::new(()),
+                link: tokio::sync::watch::channel(Link::Absent).0,
+                driving: Mutex::new(()),
+                wanted: AtomicBool::new(false),
+                closed: AtomicBool::new(false),
+                checked: AtomicU64::new(0),
+                restarts: Mutex::new(Restarts::new()),
+                heard: Mutex::new(Instant::now()),
+                launcher: Mutex::new(Arc::new(crate::spawn::launch)),
+                on_connect: Mutex::new(None),
+                bundled_hash: Mutex::new(crate::spawn::bundled_helper_hash),
+                timing: Mutex::new(Timing::default()),
+                wake,
+                wake_rx: Mutex::new(Some(wake_rx)),
                 state: Mutex::new(State {
                     conn: None,
-                    status: HostStatus::Disconnected,
+                    skew: None,
                     generation: 0,
+                    stopping: false,
                     sinks: HashMap::new(),
                     attachments: HashMap::new(),
                     creates: HashMap::new(),
@@ -267,9 +362,11 @@ impl HostClient {
                     cached: None,
                     rpcs: HashMap::new(),
                     bus: None,
+                    workspace_calls: HashMap::new(),
+                    workspace_sink: None,
+                    spaces_sink: None,
                     events_wanted: false,
-                    daemon_proto: 0,
-                    daemon_notifications: false,
+                    daemon: None,
                 }),
             }),
         }
@@ -279,17 +376,50 @@ impl HostClient {
         &self.inner.data_dir
     }
 
-    /// The daemon's protocol version from the last handshake (0 before one).
-    pub fn forwards_notifications(&self) -> bool {
-        lock(&self.inner.state).daemon_notifications
+    /// The daemon of the last handshake (`None` before one).
+    pub fn daemon_info(&self) -> Option<DaemonInfo> {
+        lock(&self.inner.state).daemon.clone()
     }
 
-    pub fn daemon_proto_version(&self) -> u32 {
-        lock(&self.inner.state).daemon_proto
+    /// Run `hook` after every connection to a compatible host, on the thread
+    /// that connected. State that lives on the connection is sent again here.
+    pub fn set_on_connect(&self, hook: Arc<dyn Fn() + Send + Sync>) {
+        *lock(&self.inner.on_connect) = Some(hook);
     }
 
-    pub fn status(&self) -> HostStatus {
-        lock(&self.inner.state).status.clone()
+    /// Replace how a host process is started (tests, embedding).
+    pub fn set_launcher(&self, launcher: Launcher) {
+        *lock(&self.inner.launcher) = launcher;
+    }
+
+    /// Replace how the hash of the bundled helper is read (tests).
+    #[doc(hidden)]
+    pub fn set_bundled_hash(&self, read: fn() -> Option<String>) {
+        *lock(&self.inner.bundled_hash) = read;
+    }
+
+    pub fn set_timing(&self, timing: Timing) {
+        *lock(&self.inner.timing) = timing;
+    }
+
+    pub(crate) fn generation(&self) -> u64 {
+        lock(&self.inner.state).generation
+    }
+
+    pub(crate) fn sinks(&self) -> Vec<Arc<dyn SessionSink>> {
+        lock(&self.inner.state).sinks.values().cloned().collect()
+    }
+
+    pub(crate) fn send_control(&self, message: &Message) {
+        let _ = self.send(message);
+    }
+
+    /// Drop the socket as a dying host would (tests).
+    #[doc(hidden)]
+    pub fn sever(&self) {
+        if let Some(conn) = lock(&self.inner.state).conn.as_ref() {
+            let _ = conn.stream.shutdown(std::net::Shutdown::Both);
+        }
     }
 
     /// Whether a connection exists (a compatible one or an incompatible one).
@@ -298,8 +428,10 @@ impl HostClient {
     }
 
     /// (Re)open the connection to an already running daemon and say hello.
-    /// Registered sinks are kept. A no-op while connected.
+    /// Registered sinks are kept. A no-op while connected. The bare primitive:
+    /// callers want [`Self::ensure`] or [`Self::observe`].
     pub fn reconnect(&self) -> Result<(), ClientError> {
+        let _connecting = lock(&self.inner.connecting);
         if self.is_connected() {
             return Ok(());
         }
@@ -319,21 +451,61 @@ impl HostClient {
         let reader = stream.try_clone()?;
         let writer = stream.try_clone()?;
         let (tx, rx) = mpsc::channel::<Vec<u8>>();
-        let generation = {
+        let mut gone: Vec<(Arc<dyn SessionSink>, (u16, u16))> = Vec::new();
+        self.inner.closed.store(false, Ordering::SeqCst);
+        *lock(&self.inner.heard) = Instant::now();
+        let (generation, link) = {
             let mut state = lock(&self.inner.state);
+            let daemon = DaemonInfo {
+                revision: ack.revision,
+                pid: ack.pid,
+                build_id: ack.build_id.clone(),
+                started_at: ack.started_at,
+                helper_hash: ack.helper_hash.clone(),
+            };
+            // Another daemon lifetime: its ids start over, so nothing of the
+            // old one may be attached or written to (ADR 0006).
+            if state
+                .daemon
+                .as_ref()
+                .is_some_and(|old| (old.pid, old.started_at) != (daemon.pid, daemon.started_at))
+            {
+                state.cached = None;
+                let mut attachments = std::mem::take(&mut state.attachments);
+                gone = state
+                    .sinks
+                    .drain()
+                    .map(|(session, sink)| {
+                        let size = attachments
+                            .remove(&session)
+                            .map_or((80, 24), |attachment| (attachment.cols, attachment.rows));
+                        (sink, size)
+                    })
+                    .collect();
+            }
+            state.daemon = Some(daemon.clone());
             state.generation += 1;
-            state.status = if ack.compatible {
-                HostStatus::Connected
+            state.stopping = false;
+            let direction = SkewDirection::between(ack.revision, self.inner.hello.revision);
+            state.skew = (!ack.compatible).then(|| Skew {
+                sessions: ack.session_count,
+                build_id: ack.build_id.clone(),
+                direction,
+            });
+            let link = if ack.compatible {
+                Link::Connected {
+                    host: daemon,
+                    generation: state.generation,
+                }
             } else {
-                HostStatus::Incompatible {
+                Link::Incompatible {
+                    host: daemon,
                     sessions: ack.session_count,
-                    build_id: ack.build_id.clone(),
+                    direction,
                 }
             };
-            state.daemon_proto = ack.proto_version;
-            state.daemon_notifications = ack.terminal_notifications;
             state.conn = Some(Conn { tx, stream });
-            state.generation
+            (state.generation, link)
         };
         let inner = Arc::clone(&self.inner);
         std::thread::Builder::new()
@@ -342,13 +514,52 @@ impl HostClient {
         std::thread::Builder::new()
             .name("labonair-host-write".into())
             .spawn(move || writer_loop(writer, rx))?;
+        self.supervise();
         if ack.compatible && lock(&self.inner.state).events_wanted {
             self.send_subscribe();
         }
         if ack.compatible {
             self.resume_attachments();
         }
+        self.rebind_restored(gone, ack.compatible);
+        self.publish(link);
+        let hook = lock(&self.inner.on_connect).clone();
+        if let Some(hook) = hook.filter(|_| ack.compatible) {
+            hook();
+        }
         Ok(())
+    }
+
+    /// The old sessions of a host that restarted: a pane whose restore key
+    /// names a session the new host recreated attaches to it, every other
+    /// session is gone (ADR 0006, ADR 0008).
+    fn rebind_restored(&self, old: Vec<(Arc<dyn SessionSink>, (u16, u16))>, compatible: bool) {
+        let mut restored = if compatible && old.iter().any(|(sink, _)| sink.restore_key().is_some())
+        {
+            self.list_sessions().unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        restored.retain(|session| session.restored);
+        for (sink, (cols, rows)) in old {
+            let found = sink.restore_key().and_then(|key| {
+                let index = restored
+                    .iter()
+                    .position(|session| session.pane_tag.as_deref() == Some(key.as_str()))?;
+                Some(restored.swap_remove(index).id)
+            });
+            let Some(session) = found else {
+                sink.error(ErrorKind::Gone, "the background session host was restarted");
+                continue;
+            };
+            sink.rebound(session);
+            lock(&self.inner.state)
+                .sinks
+                .insert(session, Arc::clone(&sink));
+            if let Err(error) = self.attach(session, cols, rows) {
+                sink.error(ErrorKind::Rejected, &error.to_string());
+            }
+        }
     }
 
     fn resume_attachments(&self) {
@@ -365,7 +576,7 @@ impl HostClient {
                 session,
                 cols,
                 rows,
-                attachment_id: Some(attachment_id),
+                attachment_id,
             }) {
                 if let Some(sink) = sink_for(&self.inner, session) {
                     sink.error(ErrorKind::Rejected, &error.to_string());
@@ -393,10 +604,187 @@ impl HostClient {
             state.bus = Some(sink);
             let already = state.events_wanted;
             state.events_wanted = true;
-            !already && state.status == HostStatus::Connected
+            !already && state.conn.is_some() && state.skew.is_none()
         };
         if connected {
             self.send_subscribe();
+        }
+    }
+
+    /// Route [`Message::WorkspaceChanged`] pushes to `sink`.
+    pub fn set_workspace_sink(&self, sink: WorkspaceSink) {
+        lock(&self.inner.state).workspace_sink = Some(sink);
+    }
+
+    /// Route [`Message::WorkspaceSpacesChanged`] pushes to `sink`.
+    pub fn set_spaces_sink(&self, sink: SpacesSink) {
+        lock(&self.inner.state).spaces_sink = Some(sink);
+    }
+
+    fn workspace_call(&self, request: impl FnOnce(u64) -> Message) -> Result<Message, ClientError> {
+        self.require_compatible()?;
+        let req_id = self.inner.next_req.fetch_add(1, Ordering::Relaxed);
+        let (tx, rx) = mpsc::sync_channel(1);
+        lock(&self.inner.state).workspace_calls.insert(req_id, tx);
+        if let Err(error) = self.send(&request(req_id)) {
+            lock(&self.inner.state).workspace_calls.remove(&req_id);
+            return Err(error);
+        }
+        match rx.recv_timeout(REQUEST_TIMEOUT) {
+            Ok(Ok(reply)) => Ok(reply),
+            Ok(Err((kind, message))) => Err(ClientError::Workspace { kind, message }),
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                lock(&self.inner.state).workspace_calls.remove(&req_id);
+                Err(ClientError::Timeout)
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => Err(ClientError::NotConnected),
+        }
+    }
+
+    fn workspace_unexpected() -> ClientError {
+        ClientError::Host("unexpected workspace reply".into())
+    }
+
+    /// Claim the startup Space; returns it with the lease generation.
+    pub fn workspace_claim(
+        &self,
+        instance_id: WorkspaceInstanceId,
+        restore: bool,
+    ) -> Result<(StoredSpace, u64), ClientError> {
+        match self.workspace_call(|req_id| Message::WorkspaceClaim {
+            req_id,
+            instance_id,
+            restore,
+        })? {
+            Message::WorkspaceClaimed {
+                space, generation, ..
+            } => Ok((space, generation)),
+            _ => Err(Self::workspace_unexpected()),
+        }
+    }
+
+    /// Move the held lease to `space_id`.
+    pub fn workspace_join(&self, space_id: SpaceId) -> Result<(StoredSpace, u64), ClientError> {
+        match self.workspace_call(|req_id| Message::WorkspaceJoin { req_id, space_id })? {
+            Message::WorkspaceClaimed {
+                space, generation, ..
+            } => Ok((space, generation)),
+            _ => Err(Self::workspace_unexpected()),
+        }
+    }
+
+    /// Create an empty Space and move the held lease to it.
+    pub fn workspace_create_space(&self) -> Result<(StoredSpace, u64), ClientError> {
+        match self.workspace_call(|req_id| Message::WorkspaceCreateSpace { req_id })? {
+            Message::WorkspaceClaimed {
+                space, generation, ..
+            } => Ok((space, generation)),
+            _ => Err(Self::workspace_unexpected()),
+        }
+    }
+
+    pub fn workspace_list_spaces(&self) -> Result<Vec<SpaceSummary>, ClientError> {
+        match self.workspace_call(|req_id| Message::WorkspaceListSpaces { req_id })? {
+            Message::WorkspaceSpaces { spaces, .. } => Ok(spaces),
+            _ => Err(Self::workspace_unexpected()),
+        }
+    }
+
+    pub fn workspace_apply(
+        &self,
+        space_id: SpaceId,
+        expected_revision: u64,
+        change: WorkspaceChange,
+    ) -> Result<CommittedChange, ClientError> {
+        match self.workspace_call(|req_id| Message::WorkspaceApply {
+            req_id,
+            space_id,
+            expected_revision,
+            change,
+        })? {
+            Message::WorkspaceApplied { committed, .. } => Ok(committed),
+            _ => Err(Self::workspace_unexpected()),
+        }
+    }
+
+    pub fn workspace_move_tab(
+        &self,
+        source_space: SpaceId,
+        expected_source_revision: u64,
+        destination_space: SpaceId,
+        tab_id: TabId,
+        position: u32,
+    ) -> Result<(CommittedChange, CommittedChange), ClientError> {
+        match self.workspace_call(|req_id| Message::WorkspaceMoveTab {
+            req_id,
+            source_space,
+            expected_source_revision,
+            destination_space,
+            tab_id,
+            position,
+        })? {
+            Message::WorkspaceMovedTab {
+                source,
+                destination,
+                ..
+            } => Ok((source, destination)),
+            _ => Err(Self::workspace_unexpected()),
+        }
+    }
+
+    /// Ask the host to apply a pane-tree intent to `tab_id`.
+    pub fn workspace_tree_intent(
+        &self,
+        space_id: SpaceId,
+        tab_id: TabId,
+        expected_revision: u64,
+        intent: TreeIntent,
+    ) -> Result<CommittedChange, ClientError> {
+        match self.workspace_call(|req_id| Message::WorkspaceTreeIntent {
+            req_id,
+            space_id,
+            tab_id,
+            expected_revision,
+            intent,
+        })? {
+            Message::WorkspaceApplied { committed, .. } => Ok(committed),
+            _ => Err(Self::workspace_unexpected()),
+        }
+    }
+
+    /// Read one Space without joining it (no lease, nothing changes).
+    pub fn workspace_read_space(&self, space_id: SpaceId) -> Result<StoredSpace, ClientError> {
+        match self.workspace_call(|req_id| Message::WorkspaceReadSpace { req_id, space_id })? {
+            Message::WorkspaceClaimed { space, .. } => Ok(space),
+            _ => Err(Self::workspace_unexpected()),
+        }
+    }
+
+    /// Delete a Space this connection does not hold; a Space another window
+    /// holds fails with `ErrorKind::WorkspaceSpaceOccupied`.
+    pub fn workspace_delete_space(&self, space_id: SpaceId) -> Result<(), ClientError> {
+        match self.workspace_call(|req_id| Message::WorkspaceDeleteSpace { req_id, space_id })? {
+            Message::WorkspaceLeft { .. } => Ok(()),
+            _ => Err(Self::workspace_unexpected()),
+        }
+    }
+
+    pub fn workspace_leave(&self) -> Result<LeaveOutcome, ClientError> {
+        match self.workspace_call(|req_id| Message::WorkspaceLeave { req_id })? {
+            Message::WorkspaceLeft { outcome, .. } => Ok(outcome),
+            _ => Err(Self::workspace_unexpected()),
+        }
+    }
+
+    /// Scrollback keys referenced by persisted tabs of every Space, ignoring
+    /// the tab `except` (space, tab) when given.
+    pub fn workspace_scrollback_keys(
+        &self,
+        except: Option<(SpaceId, TabId)>,
+    ) -> Result<Vec<String>, ClientError> {
+        match self.workspace_call(|req_id| Message::WorkspaceScrollbackRefs { req_id, except })? {
+            Message::WorkspaceScrollbackKeys { keys, .. } => Ok(keys),
+            _ => Err(Self::workspace_unexpected()),
         }
     }
 
@@ -410,6 +798,17 @@ impl HostClient {
         match rx.await {
             Ok(result) => result,
             Err(_) => Err(not_connected(ClientError::NotConnected)),
+        }
+    }
+
+    /// The SSH sessions the daemon owns.
+    pub fn list_ssh_sessions_blocking(
+        &self,
+    ) -> Result<Vec<crate::protocol::SshSessionInfo>, String> {
+        match self.rpc_blocking(RpcCall::ListSshSessions, Duration::from_secs(5)) {
+            Ok(crate::protocol::RpcValue::SshSessions(sessions)) => Ok(sessions),
+            Ok(_) => Err("unexpected reply".into()),
+            Err(error) => Err(error.message),
         }
     }
 
@@ -450,12 +849,15 @@ impl HostClient {
     }
 
     fn require_compatible(&self) -> Result<(), ClientError> {
-        match lock(&self.inner.state).status.clone() {
-            HostStatus::Incompatible { sessions, build_id } => {
-                Err(ClientError::Incompatible { sessions, build_id })
-            }
-            HostStatus::Disconnected => Err(ClientError::NotConnected),
-            HostStatus::Connected => Ok(()),
+        let state = lock(&self.inner.state);
+        match (&state.conn, &state.skew) {
+            (None, _) => Err(ClientError::NotConnected),
+            (Some(_), Some(skew)) => Err(ClientError::Incompatible {
+                sessions: skew.sessions,
+                build_id: skew.build_id.clone(),
+                direction: skew.direction,
+            }),
+            (Some(_), None) => Ok(()),
         }
     }
 
@@ -498,7 +900,7 @@ impl HostClient {
         let (tx, rx) = mpsc::sync_channel(1);
         lock(&self.inner.state).lists.push_back((req_id, tx));
         // Whatever happens, this call's waiter must not outlive it: a stale
-        // one would take the next answer of a v<4 daemon (ADR 0023).
+        // one would take the next answer of a v<4 daemon (ADR 0006).
         let forget = |inner: &Inner| lock(&inner.state).lists.retain(|(id, _)| *id != req_id);
         if let Err(error) = self.send(&Message::ListSessions {
             req_id: Some(req_id),
@@ -627,8 +1029,18 @@ impl HostClient {
             session,
             cols,
             rows,
-            attachment_id: Some(attachment_id),
+            attachment_id,
         })
+    }
+
+    /// [`Self::attach`] for a view that attached before: refused when the
+    /// session ended with an earlier daemon lifetime.
+    pub fn resume(&self, session: SessionId, cols: u16, rows: u16) -> Result<(), ClientError> {
+        self.require_compatible()?;
+        if !lock(&self.inner.state).sinks.contains_key(&session) {
+            return Err(ClientError::SessionGone);
+        }
+        self.attach(session, cols, rows)
     }
 
     /// Stop receiving output; the session keeps running.
@@ -720,8 +1132,20 @@ impl HostClient {
         let _ = self.send(&Message::Shutdown);
     }
 
+    /// Stop the daemon only if it holds nothing ([`Message::ShutdownIfIdle`]).
+    pub fn shutdown_if_idle(&self) {
+        let _ = self.send(&Message::ShutdownIfIdle);
+    }
+
     /// Close the socket (the daemon detaches our sessions, which keep running).
     pub fn disconnect(&self) {
+        self.inner.closed.store(true, Ordering::SeqCst);
+        self.drop_connection();
+        self.publish(Link::Absent);
+    }
+
+    /// Close the socket without telling anyone; the caller publishes why.
+    pub(crate) fn drop_connection(&self) {
         let conn = lock(&self.inner.state).conn.take();
         if let Some(conn) = conn {
             let _ = conn.stream.shutdown(std::net::Shutdown::Both);
@@ -750,7 +1174,10 @@ fn writer_loop(mut stream: UnixStream, rx: Receiver<Vec<u8>>) {
 fn reader_loop(inner: Arc<Inner>, mut stream: UnixStream, generation: u64) {
     loop {
         match read_frame_blocking(&mut stream) {
-            Ok(Some(frame)) => dispatch(&inner, frame),
+            Ok(Some(frame)) => {
+                *lock(&inner.heard) = Instant::now();
+                dispatch(&inner, frame);
+            }
             Ok(None) => break,
             Err(error) => {
                 tracing::debug!(%error, "host connection closed");
@@ -771,6 +1198,7 @@ fn send_inner(inner: &Inner, frame: Vec<u8>) -> Result<(), ClientError> {
     conn.tx.send(frame).map_err(|_| ClientError::NotConnected)
 }
 
+#[deny(clippy::wildcard_enum_match_arm)]
 fn dispatch(inner: &Inner, frame: Frame) {
     match frame {
         Frame::Data {
@@ -785,7 +1213,7 @@ fn dispatch(inner: &Inner, frame: Frame) {
                 DataKind::Output => sink.output(&data),
                 DataKind::Snapshot => sink.snapshot(&data, false),
                 DataKind::Resync => sink.snapshot(&data, true),
-                DataKind::Input | DataKind::SequencedInput => {}
+                DataKind::SequencedInput => {}
             }
         }
         Frame::Control(message) => match message {
@@ -796,10 +1224,14 @@ fn dispatch(inner: &Inner, frame: Frame) {
             }
             Message::Error {
                 req_id: Some(req_id),
+                kind,
                 message,
                 ..
             } => {
-                if let Some(tx) = lock(&inner.state).creates.remove(&req_id) {
+                let workspace = lock(&inner.state).workspace_calls.remove(&req_id);
+                if let Some(tx) = workspace {
+                    let _ = tx.send(Err((kind, message)));
+                } else if let Some(tx) = lock(&inner.state).creates.remove(&req_id) {
                     let _ = tx.send(Err(message));
                 }
             }
@@ -809,14 +1241,6 @@ fn dispatch(inner: &Inner, frame: Frame) {
                 message,
                 ..
             } => {
-                // v<4 daemons do not classify errors and every one of theirs
-                // meant "session gone". Remove with CLIENT_MIN_COMPAT >= 4
-                // (ADR 0023).
-                let kind = if kind == ErrorKind::Unknown && lock(&inner.state).daemon_proto < 4 {
-                    ErrorKind::Gone
-                } else {
-                    kind
-                };
                 if let Some(sink) = sink_for(inner, session) {
                     sink.error(kind, &message);
                 }
@@ -824,19 +1248,36 @@ fn dispatch(inner: &Inner, frame: Frame) {
             Message::Error { message, .. } => {
                 tracing::warn!(%message, "background host reported an error");
             }
+            reply @ (Message::WorkspaceClaimed { req_id, .. }
+            | Message::WorkspaceSpaces { req_id, .. }
+            | Message::WorkspaceApplied { req_id, .. }
+            | Message::WorkspaceMovedTab { req_id, .. }
+            | Message::WorkspaceLeft { req_id, .. }
+            | Message::WorkspaceScrollbackKeys { req_id, .. }) => {
+                if let Some(tx) = lock(&inner.state).workspace_calls.remove(&req_id) {
+                    let _ = tx.send(Ok(reply));
+                }
+            }
+            Message::WorkspaceSpacesChanged { spaces } => {
+                let sink = lock(&inner.state).spaces_sink.clone();
+                if let Some(sink) = sink {
+                    sink(spaces);
+                }
+            }
+            Message::WorkspaceChanged { space_id, batch } => {
+                let sink = lock(&inner.state).workspace_sink.clone();
+                if let Some(sink) = sink {
+                    sink(space_id, batch);
+                }
+            }
             Message::Sessions { req_id, sessions } => {
                 let waiter = {
                     let mut state = lock(&inner.state);
                     state.cached = Some((Instant::now(), sessions.clone()));
-                    match req_id {
-                        Some(id) => state
-                            .lists
-                            .iter()
-                            .position(|(waiting, _)| *waiting == id)
-                            .and_then(|i| state.lists.remove(i)),
-                        // v<4 daemon: answers come back in request order.
-                        None => state.lists.pop_front(),
-                    }
+                    req_id.and_then(|id| {
+                        let i = state.lists.iter().position(|(waiting, _)| *waiting == id)?;
+                        state.lists.remove(i)
+                    })
                 };
                 if let Some((_, tx)) = waiter {
                     let _ = tx.send(sessions);
@@ -876,7 +1317,7 @@ fn dispatch(inner: &Inner, frame: Frame) {
                     let Some(attachment) = state.attachments.get_mut(&session) else {
                         return;
                     };
-                    if attachment_id.is_some_and(|id| id != attachment.id) {
+                    if attachment_id != attachment.id {
                         return;
                     }
                     attachment.acknowledge(acknowledged_input_sequence);
@@ -999,26 +1440,78 @@ fn dispatch(inner: &Inner, frame: Frame) {
                     sink.detached(reason);
                 }
             }
-            _ => {}
+            Message::Stopping => lock(&inner.state).stopping = true,
+            Message::Pong => {}
+            Message::Ping
+            | Message::Hello(_)
+            | Message::CreateSession { .. }
+            | Message::Attach { .. }
+            | Message::Detach { .. }
+            | Message::Resize { .. }
+            | Message::RequestResizeControl { .. }
+            | Message::Kill { .. }
+            | Message::ListSessions { .. }
+            | Message::ListProgramResumeReports { .. }
+            | Message::ClearProgramResumeReport { .. }
+            | Message::Ack { .. }
+            | Message::Shutdown
+            | Message::ShutdownIfIdle
+            | Message::HelloAck(_)
+            | Message::Rpc { .. }
+            | Message::WorkspaceClaim { .. }
+            | Message::WorkspaceJoin { .. }
+            | Message::WorkspaceCreateSpace { .. }
+            | Message::WorkspaceListSpaces { .. }
+            | Message::WorkspaceReadSpace { .. }
+            | Message::WorkspaceDeleteSpace { .. }
+            | Message::WorkspaceApply { .. }
+            | Message::WorkspaceMoveTab { .. }
+            | Message::WorkspaceTreeIntent { .. }
+            | Message::WorkspaceLeave { .. }
+            | Message::WorkspaceScrollbackRefs { .. }
+            | Message::Unknown => {}
         },
     }
 }
 
-fn connection_lost(inner: &Inner, generation: u64) {
-    let sinks: Vec<_> = {
+fn connection_lost(inner: &Arc<Inner>, generation: u64) {
+    let (sinks, requested, stopping) = {
         let mut state = lock(&inner.state);
         if state.generation != generation {
             return; // a newer connection already replaced this one
         }
+        // `disconnect()` took the connection first: that end was requested.
+        let requested = state.conn.is_none();
         state.conn = None;
-        state.status = HostStatus::Disconnected;
+        state.skew = None;
         // Dropping the senders fails every waiting request.
         state.creates.clear();
         state.lists.clear();
         state.rpcs.clear();
-        state.sinks.values().cloned().collect()
+        state.workspace_calls.clear();
+        (
+            state.sinks.values().cloned().collect::<Vec<_>>(),
+            requested,
+            state.stopping,
+        )
     };
     for sink in sinks {
         sink.disconnected();
     }
+    if requested {
+        return;
+    }
+    let client = HostClient {
+        inner: Arc::clone(inner),
+    };
+    if stopping {
+        client.publish(Link::Absent);
+        return;
+    }
+    client.publish(if inner.wanted.load(Ordering::SeqCst) {
+        Link::Starting
+    } else {
+        Link::Absent
+    });
+    let _ = inner.wake.send(Wake::Crashed);
 }

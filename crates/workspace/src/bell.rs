@@ -1,14 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Snenjih
 
-//! Audible terminal bell (T06-005).
+//! Audible terminal bell.
 //!
-//! Port of `reference-src/src/modules/terminal/lib/rendererPool.ts::playBell`:
-//! when the `terminalBell` preference is on and the emulator parses a `BEL`
-//! (`\a`, 0x07), play a short tone. The web app synthesises an 800 Hz / 150 ms
-//! sine via `AudioContext`; GPUI has no such primitive, so on macOS we play the
-//! standard system alert sound (dependency-free, fully detached process).
-//! Linux audio output is a later platform concern (see the task notes).
+//! When the `terminalBell` preference is on and the emulator parses a `BEL`
+//! (`\a`, 0x07), play a short tone. On macOS this is the standard system alert
+//! sound (dependency-free, fully detached process). Linux audio output is not
+//! implemented.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -53,7 +51,7 @@ fn play() {
 
 #[cfg(not(target_os = "macos"))]
 fn play() {
-    // Linux audio output: deferred (see task T06-005 notes).
+    // Linux audio output: not implemented yet.
 }
 
 #[cfg(test)]

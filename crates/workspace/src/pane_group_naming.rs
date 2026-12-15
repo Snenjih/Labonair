@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Snenjih
 
-//! Label and hover list of a tab that is a pane group (R10-002).
+//! Label and hover list of a tab that is a pane group.
 //!
 //! Rules (plan "Tab-Name/Icon einer Gruppe"):
 //!
@@ -17,10 +17,10 @@
 //! freeze the tab name and a renamed single terminal must not lose it.
 //!
 //! The functions are pure: they take the visual pane order and the
-//! [`PaneMetaStore`] and never touch GPUI.
+//! [`Panes`] and never touch GPUI.
 
 use crate::pane::PaneId;
-use crate::pane_kind::PaneMetaStore;
+use crate::pane_record::Panes;
 
 /// One row of the hover popover.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -41,15 +41,15 @@ pub struct GroupLabel {
 /// The hover list, in `order` (visual leaf order). Panes unknown to `store`
 /// are skipped. `active` falls back to the first listed pane when it is not
 /// among them, so exactly one entry is flagged (unless the list is empty).
-pub fn pane_list(
+pub(crate) fn pane_list(
     order: &[PaneId],
-    store: &PaneMetaStore,
+    store: &Panes,
     active: Option<PaneId>,
 ) -> Vec<PaneListEntry> {
     let known: Vec<PaneId> = order
         .iter()
         .copied()
-        .filter(|id| store.contains(*id))
+        .filter(|id| store.meta(*id).is_some())
         .collect();
     let active = active
         .filter(|a| known.contains(a))
@@ -57,7 +57,7 @@ pub fn pane_list(
     known
         .into_iter()
         .filter_map(|id| {
-            store.get(id).map(|m| PaneListEntry {
+            store.meta(id).map(|m| PaneListEntry {
                 id,
                 title: m.display_title().to_string(),
                 active: Some(id) == active,
@@ -67,9 +67,9 @@ pub fn pane_list(
 }
 
 /// The group's tab label.
-pub fn group_label(
+pub(crate) fn group_label(
     order: &[PaneId],
-    store: &PaneMetaStore,
+    store: &Panes,
     active: Option<PaneId>,
     custom_title: Option<&str>,
 ) -> GroupLabel {
@@ -112,10 +112,10 @@ mod tests {
     use super::*;
     use crate::pane_kind::{PaneKind, PaneMeta};
 
-    fn store(items: &[(PaneId, PaneKind, &str)]) -> PaneMetaStore {
-        let mut s = PaneMetaStore::new();
+    fn store(items: &[(PaneId, PaneKind, &str)]) -> Panes {
+        let mut s = Panes::default();
         for (id, kind, title) in items {
-            s.insert(*id, PaneMeta::new(*kind).with_title(*title));
+            s.set_meta(*id, PaneMeta::new(*kind).with_title(*title));
         }
         s
     }
@@ -157,9 +157,9 @@ mod tests {
 
     #[test]
     fn untitled_panes_fall_back_to_the_kind_label() {
-        let mut s = PaneMetaStore::new();
-        s.insert(1, PaneMeta::new(PaneKind::Terminal));
-        s.insert(2, PaneMeta::new(PaneKind::Sftp));
+        let mut s = Panes::default();
+        s.set_meta(1, PaneMeta::new(PaneKind::Terminal));
+        s.set_meta(2, PaneMeta::new(PaneKind::Sftp));
         assert_eq!(group_label(&[1, 2], &s, Some(1), None).title, "Terminal +1");
     }
 

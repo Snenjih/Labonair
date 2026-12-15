@@ -8,6 +8,7 @@ mod img;
 mod list;
 mod surface;
 mod svg;
+mod svg_artwork;
 mod text;
 mod uniform_list;
 
@@ -21,5 +22,6 @@ pub use img::*;
 pub use list::*;
 pub use surface::*;
 pub use svg::*;
+pub use svg_artwork::*;
 pub use text::*;
 pub use uniform_list::*;

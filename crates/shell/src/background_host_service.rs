@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Snenjih
 
-//! Composition adapter for the Settings "Background host" status block: maps
-//! the terminal's `HostControl` (ADR 0025) onto the UI-free
+//! Composition adapter for the Settings "Session host" live block: maps
+//! the terminal's `HostControl` (ADR 0006) onto the UI-free
 //! `BackgroundHostService` contract. Unix only.
 
 use labonair_settings_ui::{
     BackgroundHostService, BackgroundHostSession, BackgroundHostSnapshot, BackgroundHostStatus,
     ServiceFuture,
 };
-use labonair_terminal::{HostControl, HostState};
+use labonair_terminal::{HostControl, Link};
 
 pub(crate) struct DaemonHostService {
     control: HostControl,
@@ -29,14 +29,36 @@ impl BackgroundHostService for DaemonHostService {
     fn snapshot(&self) -> ServiceFuture<BackgroundHostSnapshot> {
         let control = self.control.clone();
         Box::pin(async move {
-            let status = match control.status().await? {
-                HostState::NotRunning => BackgroundHostStatus::NotRunning,
-                HostState::Running { .. } => BackgroundHostStatus::Running,
-                HostState::Incompatible { sessions, build_id } => {
-                    BackgroundHostStatus::Incompatible { build_id, sessions }
+            let link = control.status().await;
+            let started_at = match &link {
+                Link::Connected { host, .. } | Link::Incompatible { host, .. } => {
+                    Some(host.started_at)
                 }
+                Link::Absent | Link::Starting | Link::Unresponsive { .. } | Link::Failed(_) => None,
             };
-            let sessions = if status == BackgroundHostStatus::NotRunning {
+            let versions = format!(
+                "{} \u{b7} App version {}",
+                link.describe(),
+                labonair_updater::CURRENT_VERSION
+            );
+            let status = match link {
+                Link::Absent | Link::Starting => BackgroundHostStatus::NotRunning,
+                Link::Connected { .. } => BackgroundHostStatus::Running,
+                Link::Unresponsive { pid } => BackgroundHostStatus::Unresponsive { pid },
+                Link::Failed(reason) => BackgroundHostStatus::Failed { reason },
+                Link::Incompatible {
+                    host,
+                    sessions,
+                    direction,
+                } => BackgroundHostStatus::Incompatible {
+                    build_id: host.build_id,
+                    sessions,
+                    notice: direction.notice(sessions),
+                    restartable: direction.can_restart(),
+                },
+            };
+            // An incompatible host cannot list its sessions.
+            let sessions = if !matches!(status, BackgroundHostStatus::Running) {
                 Vec::new()
             } else {
                 control
@@ -54,7 +76,12 @@ impl BackgroundHostService for DaemonHostService {
                     })
                     .collect()
             };
-            Ok(BackgroundHostSnapshot { status, sessions })
+            Ok(BackgroundHostSnapshot {
+                status,
+                versions,
+                started_at,
+                sessions,
+            })
         })
     }
 
@@ -66,15 +93,5 @@ impl BackgroundHostService for DaemonHostService {
     fn remove_exited(&self) -> ServiceFuture<()> {
         let control = self.control.clone();
         Box::pin(async move { control.remove_exited().await })
-    }
-
-    fn stop_all(&self) -> ServiceFuture<()> {
-        let control = self.control.clone();
-        Box::pin(async move { control.stop_all().await })
-    }
-
-    fn restart(&self) -> ServiceFuture<()> {
-        let control = self.control.clone();
-        Box::pin(async move { control.restart().await })
     }
 }

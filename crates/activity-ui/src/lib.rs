@@ -147,10 +147,6 @@ pub fn init(cx: &mut App) -> Entity<ActivityCenter> {
     center
 }
 
-pub fn activity_center(cx: &App) -> Entity<ActivityCenter> {
-    cx.global::<GlobalActivityCenter>().0.clone()
-}
-
 /// `None` when no composition root installed the center (tests, examples), so
 /// producers degrade to "no indicator" instead of panicking.
 pub fn try_activity_center(cx: &App) -> Option<Entity<ActivityCenter>> {

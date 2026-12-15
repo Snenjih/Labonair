@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Snenjih
 
-//! [`SettingsStore`] — layered [`SettingsContent`] merge (T19-002).
+//! [`SettingsStore`] — layered [`SettingsContent`] merge.
 //!
 //! The store provides fixed-order layer merging, a per-type computed-value
 //! cache (`register_setting::<T>()` / `get::<T>()`), and a surgical persist path
-//! ([`SettingsStore::update_user_settings`], T19-005) built on
+//! ([`SettingsStore::update_user_settings`]) built on
 //! `labonair-settings-json`.
 
 use std::any::{Any, TypeId};
@@ -24,11 +24,8 @@ use crate::project;
 use crate::schema::{self, SettingsValidationError};
 use crate::settings_trait::Settings;
 
-/// Placeholder identity for a worktree/project root. `T19-003` (project/
-/// folder settings) is the first real producer of `SettingsLayer::Project`
-/// entries; until then the variant exists so the enum's shape (and merge
-/// order) is fixed now, per the task's normative "merge order is defined in
-/// `docs/settings.md` §2, do not reorder" warning.
+/// Identity for a worktree/project root.
+/// The merge order is normative: see `docs/settings.md` §2, do not reorder.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct WorktreeId(pub u64);
 
@@ -42,18 +39,15 @@ pub enum SettingsLayer {
     /// `SettingsContent::defaults()` (`assets/settings/default.json`).
     Default,
     /// `~/.config/labonair/config.json` (the shared settings
-    /// file's top-level `SettingsContent` keys — see `docs/settings.md`
-    /// / `legacy_migrations` for historical `editor`/`mcp` input. Those
-    /// keys are converted before the runtime store reads the file.
+    /// file's top-level `SettingsContent` keys — see `docs/settings.md`.
     User,
-    /// No `SettingsContent` field carries this data yet — always empty until
-    /// a follow-up task adds the wrapper type; the variant/ordering exists
-    /// now so it never needs to be inserted out of order later.
+    /// No `SettingsContent` field carries this data yet, so it is always empty.
+    /// The variant exists now so it never needs to be inserted out of order later.
     Os,
     /// Named settings profile overrides. Same status as `Os` — structurally
     /// present, no loader yet.
     Profile,
-    /// Per-worktree `.labonair/settings.json` (T19-003). Empty until then.
+    /// Per-worktree `.labonair/settings.json`. Empty when no project root is active.
     Project(WorktreeId),
     /// Per-language editor overrides.
     Language(String),
@@ -75,6 +69,23 @@ pub struct UserSettingsWrite {
 }
 
 impl UserSettingsWrite {
+    /// Combine writes for one settings file. `next` is consumed only when the
+    /// paths match, preserving the first old snapshot and latest new snapshot.
+    pub fn merge(&mut self, next: &mut Option<Self>) -> bool {
+        let Some(candidate) = next.as_ref() else {
+            return false;
+        };
+        if self.path != candidate.path {
+            return false;
+        }
+        let Some(next) = next.take() else {
+            return false;
+        };
+        self.new_content = next.new_content;
+        self.backup |= next.backup;
+        true
+    }
+
     fn persist(self) -> Result<(), String> {
         persist_settings_surgical_to_path(
             &self.path,
@@ -235,43 +246,8 @@ pub(crate) struct UserLayerLoad {
     schema_warnings: Vec<SettingsValidationError>,
 }
 
-fn migrate_control_socket_setting(raw: &str) -> Option<String> {
-    let value = jsonc_parser::parse_to_serde_value(raw, &Default::default()).ok()??;
-    let object = value.as_object()?;
-    let automation = object.get("automation")?.as_object()?;
-    let legacy = automation.get("controlSocket")?;
-    if !matches!(legacy.as_str(), Some("off" | "on")) {
-        return None;
-    }
-
-    let general_has_value = object
-        .get("general")
-        .and_then(Value::as_object)
-        .is_some_and(|general| general.contains_key("controlSocket"));
-    let mut text = raw.to_string();
-    if !general_has_value {
-        let (range, replacement) = labonair_settings_json::replace_value_in_json_text(
-            &text,
-            &["general", "controlSocket"],
-            labonair_settings_json::infer_json_indent_size(raw),
-            Some(legacy),
-        );
-        text.replace_range(range, &replacement);
-    }
-
-    let legacy_path: &[&str] = if automation.len() == 1 {
-        &["automation"]
-    } else {
-        &["automation", "controlSocket"]
-    };
-    let (range, replacement) =
-        labonair_settings_json::replace_value_in_json_text(&text, legacy_path, 0, None);
-    text.replace_range(range, &replacement);
-    Some(text)
-}
-
 pub(crate) fn load_user_layer(path: &Path) -> UserLayerLoad {
-    let Ok(mut raw) = std::fs::read_to_string(path) else {
+    let Ok(raw) = std::fs::read_to_string(path) else {
         return UserLayerLoad {
             content: Some(SettingsContent::default()),
             parse_errors: Vec::new(),
@@ -304,15 +280,6 @@ pub(crate) fn load_user_layer(path: &Path) -> UserLayerLoad {
         }
     };
 
-    if let Some(migrated) = migrate_control_socket_setting(&raw) {
-        let temp = path.with_extension("json.tmp");
-        if std::fs::write(&temp, &migrated).is_ok() && std::fs::rename(&temp, path).is_ok() {
-            raw = migrated;
-        } else {
-            let _ = std::fs::remove_file(temp);
-            tracing::warn!(path = %path.display(), "could not persist the control socket settings migration");
-        }
-    }
     let (content, parse_errors) = labonair_settings_content::parse(&raw);
     for error in &parse_errors {
         tracing::warn!(
@@ -440,16 +407,15 @@ pub struct SettingsStore {
     /// unaffected).
     parse_errors: Vec<FieldError>,
     /// `Some(message)` when the `User` file's last (re)load found text that
-    /// isn't valid JSON/JSONC at all (T19-005 Akzeptanzkriterium: a banner +
-    /// blocked GUI writes, not a silent last-good fallback that also lets
-    /// the GUI clobber the broken file). `None` once a subsequent (re)load
-    /// parses cleanly again. Distinct from `parse_errors` above, which is
-    /// about a single *area* having the wrong shape inside an otherwise
+    /// isn't valid JSON/JSONC at all. The UI shows a banner and GUI writes are blocked
+    /// (no silent last-good fallback that lets the GUI clobber the broken file). `None`
+    /// once a subsequent (re)load parses cleanly again. Distinct from `parse_errors`
+    /// above, which is about a single *area* having the wrong shape inside an otherwise
     /// valid document — that case still allows GUI writes to every other
     /// area.
     user_json_error: Option<String>,
     /// Schema-validation findings from the last `User` layer (re)load
-    /// (T19-006): `schema_errors` are type/enum mismatches at leaf
+    ///: `schema_errors` are type/enum mismatches at leaf
     /// granularity (the offending field already fell back to its default —
     /// same guarantee `parse_errors` gives at area granularity, this is the
     /// finer-grained, `json_schema()`-driven sibling); `schema_warnings` are
@@ -459,9 +425,8 @@ pub struct SettingsStore {
     schema_errors: Vec<SettingsValidationError>,
     schema_warnings: Vec<SettingsValidationError>,
     /// Same as `schema_errors`/`schema_warnings` above, but for the active
-    /// `Project` layer's `.labonair/settings.json` (T19-006 Anweisung #2's
-    /// "jeder Layer wird validiert" — the project layer already has its own
-    /// whitelist-rejection reporting (`project_rejected`); this is the
+    /// `Project` layer's `.labonair/settings.json`. Every layer is validated; the project
+    /// layer already has its own whitelist-rejection reporting (`project_rejected`); this is the
     /// schema-shaped sibling of that, same "field falls back / non-fatal
     /// warning" split as the `User` layer's).
     project_schema_errors: Vec<SettingsValidationError>,
@@ -471,29 +436,28 @@ pub struct SettingsStore {
     project_json_error: Option<String>,
     /// Whether [`Self::persist_user_settings_surgical`] has already written a
     /// `.json.bak` safety copy this process run — only the *first* surgical
-    /// write per session backs up the pre-session file (Anweisung #2), not
+    /// write per session backs up the pre-session file, not
     /// every single field edit.
     bak_written_this_session: bool,
     /// The active project root (`SettingsLayer::Project`'s source directory)
     /// and the `WorktreeId` currently keying its layer in `raw`, if any
-    /// (T19-003). `None` = no project root is active — the `Project` layer
+    ///. `None` = no project root is active — the `Project` layer
     /// is absent from `raw` entirely, `merged` falls back to `User`.
     current_project: Option<(PathBuf, WorktreeId)>,
     /// Monotonic counter for the next `WorktreeId` a project root gets
-    /// (v1 = one active root at a time, per the task's Notizen — a fresh id
+    /// (one active root at a time — a fresh id
     /// per root change is enough, no reuse needed).
     next_worktree_id: u64,
     /// Bumped every time `set_active_project_root` actually changes the
     /// root (including to `None`). The project fs-watch's background poll
     /// task captures the generation it was started with and stops itself
-    /// once this no longer matches — this is how "old watch abmelden, neuen
-    /// anmelden" (Anweisung #3) is implemented without needing a cancel
-    /// handle across the GPUI task boundary.
+    /// once this no longer matches, so a root switch replaces the old watch without
+    /// needing a cancel handle across the GPUI task boundary.
     project_watch_generation: u64,
     /// Dotted keys (`"mcp"`, `"general.autostart"`, …) the last
     /// project-layer (re)load dropped for not being on
     /// `project::PROJECT_SETTINGS_WHITELIST`. `SettingsStore::get`ers use
-    /// this to report rejections to the user (T19-004+); a freshly (re)set
+    /// this to report rejections to the user; a freshly (re)set
     /// root that hits no violations clears it back to empty.
     project_rejected: Vec<String>,
     /// Per-`Settings`-type computed value, rebuilt by `builders` on every
@@ -509,7 +473,7 @@ impl SettingsStore {
     /// Build a store rooted at `user_path`, with `Default` plus empty `User`
     /// and `Script` layers — no file I/O yet (call
     /// [`Self::reload_user_layer`] to actually read `user_path`). `pub`
-    /// (T19-010) so other crates' own tests can construct a store against a
+    /// so other crates' own tests can construct a store against a
     /// temp path without touching the real `~/.config/labonair` directory,
     /// the same way this crate's own tests already do — `labonair_settings::
     /// init`/`init_at` remain the only ways to *publish* one as the live
@@ -546,7 +510,7 @@ impl SettingsStore {
     }
 
     /// `merged = defaults(); for layer in order { merged.merge_from(&layer) }`
-    /// (Anweisung #3), then every registered `Settings` type's computed value
+    /// then every registered `Settings` type's computed value
     /// is rebuilt from the new `merged`. GPUI observer notification is the
     /// caller's responsibility implicitly — every mutator here is only ever
     /// reached through `cx.global_mut::<SettingsStore>()`, which already
@@ -556,13 +520,6 @@ impl SettingsStore {
         let mut merged = SettingsContent::default();
         for content in self.raw.values() {
             merged.merge_from(content);
-        }
-        let explicit_editor_mode = self.raw.iter().any(|(layer, content)| {
-            !matches!(layer, SettingsLayer::Default) && content.editor.editor_modal_mode.is_some()
-        });
-        if !explicit_editor_mode && merged.editor.editor_vim_mode == Some(true) {
-            merged.editor.editor_modal_mode =
-                Some(labonair_settings_content::editor::EditorModalMode::Vim);
         }
         self.merged = merged;
         self.layer_values = self
@@ -592,7 +549,7 @@ impl SettingsStore {
     }
 
     /// `Some(message)` while the `User` settings file's text is not valid
-    /// JSON/JSONC at all — the UI's error banner (T19-005 Akzeptanzkriterium)
+    /// JSON/JSONC at all — the UI's error banner
     /// reads this, and [`Self::update_user_settings`] refuses to write while
     /// it is set (never blindly overwrite a file the user is mid-edit on).
     pub fn user_json_error(&self) -> Option<&str> {
@@ -600,14 +557,14 @@ impl SettingsStore {
     }
 
     /// Leaf-granularity type/enum mismatches from the last `User` layer
-    /// (re)load's schema validation (T19-006) — each offending field fell
+    /// (re)load's schema validation — each offending field fell
     /// back to its default; the rest of the tree loaded normally.
     pub fn schema_errors(&self) -> &[SettingsValidationError] {
         &self.schema_errors
     }
 
     /// Unknown object keys found in the last `User` layer (re)load
-    /// (T19-006) — always non-fatal, purely informational (forward
+    /// — always non-fatal, purely informational (forward
     /// compatibility: an older binary opening a newer settings file must
     /// keep every setting it does understand).
     pub fn schema_warnings(&self) -> &[SettingsValidationError] {
@@ -615,7 +572,7 @@ impl SettingsStore {
     }
 
     /// The `Project` layer's equivalents of [`Self::schema_errors`] /
-    /// [`Self::schema_warnings`] (T19-006) — empty while no project root is
+    /// [`Self::schema_warnings`] — empty while no project root is
     /// active.
     pub fn project_schema_errors(&self) -> &[SettingsValidationError] {
         &self.project_schema_errors
@@ -692,12 +649,11 @@ impl SettingsStore {
         self.recompute();
     }
 
-    /// Replace the `User` layer and persist it surgically (T19-005): only
+    /// Replace the `User` layer and persist it surgically: only
     /// the leaves that actually differ from the current in-memory `User`
     /// content get their byte span rewritten in the on-disk text, so every
     /// comment/formatting choice elsewhere in the file survives. Other
-    /// top-level keys already in the file (`preferences`, `dockLayout`, the
-    /// legacy `editor`/`mcp` blobs, …) are untouched by construction — they
+    /// top-level keys already in the file (`preferences`, `dockLayout`, …) are untouched by construction — they
     /// have no counterpart in [`SettingsContent`], so the leaf-by-leaf diff
     /// this walks never visits them.
     ///
@@ -705,15 +661,13 @@ impl SettingsStore {
     /// unchanged) while [`Self::user_json_error`] is set — writing into a
     /// file whose text the store can't even parse would either silently
     /// clobber the user's in-progress edit or throw a confusing tree-sitter
-    /// panic; the Akzeptanzkriterium is "fix the JSON first."
+    /// panic, so the user must fix the JSON first.
     pub fn set_user_content(&mut self, content: SettingsContent) -> Result<(), String> {
         self.update_user_settings(move |c| *c = content)
     }
 
     /// Mutate a clone of the current `User` layer, then diff + surgically
-    /// persist it in one step (T19-005's `SettingsStore::
-    /// update_user_settings`; `update_user` is kept as an alias for the
-    /// call sites that predate this task).
+    /// persist it in one step.
     pub fn update_user_settings(
         &mut self,
         f: impl FnOnce(&mut SettingsContent),
@@ -831,20 +785,11 @@ impl SettingsStore {
         }))
     }
 
-    /// Convenience wrapper: mutate a clone of the current `User` layer, then
-    /// commit + persist it in one step. Alias for
-    /// [`Self::update_user_settings`] (kept so `crates/settings-ui`'s
-    /// pre-T19-005 call sites keep resolving unchanged).
-    pub fn update_user(&mut self, f: impl FnOnce(&mut SettingsContent)) -> Result<(), String> {
-        self.update_user_settings(f)
-    }
-
     /// Diff `old_content`/`new_content` and apply the resulting minimal
-    /// text edits to the on-disk `User` file (Warnung: never re-serialize
+    /// text edits to the on-disk `User` file (never re-serialize
     /// the whole file — only the changed leaves' byte spans). Atomic write
     /// (`.tmp` + `rename`); a `.json.bak` snapshot of the pre-write file is
-    /// taken once per process (Anweisung #2's "bei erstem Schreiben pro
-    /// Session").
+    /// taken once per process (on the first write of a session).
     fn persist_user_settings_surgical(
         &mut self,
         old_content: &SettingsContent,
@@ -866,39 +811,26 @@ fn persist_settings_surgical_to_path(
     new_content: &SettingsContent,
     backup: bool,
 ) -> Result<(), String> {
-    let mut text = std::fs::read_to_string(user_path).unwrap_or_default();
-    if text.trim().is_empty() {
-        text = "{}\n".to_string();
-    }
-
     let mut old_value = serde_json::to_value(old_content).map_err(|e| e.to_string())?;
     let mut new_value = serde_json::to_value(new_content).map_err(|e| e.to_string())?;
     sparsify_json(&mut old_value);
     sparsify_json(&mut new_value);
-    let indent = labonair_settings_json::infer_json_indent_size(&text);
-    let mut edits = Vec::new();
-    labonair_settings_json::update_value_in_json_text(
-        &mut text,
-        &mut Vec::new(),
-        indent,
-        &old_value,
-        &new_value,
-        &mut edits,
-    );
 
-    let dir = user_path
-        .parent()
-        .map(Path::to_path_buf)
-        .unwrap_or_else(|| PathBuf::from("."));
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-
-    if backup && user_path.exists() {
-        let _ = std::fs::copy(user_path, user_path.with_extension("json.bak"));
-    }
-
-    let tmp = user_path.with_extension("json.tmp");
-    std::fs::write(&tmp, &text).map_err(|e| e.to_string())?;
-    std::fs::rename(&tmp, user_path).map_err(|e| e.to_string())
+    labonair_settings_json::config_file::edit_text(user_path, |text| {
+        if backup && user_path.exists() {
+            let _ = std::fs::copy(user_path, user_path.with_extension("json.bak"));
+        }
+        let indent = labonair_settings_json::infer_json_indent_size(text);
+        labonair_settings_json::update_value_in_json_text(
+            text,
+            &mut Vec::new(),
+            indent,
+            &old_value,
+            &new_value,
+            &mut Vec::new(),
+        );
+        Ok(())
+    })
 }
 
 /// Remove `null` leaves produced by serializing sparse `SettingsContent`.
@@ -924,20 +856,14 @@ fn sparsify_json(value: &mut Value) {
 }
 
 impl SettingsStore {
-    /// Currently active project root, if any (T19-003).
+    /// Currently active project root, if any.
     pub fn project_root(&self) -> Option<&Path> {
         self.current_project
             .as_ref()
             .map(|(root, _)| root.as_path())
     }
 
-    /// Path of the active project's settings file, if a project is active.
-    pub fn project_settings_path(&self) -> Option<PathBuf> {
-        self.project_root()
-            .map(|root| root.join(project::PROJECT_SETTINGS_RELATIVE_PATH))
-    }
-
-    /// The current fs-watch generation (T19-003) — the project watch's
+    /// The current fs-watch generation — the project watch's
     /// background poll task stops itself once this no longer matches the
     /// generation it captured at spawn time.
     pub fn project_watch_generation(&self) -> u64 {
@@ -958,7 +884,7 @@ impl SettingsStore {
     /// any), bumps [`Self::project_watch_generation`] so any in-flight watch
     /// for the previous root stops itself, and — for `Some(root)` — assigns
     /// a fresh [`WorktreeId`] and loads `<root>/.labonair/settings.json`
-    /// (Anweisung #1/#2). Starting/stopping the actual fs-watch task is the
+    /// Starting/stopping the actual fs-watch task is the
     /// crate-root `set_active_project_root` wrapper's job (it needs `&mut
     /// App` to spawn; this method only touches store state).
     pub fn set_active_project_root(&mut self, root: Option<PathBuf>) -> bool {
@@ -991,7 +917,7 @@ impl SettingsStore {
     /// Used after the "open/create project settings" command creates
     /// `.labonair/` for a root that had none yet — a plain
     /// `set_active_project_root` call with the *same* root is a no-op
-    /// (Anweisung's dedup), so it wouldn't otherwise pick up the now-
+    /// (calls are deduplicated), so it wouldn't otherwise pick up the now-
     /// watchable directory. Returns the new generation to (re)start the
     /// watch with, or `None` if no project root is active.
     pub fn rewatch_project(&mut self) -> Option<u64> {
@@ -1001,8 +927,7 @@ impl SettingsStore {
         Some(self.project_watch_generation)
     }
 
-    /// (Re)read the active project's `.labonair/settings.json` (Anweisung
-    /// #2), whitelist-filter + parse it (`project::filter_and_parse`), and
+    /// (Re)read the active project's `.labonair/settings.json`, whitelist-filter + parse it (`project::filter_and_parse`), and
     /// set/replace the `SettingsLayer::Project` layer. A no-op if no project
     /// root is active. A missing file is not an error — it just means an
     /// empty `Project` layer (e.g. a root with no `.labonair/settings.json`
@@ -1044,7 +969,7 @@ impl SettingsStore {
     /// Which layer currently supplies the effective value at `json_path` —
     /// a dot-separated path of JSON (camelCase, `#[serde(rename_all =
     /// "camelCase")]`) key names, e.g. `"terminal.terminalFontSize"`
-    /// (Anweisung #5). Walks every layer from highest to lowest precedence
+    /// Walks every layer from highest to lowest precedence
     /// and returns the first whose value at that path is present and
     /// non-null. Falls back to `SettingsLayer::Default` if no layer has a
     /// non-null value there (shouldn't happen — `SettingsContent::
@@ -1111,11 +1036,11 @@ fn json_leaf<'a>(value: &'a Value, path: &str) -> Option<&'a Value> {
 }
 
 fn default_user_path() -> PathBuf {
-    labonair_filesystem::paths::config_dir().join("config.json")
+    labonair_filesystem::paths::config_dir().join(labonair_settings_json::config_file::CONFIG_FILE)
 }
 
 /// The commented scaffold [`ensure_user_settings_file`] writes for a user
-/// who has no `config.json` yet (T19-005's "Open Settings (JSON)"
+/// who has no `config.json` yet (the "Open Settings (JSON)"
 /// command). Every existing key in this file also has a Settings UI row —
 /// the two paths edit the same file.
 const INITIAL_USER_SETTINGS: &str = include_str!("../assets/settings/initial_user_settings.json");
@@ -1130,7 +1055,7 @@ pub fn user_settings_path() -> PathBuf {
 
 /// Create the user settings file with a commented scaffold if it doesn't
 /// exist yet (never overwrites an existing file), and return its path.
-/// Used by the "Open Settings (JSON)" command (T19-005 Anweisung #4).
+/// Used by the "Open Settings (JSON)" command.
 pub fn ensure_user_settings_file() -> Result<PathBuf, String> {
     let path = default_user_path();
     if !path.exists() {
@@ -1140,21 +1065,21 @@ pub fn ensure_user_settings_file() -> Result<PathBuf, String> {
 }
 
 /// Where [`write_schema_file`] (re)writes the generated JSON Schema
-/// (T19-006 Anweisung #4) — `~/.config/labonair/settings.schema.json`, next
+/// — `~/.config/labonair/settings.schema.json`, next
 /// to `config.json`. Exposed so external editors/tooling that
 /// want to point their own JSON-schema-aware editing at this file know
 /// where to look.
 pub fn settings_schema_path() -> PathBuf {
     default_user_path()
         .parent()
-        .expect("default_user_path always has a parent dir")
+        .unwrap_or_else(|| std::path::Path::new(""))
         .join("settings.schema.json")
 }
 
 /// (Re)write the schema file at [`settings_schema_path`]. Called once at
 /// startup ([`crate::init`]); best-effort — a write failure (e.g. a
 /// read-only config dir) is logged, not fatal, since the schema file is
-/// purely a convenience for external editors and this task's own in-app
+/// purely a convenience for external editors and the in-app
 /// validation ([`crate::schema::validate`]) never reads it back off disk.
 pub(crate) fn write_schema_file() {
     let path = settings_schema_path();
@@ -1196,7 +1121,7 @@ mod tests {
     fn tmp_path() -> PathBuf {
         let dir = std::env::temp_dir().join(format!("labonair-settings-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
-        dir.join("config.json")
+        dir.join(labonair_settings_json::config_file::CONFIG_FILE)
     }
 
     #[test]
@@ -1294,6 +1219,18 @@ mod tests {
     }
 
     #[test]
+    fn missing_config_file_starts_on_defaults_without_warnings() {
+        let mut store = SettingsStore::new(tmp_path());
+        store.reload_user_layer();
+        assert!(store.parse_errors().is_empty());
+        assert!(store.schema_warnings().is_empty());
+        assert_eq!(
+            store.merged().terminal.terminal_font_size,
+            SettingsContent::defaults().terminal.terminal_font_size
+        );
+    }
+
+    #[test]
     fn reload_user_layer_keeps_last_good_value_on_corrupt_file() {
         let path = tmp_path();
         std::fs::write(&path, r#"{"terminal":{"terminalFontSize":20}}"#).unwrap();
@@ -1341,7 +1278,7 @@ mod tests {
         assert!(path.with_extension("json.bak").exists());
     }
 
-    /// T19-005 Akzeptanzkriterium: a surgical write only touches the changed
+    /// A surgical write only touches the changed
     /// leaf's byte span — comments and every unrelated field's formatting
     /// survive.
     #[test]
@@ -1438,7 +1375,38 @@ mod tests {
         assert!(!reloaded.merged().general.restore_window_state.unwrap());
     }
 
-    /// T19-005 Akzeptanzkriterium: invalid JSON in the file blocks GUI
+    #[test]
+    fn merged_deferred_writes_keep_the_first_diff_and_latest_settings() {
+        let path = tmp_path();
+        let mut store = SettingsStore::new(path.clone());
+        store.reload_user_layer();
+
+        let mut pending = store
+            .update_user_settings_deferred(|c| c.general.restore_window_state = Some(false))
+            .unwrap()
+            .expect("first change should produce a write request");
+        let next = store
+            .update_user_settings_deferred(|c| c.terminal.terminal_font_size = Some(22))
+            .unwrap()
+            .expect("second change should produce a write request");
+        let mut next = Some(next);
+        assert!(pending.merge(&mut next));
+        assert!(next.is_none());
+
+        enqueue_user_settings_write(pending)
+            .unwrap()
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("settings writer should finish")
+            .unwrap();
+        flush_user_settings_writes();
+
+        let mut reloaded = SettingsStore::new(path);
+        reloaded.reload_user_layer();
+        assert_eq!(reloaded.merged().general.restore_window_state, Some(false));
+        assert_eq!(reloaded.merged().terminal.terminal_font_size, Some(22));
+    }
+
+    /// Invalid JSON in the file blocks GUI
     /// writes (never blindly overwrite a file the user is mid-editing) and
     /// keeps the last-good `merged` value + surfaces an error the UI banner
     /// can show.
@@ -1541,25 +1509,6 @@ mod tests {
     }
 
     #[test]
-    fn legacy_vim_mode_setting_is_resolved_when_editor_mode_is_unspecified() {
-        let mut store = SettingsStore::new(tmp_path());
-        store.register_setting::<crate::EditorSettings>();
-        let mut user = SettingsContent::default();
-        user.editor.editor_vim_mode = Some(true);
-        store.set_layer(SettingsLayer::User, user);
-        assert!(store.get::<crate::EditorSettings>().vim_mode());
-
-        let mut user = SettingsContent::default();
-        user.editor.editor_modal_mode =
-            Some(labonair_settings_content::editor::EditorModalMode::Helix);
-        user.editor.editor_vim_mode = Some(true);
-        store.set_layer(SettingsLayer::User, user);
-        let editor = store.get::<crate::EditorSettings>();
-        assert!(!editor.vim_mode());
-        assert!(editor.helix_mode());
-    }
-
-    #[test]
     fn register_setting_is_idempotent() {
         let mut store = SettingsStore::new(tmp_path());
         store.register_setting::<FakeFontSize>();
@@ -1632,7 +1581,7 @@ mod tests {
     fn project_layer_wins_over_user_for_a_whitelisted_key() {
         let mut store = SettingsStore::new(tmp_path());
         store
-            .update_user(|c| c.general.restore_window_state = Some(false))
+            .update_user_settings(|c| c.general.restore_window_state = Some(false))
             .unwrap();
         assert!(!store.merged().general.restore_window_state.unwrap());
 
@@ -1718,7 +1667,7 @@ mod tests {
     fn clearing_a_project_override_falls_back_to_the_user_layer() {
         let mut store = SettingsStore::new(tmp_path());
         store
-            .update_user(|content| content.general.restore_window_state = Some(false))
+            .update_user_settings(|content| content.general.restore_window_state = Some(false))
             .unwrap();
         let root = tmp_project_root();
         std::fs::create_dir_all(root.join(".labonair")).unwrap();
@@ -1816,7 +1765,7 @@ mod tests {
     fn no_project_file_means_exactly_user_behavior() {
         let mut store = SettingsStore::new(tmp_path());
         store
-            .update_user(|c| c.general.restore_window_state = Some(false))
+            .update_user_settings(|c| c.general.restore_window_state = Some(false))
             .unwrap();
 
         let root = tmp_project_root(); // no .labonair dir at all
@@ -1834,7 +1783,7 @@ mod tests {
         );
 
         store
-            .update_user(|c| c.terminal.terminal_font_size = Some(18))
+            .update_user_settings(|c| c.terminal.terminal_font_size = Some(18))
             .unwrap();
         assert_eq!(
             store.source_of("terminal.terminalFontSize"),

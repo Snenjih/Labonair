@@ -1,11 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Snenjih
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "integration test: a panic is the failure signal"
+)]
 
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::thread;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use labonair_workspace_storage::{
     SpaceId, StoredTab, TabId, WorkspaceChange, WorkspaceInstanceId, WorkspaceStorage,
@@ -20,12 +25,8 @@ struct TempDirectory(PathBuf);
 
 impl TempDirectory {
     fn new() -> Self {
-        let unique = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .expect("system clock is before UNIX epoch")
-            .as_nanos();
         let path = std::env::temp_dir().join(format!(
-            "labonair-workspace-process-{}-{unique}-{}",
+            "labonair-workspace-process-{}-{}",
             std::process::id(),
             Uuid::new_v4()
         ));
@@ -79,6 +80,10 @@ fn separate_processes_claim_and_join_persisted_workspaces() {
         wait_for_path(&directory.path().join(format!("claim-{index}.ready")));
     }
     fs::write(&gate, "go").expect("release child claims together");
+    for index in 0..2 {
+        wait_for_path(&directory.path().join(format!("claim-{index}.done")));
+    }
+    fs::write(gate.with_extension("exit"), "go").expect("let the claim children exit");
 
     let mut claims = Vec::new();
     for (index, child) in children.into_iter().enumerate() {
@@ -210,9 +215,11 @@ fn run_child() -> Result<(), Box<dyn std::error::Error>> {
                 NOW,
             )?;
             fs::write(
-                result,
+                &result,
                 format!("{instance_id}\n{}\n{tab_id}\n", lease.space_id),
             )?;
+            fs::write(result.with_extension("done"), "done")?;
+            wait_for_path(&gate.with_extension("exit"));
         }
         "join" => {
             let instance_id = std::env::var("LABONAIR_WORKSPACE_PROCESS_INSTANCE")?.parse()?;
@@ -264,4 +271,35 @@ fn wait_child(child: Child, label: &str) {
         output.status,
         String::from_utf8_lossy(&output.stderr)
     );
+}
+
+/// the lease of a process that died is free at once, not after the
+/// TTL; the next start returns to the same Space instead of adding "Space N".
+#[cfg(unix)]
+#[test]
+fn a_dead_process_lease_is_reclaimed_at_once() {
+    const DB: &str = "LABONAIR_DEAD_LEASE_DB";
+    if let Some(database) = std::env::var_os(DB) {
+        WorkspaceStorage::open(PathBuf::from(database))
+            .expect("open")
+            .claim_startup(WorkspaceInstanceId::new(), NOW, LEASE_TTL, true)
+            .expect("claim");
+        return;
+    }
+    let directory = TempDirectory::new();
+    let database = directory.path().join("workspace.db");
+    let status = Command::new(std::env::current_exe().expect("test binary"))
+        .args(["--exact", "a_dead_process_lease_is_reclaimed_at_once"])
+        .env(DB, &database)
+        .stdout(Stdio::null())
+        .status()
+        .expect("run child");
+    assert!(status.success());
+
+    let store = WorkspaceStorage::open(&database).expect("open");
+    let (_, space) = store
+        .claim_startup(WorkspaceInstanceId::new(), NOW + 1, LEASE_TTL, true)
+        .expect("claim");
+    assert_eq!(space.name, "Default");
+    assert_eq!(store.list_spaces(NOW + 1).expect("list").len(), 1);
 }

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Snenjih
 
-//! GPUI terminal renderer (T03-002).
+//! GPUI terminal renderer.
 //!
 //! [`TerminalView`] is the GPUI entity that turns a registry session's
 //! [`RenderableScreen`] snapshots into a visible, interactive terminal surface:
@@ -17,7 +17,7 @@
 //!   `cx.notify()` when the grid actually changed, so idle terminals don't
 //!   re-render.
 //!
-//! Keyboard and mouse input (T03-003) is translated by
+//! Keyboard and mouse input is translated by
 //! [`labonair_terminal::input`]: this view converts GPUI events to the plain
 //! [`KeyInput`] / [`MouseInput`] / [`WheelInput`] descriptions, folds in the
 //! live [`ModeState`] from the engine, and writes the resulting bytes to the
@@ -31,6 +31,29 @@ use std::time::{Duration, Instant};
 /// How long a terminal grid size must stay unchanged before the PTY is resized.
 const RESIZE_DEBOUNCE: Duration = Duration::from_millis(120);
 
+/// A reconnecting pane shows its connection screen only after this long, so a
+/// reattach that succeeds at once does not flash it (ADR 0004).
+const RECONNECT_GRACE: Duration = Duration::from_millis(400);
+
+/// Whether the connection screen of `phase` is visible after the link has
+/// been down for `down_for`.
+fn screen_visible(phase: LinkPhase, down_for: Duration) -> bool {
+    phase != LinkPhase::Connecting || down_for >= RECONNECT_GRACE
+}
+
+/// Visible rows read from the emulator for the preview.
+const PREVIEW_GRID_LINES: usize = 200;
+
+/// The last known content of the pane for the connection screen. Taken once
+/// per outage; never refreshed per frame.
+enum Preview {
+    /// Not taken yet (the link is live).
+    Unset,
+    /// Waiting for the persisted scrollback to be read.
+    Loading,
+    Ready(Vec<SharedString>),
+}
+
 use gpui::prelude::FluentBuilder;
 use gpui::{
     canvas, div, px, App, ClickEvent, ClipboardItem, Context, Entity, EventEmitter, FocusHandle,
@@ -39,21 +62,24 @@ use gpui::{
     ScrollDelta, ScrollWheelEvent, SharedString, Size, StatefulInteractiveElement, Styled, Task,
     Window,
 };
+use labonair_terminal::scrollback;
 use labonair_terminal::{
     batch_runs, grid_size, key_to_bytes, mouse_report, paste_payload, wheel_action, CursorShape,
-    HostedAttachmentStatus, HostedLink, Key, KeyInput, ModeState, Modifiers,
+    HostedAttachmentStatus, HostedLink, Key, KeyInput, LinkPhase, LinkScreen, ModeState, Modifiers,
     MouseButton as TermMouseButton, MouseEventKind, MouseInput, NamedKey, RenderableScreen, Rgb,
     RunStyle, Scroll, SessionHandle, SessionStatus, StyledRun, TermDimensions, TerminalColors,
     TerminalColorsExt, TerminalEvent, TerminalNotification, WheelAction, WheelInput,
 };
 
+use crate::host_sessions::HostedAction;
 use crate::theme::ThemeStore;
 use labonair_background_host::{BackgroundHost, LayerScope};
 use labonair_explorer_host::{quote_paths, DraggedPaths};
 use labonair_settings::Settings as _;
 use labonair_theme::FontRole;
 use labonair_ui_kit::{
-    banner, button, context_menu, ButtonSize, ButtonVariant, IconName, MenuItem, Palette, Severity,
+    banner, button, context_menu, log_excerpt, state_bar, state_screen, ButtonSize, ButtonVariant,
+    IconName, MenuItem, Palette, Severity,
 };
 
 /// `keymap.json`: `["terminal::SendText", "..."]` — writes `text` straight to
@@ -78,9 +104,9 @@ pub struct SendKeystroke {
 /// A running terminal, rendered with GPUI.
 ///
 /// The terminal session itself lives in the shared [`TerminalRegistry`]
-/// (T03-005) and is reached through a cheap [`SessionHandle`] — the view only
+/// and is reached through a cheap [`SessionHandle`] — the view only
 /// renders it and forwards input. Switching which tab is visible never touches
-/// the session, so background terminals keep running (T04-001).
+/// the session, so background terminals keep running.
 ///
 /// [`TerminalRegistry`]: labonair_terminal::TerminalRegistry
 pub struct TerminalView {
@@ -111,15 +137,15 @@ pub struct TerminalView {
     report_down: bool,
     /// Pixel size of this view's content area, captured each paint. Preferred
     /// over the whole window's viewport so a terminal hosted in a split pane
-    /// sizes its grid to the pane, not the window (T04-002).
+    /// sizes its grid to the pane, not the window.
     measured: Option<Size<Pixels>>,
     /// Window-relative origin of this view's content area, captured each paint.
     /// GPUI mouse-event positions are window-relative while grid cells are
     /// painted relative to this view, so this is subtracted before mapping a
     /// pixel position to a cell.
     content_origin: Point<Pixels>,
-    /// Open right-click context menu anchor (when `terminalRightClickPastes`
-    /// is off — mirrors the reference `TerminalPane` `<ContextMenu>`).
+    /// Open right-click context menu anchor (when `terminalRightClickPastes` is
+    /// off).
     menu: Option<Point<Pixels>>,
     /// Current on/off phase of the blinking cursor (`terminalCursorBlink`).
     blink_on: bool,
@@ -136,6 +162,14 @@ pub struct TerminalView {
     resume_note: Option<&'static str>,
     /// SSH pane: Enter on an exited session asks the workspace to reconnect.
     reconnectable: bool,
+    /// Connection log shown inside the SSH notice, while toggled on.
+    ssh_log: Option<Vec<String>>,
+    /// Preview behind the connection screen (ADR 0004).
+    preview: Preview,
+    /// Since when the host link is not live; `None` while live.
+    link_down_since: Option<Instant>,
+    /// A repaint is scheduled for the end of [`RECONNECT_GRACE`].
+    grace_armed: bool,
     _poll: Task<()>,
     _blink: Task<()>,
 }
@@ -157,7 +191,7 @@ impl EventEmitter<HostedMenuAction> for TerminalView {}
 
 impl TerminalView {
     /// Mark this pane as an SSH pane whose closed session Enter reconnects.
-    pub fn set_reconnectable(&mut self, reconnectable: bool) {
+    pub(crate) fn set_reconnectable(&mut self, reconnectable: bool) {
         self.reconnectable = reconnectable;
     }
 
@@ -307,6 +341,10 @@ impl TerminalView {
             resume_offer: None,
             resume_note: None,
             reconnectable: false,
+            ssh_log: None,
+            preview: Preview::Unset,
+            link_down_since: None,
+            grace_armed: false,
             _poll: poll,
             _blink: blink,
         }
@@ -318,7 +356,7 @@ impl TerminalView {
     }
 
     /// Show the one-click "Resume `command`?" banner (session restore).
-    pub fn offer_resume(
+    pub(crate) fn offer_resume(
         &mut self,
         command: String,
         note: Option<&'static str>,
@@ -345,104 +383,238 @@ impl TerminalView {
         cx.notify();
     }
 
-    fn render_resume_banner(
+    fn render_resume_bar(
         &self,
         command: &str,
         note: Option<&'static str>,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let palette = Palette::from_theme(self.theme.read(cx));
-        div()
-            .absolute()
-            .top_0()
-            .left_0()
-            .right_0()
-            .p(palette.space(8.0))
-            // Keep clicks on the banner from starting a terminal selection.
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(
-                banner(Severity::Info, palette)
-                    .child(
-                        div()
-                            .flex_1()
-                            .child(SharedString::from(format!("Resume `{command}`?")))
-                            .children(note.map(|note| div().child(SharedString::from(note)))),
-                    )
-                    .child(
-                        button(
-                            "term-resume",
-                            palette,
-                            ButtonVariant::Filled,
-                            ButtonSize::Xs,
-                        )
-                        .child("Resume")
-                        .on_click(cx.listener(
-                            |this, _: &ClickEvent, window, cx| {
-                                this.accept_resume(window, cx);
-                            },
-                        )),
-                    )
-                    .child(
-                        button(
-                            "term-resume-dismiss",
-                            palette,
-                            ButtonVariant::Subtle,
-                            ButtonSize::Xs,
-                        )
-                        .child("Dismiss")
-                        .on_click(cx.listener(
-                            |this, _: &ClickEvent, window, cx| {
-                                this.dismiss_resume(window, cx);
-                            },
-                        )),
-                    ),
+        state_bar(Severity::Info, palette, format!("Resume `{command}`?"))
+            .children(note)
+            .action(
+                button(
+                    "term-resume-dismiss",
+                    palette,
+                    ButtonVariant::Subtle,
+                    ButtonSize::Xs,
+                )
+                .child("Dismiss")
+                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                    this.dismiss_resume(window, cx);
+                })),
+            )
+            .action(
+                button(
+                    "term-resume",
+                    palette,
+                    ButtonVariant::Filled,
+                    ButtonSize::Xs,
+                )
+                .child("Resume")
+                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                    this.accept_resume(window, cx);
+                })),
             )
             .into_any_element()
     }
 
-    /// Inline notice for a hosted session that lost its link to the
-    /// background host.
-    fn render_host_link_banner(
+    /// A notice button that hands `action` to the Workspace.
+    fn notice_button(
         &self,
-        _link: HostedLink,
+        id: &'static str,
+        label: &'static str,
+        variant: ButtonVariant,
+        action: HostedAction,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        button(
+            id,
+            Palette::from_theme(self.theme.read(cx)),
+            variant,
+            ButtonSize::Xs,
+        )
+        .child(label)
+        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+            window.focus(&this.focus_handle);
+            cx.emit(HostedMenuAction(action));
+        }))
+    }
+
+    /// The connection screen of a hosted link that is not live (ADR 0004).
+    /// Title, detail and recovery come from the state (ADR 0006).
+    fn render_link_screen(
+        &self,
+        link: &HostedLink,
+        screen: LinkScreen,
+        preview: Option<gpui::AnyElement>,
+        background: Hsla,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let palette = Palette::from_theme(self.theme.read(cx));
-        let (message, action) = ("Background host disconnected", "Reconnect");
-        div()
-            .absolute()
-            .top_0()
-            .left_0()
-            .right_0()
-            .p(palette.space(8.0))
-            // Keep clicks on the banner from starting a terminal selection.
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(
-                banner(Severity::Warning, palette)
-                    .child(div().flex_1().child(SharedString::from(message)))
-                    .child(
-                        button(
-                            "term-host-reattach",
-                            palette,
-                            ButtonVariant::Filled,
-                            ButtonSize::Xs,
-                        )
-                        .child(action)
-                        .on_click(cx.listener(
-                            |this, _: &ClickEvent, window, cx| {
-                                let result = this.handle.reattach();
-                                labonair_notifications::notify_err(
-                                    "Could not reattach the session",
-                                    result,
-                                    cx,
-                                );
-                                window.focus(&this.focus_handle);
-                                cx.notify();
-                            },
-                        )),
-                    ),
+        // Title, severity and actions come from the registered spec (ADR 0004).
+        let spec = screen.spec;
+        let severity = match spec.severity {
+            labonair_problems::Severity::Info => Severity::Info,
+            labonair_problems::Severity::Warning => Severity::Warning,
+            labonair_problems::Severity::Error => Severity::Error,
+        };
+        let mut notice = state_screen(severity, palette, spec.title)
+            .background(background)
+            .child(SharedString::from(screen.detail));
+        for action in spec.actions {
+            let (id, variant, run) = match action.id {
+                labonair_terminal::problems::SHOW_LOG => (
+                    "term-host-log",
+                    ButtonVariant::Subtle,
+                    HostedAction::ShowHostLog,
+                ),
+                labonair_terminal::problems::CLOSE_PANE => (
+                    "term-host-close",
+                    ButtonVariant::Outlined,
+                    HostedAction::ClosePane,
+                ),
+                _ => continue,
+            };
+            notice = notice.action(self.notice_button(id, action.label, variant, run, cx));
+        }
+        if let Some(preview) = preview {
+            notice = notice.preview(preview);
+        }
+        if let Some((command, label)) = link.recovery() {
+            notice = notice.action(self.notice_button(
+                "term-host-recover",
+                label,
+                ButtonVariant::Action,
+                HostedAction::Recover(command),
+                cx,
+            ));
+        }
+        notice.into_any_element()
+    }
+
+    /// The problem this pane's link or SSH connection is in, if any (ADR 0004).
+    pub(crate) fn link_problem(
+        &self,
+    ) -> Option<(&'static labonair_problems::ProblemSpec, Option<String>)> {
+        match self.handle.hosted_link() {
+            HostedLink::SshLost { reason } => Some((&crate::problems::SSH_LOST, Some(reason))),
+            link => link.screen().map(|s| (s.spec, Some(s.detail))),
+        }
+    }
+
+    /// Take the preview of the last known screen once per outage: the
+    /// emulator's visible grid, else the tail of the pane's persisted
+    /// scrollback (read off the UI thread).
+    fn ensure_preview(&mut self, cx: &mut Context<Self>) {
+        if !matches!(self.preview, Preview::Unset) {
+            return;
+        }
+        let live = self
+            .handle
+            .with(|s| s.ai_context(PREVIEW_GRID_LINES))
+            .map(|context| scrollback::tail_lines(context.lines, scrollback::PREVIEW_MAX_LINES))
+            .unwrap_or_default();
+        let key = self.handle.hosted_restore_key();
+        let (false, Some(key)) = (!live.is_empty(), key) else {
+            self.preview = Preview::Ready(live.into_iter().map(SharedString::from).collect());
+            return;
+        };
+        self.preview = Preview::Loading;
+        let data_dir = crate::WorkspaceDirs::data(cx);
+        cx.spawn(async move |view, cx| {
+            let lines = cx
+                .background_executor()
+                .spawn(async move {
+                    scrollback::load_preview(&data_dir, &key, scrollback::PREVIEW_MAX_LINES)
+                })
+                .await
+                .unwrap_or_default();
+            let _ = view.update(cx, |this, cx| {
+                if matches!(this.preview, Preview::Loading) {
+                    this.preview =
+                        Preview::Ready(lines.into_iter().map(SharedString::from).collect());
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Problem screen for a dropped SSH connection or ended SSH shell (ADR
+    /// 0062): the thumb tile shows what the shell last displayed.
+    fn render_ssh_card(
+        &self,
+        title: String,
+        preview: Option<gpui::AnyElement>,
+        background: Hsla,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let palette = Palette::from_theme(self.theme.read(cx));
+        let log_header = self.notice_button(
+            "term-ssh-log-toggle",
+            if self.ssh_log.is_some() {
+                "Hide connection log"
+            } else {
+                "Show connection log"
+            },
+            ButtonVariant::Subtle,
+            HostedAction::ToggleSshLog,
+            cx,
+        );
+        let log_body = self.ssh_log.as_deref().map(|lines| {
+            log_excerpt(
+                "term-ssh-log",
+                lines,
+                "No connection log was recorded.",
+                palette,
+                cx,
             )
             .into_any_element()
+        });
+        let spec = if title == crate::problems::SSH_CLOSED.title {
+            &crate::problems::SSH_CLOSED
+        } else {
+            &crate::problems::SSH_LOST
+        };
+        let mut notice = state_screen(Severity::Error, palette, title)
+            .background(background)
+            .child(spec.detail)
+            .log(log_header, log_body);
+        if let Some(preview) = preview {
+            notice = notice.preview(preview);
+        }
+        notice
+            .action(self.notice_button(
+                "term-ssh-edit",
+                "Edit host",
+                ButtonVariant::Outlined,
+                HostedAction::EditHost,
+                cx,
+            ))
+            .action(
+                button(
+                    "term-ssh-reconnect",
+                    palette,
+                    ButtonVariant::Action,
+                    ButtonSize::Xs,
+                )
+                .child("Reconnect")
+                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                    window.focus(&this.focus_handle);
+                    cx.emit(ReconnectRequested);
+                })),
+            )
+            .into_any_element()
+    }
+
+    /// Show `lines` in the SSH notice, or hide the log again.
+    pub(crate) fn toggle_ssh_log(&mut self, lines: Vec<String>, cx: &mut Context<Self>) {
+        self.ssh_log = match self.ssh_log {
+            Some(_) => None,
+            None => Some(lines),
+        };
+        cx.notify();
     }
 
     fn render_shared_host_status(
@@ -502,7 +674,7 @@ impl TerminalView {
 
     /// The shell's current working directory (OSC 7 shell integration), if
     /// known. Surfaced to the status bar / breadcrumb and used as the starting
-    /// directory for new tabs (Phase 03).
+    /// directory for new tabs.
     pub fn cwd(&self) -> Option<String> {
         self.handle.with(|s| s.cwd())
     }
@@ -542,7 +714,7 @@ impl TerminalView {
         })
     }
 
-    /// Start / update a literal scrollback search (T18-002 search overlay).
+    /// Start / update a literal scrollback search.
     /// Returns `(current_1_based, total)` — `(0, 0)` on an empty query.
     pub fn search_set(
         &self,
@@ -742,14 +914,8 @@ impl Render for TerminalView {
             .max(1.0);
         let cell_h = store.line_height_px(FontRole::Terminal, font_px);
 
-        // The terminal surface goes translucent while a background image shows
-        // through (`ThemeStore::terminal_background` carries that alpha), on
-        // top of the user's own `terminalOpacity`.
-        let surface_alpha = store.terminal_background().a;
-        let opacity = ((terminal_opacity(cx) as f32 / 100.0) * surface_alpha).clamp(0.05, 1.0);
-        let mut translucent = opacity < 1.0;
+        let mut translucent = surface_fill(store, cx).a < 1.0;
         let default_bg = colors.background;
-        let bg = to_hsla(colors.background, opacity);
         let fg = to_hsla(colors.foreground, 1.0);
 
         let exited = match self.handle.status() {
@@ -773,7 +939,7 @@ impl Render for TerminalView {
             )
         });
         // Root cause of garbled prompts while dragging a divider / the window:
-        // every intermediate grid size used to hit the emulator (reflow) and
+        // every intermediate grid size hits the emulator (reflow) and
         // the PTY (SIGWINCH -> the shell redraws its prompt) immediately, so
         // each frame left a reflowed prompt copy behind. Only the settled size
         // is applied; the first measured size goes through at once.
@@ -919,6 +1085,78 @@ impl Render for TerminalView {
             active,
         );
 
+        // State notices: the resume offer is a bar above the terminal (which
+        // shrinks); a hosted link that is not live replaces the content with
+        // its connection screen, else a dropped SSH connection gets its card.
+        let link = self.handle.hosted_link();
+        let link_screen = link.screen();
+        let mut bars = Vec::new();
+        let mut card = None;
+        match &link_screen {
+            Some(_) => {
+                let since = *self.link_down_since.get_or_insert_with(Instant::now);
+                self.ensure_preview(cx);
+                let phase_visible = link_screen
+                    .as_ref()
+                    .is_some_and(|s| screen_visible(s.phase, since.elapsed()));
+                if !phase_visible && !self.grace_armed {
+                    self.grace_armed = true;
+                    cx.spawn(async move |view, cx| {
+                        cx.background_executor().timer(RECONNECT_GRACE).await;
+                        let _ = view.update(cx, |this, cx| {
+                            this.grace_armed = false;
+                            cx.notify();
+                        });
+                    })
+                    .detach();
+                }
+                if let (true, Some(screen)) = (phase_visible, link_screen) {
+                    let preview = match &self.preview {
+                        Preview::Ready(lines) => {
+                            preview_element(lines, fg, font_px, cell_h, base_font.clone())
+                        }
+                        _ => None,
+                    };
+                    card = Some(self.render_link_screen(
+                        &link,
+                        screen,
+                        preview,
+                        to_hsla(default_bg, 1.0),
+                        cx,
+                    ));
+                }
+            }
+            None => {
+                self.link_down_since = None;
+                self.grace_armed = false;
+                self.preview = Preview::Unset;
+            }
+        }
+        if card.is_none() && reconnectable {
+            let lost = match &link {
+                HostedLink::SshLost { reason } => {
+                    Some(format!("{}: {reason}", crate::problems::SSH_LOST.title))
+                }
+                _ => None,
+            };
+            if lost.is_some() || exited.is_some() {
+                let title = lost.unwrap_or_else(|| crate::problems::SSH_CLOSED.title.into());
+                let lines: Vec<SharedString> = self
+                    .handle
+                    .with(|s| s.ai_context(PREVIEW_GRID_LINES))
+                    .map(|c| scrollback::tail_lines(c.lines, scrollback::PREVIEW_MAX_LINES))
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(SharedString::from)
+                    .collect();
+                let preview = preview_element(&lines, fg, font_px, cell_h, base_font.clone());
+                card = Some(self.render_ssh_card(title, preview, to_hsla(default_bg, 1.0), cx));
+            }
+        }
+        if let Some(command) = self.resume_offer.clone() {
+            bars.push(self.render_resume_bar(&command, self.resume_note, cx));
+        }
+
         let view = cx.weak_entity();
         let size_probe = canvas(
             move |bounds, _window, cx| {
@@ -935,14 +1173,13 @@ impl Render for TerminalView {
         .absolute()
         .size_full();
 
-        div()
+        let terminal = div()
             .id("terminal")
             .track_focus(&self.focus_handle)
             .key_context("Terminal")
             .relative()
             .size_full()
             .overflow_hidden()
-            .bg(bg)
             .text_color(fg)
             .child(size_probe)
             .on_mouse_down(
@@ -1057,7 +1294,7 @@ impl Render for TerminalView {
                     if let Some(bytes) = report {
                         this.send_input(&bytes);
                     } else if this.drag_anchor.is_some() {
-                        // Copy-on-select — gated by the terminal preference (T13-003).
+                        // Copy-on-select — gated by the terminal preference.
                         this.finish_selection(cx);
                     }
                     this.drag_anchor = None;
@@ -1082,10 +1319,8 @@ impl Render for TerminalView {
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(|this, ev: &MouseDownEvent, _window, cx| {
-                    // Reference `TerminalPane`: `terminalRightClickPastes` pref
+                    // The `terminalRightClickPastes` pref
                     // toggles between paste-on-right-click and a context menu.
-                    // T19-002: real `TerminalSettings::get(cx)` consumer (was
-                    // `GlobalPreferences`).
                     let pastes = labonair_settings::TerminalSettings::try_get(cx)
                         .map(|s| s.right_click_pastes())
                         .unwrap_or(false);
@@ -1164,7 +1399,7 @@ impl Render for TerminalView {
             }))
             .on_drop(cx.listener(|this, d: &DraggedPaths, _window, _cx| {
                 // Explorer file dragged onto the terminal → insert its quoted
-                // path(s), like the reference "drag file into shell" workflow.
+                // path(s).
                 if d.paths.is_empty() {
                     return;
                 }
@@ -1176,7 +1411,7 @@ impl Render for TerminalView {
             .children(search_elements)
             .children(selection_elements)
             .children(cursor_element)
-            .when_some(exited, |el, code| {
+            .when_some(exited.filter(|_| !reconnectable), |el, code| {
                 el.child(
                     div()
                         .absolute()
@@ -1188,31 +1423,25 @@ impl Render for TerminalView {
                         .bg(with_alpha(fg, 0.08))
                         .text_color(fg)
                         .text_size(px(font_px))
-                        .child(SharedString::from(if reconnectable {
-                            "Connection closed \u{2014} press Enter to reconnect, \u{2318}W to close this tab".to_string()
-                        } else {
-                            format!("Shell exited ({code}) \u{2014} press \u{2318}W to close this tab")
-                        })),
+                        .child(SharedString::from(format!(
+                            "Shell exited ({code}) \u{2014} press \u{2318}W to close this tab"
+                        ))),
                 )
             })
-            .children(
-                self.resume_offer
-                    .clone()
-                    .map(|command| self.render_resume_banner(&command, self.resume_note, cx)),
-            )
-            .children(
-                self.handle
-                    .hosted_link()
-                    .filter(|link| *link != HostedLink::Live)
-                    .map(|link| self.render_host_link_banner(link, cx)),
-            )
+            .children(card)
             .children(
                 self.handle
                     .hosted_attachment_status()
                     .filter(|status| status.attached_count > 1)
                     .map(|status| self.render_shared_host_status(status, cx)),
             )
-            .children(self.menu.map(|pos| self.render_menu(pos, cx)))
+            .children(self.menu.map(|pos| self.render_menu(pos, cx)));
+        div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .children(bars)
+            .child(div().flex_1().min_h_0().child(terminal))
             .into_any_element()
     }
 }
@@ -1258,7 +1487,7 @@ impl TerminalView {
                 }
             }),
         ];
-        let hosted = crate::host_sessions::hosted_menu_specs(self.handle.is_hosted());
+        let hosted = crate::host_sessions::hosted_menu_specs();
         if !hosted.is_empty() {
             items.push(MenuItem::separator());
         }
@@ -1292,6 +1521,36 @@ impl TerminalView {
     }
 }
 
+/// The dimmed plain-text preview of what a surface last showed (thumb tile).
+fn preview_element(
+    lines: &[SharedString],
+    fg: Hsla,
+    font_px: f32,
+    cell_h: f32,
+    font: gpui::Font,
+) -> Option<gpui::AnyElement> {
+    if lines.is_empty() {
+        return None;
+    }
+    Some(
+        div()
+            .flex()
+            .flex_col()
+            .text_color(fg)
+            .text_size(px(font_px))
+            .line_height(px(cell_h))
+            .font(font)
+            .children(lines.iter().map(|line| {
+                div()
+                    .h(px(cell_h))
+                    .flex_shrink_0()
+                    .whitespace_nowrap()
+                    .child(line.clone())
+            }))
+            .into_any_element(),
+    )
+}
+
 /// The cursor overlay div, or `None` when the cursor is hidden (blink "off"
 /// phase, `CursorShape::Hidden`, or scrolled out of view).
 fn cursor_overlay(
@@ -1321,8 +1580,7 @@ fn cursor_overlay(
     };
     Some(match shape {
         CursorShape::Hidden => return None,
-        // xterm's bar cursor is `cursorWidth` CSS px wide (default 1, and the
-        // reference never overrides it — `rendererPool.ts::termOptions`).
+        // The bar cursor is 1px wide.
         CursorShape::Beam => base.left(x).top(y).w(px(1.0)).h(px(cell_h)).bg(color),
         // xterm's underline cursor is a 1px rule on the cell's baseline edge.
         CursorShape::Underline => base
@@ -1331,8 +1589,7 @@ fn cursor_overlay(
             .w(px(cell_w))
             .h(px(1.0))
             .bg(color),
-        // Inactive/unfocused block: xterm's `cursorInactiveStyle: "outline"`
-        // (`terminalSessionRegistry.ts`) — a 1px ring, no fill.
+        // Inactive/unfocused block: a 1px ring, no fill.
         CursorShape::HollowBlock => base
             .left(x)
             .top(y)
@@ -1351,8 +1608,17 @@ fn cursor_overlay(
     })
 }
 
-/// Terminal background opacity in percent from the live preferences (T13-003).
-/// T19-002: real `TerminalSettings::get(cx)` consumer (was `GlobalPreferences`).
+/// The fill of a terminal pane. It goes translucent while a background image
+/// shows through (`ThemeStore::terminal_background` carries that alpha), on top
+/// of the user's own `terminalOpacity`. The pane frame paints it, so padding
+/// and grid are one surface.
+pub(crate) fn surface_fill(theme: &ThemeStore, cx: &App) -> gpui::Hsla {
+    let colors = TerminalColors::from_theme(theme.theme());
+    let alpha = (terminal_opacity(cx) as f32 / 100.0) * theme.terminal_background().a;
+    to_hsla(colors.background, alpha.clamp(0.05, 1.0))
+}
+
+/// Terminal background opacity in percent from the live preferences.
 fn terminal_opacity(cx: &App) -> u32 {
     labonair_settings::TerminalSettings::try_get(cx)
         .map(|s| s.terminal_opacity())
@@ -1383,8 +1649,7 @@ fn run_text_color(style: &RunStyle, min_contrast: f32) -> Rgb {
     Rgb { r, g, b }
 }
 
-/// Whether selecting text should copy it to the clipboard (T13-003).
-/// T19-002: real `TerminalSettings::get(cx)` consumer (was `GlobalPreferences`).
+/// Whether selecting text should copy it to the clipboard.
 fn copy_on_select(cx: &App) -> bool {
     labonair_settings::TerminalSettings::try_get(cx)
         .map(|s| s.copy_on_select())
@@ -1513,10 +1778,9 @@ pub fn detect_preview_url(lines: &[String]) -> Option<String> {
                     c.is_whitespace() || matches!(c, '"' | '\'' | ')' | ']' | '>' | ',' | '`')
                 })
                 .unwrap_or(rest.len());
-            let url = rest[..end].trim_end_matches(['.', ':', '/']);
-            let host = &url[scheme.len()..];
+            let host = rest[scheme.len()..end].trim_end_matches(['.', ':', '/']);
             if LOOPBACK.iter().any(|h| host.starts_with(h)) {
-                return Some(url.to_string());
+                return Some(format!("{scheme}{host}"));
             }
         }
     }
@@ -1534,6 +1798,21 @@ fn shared_pill_text(status: &HostedAttachmentStatus) -> (String, bool) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_a_reconnecting_screen_waits_out_the_grace_period() {
+        use super::*;
+        let early = RECONNECT_GRACE / 2;
+        assert!(!screen_visible(LinkPhase::Connecting, early));
+        assert!(screen_visible(LinkPhase::Connecting, RECONNECT_GRACE));
+        for phase in [
+            LinkPhase::HostStopped,
+            LinkPhase::SessionEnded,
+            LinkPhase::Incompatible,
+        ] {
+            assert!(screen_visible(phase, Duration::ZERO));
+        }
+    }
+
     #[test]
     fn shared_pill_text_shape() {
         use super::*;
@@ -1569,6 +1848,20 @@ mod tests {
             detect_preview_url(&["listening on http://127.0.0.1:3000".to_string()]),
             Some("http://127.0.0.1:3000".to_string())
         );
+    }
+
+    #[test]
+    fn detect_preview_url_ignores_a_scheme_without_a_host() {
+        for line in [
+            "http://",
+            "https://",
+            "see http:// for details",
+            "const PREFIX = \"https://\";",
+            "http://...",
+            "http://:/",
+        ] {
+            assert_eq!(detect_preview_url(&[line.to_string()]), None, "{line}");
+        }
     }
 
     fn ks(key: &str, mods: gpui::Modifiers) -> Keystroke {

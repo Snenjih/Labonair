@@ -1,15 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Snenjih
 
-//! `labonair-settings` — the layered [`SettingsStore`] (T19-002).
+//! `labonair-settings` — the layered [`SettingsStore`].
 //!
 //! Loads every settings layer (`assets/settings/default.json` < the user's
 //! `config.json` < …), merges them in the fixed order normative in
 //! `docs/settings.md`, watches the user file live, and hands out
 //! feature-local typed slices (`ThemeSettings::get(cx)`,
 //! `TerminalSettings::get(cx)`, …) through the [`Settings`] trait. This is
-//! the single settings surface every feature reads from — the legacy
-//! `GlobalPreferences` / `PreferencesStore` bridge has been retired.
+//! the single settings surface every feature reads from.
 //!
 //! `extern crate self as labonair_settings` lets `#[derive(RegisterSetting)]`
 //! (used by this crate's own `concrete.rs`) address this crate's root via the
@@ -17,9 +16,10 @@
 //! without special-casing "am I the defining crate" in the macro.
 extern crate self as labonair_settings;
 
+mod appearance_accessors;
 pub mod command_provider;
 mod concrete;
-pub mod legacy_migrations;
+pub mod config_commands;
 pub mod project;
 mod registry;
 pub mod schema;
@@ -124,7 +124,7 @@ pub fn reload_user_layer(cx: &App) -> gpui::Task<Result<(), String>> {
     })
 }
 
-/// Set (or clear, with `None`) the active project root (T19-003). Loads
+/// Set (or clear, with `None`) the active project root. Loads
 /// `<root>/.labonair/settings.json` (if present) as the
 /// `SettingsLayer::Project` layer, through the whitelist filter
 /// (`project::filter_and_parse`), and (re)starts that file's live fs-watch; a
@@ -156,8 +156,8 @@ pub fn set_active_project_root(cx: &mut App, root: Option<std::path::PathBuf>) {
 /// Force-reload the active project layer and (re)start its fs-watch, even
 /// though the root itself hasn't changed. Call this right after
 /// [`ensure_project_settings_file`] creates `<root>/.labonair/` for a root
-/// that had no such directory yet — until now there was nothing to watch,
-/// so `set_active_project_root` with the same root would otherwise stay a
+/// that had no such directory yet, so there is something to watch;
+/// otherwise `set_active_project_root` with the same root would stay a
 /// no-op. No-op if no project root is currently active.
 pub fn refresh_project_watch(cx: &mut App) {
     let Some(generation) = cx.global_mut::<SettingsStore>().rewatch_project() else {

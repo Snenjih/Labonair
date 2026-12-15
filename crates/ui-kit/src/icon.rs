@@ -3,10 +3,9 @@
 
 //! Icon system for UI chrome and file/folder assets.
 //!
-//! [`IconName`] maps UI glyphs to bundled SVG files and carries compatibility
-//! aliases for earlier semantic names. File and folder paths resolve through
-//! the active [`labonair_theme_tokens::IconThemeContent`] and render with
-//! [`svg_path`].
+//! [`IconName`] maps UI glyphs to bundled SVG files. File and folder paths
+//! resolve through the active [`labonair_theme_tokens::IconThemeContent`] and
+//! render with [`svg_path`].
 //!
 //! [Lucide]: https://lucide.dev
 
@@ -243,6 +242,7 @@ Menu => "menu",
 Mic => "mic",
 MicMute => "mic_mute",
 Minimize => "minimize",
+Move => "move",
 Notepad => "notepad",
 OnCall => "on_call",
 Option => "option",
@@ -373,33 +373,6 @@ ZedSrcCustom => "zed_src_custom",
 ZedSrcExtension => "zed_src_extension",
 }
 
-/// Compatibility aliases for earlier semantic names. All uses are in
-/// expression position; there are no `match` arms on these outside this crate.
-#[allow(non_upper_case_globals)]
-impl IconName {
-    pub const Search: Self = Self::MagnifyingGlass;
-    pub const X: Self = Self::Close;
-    pub const Minus: Self = Self::Dash;
-    pub const Sparkles: Self = Self::Sparkle;
-    pub const Zap: Self = Self::BoltOutlined;
-    pub const Refresh: Self = Self::RotateCw;
-    pub const MessageSquare: Self = Self::Chat;
-    pub const CircleX: Self = Self::XCircle;
-    pub const CornerDownRight: Self = Self::ReplyArrowRight;
-    pub const GitCompare: Self = Self::Diff;
-    pub const SquarePen: Self = Self::Pencil;
-    pub const SquareCheck: Self = Self::Check;
-    pub const Globe: Self = Self::Public;
-    pub const FileJson: Self = Self::Json;
-    pub const FileText: Self = Self::Reader;
-    pub const FileTerminal: Self = Self::TerminalAlt;
-    pub const Database: Self = Self::DatabaseZap;
-    pub const Package: Self = Self::Box;
-    pub const FolderTree: Self = Self::FileTree;
-    pub const TriangleAlert: Self = Self::Warning;
-    pub const Type: Self = Self::Font;
-}
-
 impl IconName {
     /// A `size-4` (16px) `svg()` element tinted `color`. Callers override
     /// `.size(..)` for other scales.
@@ -468,14 +441,6 @@ mod tests {
             );
             assert!(seen.insert(path), "duplicate icon path: {path}");
         }
-    }
-
-    #[test]
-    fn aliases_resolve_to_real_variants() {
-        assert_eq!(IconName::Search, IconName::MagnifyingGlass);
-        assert_eq!(IconName::X, IconName::Close);
-        assert_eq!(IconName::Refresh, IconName::RotateCw);
-        assert_eq!(IconName::Globe, IconName::Public);
     }
 
     #[test]

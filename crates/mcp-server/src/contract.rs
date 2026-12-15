@@ -32,19 +32,7 @@ impl McpSessionAccessService for McpSessionAccessAdapter {
     fn set_session_grant(&self, request: SessionGrantRequest) -> BoxFuture<'_, Result<(), String>> {
         let state = self.state.clone();
         let hosts_db = self.hosts_db.clone();
-        Box::pin(async move {
-            mcp_set_session_grant(
-                request.tab_id,
-                request.session_id,
-                request.granted,
-                request.label,
-                request.kind,
-                request.host_id,
-                &hosts_db,
-                &state,
-            )
-            .await
-        })
+        Box::pin(async move { mcp_set_session_grant(request, &hosts_db, &state).await })
     }
 }
 

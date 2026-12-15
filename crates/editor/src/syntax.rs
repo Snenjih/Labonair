@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Snenjih
 
-//! Tree-sitter syntax highlighting (T06-002).
+//! Tree-sitter syntax highlighting.
 //!
 //! [`SyntaxHighlighter`] parses a document with the Tree-sitter grammar for its
 //! [`Language`] and turns the syntax captures into flat, non-overlapping
@@ -645,7 +645,9 @@ fn config(language: Language) -> Option<&'static HighlightConfiguration> {
     static REGISTRY: OnceLock<Mutex<HashMap<Language, Option<&'static HighlightConfiguration>>>> =
         OnceLock::new();
     let registry = REGISTRY.get_or_init(|| Mutex::new(HashMap::new()));
-    let mut map = registry.lock().unwrap();
+    let mut map = registry
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     *map.entry(language)
         .or_insert_with(|| build_config(language).map(|cfg| &*Box::leak(Box::new(cfg))))
 }

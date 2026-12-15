@@ -33,7 +33,8 @@ async fn write_to_ssh_session(
     session_id: &str,
     data: String,
 ) -> Result<(), String> {
-    if let Some(result) = labonair_ssh_transport::hosted::try_write(session_id, data.clone()).await
+    if let Some(result) =
+        labonair_ssh_transport::hosted::try_write(ssh, session_id, data.clone()).await
     {
         return result;
     }
@@ -60,8 +61,7 @@ async fn write_to_grant(
     }
 }
 
-/// Mirrors the host → credential → stored-secret resolution `ssh_connect`
-/// performs (see `ssh/client.rs`), but only to answer "would connecting to
+/// Answers "would connecting to
 /// this host require an interactive prompt (passphrase/2FA/manual
 /// password)?" — used to gate the `open_tab` tool, which has no UI to show
 /// such a prompt on. An encrypted key with no stored passphrase is
@@ -73,38 +73,10 @@ async fn require_non_interactive_auth(
     secrets: &labonair_secrets::SecretsState,
     host_id: &str,
 ) -> Result<(), String> {
-    let (auth_method, credential_id): (String, Option<String>) = {
-        let conn = hosts_db.0.lock().map_err(|e| e.to_string())?;
-        conn.query_row(
-            "SELECT auth_method, credential_id FROM hosts WHERE id = ?1",
-            rusqlite::params![host_id],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .map_err(|_| format!("host '{host_id}' not found"))?
-    };
-
-    let auth_method = if let Some(cid) = &credential_id {
-        let conn = hosts_db.0.lock().map_err(|e| e.to_string())?;
-        conn.query_row(
-            "SELECT cred_type FROM credentials WHERE id = ?1",
-            rusqlite::params![cid],
-            |r| r.get::<_, String>(0),
-        )
-        .map_err(|_| format!("credential '{cid}' not found"))?
-    } else {
-        auth_method
-    };
-
-    if auth_method == "none" {
-        return Ok(());
-    }
-
-    let (service, account): (&str, &str) = match credential_id.as_deref() {
-        Some(cid) => ("labonair-cred", cid),
-        None => ("labonair-app", host_id),
-    };
-    let has_secret = labonair_secrets::get_password(secrets, service, account)?.is_some();
-    if !has_secret {
+    let auth = labonair_ssh_transport::host_auth::resolve_host_auth(hosts_db, secrets, host_id)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| format!("host '{host_id}' not found"))?;
+    if auth.auth_method != "none" && auth.password.is_none() && auth.passphrase.is_none() {
         return Err(
             "this host requires interactive authentication (no stored password/passphrase found) — \
              connect to it manually in the app once, then retry"
@@ -132,11 +104,10 @@ fn ensure_grant_still_authorized(
     Ok(())
 }
 
-/// Emits the optional activity notification event — a no-op from Rust's
-/// perspective either way (the frontend decides, based on the
-/// `mcpNotifyOnActivity` preference, whether to actually surface a
-/// notification; see `useMcpTabBridge.ts`). Only called for the four
-/// *action* tools (not `list_sessions`/`read_output`, which are passive).
+/// Emits the optional activity notification event; the receiver decides, based
+/// on the `mcpNotifyOnActivity` preference, whether to surface it. Only called
+/// for the four *action* tools (not `list_sessions`/`read_output`, which are
+/// passive).
 fn emit_activity(events: &EventBus, grant: &SessionGrant, action: &str, detail: String) {
     let _ = events.emit(
         "mcp_activity",
@@ -236,7 +207,7 @@ impl LabonairMcpServer {
         &self,
         session_id: &str,
     ) -> Result<tokio::sync::broadcast::Receiver<String>, String> {
-        if let Some(tap) = labonair_ssh_transport::hosted::agent_tap(session_id) {
+        if let Some(tap) = labonair_ssh_transport::hosted::agent_tap(&self.access.ssh, session_id) {
             return Ok(tap);
         }
         let ssh_state = &self.access.ssh;
@@ -584,8 +555,8 @@ impl ServerHandler for LabonairMcpServer {
 /// so re-enabling the bridge, changing the port, or regenerating the token
 /// never leaves a stale listener behind. If the bind itself fails (e.g. the
 /// port is already in use by something else), flips `McpState.enabled` back
-/// to `false` and emits `mcp_server_error` — previously this silently left
-/// `enabled` stuck `true` with no listener actually running.
+/// to `false` and emits `mcp_server_error` — `enabled` is never left
+/// `true` without a listener actually running.
 pub fn ensure_started(access: super::McpServerAccess, mcp_state: McpState, token: String) {
     stop(&mcp_state);
 
@@ -626,10 +597,10 @@ pub fn ensure_started(access: super::McpServerAccess, mcp_state: McpState, token
                             // rmcp validates `Host` (loopback by default) but not
                             // `Origin`; browsers always send it (B-19b).
                             if let Some(status) = reject_status(req.headers(), &expected) {
-                                return axum::response::Response::builder()
-                                    .status(status)
-                                    .body(axum::body::Body::empty())
-                                    .unwrap();
+                                let mut rejection =
+                                    axum::response::Response::new(axum::body::Body::empty());
+                                *rejection.status_mut() = status;
+                                return rejection;
                             }
                             next.run(req).await
                         }

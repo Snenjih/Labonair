@@ -1,0 +1,10 @@
+{
+  "ls_json": "[{\"id\":\"pane:abcd\",\"label\":\"build\"}]\n",
+  "capture_text": "hello\n",
+  "keymap_preserved_order": "{\"keystrokes\":\"cmd-k\",\"command\":\"palette::Toggle\"}\n",
+  "keymap_sorted": "{\"command\":\"palette::Toggle\",\"keystrokes\":\"cmd-k\"}\n",
+  "resume_list_preserved_order": "{\"session\":7,\"ownerPid\":42,\"program\":\"cargo\"}\n",
+  "resume_list_sorted": "{\"ownerPid\":42,\"program\":\"cargo\",\"session\":7}\n",
+  "config_reload_preserved_order": "{\n  \"settings\": \"reloaded\",\n  \"keymap\": \"reloaded\"\n}\n",
+  "config_reload_sorted": "{\n  \"keymap\": \"reloaded\",\n  \"settings\": \"reloaded\"\n}\n"
+}

@@ -1,25 +1,25 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Snenjih
 
-//! Workspace: tab bar + split-pane content (T04-001, T04-002).
+//! Workspace: tab bar + split-pane content.
 //!
 //! [`Workspace`] owns the [`TabStore`], the shared [`TerminalRegistry`], the
 //! per-workspace-tab [`WorkspaceLayout`] (its split-pane tree) and the content
 //! view for every open pane. It renders the tab bar over the active tab's
 //! split-pane tree; the window chrome around it (header, sidebar, status bar,
-//! native titlebar) is composed by `AppShell` (in `labonair-ui`) (T04-003),
+//! native titlebar) is composed by `AppShell` (in `labonair-ui`),
 //! which queries this view for the data it surfaces (active cwd, tab label,
 //! pane count) and forwards the header's inline search here.
 //!
-//! Panes / tabs / sessions are three distinct things, mirroring the reference:
-//! a *session* is a PTY that lives in the [`TerminalRegistry`] and never pauses;
-//! a *pane* is one slot in a workspace tab's [`WorkspaceLayout`] tree, bound to
-//! one session; a *tab* selects which pane tree is on screen. Splitting a pane
-//! (`Cmd-D` / `Cmd-Shift-D`) spawns a new session in the active pane's cwd;
-//! closing the last pane of a tab closes the tab; closing any tab tears down
-//! every session in its layout so no shell is orphaned.
+//! Panes, tabs and sessions are three distinct things: a *session* is a PTY
+//! that lives in the [`TerminalRegistry`] and never pauses; a *pane* is one
+//! slot in a workspace tab's [`WorkspaceLayout`] tree, bound to one session; a
+//! *tab* selects which pane tree is on screen. Splitting a pane (`Cmd-D` /
+//! `Cmd-Shift-D`) spawns a new session in the active pane's cwd; closing the
+//! last pane of a tab closes the tab; closing any tab tears down every session
+//! in its layout so no shell is orphaned.
 //!
-//! Crate root (`labonair-workspace`, extracted in T16-006). Besides [`Workspace`]
+//! Crate root (`labonair-workspace`). Besides [`Workspace`]
 //! it hosts the pane tree, session snapshot/replay, the tab store, the AI live
 //! bridge, the per-workspace stores (`agent_access`, `background`) and every
 //! workspace-owned tab-content view under [`views`]. Transfer state and UI are
@@ -29,99 +29,112 @@
 pub mod agent_access;
 pub(crate) mod agent_integration;
 pub mod bell;
+mod close_commands;
 pub mod command_args;
 mod command_exec;
 pub mod command_ids;
 pub mod command_provider;
+mod command_registry;
+mod confirm_dialogs;
 pub mod context;
 pub mod cwd_breadcrumb;
 pub mod cwd_status_item;
 pub mod dock;
 pub mod dock_reveal;
 pub mod dock_status_item;
+mod editor_commands;
 pub mod editor_git_bridge;
 pub mod file_finder;
 mod focus_follows_mouse;
 pub(crate) mod forward_attachments;
 pub(crate) mod forward_notify;
 pub mod frame_insets;
+mod git_diff_commands;
 mod host_sessions;
 mod host_sessions_notices;
+pub mod host_status_item;
 pub mod layout;
-pub mod live_bridge;
 pub mod mcp_event_bridge;
 pub mod menu_slot;
 pub mod modal_layer;
-pub mod pane;
+mod problems;
+pub use labonair_layout::pane;
 pub mod pane_actions;
-mod pane_balance;
-pub(crate) mod pane_dnd;
+mod pane_commands;
+mod query_commands;
+pub(crate) use labonair_layout::pane_dnd;
 pub(crate) mod pane_drop;
-pub mod pane_group;
+pub use labonair_layout::pane_group;
 pub mod pane_group_naming;
+mod pane_intents;
 pub mod pane_items;
 pub mod pane_kind;
 pub(crate) mod pane_menu;
 pub mod pane_motion;
-pub mod pane_ops;
+mod pane_record;
+mod pane_registry;
+pub mod port_forwards;
+pub use labonair_layout::pane_ops;
 pub mod pane_view;
 mod program_label;
 mod program_notifications;
 pub mod project_multibuffer;
 pub mod project_search;
+mod project_trust;
 pub mod recent_projects;
+mod remote_edits;
 mod resume;
 pub mod search_overlay;
-pub mod session;
+pub mod server_workspace;
 pub mod session_io;
 mod session_lifecycle;
 pub mod session_v3;
+mod sftp_commands;
 mod shared_session;
 mod shared_workspace;
+mod space_commands;
 pub mod spaces;
 pub mod spaces_ui;
+mod ssh_connect;
 pub mod ssh_connection;
 pub mod ssh_event_bridge;
 pub mod status_bar;
 pub mod status_items;
 pub mod status_placements;
+mod surface_commands;
+mod tab_commands;
 pub(crate) mod tab_hover;
 pub mod tab_icons;
+mod tab_intents;
+mod tab_publish;
 pub mod tab_strip;
+mod targets;
+pub use command_registry::{command_descriptors, register_commands};
+pub use targets::WorkspaceTargets;
+mod workspace_events;
+pub use workspace_events::WorkspaceEvent;
 pub mod tabs;
 pub mod tabs_panel;
-pub mod tiling;
+pub use labonair_layout::tiling;
 pub mod views;
 pub mod window_corner;
 pub mod zoom;
 
 pub use pane_view::{DraggedPane, PaneDragChip};
 
-/// Re-export shim so `crate::theme::…` paths in the moved modules keep
-/// resolving. The runtime theme store lives in `labonair_theme::store`
-/// (relocated in T16-006).
+/// The runtime theme store lives
+/// in `labonair_theme::store`.
 pub mod theme {
     pub use labonair_theme::store::*;
 }
 
-gpui::actions!(
-    labonair,
-    [
-        // "Ask about Selection" — dispatched from the terminal view's selection
-        // context menu; handled by `menu` / `AppShell` in `crates/ui`. Defined
-        // here (not in `labonair_ui::menu`) so `views::terminal` can name it
-        // without a dependency cycle (T16-006).
-        AskAboutSelection,
-    ]
-);
-
-use labonair_command_palette_runtime::{with_runtime_descriptors, RuntimeCommands};
+use crate::pane_kind::PaneKind;
 use std::collections::{HashMap, VecDeque};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use crate::agent_access::AgentAccessStore;
+use crate::agent_access::{AgentAccessStore, GrantChange};
 use crate::mcp_event_bridge::McpEventBridge;
 use crate::ssh_event_bridge::SshEventBridge;
 use gpui::prelude::FluentBuilder;
@@ -131,7 +144,7 @@ use gpui::{
     MouseButton, MouseDownEvent, ParentElement, Render, SharedString, StatefulInteractiveElement,
     Styled, Subscription, Task, Window,
 };
-use labonair_command_palette_core::CommandId;
+use labonair_commands_core::{CommandError, CommandId, CommandResult, CommandTarget};
 use labonair_git::{GitGraphService, GitService};
 use labonair_mcp_core::{
     McpEvent, McpEventSource, McpSessionAccessService, McpTabOperationService, SessionGrantRequest,
@@ -139,53 +152,50 @@ use labonair_mcp_core::{
 };
 use labonair_sftp::{SftpBrowserService, SftpSessionService};
 use labonair_ssh::{
-    SshConnectRequest, SshConnectionEvent, SshConnectionService, SshEventSink, SshEventSource,
-    SshForwardService, SshPtyService, SshRemoteCommandService, SshRemoteFileService,
-    SshSessionEvent, SshSessionId,
+    SshConnectionEvent, SshConnectionService, SshEventSource, SshForwardService,
+    SshRemoteCommandService, SshRemoteFileService, SshSessionId,
 };
 use labonair_terminal::{
-    DaemonHost, RemoteFeed, RemoteResizer, RemoteWriter, Scroll, SessionHandle, SessionId,
-    SessionOptions, SshHostedHost, TermDimensions, TerminalColors, TerminalColorsExt,
-    TerminalRegistry,
+    DaemonHost, RemoteFeed, SessionHandle, SessionId, SessionOptions, SshHostedHost,
+    TermDimensions, TerminalColors, TerminalColorsExt, TerminalRegistry,
 };
-use labonair_transfers::{TransferDirection, TransferRequest, TransferService};
+use labonair_terminal_host::proxy::DaemonServices;
+use labonair_transfers::{TransferDirection, TransferService};
 use tokio::runtime::Handle as TokioHandle;
 
 use crate::dock::{position_slug, RESIZE_HANDLE_SIZE};
 use crate::editor_git_bridge::{EditorGitContext, WorkspaceGitBridge};
-use crate::live_bridge::LiveCommand;
 use crate::menu_slot::MenuSlot;
-use crate::pane::{PaneId, SplitDirection, WorkspaceLayout};
-use crate::project_search::root_safe_path;
-use crate::spaces::{SpaceId, SpaceStore, DEFAULT_SPACE_ID};
-use crate::ssh_connection::{
-    ConnStage, ConnectionKind, ConnectionState, ConnectionStatusStore, StageStatus,
+use crate::pane::{PaneId, WorkspaceLayout};
+use crate::pane_record::Panes;
+use crate::port_forwards::{PortForwards, PortForwardsEvent};
+use crate::project_search::{root_safe_path, ProjectSearch};
+use crate::remote_edits::{
+    complete_remote_edit_open, RemoteEditEvent, RemoteEditOpenAck, RemoteEdits,
 };
-use crate::tabs::{Tab, TabData, TabDiagnosticStatus, TabGitStatus, TabKind, TabStore};
+use crate::spaces::{SpaceId, SpaceStore, DEFAULT_SPACE_ID};
+use crate::ssh_connect::{SshConnect, SshConnectEvent};
+use crate::ssh_connection::{ConnectionKind, ConnectionState, ConnectionStatusStore};
+use crate::tabs::{Tab, TabData, TabDiagnosticStatus, TabGitStatus, TabStore};
 use crate::theme::ThemeStore;
-use crate::views::sftp::{SftpEvent, SftpView};
 use crate::views::terminal::TerminalView;
 use labonair_background_host::BackgroundHost;
 use labonair_editor::{
     FileFinderCandidate, FileFinderQuery, FileFinderResult, GitGutterSnapshot, GitGutterState,
-    GitHunkStatus, LanguageServiceRuntime, MultiBuffer, MultiBufferSaveOutcome,
-    MultiBufferSaveRequest, Position, ProjectDiagnosticRegistry, ProjectReplaceResult,
-    ProjectSearchHit, ProjectSearchQuery, ProjectSearchSnapshot, Revision, SearchError,
-    SearchQuery, TextRange,
+    GitHunkStatus, LanguageServers, LanguageServiceRuntime, MultiBuffer, MultiBufferSaveOutcome,
+    MultiBufferSaveRequest, Position, ProjectDiagnosticRegistry, ProjectSearchHit,
+    ProjectSearchQuery, ProjectSearchSnapshot, Revision, SearchError, SearchQuery, TextRange,
 };
-use labonair_editor_ui::PreviewImageAction;
 use labonair_editor_ui::{EditorEvent, EditorView};
-use labonair_hosts::{HostOpenMode, HostOpenRequest, HostPickerRow};
-use labonair_hosts_host::{ForwardLive, HostStatus, HostView};
+use labonair_hosts::HostPickerRow;
+use labonair_hosts_host::{HostStatus, HostView};
 use labonair_hosts_ui::HostManagerView;
-use labonair_keymap_ui::KeymapManagementView;
 use labonair_panel_git_graph::GitGraphView;
 use labonair_settings::content::general::StartupTab;
-use labonair_settings::content::terminal::{CursorStyle as PrefCursorStyle, SessionHostMode};
+use labonair_settings::content::terminal::CursorStyle as PrefCursorStyle;
 use labonair_settings::{ConnectionsSettings, GeneralSettings, Settings as _, TerminalSettings};
-use labonair_ui_kit::{
-    h_stack, indicator, BlinkCursor, ButtonSize, ButtonVariant, IndicatorSize, Palette, Severity,
-};
+use labonair_sftp_ui::SftpEvent;
+use labonair_ui_kit::{ButtonSize, ButtonVariant, InputEvent, InputState, Palette};
 
 fn editor_tab_git_status(
     snapshot: &GitGutterSnapshot,
@@ -331,7 +341,7 @@ fn is_supported_external_document_link(uri: &str) -> bool {
     false
 }
 
-/// Which surface the `Cmd+F` search overlay (T18-002) drives for the active tab.
+/// Which surface the `Cmd+F` search overlay drives for the active tab.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SearchTarget {
     /// A code editor tab — literal in-buffer search.
@@ -342,14 +352,12 @@ pub enum SearchTarget {
     Unavailable,
 }
 
-/// Outcome of resolving a command through the active-tab editor bridge.
-/// Editor-specific unsupported operations are reported by EditorView through
-/// the canonical notification center; this result covers the composition
-/// boundary itself without duplicating editor state in Workspace.
+/// Outcome of resolving and dispatching a command to an editor pane.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum EditorCommandDispatchResult {
     Forwarded,
     NoActiveEditor,
+    Position(Position),
     Unsupported(CommandId),
 }
 
@@ -381,11 +389,24 @@ async fn working_tree_diff_request(
     session: Option<String>,
     source: labonair_panel::DiffSource,
     target: Option<String>,
-) -> Result<labonair_panel::ProjectDiffRequest, String> {
-    let repo_root = git.repo_root(root, session.clone()).await?;
+) -> Result<labonair_panel::ProjectDiffRequest, CommandError> {
+    if !git
+        .is_repo(root.clone(), session.clone())
+        .await
+        .map_err(CommandError::failed)?
+    {
+        return Err(CommandError::unavailable(
+            "the active workspace is not a Git repository",
+        ));
+    }
+    let repo_root = git
+        .repo_root(root, session.clone())
+        .await
+        .map_err(CommandError::failed)?;
     let state = git
         .workspace_state(repo_root.clone(), session.clone())
-        .await?;
+        .await
+        .map_err(CommandError::failed)?;
     let mut files = editor_git_files(&state);
     match source {
         labonair_panel::DiffSource::Staged => files.retain(|file| file.staged),
@@ -457,28 +478,33 @@ fn editor_git_files(
     files
 }
 
-/// One open SSH terminal tab: its backend session id, the host it targets and
-/// the [`RemoteFeed`] used to push remote output / signal disconnects.
+/// Yields whether a worker thread attached a hosted session.
+pub(crate) type AttachOutcome = tokio::sync::oneshot::Receiver<Result<(), String>>;
+
+/// A registry session for a host session that is still being attached.
+pub(crate) struct AdoptedSession {
+    pub session_id: SessionId,
+    pub handle: SessionHandle,
+    pub scrollback_id: String,
+    pub attached: AttachOutcome,
+}
+
+/// A freshly created SSH session about to be shown in a terminal pane.
+pub(crate) struct SshPaneSession {
+    pub(crate) host_id: String,
+    pub(crate) ssh_id: String,
+    pub(crate) session_id: SessionId,
+    pub(crate) feed: RemoteFeed,
+    pub(crate) handle: SessionHandle,
+}
+
+/// The SSH connection behind a terminal pane.
 pub(crate) struct SshTab {
     pub(crate) ssh_id: String,
     pub(crate) host_id: String,
-    pub(crate) feed: RemoteFeed,
     pub(crate) tab_id: u64,
     /// The terminal pane showing this session.
     pub(crate) pane_id: PaneId,
-}
-
-struct WorkspaceSshEventSink(RemoteFeed);
-
-impl SshEventSink for WorkspaceSshEventSink {
-    fn send(&self, event: SshSessionEvent) -> Result<(), String> {
-        match event {
-            SshSessionEvent::Output { data } => {
-                self.0.feed(data.as_bytes());
-                Ok(())
-            }
-        }
-    }
 }
 
 /// A tab-lifecycle request from the MCP bridge (`labonair-mcp-server`), queued
@@ -500,6 +526,33 @@ enum McpTabOp {
     },
 }
 
+/// Why no session can be created while the server is down (ADR 0007).
+const SERVER_STOPPED_REASON: &str =
+    "The Labonair server is stopped. Start it again from the workspace or in Settings > Sessions & Host.";
+
+/// Tell the user that a session could not be created because the host server
+/// could not be started or reached (`what` says which session; `err` is the
+/// reason).
+fn report_session_host_unavailable(
+    what: &'static str,
+    source: &'static str,
+    err: String,
+    cx: &mut App,
+) {
+    labonair_notifications::notification_center(cx).update(cx, |center, cx| {
+        center.push(
+            labonair_notifications::Notification::problem(
+                &crate::problems::BACKGROUND_SESSION_HOST_UNAVAILABLE,
+                what,
+            )
+            .source(source)
+            .details(err)
+            .dedupe_key("terminal:session-host-unavailable"),
+            cx,
+        );
+    });
+}
+
 /// Title for an SSH terminal tab, annotated with the jump route (outermost
 /// hop first): `host  ⇢ a › b`, or `host  ⇢ N hops` for three or more.
 fn ssh_route_title(host_label: &str, route: &[String]) -> String {
@@ -511,148 +564,8 @@ fn ssh_route_title(host_label: &str, route: &[String]) -> String {
     }
 }
 
-/// Small action button for the SSH loading screen: the shared `button()`
-/// primitive — `Action` for the primary choice, `Outlined` otherwise. Callers
-/// add `.on_click(..)`.
-fn loading_btn(
-    id: &'static str,
-    label: impl Into<gpui::SharedString>,
-    c: Palette,
-    primary: bool,
-) -> gpui::Stateful<gpui::Div> {
-    let variant = if primary {
-        ButtonVariant::Action
-    } else {
-        ButtonVariant::Outlined
-    };
-    labonair_ui_kit::button(id, c, variant, ButtonSize::Xs).child(label.into())
-}
-
-/// A blocking prompt raised mid-connect by the SSH backend.
-enum SshPrompt {
-    Trust {
-        ssh_id: String,
-        prompt_request_id: Option<labonair_ssh::PromptRequestId>,
-    },
-    Password {
-        ssh_id: String,
-        buffer: String,
-    },
-    Passphrase {
-        ssh_id: String,
-        buffer: String,
-    },
-    /// Prompt raised by a jump hop; answered via `answer_prompt` (R12 J5b).
-    Hop {
-        ssh_id: String,
-        pending: labonair_ssh::PendingPrompt,
-        buffer: String,
-    },
-}
-
-impl SshPrompt {
-    fn ssh_id(&self) -> &str {
-        match self {
-            SshPrompt::Trust { ssh_id, .. }
-            | SshPrompt::Password { ssh_id, .. }
-            | SshPrompt::Passphrase { ssh_id, .. }
-            | SshPrompt::Hop { ssh_id, .. } => ssh_id,
-        }
-    }
-
-    /// Text buffer for secret prompts (None for trust prompts).
-    fn buffer_mut(&mut self) -> Option<&mut String> {
-        match self {
-            SshPrompt::Password { buffer, .. } | SshPrompt::Passphrase { buffer, .. } => {
-                Some(buffer)
-            }
-            SshPrompt::Hop {
-                pending, buffer, ..
-            } if !matches!(pending.kind, labonair_ssh::PromptKind::HostKey { .. }) => Some(buffer),
-            _ => None,
-        }
-    }
-
-    fn buffer_len(&self) -> Option<usize> {
-        match self {
-            SshPrompt::Password { buffer, .. } | SshPrompt::Passphrase { buffer, .. } => {
-                Some(buffer.chars().count())
-            }
-            SshPrompt::Hop {
-                pending, buffer, ..
-            } if !matches!(pending.kind, labonair_ssh::PromptKind::HostKey { .. }) => {
-                Some(buffer.chars().count())
-            }
-            _ => None,
-        }
-    }
-}
-
-/// Whether a forward's state change should pop the prompt dialog: only for
-/// forwards the user started, and only for a prompt not already seen.
-pub(crate) fn should_auto_prompt(
-    user_started: bool,
-    previous: Option<&labonair_ssh::ForwardState>,
-    new: &labonair_ssh::ForwardState,
-) -> bool {
-    use labonair_ssh::ForwardState::AwaitingInput;
-    let AwaitingInput(now) = new else {
-        return false;
-    };
-    user_started
-        && !matches!(previous, Some(AwaitingInput(before)) if before.request_id == now.request_id)
-}
-
-/// Card title for a hop prompt: `Hop {index}/{total}: {label}: {what}`.
-fn hop_title(hop: Option<&labonair_ssh::HopInfo>, what: &str) -> String {
-    match hop {
-        Some(h) => format!("Hop {}/{}: {}: {what}", h.index, h.total, h.label),
-        None => what.to_string(),
-    }
-}
-
-/// Builds the answer for a hop prompt; `submit == false` is Esc/Reject.
-fn hop_answer(
-    kind: &labonair_ssh::PromptKind,
-    buffer: String,
-    submit: bool,
-) -> labonair_ssh::PromptAnswer {
-    use labonair_ssh::{PromptAnswer, PromptKind};
-    match kind {
-        PromptKind::HostKey { .. } => PromptAnswer::Trust(submit),
-        _ => PromptAnswer::Secret(submit.then_some(buffer)),
-    }
-}
-
 /// Interval for syncing terminal cwd/title into their tab labels.
 const META_SYNC_INTERVAL: Duration = Duration::from_millis(400);
-
-/// How often the session snapshot is re-written while the app runs (T14-001).
-const SESSION_SAVE_INTERVAL: Duration = Duration::from_secs(30);
-
-struct ScrollbackCapture {
-    session_id: String,
-    ansi: String,
-    max_bytes: Option<usize>,
-}
-
-struct SessionCapture {
-    snapshot: crate::session_v3::SpacesSnapshotV3,
-    scrollbacks: Vec<ScrollbackCapture>,
-}
-
-fn persist_scrollback_captures(data_dir: &Path, captures: Vec<ScrollbackCapture>) {
-    for capture in captures {
-        if let Err(error) = labonair_terminal::scrollback::save(
-            data_dir,
-            &capture.session_id,
-            &capture.ansi,
-            capture.max_bytes,
-        ) {
-            tracing::warn!(session = %capture.session_id, %error, "persisting scrollback failed");
-        }
-    }
-}
 
 /// The new-tab dropdown's two host submenus.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -702,8 +615,16 @@ fn local_terminal_environment(mut environment: Vec<(String, String)>) -> Vec<(St
     let Ok(executable) = std::env::current_exe() else {
         return environment;
     };
-    let Some(binary_dir) = executable.parent() else {
+    let Some(exe_dir) = executable.parent() else {
         return environment;
+    };
+    // A packaged app keeps the `labonair` command (a link to the CLI) apart
+    // from its own GUI executable of the same name.
+    let bundled = exe_dir.join("../Resources/bin");
+    let binary_dir = if bundled.join("labonair").exists() {
+        bundled
+    } else {
+        exe_dir.to_path_buf()
     };
     let binary_dir = binary_dir.to_string_lossy().into_owned();
     let old_path = environment
@@ -790,131 +711,107 @@ impl Render for DragGhost {
 pub(crate) struct PaneEntry {
     pub(crate) session_id: SessionId,
     pub(crate) view: Entity<TerminalView>,
-    /// Stable UUID keying this pane's persisted scrollback file (T14-002).
+    /// Stable UUID keying this pane's persisted scrollback file.
     pub(crate) scrollback_id: String,
 }
 
-/// A remote file staged into a local temp copy for editing (T08-001). Keyed
-/// by the editor tab id; the temp file is uploaded back on save and removed
-/// when the tab closes.
-struct RemoteEdit {
-    session_id: String,
-    remote_path: String,
-    temp_path: String,
-    /// Last-seen dirty flag — a `true → false` transition means the editor
-    /// just saved, so the temp copy is pushed back to the host.
-    dirty: bool,
-}
-
-/// A file-open request queued by an [`SftpView`], drained in `render` where a
-/// `&mut Window` is available.
+/// A remote edit queued until its temporary file is ready to open in a Window.
 enum PendingOpen {
-    Local(String),
     RemoteEdit {
         session_id: String,
         remote_path: String,
         host_id: String,
         temp_path: String,
+        opened: RemoteEditOpenAck,
     },
-    /// Open/focus an SSH terminal tab (SFTP remote pane's `>_ Term` action).
-    SshTab(String),
-    /// Open a new local terminal tab rooted at a directory (SFTP local
-    /// pane's "Open Terminal Here" context action).
-    LocalTerminal(String),
 }
 
-/// Events emitted by the workspace for actions owned by another surface.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum WorkspaceEvent {
-    /// Ask the application shell to present the native project-folder picker,
-    /// re-rooting the *current* space.
-    OpenProject,
-    /// Ask the application shell to present the native project-folder picker
-    /// for a *new* space (T20-008 Spaces) — the current space's identity is
-    /// left untouched.
-    NewProjectSpace,
-    /// Ask the application shell to open Settings on the Hosts page.
-    OpenHosts,
-    /// Ask the application shell to open the palette's language page for the
-    /// active editor.
-    OpenLanguagePicker,
-    /// Ask the application shell to present the port-forward editor modal.
-    OpenForwardEditor {
-        host_id: Option<String>,
-        quick: Option<labonair_forwards::QuickSpec>,
-        /// A saved forward to edit; saving upserts by its id.
-        edit: Option<labonair_forwards::SavedForward>,
-    },
-    /// The DiffView cursor moved into this repo-relative file; the Source
-    /// Control panel selects the matching entry.
-    DiffCursorFile(String),
-    /// Ask the shell to open the forwards popover (or the editor when there
-    /// are no forwards).
-    ManageForwards,
-    /// Ask the shell to present the prompt dialog of an `AwaitingInput` forward.
-    OpenForwardPrompt(labonair_ssh::ForwardId),
-    /// Ask the shell to open `See / Manage Terminals`.
-    ManageTerminals,
-    /// The quit confirmation was accepted: the shell finishes the quit (saves
-    /// the window geometry, flushes settings) and exits. With `stop_all` the
-    /// background host is stopped first.
-    QuitConfirmed { stop_all: bool },
+pub(crate) enum SftpOpen {
+    Ready(u64, PaneId),
+    Pending(labonair_workspace_storage::TabId),
+}
+
+/// What the user asked to end.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum QuitKind {
+    /// The window's close button.
+    Window,
+    /// `Quit Labonair`.
+    App,
+    /// `Terminal: Quit and Stop All Sessions`.
+    StopAll,
+    /// Quit and relaunch the installed update.
+    Restart,
+}
+
+#[derive(Clone)]
+struct ClosedTab {
+    kind: PaneKind,
+    data: TabData,
+    custom_title: Option<String>,
+    pinned: bool,
 }
 
 /// The tabbed, split-pane workspace shell.
 pub struct Workspace {
+    daemon_services: DaemonServices,
     pub(crate) context: context::WorkspaceContext,
     pub(crate) registry: Arc<TerminalRegistry>,
     automation_events: labonair_automation_core::EventHub,
     pub(crate) tabs: Entity<TabStore>,
-    /// Named, switchable groups of tabs (T20-008 Spaces). Exactly one is
+    closed_tabs: VecDeque<ClosedTab>,
+    /// Named, switchable groups of tabs. Exactly one is
     /// visible in the tab strip at a time; the others' tabs are simply not
     /// the ones `TabStore` currently reports — their sessions/views stay
     /// alive in `layouts`/`panes`/`editors`/etc. unchanged.
     pub(crate) spaces: Entity<SpaceStore>,
-    /// Workspace owner persistence and the current short-lived Space lease.
-    shared_storage: Option<Arc<labonair_workspace_storage::WorkspaceStorage>>,
-    shared_lease: Option<labonair_workspace_storage::WorkspaceLease>,
-    shared_instance_id: labonair_workspace_storage::WorkspaceInstanceId,
-    shared_revision: u64,
+    /// Client of the session server's Workspace API (ADR 0007): the server
+    /// holds the Spaces and tabs, this window sends changes and applies pushes.
+    pub server_workspace: Entity<crate::server_workspace::ServerWorkspace>,
+    /// The held Space as of the last reconciliation with the server.
     shared_base: Option<labonair_workspace_storage::StoredSpace>,
-    pub(crate) shared_pane_ids: HashMap<PaneId, labonair_workspace_storage::PaneId>,
-    /// User or command assigned pane labels, persisted with the pane.
-    pub(crate) pane_labels: HashMap<PaneId, String>,
-    /// `input` to type verbatim once an SSH session (by id) is connected.
-    pub(crate) pending_input_ssh: HashMap<String, String>,
+    shared_sync: shared_workspace::SharedSync,
+    /// Per open tab: the stored pane tree it follows and the map between its
+    /// payload ids and this window's pane ids.
+    pub(crate) pane_sync: HashMap<u64, crate::shared_workspace::TabPanes>,
+    /// Which pane takes focus when the push of this window's own pane action
+    /// (split, close, move) is applied, by tab.
+    pub(crate) pane_focus_after_push: HashMap<u64, crate::pane_intents::PushFocus>,
+    /// Commands waiting for their pane split to arrive in the server's push.
+    pub(crate) awaited_pane_splits: HashMap<
+        labonair_workspace_storage::TabId,
+        VecDeque<crate::pane_commands::AwaitedPaneSplit>,
+    >,
+    /// A divider drag in this tab is in progress or just ended: its sizes are
+    /// sent to the server when the pointer is released.
+    pub(crate) resize_pending: Option<u64>,
     /// Saved tab to activate once the pending Space join lands.
     pending_shared_tab: Option<labonair_workspace_storage::TabId>,
     shared_unopened_tabs:
         HashMap<labonair_workspace_storage::SpaceId, Vec<labonair_workspace_storage::StoredTab>>,
+    /// Revision of each other Space's saved tabs last read from the server.
+    space_read_cache: HashMap<labonair_workspace_storage::SpaceId, u64>,
+    space_reads_inflight: std::collections::HashSet<labonair_workspace_storage::SpaceId>,
     pub(crate) shared_ready: bool,
-    shared_restore_enabled: bool,
     shared_release_started: bool,
-    /// Another window took over this window's Space after its lease lapsed
-    /// (ADR 0010); no writes until the user joins explicitly.
-    shared_taken_over: bool,
-    /// Set by `save_session_soon`: local state changed, capture it promptly.
-    shared_dirty: std::cell::Cell<bool>,
+    /// The startup claim's active tab is being read.
+    shared_bootstrapping: bool,
+    /// A Space join/create/leave is running on the server.
     shared_transition_pending: bool,
     pending_shared_bootstrap: Option<shared_workspace::BootstrapState>,
     pending_shared_error: Option<String>,
-    /// Notification offering `Retry` after a failed startup bootstrap.
-    shared_retry_offered: Option<u64>,
-    /// A user-triggered retry bootstrap is in flight (guards repeat spawns).
-    shared_retry_inflight: bool,
-    pending_shared_space: Option<(
-        labonair_workspace_storage::StoredSpace,
-        Vec<labonair_workspace_storage::SpaceSummary>,
-        bool,
-        bool,
-    )>,
+    /// Notification offering `Retry` after the session server became unreachable.
     pending_shared_join: Option<shared_workspace::JoinState>,
     /// The background host's session list for the restore pass about to run
-    /// (ADR 0025): fetched once, off the UI thread, by
+    /// (ADR 0006): fetched once, off the UI thread, by
     /// `apply_pending_shared_state`, read by every restored hosted pane and
     /// cleared afterwards. `None` = not fetched: panes replay.
-    restore_alive: Option<Vec<labonair_terminal::BackgroundSession>>,
+    pub(crate) restore_alive: Option<Vec<labonair_terminal::BackgroundSession>>,
     restore_alive_inflight: bool,
+    /// The SSH half of `restore_alive`, fetched by the same pass.
+    pub(crate) restore_alive_ssh: Vec<labonair_terminal::HostedSshSession>,
+    /// Host sessions a tab is being opened for; no sweep may end them.
+    pub(crate) attaching_sessions: std::collections::HashSet<u64>,
     /// Anchor position of the open Spaces popover, if any (mirrors
     /// `new_tab_menu`).
     pub(crate) spaces_menu: MenuSlot<gpui::Point<gpui::Pixels>>,
@@ -923,11 +820,8 @@ pub struct Workspace {
     /// Which spaces are collapsed in the Spaces popover / Tabs sidebar.
     /// Shared by both presentations — one data model, two views.
     pub(crate) collapsed_spaces: std::collections::HashSet<SpaceId>,
-    /// Space whose name is being edited inline: `(space id, buffer)`. Shares
-    /// `rename_focus`/`rename_blink` with tab-rename — only one hand-rolled
-    /// rename field is ever focused at a time (mutually exclusive with
-    /// `rename_tab`), same invariant `caret`'s own doc comment documents.
-    pub(crate) space_rename: Option<(SpaceId, String)>,
+    /// Space whose name is being edited in `rename_input`.
+    pub(crate) space_rename: Option<SpaceId>,
     /// MRU list of project folders opened via Spaces — independent of
     /// `spaces` itself so a closed Space's project is still one click away.
     pub(crate) recent_projects: recent_projects::RecentProjectsList,
@@ -937,47 +831,26 @@ pub struct Workspace {
     /// Anchor position of the Tabs sidebar's "New Space" dropdown (search +
     /// Recent Projects + New Space / Open Local Folder), if open.
     pub(crate) new_space_menu: MenuSlot<gpui::Point<gpui::Pixels>>,
-    /// Filter text typed into the New Space dropdown's search field.
-    pub(crate) new_space_search: String,
-    pub(crate) new_space_search_focus: FocusHandle,
-    pub(crate) new_space_search_blink: Entity<BlinkCursor>,
+    /// Filter field of the New Space dropdown.
+    pub(crate) new_space_search: Entity<InputState>,
     pub(crate) theme: Entity<ThemeStore>,
     pub(crate) background: BackgroundHost,
     /// Split-pane tree per `Workspace` tab id — survives tab switches so the
     /// layout is never lost.
     pub(crate) layouts: HashMap<u64, WorkspaceLayout>,
-    /// Content view + session per pane id (pane ids are process-unique).
-    pub(crate) panes: HashMap<PaneId, PaneEntry>,
-    /// Coding agent currently in the foreground of a terminal pane.
-    pub(crate) agents: HashMap<PaneId, agent_integration::AgentPane>,
+    /// Everything each pane owns, by pane id (pane ids are process-unique).
+    pub(crate) panes: Panes,
     pub(crate) agent_keep_awake: labonair_power::KeepAwakeController,
     pub(crate) agent_dock_badge: labonair_notifications::DockBadge,
     pub(crate) agent_keep_awake_until: Option<Instant>,
     pub(crate) agent_notification_targets: HashMap<u64, PaneId>,
-    /// Clear name of each pane's foreground program (pane header title).
-    pub(crate) program_names: HashMap<PaneId, &'static str>,
-    foreground_names: HashMap<PaneId, Option<String>>,
-    /// Kind / title / dirty metadata of every pane (the pure half of the
-    /// `PaneId`-keyed store; the views live in the maps below).
-    pub(crate) pane_meta: crate::pane_kind::PaneMetaStore,
-    /// Per-pane Explorer follow/pin override (runtime only; default comes from
-    /// the space kind, see `context::resolve_explorer_root`).
-    pub(crate) explorer_modes: HashMap<PaneId, context::ExplorerMode>,
     /// Last Explorer target a following pane reported, kept for panes that
     /// have no live cwd (editors).
     explorer_sticky: std::cell::RefCell<Option<context::ExplorerTarget>>,
-    /// Directory a non-terminal pane (editor, diff, git graph, preview) was
-    /// opened from. Set once when the pane is created and never follows
-    /// anything afterwards; `active_cwd` reports it for such panes so the
-    /// breadcrumb, Explorer and Git surfaces keep the path of the context
-    /// the pane came from.
-    pub(crate) pane_anchors: HashMap<PaneId, String>,
     /// Last local cwd/anchor seen, for focused panes that have neither
-    /// (keymap, SFTP): Git and file surfaces keep their root instead of
+    /// (SFTP): Git and file surfaces keep their root instead of
     /// going blank.
     cwd_sticky: std::cell::RefCell<Option<String>>,
-    /// Editor panes that are not the first pane of their document.
-    pub(crate) editor_aliases: HashMap<PaneId, crate::pane_items::EditorBinding>,
     /// Per-tab zoom overlay (runtime only).
     pub(crate) zoom: crate::zoom::ZoomState,
     /// The pane created by the last split: the only one that fades in (the
@@ -994,52 +867,39 @@ pub struct Workspace {
     pub(crate) pane_area: std::rc::Rc<std::cell::Cell<Option<gpui::Bounds<gpui::Pixels>>>>,
     /// Editor view per `Editor` tab id.
     pub(crate) editors: HashMap<u64, Entity<EditorView>>,
-    /// Editor tab whose Editor-owned project search session is currently shown.
-    /// This stays pinned while opening results changes the active tab.
-    pub(crate) project_search_owner: Option<u64>,
-    /// The cancellable operation handle for the Editor-owned project search.
-    /// Query/result/status state remains inside the search owner Editor entity.
-    pub(crate) project_search_task: Option<Task<()>>,
-    /// SFTP browser view per `Sftp` tab id (T08-001).
-    pub(crate) sftp_views: HashMap<u64, Entity<SftpView>>,
     /// The shared commit-graph view, lazily created for the `GitGraph` tab.
     pub(crate) git_graph: Option<Entity<GitGraphView>>,
-    /// The keymap-management view, lazily created for the single `Keymap` tab.
-    /// `labonair-keymap-ui` owns its rendering; the workspace owns its tab
-    /// lifecycle (mirrors `git_graph`).
-    pub(crate) keymap: Option<Entity<KeymapManagementView>>,
     /// The onboarding page and its focus handle for the single `Onboarding`
     /// tab. The shell supplies the view (the workspace must not depend on the
     /// onboarding crate); the workspace owns the tab lifecycle.
     pub(crate) onboarding: Option<(gpui::AnyView, FocusHandle)>,
-    /// The host-management view for the single `Hosts` tab. Unlike `keymap`,
-    /// this is never `None`: the composition root constructs it eagerly
+    /// The host-management view for Settings. The composition root constructs it eagerly
     /// because it also serves as the live host-data hub (tunnel status,
     /// picker rows) via `host_view`, independent of whether its tab is open.
     pub(crate) hosts: Entity<HostManagerView>,
     /// The single workspace Diff item, lazily created for the `Diff` tab.
-    /// Source Control and the Git Graph emit a `ProjectDiffRequest`; this view
-    /// is re-pointed (working tree ↔ commit) rather than duplicated.
-    pub(crate) project_diff: Option<Entity<crate::views::project_diff::ProjectDiffView>>,
+    /// Git commands re-point this view (working tree ↔ commit) rather than
+    /// opening duplicate Diff tabs.
+    pub(crate) project_diff: Option<Entity<labonair_panel_scm::project_diff::ProjectDiffView>>,
+    project_diff_host_id: Option<String>,
+    project_diff_target: Option<crate::git_diff_commands::GitCommandTarget>,
     /// File marked by "Select for Compare" (absolute path).
     diff_compare_mark: Option<String>,
-    /// Panel-type registry (T17-001) — populated once by
-    /// `labonair_shell::register_builtin_panels`. The shell's dock rendering
-    /// and status-bar toggles read it instead of a hard-coded `enum`. T17-002
-    /// replaces the shell's ad-hoc per-side slot state with a real `Dock` that
-    /// will also hang off the `Workspace`.
+    /// Panel-type registry — populated once by
+    /// the shell. The shell's dock rendering
+    /// and status-bar toggles read it instead of a hard-coded `enum`.
     pub(crate) panel_registry: labonair_panel::PanelRegistry,
-    /// Status-bar item registry (T17-003) — populated once by
+    /// Status-bar item registry — populated once by
     /// `labonair_shell::register_builtin_status_items`. The `StatusBar`
     /// component reads it instead of a hard-coded `render_bar_item` match.
     pub(crate) status_item_registry: labonair_panel::StatusItemRegistry,
-    /// Debounce for [`Workspace::persist_docks`].
-    pub(crate) last_dock_save: Option<std::time::Instant>,
+    /// Pending trailing write of [`Workspace::persist_docks`].
+    pub(crate) dock_save: Option<gpui::Task<()>>,
     /// Primary dock edge used when a panel has no current membership.
     pub(crate) primary_dock_position: labonair_panel::DockPosition,
-    /// The three edge docks (T17-002). Empty at construction; populated by
+    /// The three edge docks. Empty at construction; populated by
     /// [`Workspace::init_docks`] once the shell has registered the builtin
-    /// panels. Replaces the shell's former ad-hoc `left_slot`/`right_slot`.
+    /// panels.
     pub(crate) left_dock: crate::dock::Dock,
     pub(crate) right_dock: crate::dock::Dock,
     pub(crate) bottom_dock: crate::dock::Dock,
@@ -1048,35 +908,26 @@ pub struct Workspace {
     /// `"sidebar"`. Set once by [`Workspace::init_docks`].
     pub(crate) tabs_panel: Option<labonair_panel::AnyPanelHandle>,
     /// Titlebar duties lent by the composition root, used while the tabs live
-    /// in the sidebar (ADR 0050).
+    /// in the sidebar (ADR 0002).
     pub(crate) window_chrome: Option<crate::window_corner::WindowChrome>,
+    pub(crate) pane_registry: crate::pane_registry::PaneRegistry,
     /// This frame's window-controls inset; `None` while the titlebar is shown.
     pub(crate) corner: Option<crate::window_corner::CornerInset>,
-    /// SFTP session id per `Sftp` tab id — kept alongside the view so the
-    /// session can be torn down from `retire_tab` (which has no `cx`).
-    pub(crate) sftp_sessions: HashMap<u64, String>,
-    /// Active remote-edit temp copies, keyed by editor tab id.
-    pub(crate) remote_edits: HashMap<u64, RemoteEdit>,
+    pub(crate) remote_edits: Entity<RemoteEdits>,
     /// SFTP tabs queued by the host manager, drained in `render`.
     pub(crate) pending_sftp: Vec<String>,
     /// File-open requests queued by SFTP views, drained in `render`.
     pub(crate) pending_open: Vec<PendingOpen>,
-    /// Tab id whose close is awaiting unsaved-changes confirmation.
-    pub(crate) confirm_close: Option<u64>,
-    /// Pane being closed by an explicit `Detach` (keeps its hosted session).
-    pub(crate) detaching_pane: Option<PaneId>,
-    /// The "background sessions found" notification of this start, offered
-    /// once (ADR 0026).
-    orphans_offered: Option<u64>,
-    /// The open `Restart background host?` confirmation notification.
-    host_restart_offered: Option<u64>,
-    /// Remaining tabs in a confirmed close-left/right/others/all operation.
-    pub(crate) pending_close: VecDeque<u64>,
+    /// Closes waiting for an answer. The front one owns the open close
+    /// dialog; the others follow in order.
+    pub(crate) pending_close: VecDeque<crate::close_commands::PendingClose>,
     /// Set while `close_space` is confirming the tabs of that Space: accepted
     /// tabs are not closed one by one, the Space is left as a whole afterwards.
-    closing_space: Option<SpaceId>,
+    pub(crate) closing_space: Option<SpaceId>,
     /// The open quit confirmation (`None` = not asking).
-    pending_quit: Option<crate::session_lifecycle::QuitPrompt>,
+    pending_quit: Option<QuitKind>,
+    /// A terminal host command waiting for the user's confirmation.
+    pub(crate) pending_host_confirmation: Option<host_sessions::PendingHostConfirmation>,
     /// Open tab context menu: `(tab id, anchor position)`.
     pub(crate) context_menu: MenuSlot<(u64, gpui::Point<gpui::Pixels>)>,
     /// Anchor position of the open "+" new-tab dropdown, if any.
@@ -1091,32 +942,27 @@ pub struct Workspace {
     /// Held here (not as pure `:hover` state) so the two flyouts are mutually
     /// exclusive and can't overlap. Only meaningful while `new_tab_menu`.
     pub(crate) new_tab_submenu: Option<NewTabSubmenu>,
-    /// Tab whose title is being edited inline: `(tab id, buffer)`.
-    pub(crate) rename_tab: Option<(u64, String)>,
-    pub(crate) rename_focus: FocusHandle,
-    pub(crate) rename_blink: Entity<BlinkCursor>,
-    pub(crate) _rename_blink_subs: Vec<Subscription>,
+    /// Tab whose title is being edited in `rename_input`.
+    pub(crate) rename_tab: Option<u64>,
+    /// The one inline name field: a tab and a Space are never renamed at once.
+    pub(crate) rename_input: Entity<InputState>,
+    _input_subs: [Subscription; 2],
     pub(crate) focus_handle: FocusHandle,
     /// Cached active-terminal preview URL. Statusbar `is_empty` and render
     /// both read this value, so terminal grid-to-text conversion happens at
     /// most once per metadata refresh rather than twice per statusbar pass.
     pub(crate) preview_url_cache: Option<Option<String>>,
     pub(crate) _meta_sync: Task<()>,
+    /// Panes whose lost session is resumed on the next render (needs a window).
+    pub(crate) pending_resume: Vec<PaneId>,
+    /// A server reconnect was requested for the pending resumes.
+    pub(crate) resume_waits_for_server: bool,
 
-    // ── SSH (T07-001) ──────────────────────────────────────────────────────
     pub(crate) ssh: Arc<dyn SshConnectionService>,
-    pub(crate) ssh_pty: Arc<dyn SshPtyService>,
     pub(crate) ssh_remote: Arc<dyn SshRemoteCommandService>,
-    pub(crate) ssh_remote_file: Arc<dyn SshRemoteFileService>,
-    pub(crate) ssh_forwards: Arc<dyn SshForwardService>,
-    forward_attachments: crate::forward_attachments::ForwardAttachments,
-    /// Snapshot of the forward engine's `list()`, refreshed on revision change.
-    forwards: Vec<labonair_ssh::ForwardInfo>,
-    /// Forwards the user started in this workspace; only these auto-open the
-    /// prompt dialog when they enter `AwaitingInput`.
-    user_started_forwards: std::collections::HashSet<labonair_ssh::ForwardId>,
-    /// Open forward notification per forward (dismissed on recovery/replace).
-    forward_notices: HashMap<labonair_ssh::ForwardId, u64>,
+    port_forwards: Entity<PortForwards>,
+    pub(crate) ssh_connect: Entity<SshConnect>,
+    pub(crate) project_search: ProjectSearch,
     pub(crate) sftp_session: Arc<dyn SftpSessionService>,
     pub(crate) sftp_browser: Arc<dyn SftpBrowserService>,
     pub(crate) git: Arc<dyn GitService>,
@@ -1127,6 +973,8 @@ pub struct Workspace {
     /// stores only the injected handle; process/document state stays in the
     /// editor capability.
     pub(crate) editor_language_services: Arc<LanguageServiceRuntime>,
+    pub(crate) language_servers: LanguageServers,
+    pub(crate) project_trust: project_trust::ProjectTrust,
     /// Shared typed projection of diagnostics from the open Editor buffers.
     pub(crate) editor_diagnostics: HashMap<SpaceId, ProjectDiagnosticRegistry>,
     pub(crate) git_graph_service: Arc<dyn GitGraphService>,
@@ -1134,53 +982,26 @@ pub struct Workspace {
     pub(crate) mcp_tab_operations: Arc<dyn McpTabOperationService>,
     pub(crate) tokio: TokioHandle,
     pub(crate) host_view: HostView,
-    /// Live SSH terminal tabs, keyed by registry session id.
-    pub(crate) ssh_tabs: HashMap<SessionId, SshTab>,
     /// Host ids queued by the host manager for connection, drained in `render`
     /// (where a `&mut Window` is available).
     pub(crate) pending_connect: Vec<String>,
-    /// One-off jump routes by SSH session id (`Open SSH via…`); consulted on
-    /// every (re)connect of that tab and never persisted.
-    route_overrides: HashMap<String, Vec<String>>,
-    /// The active connect prompt (trust / password / passphrase), if any.
-    pub(crate) ssh_prompt: Option<SshPrompt>,
-    /// Loading screen whose `Restart host` awaits confirmation: `(ssh_id, session count)`.
-    host_restart_confirm: Option<(String, Option<usize>)>,
-    pub(crate) prompt_focus: FocusHandle,
     pub(crate) prompt_shown: bool,
-    /// Per-session connection state machine + stage progress + live log,
-    /// driving the full-pane `SshLoadingScreen` (T16-015).
-    pub(crate) ssh_connection: Entity<ConnectionStatusStore>,
-    /// Tab ids the loading screen asked to close (needs `&mut Window`).
-    pub(crate) pending_tab_close: Vec<u64>,
-    /// Injected SSH connection-event source → UI bridge (T17-008). The source
+    /// Injected SSH connection-event source → UI bridge. The source
     /// owns transport translation; Workspace receives typed events only.
     pub(crate) _ssh_event_bridge: Entity<SshEventBridge>,
     /// Injected MCP event source → UI bridge. MCP requests and activity are
     /// delivered separately from the SSH connection lifecycle.
     pub(crate) _mcp_event_bridge: Entity<McpEventBridge>,
-    /// Periodic tunnel-liveness refresh (state poll, not event-driven).
-    pub(crate) _ssh_poll: Task<()>,
-    /// Periodic session-snapshot writer (T14-001) — covers force-quit; the
+    /// Periodic session-snapshot writer — covers force-quit; the
     /// window-close hook in `AppShell` covers the normal path.
-    pub(crate) _session_save: Task<()>,
-
-    // ── SFTP transfer requests (R01-003) ──────────────────────────────────
     pub(crate) transfer_service: Arc<dyn TransferService>,
 
-    // ── MCP bridge (T11-005) ──────────────────────────────────────────────
     /// Tab open/close requests from the MCP bridge, drained in `render`.
     pub(crate) pending_mcp: Vec<McpTabOp>,
     /// Client-side mirror of the bridge's per-tab agent-access grants
-    /// (T11-006) — shared with the header badge in `AppShell`.
+    /// — shared with the header badge in `AppShell`.
     pub(crate) agent_access: Entity<AgentAccessStore>,
 
-    // ── Snippets (T12-001) ────────────────────────────────────────────────
-    /// Snippet commands waiting to be typed into a freshly-opened SSH tab
-    /// once its session is established, keyed by `ssh_id`.
-    pub(crate) pending_snippet_ssh: HashMap<String, String>,
-
-    // ── Project settings (T19-003) ──────────────────────────────────────
     /// Signature of the rejected project-settings keys already reported for
     /// the current explicit project transition. This is only notification
     /// deduplication; project settings are synchronized by transitions, never
@@ -1188,105 +1009,139 @@ pub struct Workspace {
     pub(crate) last_project_settings_rejection_signature: Option<String>,
 }
 
+/// Where a [`Workspace`] keeps its state. Injected so tests never touch the
+/// user's directories.
+#[derive(Clone, Debug)]
+pub struct WorkspaceDirs {
+    pub data: std::path::PathBuf,
+    pub config: std::path::PathBuf,
+}
+
+impl gpui::Global for WorkspaceDirs {}
+
+impl WorkspaceDirs {
+    /// The directories of the installed app.
+    pub fn user() -> Self {
+        Self {
+            data: labonair_filesystem::paths::data_dir(),
+            config: labonair_filesystem::paths::config_dir(),
+        }
+    }
+
+    pub(crate) fn data(cx: &App) -> std::path::PathBuf {
+        cx.try_global::<Self>()
+            .map_or_else(labonair_filesystem::paths::data_dir, |d| d.data.clone())
+    }
+
+    pub(crate) fn config(cx: &App) -> std::path::PathBuf {
+        cx.try_global::<Self>()
+            .map_or_else(labonair_filesystem::paths::config_dir, |d| d.config.clone())
+    }
+}
+
+/// Terminal registry, automation hub, background layer and async runtime a
+/// [`Workspace`] runs on.
+pub struct WorkspaceRuntime {
+    pub registry: Arc<TerminalRegistry>,
+    pub automation_events: labonair_automation_core::EventHub,
+    pub background: BackgroundHost,
+    pub tokio: TokioHandle,
+    pub dirs: WorkspaceDirs,
+}
+
+/// The capabilities a [`Workspace`] consumes, injected by the composition root.
+pub struct WorkspaceServices {
+    pub ssh: Arc<dyn SshConnectionService>,
+    pub ssh_remote: Arc<dyn SshRemoteCommandService>,
+    pub ssh_remote_file: Arc<dyn SshRemoteFileService>,
+    pub ssh_forwards: Arc<dyn SshForwardService>,
+    pub sftp_session: Arc<dyn SftpSessionService>,
+    pub sftp_browser: Arc<dyn SftpBrowserService>,
+    pub git: Arc<dyn GitService>,
+    pub git_graph_service: Arc<dyn GitGraphService>,
+    pub ssh_event_source: Arc<dyn SshEventSource>,
+    pub mcp_event_source: Arc<dyn McpEventSource>,
+    pub mcp_access: Arc<dyn McpSessionAccessService>,
+    pub mcp_tab_operations: Arc<dyn McpTabOperationService>,
+    pub transfer_service: Arc<dyn TransferService>,
+    pub daemon_services: DaemonServices,
+}
+
+/// Entities and the host contract a [`Workspace`] shares with other surfaces.
+pub struct WorkspaceShared {
+    pub theme: Entity<ThemeStore>,
+    pub agent_access: Entity<AgentAccessStore>,
+    pub host_view: HostView,
+    pub hosts: Entity<HostManagerView>,
+}
+
 impl EventEmitter<WorkspaceEvent> for Workspace {}
 
 impl Workspace {
-    /// Start Workspace-owned multi-process persistence without blocking the
-    /// GPUI foreground thread. The first render remains empty until the
-    /// atomic Space claim and migration complete.
-    pub fn start_shared_storage(&mut self, cx: &mut Context<Self>) {
-        self.start_shared_storage_inner(false, cx);
-    }
-
-    /// `Retry` on the "Shared Workspace unavailable" notification: re-run
-    /// the same bootstrap off the UI thread, then report the outcome.
-    pub(crate) fn retry_shared_storage(&mut self, cx: &mut Context<Self>) {
-        self.start_shared_storage_inner(true, cx);
-    }
-
-    fn start_shared_storage_inner(&mut self, retry: bool, cx: &mut Context<Self>) {
-        if self.shared_ready
-            || self.pending_shared_bootstrap.is_some()
-            || self.shared_retry_inflight
-        {
-            return;
-        }
-        self.shared_retry_inflight = retry;
-        let restore_enabled = GeneralSettings::try_get(cx)
-            .map(|settings| settings.session_restore())
-            .unwrap_or(false);
-        self.shared_restore_enabled = restore_enabled;
-        let data_dir = labonair_filesystem::paths::data_dir();
-        let instance_id = self.shared_instance_id;
-        let bootstrap = cx.background_executor().spawn(async move {
-            shared_workspace::bootstrap(data_dir, instance_id, restore_enabled)
-        });
-        cx.spawn(async move |this, cx| {
-            let result = bootstrap.await;
-            let _ = this.update(cx, |this, cx| {
-                this.shared_retry_inflight = false;
-                match result {
-                    Ok(state) => {
-                        this.pending_shared_bootstrap = Some(state);
-                        if retry {
-                            labonair_notifications::notification_center(cx).update(
-                                cx,
-                                |center, cx| {
-                                    center.push(
-                                        labonair_notifications::Notification::success(
-                                            "Shared Workspace connected",
-                                            "The shared state store is available again.",
-                                        )
-                                        .source("workspace"),
-                                        cx,
-                                    );
-                                },
-                            );
-                        }
-                    }
-                    Err(error) => this.pending_shared_error = Some(error),
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    #[allow(clippy::too_many_arguments)]
     pub fn new(
-        registry: Arc<TerminalRegistry>,
-        automation_events: labonair_automation_core::EventHub,
-        theme: Entity<ThemeStore>,
-        background: BackgroundHost,
-        ssh: Arc<dyn SshConnectionService>,
-        ssh_pty: Arc<dyn SshPtyService>,
-        ssh_remote: Arc<dyn SshRemoteCommandService>,
-        ssh_remote_file: Arc<dyn SshRemoteFileService>,
-        ssh_forwards: Arc<dyn SshForwardService>,
-        sftp_session: Arc<dyn SftpSessionService>,
-        sftp_browser: Arc<dyn SftpBrowserService>,
-        git: Arc<dyn GitService>,
-        git_graph_service: Arc<dyn GitGraphService>,
-        ssh_event_source: Arc<dyn SshEventSource>,
-        mcp_event_source: Arc<dyn McpEventSource>,
-        mcp_access: Arc<dyn McpSessionAccessService>,
-        mcp_tab_operations: Arc<dyn McpTabOperationService>,
-        transfer_service: Arc<dyn TransferService>,
-        tokio: TokioHandle,
-        agent_access: Entity<AgentAccessStore>,
-        host_view: HostView,
-        hosts: Entity<HostManagerView>,
+        runtime: WorkspaceRuntime,
+        services: WorkspaceServices,
+        shared: WorkspaceShared,
         restore: Option<crate::session_v3::SpacesSnapshotV3>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let WorkspaceRuntime {
+            registry,
+            automation_events,
+            background,
+            tokio,
+            dirs,
+        } = runtime;
+        let data_dir = dirs.data.clone();
+        cx.set_global(dirs);
+        let WorkspaceServices {
+            ssh,
+            ssh_remote,
+            ssh_remote_file,
+            ssh_forwards,
+            sftp_session,
+            sftp_browser,
+            git,
+            git_graph_service,
+            ssh_event_source,
+            mcp_event_source,
+            mcp_access,
+            mcp_tab_operations,
+            transfer_service,
+            daemon_services,
+        } = services;
+        let WorkspaceShared {
+            theme,
+            agent_access,
+            host_view,
+            hosts,
+        } = shared;
         let tabs = cx.new(|_| TabStore::new());
         let spaces = cx.new(|_| SpaceStore::new());
-        cx.observe(&tabs, |_, _, cx| cx.notify()).detach();
-        cx.observe(&spaces, |_, _, cx| cx.notify()).detach();
+        let server_workspace =
+            cx.new(|_| crate::server_workspace::ServerWorkspace::new(data_dir.clone()));
+        cx.observe(&tabs, |this, _, cx| {
+            this.save_session_soon(cx);
+            cx.notify()
+        })
+        .detach();
+        cx.observe(&spaces, |this, _, cx| {
+            this.sync_project_trust(cx);
+            this.save_session_soon(cx);
+            cx.notify()
+        })
+        .detach();
+        cx.subscribe(
+            &server_workspace,
+            |this, _, event: &crate::server_workspace::ServerWorkspaceEvent, cx| {
+                this.on_server_event(event, cx)
+            },
+        )
+        .detach();
         if cx.has_global::<labonair_settings::SettingsStore>() {
             cx.observe_global::<labonair_settings::SettingsStore>(|this, cx| {
-                this.sync_forward_policy(cx);
+                this.port_forwards.read(cx).sync_policy(cx);
                 cx.notify()
             })
             .detach();
@@ -1297,7 +1152,7 @@ impl Workspace {
             }
             // Keep the active space's "resume here" tab current live, so a
             // later `switch_space` away and back lands on the right tab
-            // without a separate save step (T20-008 Spaces).
+            // without a separate save step.
             let active_space = this.spaces.read(cx).active_id();
             let active_tab = this
                 .tabs
@@ -1321,7 +1176,7 @@ impl Workspace {
             }
         });
 
-        // SSH connection events → UI (T17-008): one injected source and one
+        // SSH connection events → UI: one injected source and one
         // foreground bridge. No backend event bus reaches Workspace.
         let ssh_event_bridge = {
             let workspace = cx.entity().downgrade();
@@ -1332,129 +1187,118 @@ impl Workspace {
             cx.new(|cx| McpEventBridge::new(mcp_event_source, workspace, cx))
         };
 
-        // tokio's watch receiver is executor-agnostic, so GPUI can await it directly.
-        let mut forwards_rx = ssh_forwards.revision();
-        let ssh_poll = cx.spawn(async move |this, cx| loop {
-            if this
-                .update(cx, |this, cx| this.refresh_active_tunnels(cx))
-                .is_err()
-            {
-                break;
+        let search_tokio = tokio.clone();
+        let ssh_connect =
+            cx.new(|cx| SshConnect::new(ssh.clone(), tokio.clone(), theme.clone(), cx));
+        cx.observe(&ssh_connect, |_, _, cx| cx.notify()).detach();
+        cx.subscribe(&ssh_connect, |this, _, event, cx| {
+            this.on_ssh_connect_event(event, cx)
+        })
+        .detach();
+        let remote_edits =
+            cx.new(|cx| RemoteEdits::new(ssh_remote_file.clone(), tokio.clone(), cx));
+        cx.subscribe(&remote_edits, |this, _, event, cx| match event {
+            RemoteEditEvent::Staged {
+                session_id,
+                remote_path,
+                host_id,
+                temp_path,
+                opened,
+            } => {
+                this.pending_open.push(PendingOpen::RemoteEdit {
+                    session_id: session_id.clone(),
+                    remote_path: remote_path.clone(),
+                    host_id: host_id.clone(),
+                    temp_path: temp_path.clone(),
+                    opened: opened.clone(),
+                });
+                cx.notify();
             }
-            // Err = sender dropped: stop instead of busy-looping.
-            if forwards_rx.changed().await.is_err() {
-                break;
-            }
-        });
+            RemoteEditEvent::Accepted { slot } => this.refresh_unsaved_markers(*slot, cx),
+        })
+        .detach();
+        let port_forwards =
+            cx.new(|cx| PortForwards::new(ssh_forwards, tokio.clone(), host_view.clone(), cx));
+        cx.observe(&port_forwards, |_, _, cx| cx.notify()).detach();
+        cx.subscribe(&port_forwards, |this, _, event, cx| {
+            this.on_port_forwards_event(event, cx)
+        })
+        .detach();
 
-        let session_save = cx.spawn(async move |this, cx| loop {
-            cx.background_executor().timer(SESSION_SAVE_INTERVAL).await;
-            if this
-                .update(cx, |this, cx| this.maybe_save_session(cx))
-                .is_err()
-            {
-                break;
-            }
-        });
-
-        let rename_focus = cx.focus_handle();
-        let rename_blink = cx.new(|_| BlinkCursor::new());
-        let mut _rename_blink_subs = vec![
-            cx.observe(&rename_blink, |_, _, cx| cx.notify()),
-            cx.on_focus(&rename_focus, window, |this, _w, cx| {
-                this.rename_blink.update(cx, |b, cx| b.start(cx));
-            }),
-            cx.on_blur(&rename_focus, window, |this, _w, cx| {
-                this.rename_blink.update(cx, |b, cx| b.stop(cx));
-                // Losing focus (click-away, popover dismissed, space switched)
-                // must end the rename the same way Enter would — otherwise the
-                // edit box is left stuck in-place until the app restarts,
-                // since nothing else ever clears `rename_tab`/`space_rename`.
-                if this.rename_tab.is_some() {
+        let rename_input = cx.new(|cx| InputState::new(window, cx));
+        let new_space_search =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Search projects\u{2026}"));
+        let _input_subs = [
+            cx.subscribe(&rename_input, |this, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
                     this.commit_tab_rename(cx);
-                }
-                if this.space_rename.is_some() {
                     this.commit_space_rename(cx);
                 }
             }),
+            cx.subscribe(
+                &new_space_search,
+                |this, _, event: &InputEvent, cx| match event {
+                    InputEvent::Change => cx.notify(),
+                    InputEvent::PressEnter { .. } => this.open_first_recent_match(cx),
+                    _ => {}
+                },
+            ),
         ];
-
-        let new_space_search_focus = cx.focus_handle();
-        let new_space_search_blink = cx.new(|_| BlinkCursor::new());
-        _rename_blink_subs.extend([
-            cx.observe(&new_space_search_blink, |_, _, cx| cx.notify()),
-            cx.on_focus(&new_space_search_focus, window, |this, _w, cx| {
-                this.new_space_search_blink.update(cx, |b, cx| b.start(cx));
-            }),
-            cx.on_blur(&new_space_search_focus, window, |this, _w, cx| {
-                this.new_space_search_blink.update(cx, |b, cx| b.stop(cx));
-            }),
-        ]);
 
         let editor_git_bridge = Arc::new(WorkspaceGitBridge::new(git.clone(), tokio.clone()));
         let editor_language_services = Arc::new(LanguageServiceRuntime::default());
         editor_language_services.set_tokio_handle(tokio.clone());
+        let language_servers =
+            LanguageServers::system(tokio.clone(), data_dir.join("trusted_projects.json"));
         let editor_diagnostics = HashMap::new();
         let mut this = Self {
+            daemon_services,
             registry,
             automation_events,
             tabs,
             spaces,
-            shared_storage: None,
-            shared_lease: None,
-            shared_instance_id: labonair_workspace_storage::WorkspaceInstanceId::new(),
-            shared_revision: 0,
+            server_workspace,
             shared_base: None,
-            shared_pane_ids: HashMap::new(),
-            pane_labels: HashMap::new(),
-            pending_input_ssh: HashMap::new(),
+            shared_sync: shared_workspace::SharedSync::default(),
+            pane_sync: HashMap::new(),
+            pane_focus_after_push: HashMap::new(),
+            awaited_pane_splits: HashMap::new(),
+            resize_pending: None,
             pending_shared_tab: None,
+            closed_tabs: VecDeque::new(),
             shared_unopened_tabs: HashMap::new(),
+            space_read_cache: HashMap::new(),
+            space_reads_inflight: std::collections::HashSet::new(),
             shared_ready: false,
-            shared_restore_enabled: false,
             shared_release_started: false,
-            shared_taken_over: false,
-            shared_dirty: std::cell::Cell::new(false),
+            shared_bootstrapping: false,
             shared_transition_pending: false,
             pending_shared_bootstrap: None,
             pending_shared_error: None,
-            shared_retry_offered: None,
-            shared_retry_inflight: false,
-            pending_shared_space: None,
             pending_shared_join: None,
             restore_alive: None,
             restore_alive_inflight: false,
+            restore_alive_ssh: Vec::new(),
+            attaching_sessions: Default::default(),
             spaces_menu: MenuSlot::new(),
             space_actions_menu: MenuSlot::new(),
             collapsed_spaces: std::collections::HashSet::new(),
             space_rename: None,
-            recent_projects: recent_projects::load(),
+            recent_projects: recent_projects::load(&data_dir),
             recent_projects_open: false,
             new_space_menu: MenuSlot::new(),
-            new_space_search: String::new(),
-            new_space_search_focus,
-            new_space_search_blink,
+            new_space_search,
             theme,
             background,
             layouts: HashMap::new(),
-            panes: HashMap::new(),
-            agents: HashMap::new(),
+            panes: Panes::default(),
             agent_keep_awake: labonair_power::KeepAwakeController::new(),
             agent_dock_badge: labonair_notifications::DockBadge::new(),
             agent_keep_awake_until: None,
             agent_notification_targets: HashMap::new(),
-            program_names: HashMap::new(),
-            foreground_names: HashMap::new(),
             editors: HashMap::new(),
-            project_search_owner: None,
-            project_search_task: None,
-            sftp_views: HashMap::new(),
-            pane_meta: crate::pane_kind::PaneMetaStore::new(),
-            explorer_modes: HashMap::new(),
             explorer_sticky: std::cell::RefCell::new(None),
-            pane_anchors: HashMap::new(),
             cwd_sticky: std::cell::RefCell::new(None),
-            editor_aliases: HashMap::new(),
             zoom: crate::zoom::ZoomState::default(),
             fresh_pane: None,
             pane_dnd: crate::pane_drop::PaneDnd::default(),
@@ -1462,33 +1306,34 @@ impl Workspace {
             tab_hover: crate::tab_hover::TabHover::default(),
             pane_area: std::rc::Rc::new(std::cell::Cell::new(None)),
             git_graph: None,
-            keymap: None,
             onboarding: None,
             hosts,
             project_diff: None,
+            project_diff_host_id: None,
+            project_diff_target: None,
             diff_compare_mark: None,
+            port_forwards,
+            ssh_connect,
+            project_search: ProjectSearch::new(search_tokio),
             panel_registry: labonair_panel::PanelRegistry::new(),
             status_item_registry: labonair_panel::StatusItemRegistry::new(),
             context: context::WorkspaceContext::standalone(),
-            last_dock_save: None,
+            dock_save: None,
             primary_dock_position: labonair_panel::DockPosition::Left,
             left_dock: crate::dock::Dock::new(labonair_panel::DockPosition::Left),
             right_dock: crate::dock::Dock::new(labonair_panel::DockPosition::Right),
             bottom_dock: crate::dock::Dock::new(labonair_panel::DockPosition::Bottom),
             tabs_panel: None,
             window_chrome: None,
+            pane_registry: Default::default(),
             corner: None,
-            sftp_sessions: HashMap::new(),
-            remote_edits: HashMap::new(),
+            remote_edits,
             pending_sftp: Vec::new(),
             pending_open: Vec::new(),
-            confirm_close: None,
-            detaching_pane: None,
-            orphans_offered: None,
-            host_restart_offered: None,
             pending_close: VecDeque::new(),
             closing_space: None,
             pending_quit: None,
+            pending_host_confirmation: None,
             context_menu: MenuSlot::new(),
             new_tab_menu: MenuSlot::new(),
             tab_strip: Default::default(),
@@ -1496,57 +1341,49 @@ impl Workspace {
             pane_motion: Default::default(),
             new_tab_submenu: None,
             rename_tab: None,
-            rename_focus,
-            rename_blink,
-            _rename_blink_subs,
+            rename_input,
+            _input_subs,
             focus_handle: cx.focus_handle(),
             preview_url_cache: None,
             _meta_sync: meta_sync,
-            _session_save: session_save,
+            pending_resume: Vec::new(),
+            resume_waits_for_server: false,
             git,
             editor_git_bridge,
             editor_language_services,
+            language_servers,
+            project_trust: project_trust::ProjectTrust::new(cx),
             editor_diagnostics,
             git_graph_service,
             mcp_access,
             mcp_tab_operations,
             ssh,
-            ssh_pty,
             ssh_remote,
-            ssh_remote_file,
-            ssh_forwards,
-            forward_attachments: Default::default(),
-            forwards: Vec::new(),
-            user_started_forwards: Default::default(),
-            forward_notices: Default::default(),
             sftp_session,
             sftp_browser,
             tokio,
             host_view,
-            ssh_tabs: HashMap::new(),
             pending_connect: Vec::new(),
-            route_overrides: HashMap::new(),
-            ssh_prompt: None,
-            host_restart_confirm: None,
-            prompt_focus: cx.focus_handle(),
             prompt_shown: false,
-            ssh_connection: cx.new(|_| ConnectionStatusStore::new()),
-            pending_tab_close: Vec::new(),
             _ssh_event_bridge: ssh_event_bridge,
             _mcp_event_bridge: mcp_event_bridge,
-            _ssh_poll: ssh_poll,
             transfer_service,
             pending_mcp: Vec::new(),
             agent_access,
-            pending_snippet_ssh: HashMap::new(),
             last_project_settings_rejection_signature: None,
         };
+        cx.on_app_quit(|this, cx| {
+            this.flush_docks(cx);
+            let servers = this.language_servers.shutdown_all();
+            async move {
+                let _ = servers.await;
+            }
+        })
+        .detach();
         cx.observe(&this.agent_access, |_, _, cx| cx.notify())
             .detach();
-        cx.observe(&this.ssh_connection, |_, _, cx| cx.notify())
-            .detach();
 
-        // Startup (T14-001 / T17-009 / T20-008 Spaces). A passed-in snapshot
+        // Startup. A passed-in snapshot
         // means session restore is on *and* a snapshot was found — replay
         // every space it carried, even if a space restores zero tabs (an
         // empty space is a valid state). With no snapshot, honour the
@@ -1601,7 +1438,7 @@ impl Workspace {
                 }
             }
         }
-        // Scrollback cleanup (T14-002): drop files for panes that no longer
+        // Scrollback cleanup: drop files for panes that no longer
         // exist plus anything past the retention window. Runs once on startup,
         // after restore has re-registered the panes it could bring back.
         this.cleanup_scrollback(cx);
@@ -1633,28 +1470,6 @@ impl Workspace {
                     cx.emit(WorkspaceEvent::OpenForwardPrompt(labonair_ssh::ForwardId(
                         id.to_string(),
                     )));
-                } else if this.orphans_offered == Some(event.notification_id) {
-                    match event.action_id.as_str() {
-                        host_sessions::ORPHANS_OPEN_ACTION => {
-                            this.recover_background_sessions(window, cx)
-                        }
-                        host_sessions::ORPHANS_MANAGE_ACTION => {
-                            cx.emit(WorkspaceEvent::ManageTerminals)
-                        }
-                        _ => {}
-                    }
-                } else if event.action_id == host_sessions::HOST_RESTART_ACTION
-                    && this.host_restart_offered == Some(event.notification_id)
-                {
-                    this.host_restart_offered = None;
-                    this.restart_host_now(cx);
-                } else if event.action_id == shared_workspace::RETRY_ACTION
-                    && this.shared_retry_offered == Some(event.notification_id)
-                {
-                    // Keep the id: a repeated failure must not reopen a fallback tab.
-                    this.retry_shared_storage(cx);
-                } else if event.action_id == shared_workspace::REJOIN_ACTION {
-                    this.rejoin_taken_over_space(cx);
                 } else if event.action_id == agent_integration::OPEN_RESULT_ACTION
                     || event.action_id == program_notifications::SHOW_PANE_ACTION
                 {
@@ -1663,7 +1478,7 @@ impl Workspace {
             },
         )
         .detach();
-        this.sync_forward_policy(cx);
+        this.port_forwards.read(cx).sync_policy(cx);
         this
     }
 
@@ -1715,43 +1530,31 @@ impl Workspace {
         true
     }
 
-    // ── Session persistence (T14-001) ─────────────────────────────────────
-
-    /// Snapshot every Space, each with its persistable tabs + every workspace
-    /// tab's split-pane tree (T20-008 Spaces).
-    pub fn session_snapshot(&self, cx: &App) -> crate::session_v3::SpacesSnapshotV3 {
-        self.session_capture(cx).snapshot
-    }
-
-    fn session_capture(&self, cx: &App) -> SessionCapture {
-        let mut scrollbacks = Vec::new();
-        let snapshot = self.session_snapshot_collect(cx, &mut scrollbacks);
-        SessionCapture {
-            snapshot,
-            scrollbacks,
-        }
-    }
-
-    /// Remove orphaned / stale persisted scrollback files (T14-002).
-    pub fn cleanup_scrollback(&self, cx: &App) {
-        // A process-local pane list is not a safe cleanup authority once
-        // multiple Workspace instances share persisted session references.
-        // Generation-fenced cleanup is implemented by shared Workspace
-        // storage; until it is ready, retain files rather than deleting a
-        // different process's scrollback.
+    /// Remove orphaned / stale persisted scrollback files: stale
+    /// files that no stored tab of any Space references (the server answers
+    /// that) and no live host session owns.
+    pub(crate) fn cleanup_scrollback(&self, cx: &mut Context<Self>) {
+        // Without the server's view of every Space nothing can be called
+        // unreferenced; retain the files rather than delete someone's.
         if !self.shared_ready {
             return;
         }
         let retention = terminal_settings(cx).scrollback_retention_secs();
-        let Some(storage) = self.shared_storage.clone() else {
-            return;
-        };
-        let data_dir = labonair_filesystem::paths::data_dir();
-        let detached = terminal_settings(cx).session_host() == SessionHostMode::Detached;
+        let data_dir = WorkspaceDirs::data(cx);
         let scrollback_lines = terminal_settings(cx).detached_scrollback_lines();
-        cx.background_executor()
-            .spawn(async move {
-                let live_host_keys = if detached {
+        let referenced = self
+            .server_workspace
+            .update(cx, |server, cx| server.scrollback_keys(None, cx));
+        cx.spawn(async move |_this, cx| {
+            let referenced = match referenced.await {
+                Ok(keys) => keys.into_iter().collect::<std::collections::HashSet<_>>(),
+                Err(error) => {
+                    tracing::warn!(%error, "cannot check Workspace scrollback references");
+                    return;
+                }
+            };
+            cx.background_executor()
+                .spawn(async move {
                     let sessions = match labonair_terminal::HostControl::new(
                         data_dir.clone(),
                         scrollback_lines,
@@ -1761,11 +1564,11 @@ impl Workspace {
                     {
                         Ok(sessions) => sessions,
                         Err(error) => {
-                            tracing::debug!(%error, "skip scrollback cleanup while Detached host is unavailable");
+                            tracing::debug!(%error, "skip scrollback cleanup while the host is unavailable");
                             return;
                         }
                     };
-                    sessions
+                    let live_host_keys = sessions
                         .into_iter()
                         .flat_map(|session| {
                             session
@@ -1773,79 +1576,17 @@ impl Workspace {
                                 .into_iter()
                                 .chain(std::iter::once(session.persist_key))
                         })
-                        .collect::<std::collections::HashSet<_>>()
-                } else {
-                    std::collections::HashSet::new()
-                };
-                let now = shared_workspace::now_seconds();
-                for key in labonair_terminal::scrollback::stale_keys(&data_dir, retention) {
-                    let permit = match storage.issue_gc_permit(
-                        &key,
-                        &live_host_keys,
-                        now,
-                        Duration::from_secs(30),
-                    ) {
-                        Ok(Some(permit)) => permit,
-                        Ok(None) => continue,
-                        Err(error) => {
-                            tracing::warn!(%error, "cannot check Workspace scrollback references");
-                            return;
+                        .collect::<std::collections::HashSet<_>>();
+                    for key in labonair_terminal::scrollback::stale_keys(&data_dir, retention) {
+                        if referenced.contains(&key) || live_host_keys.contains(&key) {
+                            continue;
                         }
-                    };
-                    if labonair_terminal::scrollback::delete(&data_dir, &key) {
-                        if let Err(error) = storage.confirm_gc(&permit) {
-                            tracing::warn!(%error, scrollback_key = %key, "cannot confirm scrollback cleanup");
-                        }
-                    } else if let Err(error) = storage.release_gc_permit(&permit) {
-                        tracing::warn!(%error, scrollback_key = %key, "cannot release failed scrollback cleanup permit");
+                        labonair_terminal::scrollback::delete(&data_dir, &key);
                     }
-                }
-            })
-            .detach();
-    }
-
-    /// Persist the snapshot once the current update is done, when new panes
-    /// may live in the background host: their ids must reach disk before the
-    /// next periodic save, or an app killed right after start loses them.
-    pub(crate) fn save_session_soon(&self, cx: &mut Context<Self>) {
-        self.shared_dirty.set(true);
-        if terminal_settings(cx).session_host() != SessionHostMode::Detached {
-            return;
-        }
-        cx.spawn(async move |this, cx| {
-            this.update(cx, |this, cx| this.maybe_save_session(cx)).ok();
+                })
+                .await;
         })
         .detach();
-    }
-
-    /// Persist the snapshot now if the `sessionRestore` preference is on;
-    /// otherwise remove any stale snapshot. Returns nothing — best effort.
-    fn maybe_save_session(&self, cx: &App) {
-        if !self.shared_ready || terminal_settings(cx).session_host() != SessionHostMode::Detached {
-            return;
-        }
-        let capture = self.session_capture(cx);
-        let data_dir = labonair_filesystem::paths::data_dir();
-        cx.background_executor()
-            .spawn(async move {
-                persist_scrollback_captures(&data_dir, capture.scrollbacks);
-            })
-            .detach();
-    }
-
-    /// The tab store (for later phases / command palette wiring).
-    pub fn tab_store(&self) -> &Entity<TabStore> {
-        &self.tabs
-    }
-
-    /// The current project/standalone identity plus tab activity. This is the
-    /// only workspace state contract that permanent shell surfaces should use
-    /// when deciding whether the workspace is empty.
-    pub fn state(&self, cx: &App) -> context::WorkspaceState {
-        context::WorkspaceState::from_parts(
-            self.context.identity().clone(),
-            self.tabs.read(cx).len(),
-        )
     }
 
     /// Return the filesystem root for workspace-owned file surfaces.
@@ -1853,7 +1594,7 @@ impl Workspace {
     /// The workspace owns the project/standalone precedence rule. Shell
     /// composition roots should consume this contract instead of rebuilding
     /// it for individual panels.
-    pub fn filesystem_root(&self, cx: &App) -> Option<String> {
+    pub(crate) fn filesystem_root(&self, cx: &App) -> Option<String> {
         context::resolve_filesystem_root(
             self.context
                 .identity()
@@ -1864,11 +1605,9 @@ impl Workspace {
         )
     }
 
-    /// The `(path, ssh_session_id)` pair the sidebar Explorer should browse.
-    /// `ssh_session_id` is `Some` while the focused pane is a connected SSH
-    /// terminal, so Explorer lists the remote host over SFTP instead of the
-    /// local disk. Whether it follows the pane's cwd or stays put is decided
-    /// per pane (`context::resolve_explorer_root`).
+    /// The root and remote host identity the sidebar Explorer should browse.
+    /// Whether it follows the pane's cwd or stays put is decided per pane
+    /// (`context::resolve_explorer_root`).
     pub fn explorer_root(&self, cx: &App) -> Option<context::ExplorerTarget> {
         self.explorer_resolve(cx).0
     }
@@ -1889,17 +1628,23 @@ impl Workspace {
         } else {
             context::ExplorerMode::Follow
         };
-        self.explorer_modes.insert(pane, mode);
+        self.panes.record_mut(pane).explorer_mode = Some(mode);
         cx.notify();
     }
 
     fn explorer_resolve(&self, cx: &App) -> (Option<context::ExplorerTarget>, bool) {
         let mode = self
             .active_pane(cx)
-            .and_then(|(_, pane)| self.explorer_modes.get(&pane));
+            .and_then(|(_, pane)| self.panes.record(pane)?.explorer_mode.as_ref());
+        let remote = self.active_remote_target(cx).map(|(host_id, session_id)| {
+            labonair_explorer_host::RemoteExplorerTarget {
+                host_id,
+                session_id,
+            }
+        });
         let live = self
             .active_cwd(cx)
-            .map(|cwd| (cwd, self.active_ssh_session_id(cx)));
+            .map(|path| labonair_explorer_host::ExplorerRootTarget { path, remote });
         let (target, follows) = context::resolve_explorer_root(
             mode,
             self.context
@@ -1918,18 +1663,15 @@ impl Workspace {
 
     /// The live SSH connection id backing the active tab's terminal, if any.
     fn active_ssh_session_id(&self, cx: &App) -> Option<String> {
-        let active = self.tabs.read(cx).active()?;
-        self.ssh_tabs
-            .values()
-            .find(|t| t.tab_id == active.id)
-            .map(|t| t.ssh_id.clone())
+        let (_, pane) = self.active_pane(cx)?;
+        self.panes.ssh(pane).map(|ssh| ssh.ssh_id.clone())
     }
 
     /// Spawn the Workspace filesystem adapter for one Editor-owned finder
     /// generation. The root is passed explicitly and all traversal and
     /// canonicalization happen on the blocking runtime, never on GPUI's
     /// foreground thread.
-    pub fn file_finder_listing(
+    pub(crate) fn file_finder_listing(
         &self,
         filesystem_root: std::path::PathBuf,
         query: FileFinderQuery,
@@ -1959,7 +1701,7 @@ impl Workspace {
     /// creating a new one) it is the fix that keeps `SpaceStore` from going
     /// stale — without it, switching away and back to that Space would
     /// silently revert the retarget.
-    pub fn apply_transition(
+    pub(crate) fn apply_transition(
         &mut self,
         transition: context::WorkspaceTransition,
         cx: &mut Context<Self>,
@@ -1968,6 +1710,7 @@ impl Workspace {
             return;
         }
         self.sync_editor_git_context();
+        self.defer_project_trust_sync(cx);
         let active_space = self.spaces.read(cx).active_id();
         match transition {
             context::WorkspaceTransition::OpenProject { root } => {
@@ -2001,24 +1744,22 @@ impl Workspace {
             context::WorkspaceTransition::OpenProject { root: root.clone() },
             cx,
         );
-        self.record_recent_project(root);
+        self.record_recent_project(root, cx);
     }
-
-    // ── Spaces (T20-008) ───────────────────────────────────────────────────
 
     /// Switch which Space is visible. No-op if `target` is already active or
     /// unknown. Reuses `apply_transition` for Explorer/Git/settings-root
     /// retargeting — the same path "Open Project…" already uses — so a Space
     /// switch changes both which tabs are shown *and* which project scope is
     /// live, in one step.
-    pub fn switch_space(&mut self, target: SpaceId, cx: &mut Context<Self>) {
+    pub(crate) fn switch_space(&mut self, target: SpaceId, cx: &mut Context<Self>) {
         if target == self.spaces.read(cx).active_id() {
             return;
         }
         let Some(target_space) = self.spaces.read(cx).get(target).cloned() else {
             return;
         };
-        let current_shared = self.shared_lease.as_ref().map(|lease| lease.space_id);
+        let current_shared = self.shared_base.as_ref().map(|base| base.id);
         if self.shared_ready
             && (!target_space.loaded || current_shared != Some(target_space.shared_id))
         {
@@ -2041,11 +1782,11 @@ impl Workspace {
         let current_tab = self.tabs.read(cx).active_id();
         let current_belongs =
             self.tabs.read(cx).get(current_tab).map(|t| t.space_id) == Some(outgoing);
-        self.spaces.update(cx, |s, cx| {
-            s.record_last_active_tab(outgoing, current_belongs.then_some(current_tab));
-            s.set_active(target, cx);
+        let resume_tab = self.spaces.update(cx, |s, cx| {
+            s.switch_recording(outgoing, current_belongs.then_some(current_tab), target, cx)
         });
         self.tabs.update(cx, |s, _| s.set_current_space(target));
+        self.defer_project_trust_sync(cx);
 
         // Edge case: the target space's project root was deleted from disk
         // since it was last active. Don't silently point Explorer/Git at a
@@ -2074,8 +1815,7 @@ impl Workspace {
             }
         }
 
-        let next_tab = target_space
-            .last_active_tab
+        let next_tab = resume_tab
             .filter(|id| self.tabs.read(cx).get(*id).map(|t| t.space_id) == Some(target))
             .or_else(|| {
                 self.tabs
@@ -2093,7 +1833,7 @@ impl Workspace {
     }
 
     /// Create a new Standalone space (auto-numbered name) and switch to it.
-    pub fn create_space_standalone(&mut self, cx: &mut Context<Self>) -> SpaceId {
+    pub(crate) fn create_space_standalone(&mut self, cx: &mut Context<Self>) -> SpaceId {
         let n = self.spaces.read(cx).len() + 1;
         let id = self.spaces.update(cx, |s, cx| {
             s.create(
@@ -2131,14 +1871,14 @@ impl Workspace {
         } else {
             self.switch_space(id, cx);
         }
-        self.record_recent_project(root);
+        self.record_recent_project(root, cx);
         id
     }
 
     /// Reopen a project from "Recent Projects": switches to the existing
     /// Space already rooted there if one is open, otherwise creates a new
     /// one — avoids piling up duplicate Spaces for the same folder.
-    pub fn open_or_create_project_space(
+    pub(crate) fn open_or_create_project_space(
         &mut self,
         root: std::path::PathBuf,
         cx: &mut Context<Self>,
@@ -2152,7 +1892,7 @@ impl Workspace {
             .map(|s| s.id);
         if let Some(id) = existing {
             self.switch_space(id, cx);
-            self.record_recent_project(root);
+            self.record_recent_project(root, cx);
             id
         } else {
             self.create_space_from_project(root, cx)
@@ -2161,42 +1901,22 @@ impl Workspace {
 
     /// Record `root` in the persisted Recent Projects list (best-effort disk
     /// write) — shared by every path that roots a Space at a project folder.
-    fn record_recent_project(&mut self, root: std::path::PathBuf) {
+    fn record_recent_project(&mut self, root: std::path::PathBuf, cx: &App) {
         self.recent_projects.record(root);
-        recent_projects::save(&self.recent_projects);
+        recent_projects::save(&WorkspaceDirs::data(cx), &self.recent_projects);
     }
 
     /// Recent project folders opened via Spaces, most-recent first — feeds
     /// the "Recent Projects" section of the Spaces popover / Tabs sidebar.
-    pub fn recent_projects(&self) -> &[recent_projects::RecentProject] {
+    pub(crate) fn recent_projects(&self) -> &[recent_projects::RecentProject] {
         self.recent_projects.entries()
     }
 
     /// Ask the application shell to present the native folder picker for a
     /// *new* space (as opposed to `request_open_project`, which re-roots the
     /// current space).
-    pub fn request_new_project_space(&self, cx: &mut Context<Self>) {
+    pub(crate) fn request_new_project_space(&self, cx: &mut Context<Self>) {
         cx.emit(WorkspaceEvent::NewProjectSpace);
-    }
-
-    /// Close a Space (ADR 0027): leave it for this window and delete it when
-    /// nobody else is in it. Tabs with unsaved edits (or a foreground job)
-    /// are confirmed first through the existing close confirmation; nothing
-    /// is closed until every confirmation is accepted. The leave/delete runs
-    /// off the UI thread in `finish_close_space`.
-    pub fn close_space(&mut self, id: SpaceId, window: &mut Window, cx: &mut Context<Self>) {
-        if self.spaces.read(cx).get(id).is_none() {
-            return;
-        }
-        let ids = self
-            .tabs
-            .read(cx)
-            .tabs_in_space(id)
-            .into_iter()
-            .map(|tab| tab.id)
-            .collect();
-        self.closing_space = Some(id);
-        self.request_close_many(ids, window, cx);
     }
 
     fn sync_editor_git_context(&self) {
@@ -2214,18 +1934,18 @@ impl Workspace {
     /// composition root. Workspace owns the resulting identity; the shell
     /// only supplies the platform picker because it owns the application
     /// window and platform services.
-    pub fn request_open_project(&self, cx: &mut Context<Self>) {
+    pub(crate) fn request_open_project(&self, cx: &mut Context<Self>) {
         cx.emit(WorkspaceEvent::OpenProject);
     }
 
     /// The working directory of the active pane's shell, if known — feeds the
-    /// status-bar cwd breadcrumb (T04-003).
-    pub fn active_cwd(&self, cx: &App) -> Option<String> {
+    /// status-bar cwd breadcrumb.
+    pub(crate) fn active_cwd(&self, cx: &App) -> Option<String> {
         let (_, pane) = self.active_pane(cx)?;
         self.panes
-            .get(&pane)
+            .terminal(pane)
             .and_then(|entry| entry.view.read(cx).cwd())
-            .or_else(|| self.pane_anchors.get(&pane).cloned())
+            .or_else(|| self.panes.record(pane).and_then(|r| r.anchor.clone()))
     }
 
     /// [`Self::active_cwd`], falling back to the last local one for focused
@@ -2249,14 +1969,16 @@ impl Workspace {
         })
     }
 
-    /// Pin `pane` to `dir` (see [`Self::pane_anchors`]).
+    /// Pin `pane` to `dir` (see [`PaneRecord::anchor`]).
     pub(crate) fn set_pane_anchor(&mut self, pane: PaneId, dir: Option<String>) {
         match dir {
             Some(dir) => {
-                self.pane_anchors.insert(pane, dir);
+                self.panes.record_mut(pane).anchor = Some(dir);
             }
             None => {
-                self.pane_anchors.remove(&pane);
+                if let Some(record) = self.panes.existing_mut(pane) {
+                    record.anchor = None;
+                }
             }
         }
     }
@@ -2300,8 +2022,8 @@ impl Workspace {
     }
 
     /// Command: create (if missing) `<project root>/.labonair/settings.json`
-    /// from the commented scaffold and open it as an editor tab (T19-003
-    /// Anweisung #6). The root comes from the explicit workspace identity;
+    /// from the commented scaffold and open it as an editor tab. The root comes from the
+    /// explicit workspace identity;
     /// terminal cwd is intentionally not used as an implicit project choice.
     pub fn open_or_create_project_settings(
         &mut self,
@@ -2337,7 +2059,7 @@ impl Workspace {
         true
     }
 
-    /// Command: "Open Settings (JSON)" (T19-005 Anweisung #4) — create (if
+    /// Command: "Open Settings (JSON)" — create (if
     /// missing) `~/.config/labonair/config.json` from the
     /// commented scaffold and open it as an editor tab. Unlike the project
     /// settings command above, this always succeeds (the user settings path
@@ -2357,10 +2079,8 @@ impl Workspace {
         self.open_file(path.to_string_lossy().into_owned(), false, window, cx);
     }
 
-    /// The keymap tab's "Edit keymap.json" escape hatch (T19-008) — create (if
-    /// missing) `~/.config/labonair/keymap.json` and open it as an editor tab,
-    /// same pattern as [`Self::open_or_create_user_settings_json`]. Injected
-    /// into [`KeymapManagementView`] by [`Self::open_keymap_tab`].
+    /// Create (if missing) `~/.config/labonair/keymap.json` and open it as an
+    /// editor tab, the raw-edit action from Settings' Keymap page.
     pub fn open_or_create_user_keymap_json(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let path = match labonair_keymap::file::ensure_user_keymap_file() {
             Ok(path) => path,
@@ -2377,7 +2097,7 @@ impl Workspace {
     /// `cursorPosition` bar item.
     pub fn active_file_path(&self, cx: &App) -> Option<String> {
         let active = self.tabs.read(cx).active()?.clone();
-        if active.kind != TabKind::Editor {
+        if active.kind != PaneKind::Editor {
             return None;
         }
         self.editors
@@ -2392,7 +2112,7 @@ impl Workspace {
     /// all status controls and behavior stay in the Editor owner.
     pub fn active_editor_view(&self, cx: &App) -> Option<Entity<EditorView>> {
         let active = self.tabs.read(cx).active()?;
-        if active.kind != TabKind::Editor {
+        if active.kind != PaneKind::Editor {
             return None;
         }
         self.editors
@@ -2409,16 +2129,6 @@ impl Workspace {
         Some(self.editors.get(&slot)?.read(cx).language_picker())
     }
 
-    /// Switch the active editor's language mode (`Language::id` or auto-detect).
-    pub fn set_active_editor_language(&mut self, id: &str, cx: &mut Context<Self>) {
-        let Some(slot) = self.active_editor_slot(cx) else {
-            return;
-        };
-        if let Some(editor) = self.editors.get(&slot) {
-            editor.update(cx, |editor, cx| editor.set_language_by_id(id, cx));
-        }
-    }
-
     /// Symbols from every editor tab in the active space, for the Editor-owned
     /// Go to Symbol palette. This is a live open-buffer projection; it does
     /// not scan closed files or build a second project index.
@@ -2432,12 +2142,12 @@ impl Workspace {
             .read(cx)
             .tabs_in_space(active_space)
             .into_iter()
-            .filter(|tab| tab.kind == TabKind::Editor)
-            .map(|tab| (tab.id, tab.label()))
+            .filter(|tab| tab.kind == PaneKind::Editor)
+            .map(|tab| (tab.id, tab.shared_id, tab.label()))
             .collect::<Vec<_>>();
 
         let mut rows = Vec::new();
-        for (tab_id, file_label) in editors {
+        for (tab_id, shared_id, file_label) in editors {
             let Some(editor) = self.editors.get(&self.editor_slot_for_tab(tab_id)) else {
                 continue;
             };
@@ -2449,6 +2159,10 @@ impl Workspace {
                     .map(
                         |symbol| labonair_editor::command_provider::EditorSymbolPickerRow {
                             tab_id,
+                            target: labonair_commands_core::CommandTarget {
+                                tab: Some(crate::command_exec::tab_public(shared_id)),
+                                ..labonair_commands_core::CommandTarget::default()
+                            },
                             file_label: file_label.clone(),
                             symbol,
                         },
@@ -2470,18 +2184,22 @@ impl Workspace {
             .read(cx)
             .tabs_in_space(active_space)
             .into_iter()
-            .filter(|tab| tab.kind == TabKind::Editor)
-            .map(|tab| (tab.id, tab.label()))
+            .filter(|tab| tab.kind == PaneKind::Editor)
+            .map(|tab| (tab.id, tab.shared_id, tab.label()))
             .collect::<Vec<_>>();
 
         let mut rows = Vec::new();
-        for (tab_id, file_label) in editors {
+        for (tab_id, shared_id, file_label) in editors {
             let Some(editor) = self.editors.get(&self.editor_slot_for_tab(tab_id)) else {
                 continue;
             };
             rows.extend(editor.read(cx).diagnostics().into_iter().map(|diagnostic| {
                 labonair_editor::command_provider::EditorDiagnosticPickerRow {
                     tab_id,
+                    target: labonair_commands_core::CommandTarget {
+                        tab: Some(crate::command_exec::tab_public(shared_id)),
+                        ..labonair_commands_core::CommandTarget::default()
+                    },
                     file_label: file_label.clone(),
                     diagnostic,
                 }
@@ -2490,81 +2208,17 @@ impl Workspace {
         rows
     }
 
-    /// Activate an editor tab from the current space and move its caret to a
-    /// symbol definition selected from the Go to Symbol palette.
-    pub fn goto_editor_line(
-        &mut self,
-        tab_id: u64,
-        line0: usize,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let active_space = self.spaces.read(cx).active_id();
-        let valid_target = self
-            .tabs
-            .read(cx)
-            .get(tab_id)
-            .is_some_and(|tab| tab.kind == TabKind::Editor && tab.space_id == active_space);
-        if !valid_target {
-            return;
-        }
-
-        self.reveal_tab(tab_id, window, cx);
-        if let Some(editor) = self.editors.get(&self.editor_slot_for_tab(tab_id)) {
-            editor.update(cx, |editor, cx| editor.goto_line(line0, cx));
-        }
-    }
-
-    /// `{hostId, sessionId}` of the SSH session backing the active pane, when
-    /// it's remote — lets the breadcrumb browse through the same session.
+    /// `{hostId, sshId}` of the SSH connection backing the active pane, when
+    /// it's remote — lets remote capability adapters reuse that connection.
     pub fn active_remote_target(&self, cx: &App) -> Option<(String, String)> {
-        let active = self.tabs.read(cx).active()?.clone();
-        let host_id = active.data.host_id.clone()?;
-        let session_id = active.data.session_id.map(|s| s.to_string())?;
-        Some((host_id, session_id))
+        let (_, pane) = self.active_pane(cx)?;
+        let ssh = self.panes.ssh(pane)?;
+        Some((ssh.host_id.clone(), ssh.ssh_id.clone()))
     }
 
-    /// Send a `cd <path>` into the active pane's shell (breadcrumb navigation).
-    pub fn send_cd(&self, path: &str, cx: &App) {
-        let cmd = format!("cd {}\n", shell_quote(path));
-        self.inject_into_active_terminal(&cmd, cx);
-    }
-
-    /// Open a new local terminal tab rooted at `path` (breadcrumb "open in new
-    /// terminal").
-    pub fn cd_in_new_tab(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
-        self.run_snippet_local(Some(path), String::new(), window, cx);
-    }
-
-    /// The active tab's display label.
-    pub fn active_tab_label(&self, cx: &App) -> String {
-        self.tabs
-            .read(cx)
-            .active()
-            .map(Tab::label)
-            .unwrap_or_default()
-    }
-
-    /// Number of panes in the active workspace tab (0 for non-workspace tabs).
-    pub fn active_pane_count(&self, cx: &App) -> usize {
-        self.active_layout(cx)
-            .map(WorkspaceLayout::len)
-            .unwrap_or(0)
-    }
-
-    /// Whether the active tab targets a terminal (vs. an editor / other) —
-    /// drives which surface the header's inline search dispatches to.
-    pub fn active_is_terminal(&self, cx: &App) -> bool {
-        self.tabs
-            .read(cx)
-            .active()
-            .map(|t| t.kind == TabKind::Workspace)
-            .unwrap_or(false)
-    }
-
-    /// Which surface the `Cmd+F` search overlay (T18-002) targets for the
+    /// Which surface the `Cmd+F` search overlay targets for the
     /// active tab.
-    pub fn active_search_target(&self, cx: &App) -> SearchTarget {
+    pub(crate) fn active_search_target(&self, cx: &App) -> SearchTarget {
         if self.active_editor_slot(cx).is_some() {
             SearchTarget::Editor
         } else if self.active_pane_view(cx).is_some() {
@@ -2575,7 +2229,7 @@ impl Workspace {
     }
 
     /// One-line pre-fill for the search overlay (editor selection only).
-    pub fn search_seed(&self, cx: &App) -> Option<String> {
+    pub(crate) fn search_seed(&self, cx: &App) -> Option<String> {
         let id = self.tabs.read(cx).active_id();
         self.editors
             .get(&self.editor_slot_for_tab(id))
@@ -2583,7 +2237,7 @@ impl Workspace {
     }
 
     /// Original active-buffer selection captured when the search overlay opens.
-    pub fn search_selection_range(&self, cx: &App) -> Option<TextRange> {
+    pub(crate) fn search_selection_range(&self, cx: &App) -> Option<TextRange> {
         let id = self.tabs.read(cx).active_id();
         self.editors
             .get(&self.editor_slot_for_tab(id))
@@ -2591,7 +2245,7 @@ impl Workspace {
     }
 
     /// Active range for the Editor-owned buffer-search selection toggle.
-    pub fn search_selection_scope(&self, cx: &App) -> Option<TextRange> {
+    pub(crate) fn search_selection_scope(&self, cx: &App) -> Option<TextRange> {
         let id = self.tabs.read(cx).active_id();
         self.editors
             .get(&self.editor_slot_for_tab(id))
@@ -2599,7 +2253,7 @@ impl Workspace {
     }
 
     /// Current `(match_index, total)` for the active Editor buffer query.
-    pub fn buffer_search_count(&self, cx: &App) -> Option<(usize, usize)> {
+    pub(crate) fn buffer_search_count(&self, cx: &App) -> Option<(usize, usize)> {
         let id = self.tabs.read(cx).active_id();
         self.editors
             .get(&self.editor_slot_for_tab(id))
@@ -2607,7 +2261,7 @@ impl Workspace {
     }
 
     /// Toggle the Editor-owned buffer-search selection scope.
-    pub fn toggle_search_selection_scope(&mut self, cx: &mut Context<Self>) -> bool {
+    pub(crate) fn toggle_search_selection_scope(&mut self, cx: &mut Context<Self>) -> bool {
         let id = self.tabs.read(cx).active_id();
         let Some(editor) = self.editors.get(&self.editor_slot_for_tab(id)).cloned() else {
             return false;
@@ -2617,12 +2271,12 @@ impl Workspace {
 
     /// Start / update the search against whichever surface the active tab owns.
     /// Returns `(current_1_based, total)`; `None` when the tab is not searchable.
-    pub fn search_set(
+    pub(crate) fn search_set(
         &mut self,
         query: SearchQuery,
         cx: &mut Context<Self>,
     ) -> Option<Result<(usize, usize), SearchError>> {
-        self.project_search_task.take();
+        self.project_search.cancel();
         let id = self.tabs.read(cx).active_id();
         if let Some(e) = self.editors.get(&self.editor_slot_for_tab(id)).cloned() {
             return Some(e.update(cx, |e, cx| e.search_set(query, cx)));
@@ -2641,177 +2295,73 @@ impl Workspace {
             .read(cx)
             .tabs_in_space(active_space)
             .into_iter()
-            .filter(|tab| tab.kind == TabKind::Editor)
+            .filter(|tab| tab.kind == PaneKind::Editor)
             .filter_map(|tab| self.editors.get(&self.editor_slot_for_tab(tab.id)))
             .filter_map(|editor| editor.read(cx).path())
             .collect()
     }
 
-    /// Start the Editor-owned project search through the explicit workspace
-    /// filesystem root. Workspace owns only this async adapter and operation
-    /// handle; query/result/status state stays in the Editor entity that
-    /// started the search, even when opening a result activates another tab.
-    pub fn project_search_set(
+    /// Search the project for the active editor.
+    pub(crate) fn project_search_set(
         &mut self,
         query: ProjectSearchQuery,
         cx: &mut Context<Self>,
     ) -> Option<()> {
-        self.project_search_task.take();
         let tab_id = self.tabs.read(cx).active_id();
-        let editor = self
-            .editors
-            .get(&self.editor_slot_for_tab(tab_id))
-            .cloned()?;
-        self.project_search_owner = Some(tab_id);
-        let request = editor.update(cx, |editor, cx| editor.begin_project_search(query, cx));
-        if request.query.text.is_empty() {
-            return Some(());
-        }
-        let generation = request.generation;
-        let Some(root) = self.filesystem_root(cx).map(std::path::PathBuf::from) else {
-            let _ = editor.update(cx, |editor, cx| {
-                editor.fail_project_search(
-                    request.generation,
-                    "No filesystem root is available for this workspace.",
-                    cx,
-                )
-            });
-            return Some(());
-        };
-        let open_file_paths = if request.query.options.only_open_files {
-            crate::project_search::relative_open_paths(
-                &root,
-                self.open_editor_paths_in_active_space(cx),
-            )
+        let slot = self.editor_slot_for_tab(tab_id);
+        let editor = self.editors.get(&slot).cloned()?;
+        let root = self.filesystem_root(cx).map(std::path::PathBuf::from);
+        let open_files = if query.options.only_open_files {
+            self.open_editor_paths_in_active_space(cx)
         } else {
             Vec::new()
         };
-
-        let job = self.tokio.spawn_blocking(move || {
-            crate::project_search::search_blocking(root, request, open_file_paths)
-        });
-        self.project_search_task = Some(cx.spawn(async move |this, cx| {
-            let result = job.await.map_err(|error| error.to_string()).and_then(|r| r);
-            let _ = this.update(cx, |workspace, cx| {
-                if workspace.project_search_owner != Some(tab_id)
-                    || !workspace.editors.contains_key(&tab_id)
-                {
-                    return;
-                }
-                workspace.project_search_task = None;
-                match result {
-                    Ok(result) => {
-                        let _ = editor
-                            .update(cx, |editor, cx| editor.accept_project_search(result, cx));
-                    }
-                    Err(error) => {
-                        let _ = editor.update(cx, |editor, cx| {
-                            editor.fail_project_search(generation, error.clone(), cx)
-                        });
-                        labonair_notifications::notification_center(cx).update(cx, |center, cx| {
-                            center.push(
-                                labonair_notifications::Notification::error(
-                                    "Project search failed",
-                                    "The project search could not be completed.",
-                                )
-                                .source("editor")
-                                .details(error.clone())
-                                .dedupe_key(format!("editor:project-search:{error}")),
-                                cx,
-                            );
-                        });
-                    }
-                }
-            });
-        }));
+        self.project_search
+            .start(slot, editor, query, root, open_files, cx);
         Some(())
     }
 
-    /// Load the source files for project-search hits into the Editor-owned
-    /// Multi-Buffer model. Path checks and file reads run off the foreground
-    /// thread; this method is only the typed Workspace filesystem adapter.
-    pub fn load_project_multibuffer(
+    pub(crate) fn load_project_multibuffer(
         &mut self,
         hits: Vec<ProjectSearchHit>,
         callback: impl FnOnce(Result<MultiBuffer, String>, &mut App) + 'static,
         cx: &mut Context<Self>,
     ) {
-        let Some(root) = self.filesystem_root(cx).map(std::path::PathBuf::from) else {
-            callback(
-                Err("No filesystem root is available for this workspace.".to_string()),
-                cx,
-            );
-            return;
-        };
-        let job = self
-            .tokio
-            .spawn_blocking(move || crate::project_multibuffer::load(&root, &hits, 3));
-        cx.spawn(async move |this, cx| {
-            let result = job.await.map_err(|error| error.to_string()).and_then(|r| r);
-            let _ = this.update(cx, move |_workspace, cx| callback(result, cx));
-        })
-        .detach();
+        let root = self.filesystem_root(cx).map(std::path::PathBuf::from);
+        self.project_search
+            .load_multibuffer(root, hits, callback, cx);
     }
 
-    /// Save dirty Multi-Buffer files through the filesystem lifecycle adapter.
-    /// All disk identities are checked before the first write; a later I/O
-    /// failure returns already saved files so Editor can accept those revisions.
-    pub fn save_project_multibuffer(
+    pub(crate) fn save_project_multibuffer(
         &self,
         requests: Vec<MultiBufferSaveRequest>,
         callback: impl FnOnce(Result<MultiBufferSaveOutcome, String>, &mut App) + 'static,
         cx: &mut Context<Self>,
     ) {
-        if requests.is_empty() {
-            callback(Ok(MultiBufferSaveOutcome::default()), cx);
-            return;
-        }
-        let Some(root) = self.filesystem_root(cx).map(std::path::PathBuf::from) else {
-            callback(
-                Err("No filesystem root is available for this workspace.".to_string()),
-                cx,
-            );
-            return;
-        };
-        let job = self
-            .tokio
-            .spawn_blocking(move || crate::project_multibuffer::save(&root, requests));
-        cx.spawn(async move |this, cx| {
-            let result = job.await.map_err(|error| error.to_string()).and_then(|r| r);
-            let _ = this.update(cx, move |_workspace, cx| callback(result, cx));
-        })
-        .detach();
+        let root = self.filesystem_root(cx).map(std::path::PathBuf::from);
+        self.project_search
+            .save_multibuffer(root, requests, callback, cx);
     }
 
-    pub fn project_search_snapshot(&self, cx: &App) -> Option<ProjectSearchSnapshot> {
-        let id = self.project_search_owner?;
-        self.editors
-            .get(&self.editor_slot_for_tab(id))
-            .map(|editor| editor.read(cx).project_search_snapshot())
+    pub(crate) fn project_search_snapshot(&self, cx: &App) -> Option<ProjectSearchSnapshot> {
+        self.project_search.snapshot(cx)
     }
 
-    pub fn project_search_move(
+    pub(crate) fn project_search_move(
         &mut self,
         delta: isize,
         cx: &mut Context<Self>,
     ) -> Option<ProjectSearchHit> {
-        let id = self.project_search_owner?;
-        self.editors
-            .get(&self.editor_slot_for_tab(id))
-            .cloned()
-            .and_then(|editor| {
-                let result =
-                    editor.update(cx, |editor, _| editor.move_project_search_selection(delta));
-                if result.is_some() {
-                    cx.notify();
-                }
-                result
-            })
+        let hit = self.project_search.move_selection(delta, cx);
+        if hit.is_some() {
+            cx.notify();
+        }
+        hit
     }
 
     /// Open a selected project result through the canonical file route and
     /// move the Editor caret to its reported line/column.
-    pub fn open_project_search_hit(
+    pub(crate) fn open_project_search_hit(
         &mut self,
         hit: ProjectSearchHit,
         window: &mut Window,
@@ -2845,7 +2395,7 @@ impl Workspace {
     }
 
     /// Step to the next / previous match. Returns `(current, total)`.
-    pub fn search_step(
+    pub(crate) fn search_step(
         &mut self,
         forward: bool,
         cx: &mut Context<Self>,
@@ -2860,7 +2410,7 @@ impl Workspace {
 
     /// Forward Editor-owned replacement actions without exposing the document
     /// or its mutable structures to Workspace.
-    pub fn search_replace_one(
+    pub(crate) fn search_replace_one(
         &mut self,
         replacement: &str,
         cx: &mut Context<Self>,
@@ -2870,7 +2420,7 @@ impl Workspace {
         Some(editor.update(cx, |editor, cx| editor.search_replace_one(replacement, cx)))
     }
 
-    pub fn search_replace_all(
+    pub(crate) fn search_replace_all(
         &mut self,
         replacement: &str,
         cx: &mut Context<Self>,
@@ -2884,77 +2434,7 @@ impl Workspace {
     /// buffers. Each buffer change is one Editor-owned undoable transaction;
     /// closed files remain untouched until the project result view can review
     /// and save cross-file changes safely.
-    pub fn project_replace_all(
-        &mut self,
-        replacement: &str,
-        cx: &mut Context<Self>,
-    ) -> Option<Result<ProjectReplaceResult, SearchError>> {
-        let search_owner = self.project_search_owner?;
-        let active_editor = self
-            .editors
-            .get(&self.editor_slot_for_tab(search_owner))
-            .cloned()?;
-        let request = match active_editor.update(cx, |editor, cx| {
-            editor.begin_project_replace(replacement.to_string(), cx)
-        }) {
-            Ok(request) => request,
-            Err(error) => return Some(Err(error)),
-        };
-        let mut buffers = Vec::with_capacity(self.editors.len());
-        let mut editors_by_path = std::collections::HashMap::new();
-        for editor in self.editors.values() {
-            if let Some(candidate) = editor.read(cx).project_buffer_candidate() {
-                editors_by_path.insert(candidate.path.clone(), editor.clone());
-                buffers.push(candidate);
-            }
-        }
-        let plan = match active_editor
-            .read(cx)
-            .plan_project_replace(&request, &buffers)
-        {
-            Ok(plan) => plan,
-            Err(error) => {
-                active_editor.update(cx, |editor, cx| {
-                    editor.fail_project_replace(request.generation, error.message.clone(), cx);
-                });
-                return Some(Err(error));
-            }
-        };
-
-        let mut replacements = 0;
-        for target in &plan.targets {
-            let Some(editor) = editors_by_path.get(&target.path).cloned() else {
-                let error = SearchError {
-                    message: format!("{} is no longer open", target.path),
-                };
-                active_editor.update(cx, |editor, cx| {
-                    editor.fail_project_replace(request.generation, error.message.clone(), cx);
-                });
-                return Some(Err(error));
-            };
-            match editor.update(cx, |editor, cx| {
-                editor.apply_project_replace_target(&request, target, cx)
-            }) {
-                Ok(count) => replacements += count,
-                Err(error) => {
-                    active_editor.update(cx, |editor, cx| {
-                        editor.fail_project_replace(request.generation, error.message.clone(), cx);
-                    });
-                    return Some(Err(error));
-                }
-            }
-        }
-        let result = match active_editor.update(cx, |editor, cx| {
-            editor.complete_project_replace(&plan, replacements, cx)
-        }) {
-            Ok(result) => result,
-            Err(error) => return Some(Err(error)),
-        };
-        cx.notify();
-        Some(Ok(result))
-    }
-
-    pub fn search_can_replace(&self, cx: &App) -> bool {
+    pub(crate) fn search_can_replace(&self, cx: &App) -> bool {
         let id = self.tabs.read(cx).active_id();
         self.editors
             .get(&self.editor_slot_for_tab(id))
@@ -2962,23 +2442,18 @@ impl Workspace {
     }
 
     /// Clear search state on the active surface and pinned project-search owner.
-    pub fn search_end(&mut self, cx: &mut Context<Self>) {
-        self.project_search_task.take();
+    pub(crate) fn search_end(&mut self, cx: &mut Context<Self>) {
         let active_id = self.tabs.read(cx).active_id();
-        let search_owner = self.project_search_owner.take();
-        if let Some(e) =
-            search_owner.and_then(|id| self.editors.get(&self.editor_slot_for_tab(id)).cloned())
-        {
-            e.update(cx, |e, cx| e.search_close(cx));
+        let active = self
+            .editors
+            .get(&self.editor_slot_for_tab(active_id))
+            .cloned();
+        let owner = self.project_search.end();
+        if let Some(editor) = &owner {
+            editor.update(cx, |e, cx| e.search_close(cx));
         }
-        if search_owner != Some(active_id) {
-            if let Some(e) = self
-                .editors
-                .get(&self.editor_slot_for_tab(active_id))
-                .cloned()
-            {
-                e.update(cx, |e, cx| e.search_close(cx));
-            }
+        if let Some(editor) = active.filter(|active| Some(active) != owner.as_ref()) {
+            editor.update(cx, |e, cx| e.search_close(cx));
         }
         if let Some(view) = self.active_pane_view(cx) {
             view.update(cx, |v, cx| v.search_end(cx));
@@ -2990,12 +2465,11 @@ impl Workspace {
         self.focus_active(window, cx);
     }
 
-    // ── Menu / shortcut entry points (T04-005) ──────────────────────────────
     // Thin `pub` wrappers so the native menu and keyboard shortcuts drive the
     // exact same code path.
 
     /// Open a new local terminal tab.
-    pub fn new_terminal_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn new_terminal_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open_terminal_tab(window, cx);
     }
 
@@ -3004,62 +2478,49 @@ impl Workspace {
     pub fn new_terminal_tab_in(
         &mut self,
         cwd: Option<String>,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some((session_id, handle, scrollback_id)) = self.spawn_session(cwd.clone(), None, cx)
-        else {
+        if !self.can_publish_tab(cx) {
+            return;
+        }
+        let Some(session) = self.spawn_session(cwd.clone(), None, cx) else {
             return;
         };
-        let pane_id = self.alloc_pane();
-        let tab_id = self
-            .tabs
-            .update(cx, |s, cx| s.open_workspace(session_id, cwd, cx));
-        let view = self.new_terminal_view(handle, tab_id, pane_id, window, cx);
-        self.panes.insert(
-            pane_id,
-            PaneEntry {
-                session_id,
-                view,
-                scrollback_id,
-            },
-        );
-        self.layouts.insert(tab_id, WorkspaceLayout::new(pane_id));
-        self.focus_active(window, cx);
-        self.save_session_soon(cx);
+        self.publish_terminal_tab(session, cwd, cx);
     }
-
-    // ── Snippets (T12-001) ────────────────────────────────────────────────
 
     /// Type `command` (without executing beyond the trailing newline the caller
     /// includes, if any) into the active terminal pane — snippet "inject" mode.
     /// No-op when the active pane is not a terminal.
     /// Local dev-server URL detected in the active terminal's output, if any
     /// (statusbar `previewUrl` item).
-    pub fn active_preview_url(&self, cx: &App) -> Option<String> {
+    pub(crate) fn active_preview_url(&self, cx: &App) -> Option<String> {
         self.preview_url_cache
             .clone()
             .unwrap_or_else(|| self.active_pane_view(cx)?.read(cx).preview_url())
     }
 
-    /// Last `n` lines of the active terminal's buffer (AI live bridge).
-    pub fn active_terminal_lines(&self, n: usize, cx: &App) -> Vec<String> {
-        self.active_pane_view(cx)
-            .map(|v| v.read(cx).recent_lines(n))
-            .unwrap_or_default()
-    }
-
-    pub fn inject_into_active_terminal(&self, text: &str, cx: &App) {
-        if let Some(view) = self.active_pane_view(cx) {
-            let _ = view.read(cx).handle().write(text.as_bytes());
-        }
+    pub fn inject_into_terminal(&self, pane_id: &str, text: &str, cx: &App) -> Result<(), String> {
+        let (_, pane) = self
+            .pane_with_public_id(pane_id, cx)
+            .map_err(|error| error.message)?;
+        let terminal = self
+            .panes
+            .terminal(pane)
+            .ok_or_else(|| "the target pane is not a terminal".to_string())?;
+        terminal
+            .view
+            .read(cx)
+            .handle()
+            .write(text.as_bytes())
+            .map_err(|error| error.to_string())
     }
 
     /// Execute `command` in the active terminal (appends a newline). If no
     /// terminal is focused, opens a new local tab in the active cwd and runs it
-    /// there. Used by the AI panel's "Run" affordances (command snippets,
-    /// AI⇄Shell composer mode).
-    pub fn run_in_active_terminal(
+    /// there. Used by `cd_ssh_terminal` to change the active remote directory.
+    pub(crate) fn run_in_active_terminal(
         &mut self,
         command: String,
         window: &mut Window,
@@ -3099,31 +2560,18 @@ impl Workspace {
         &mut self,
         cwd: Option<String>,
         command: String,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
-        let Some((session_id, handle, scrollback_id)) = self.spawn_session(cwd.clone(), None, cx)
-        else {
-            return;
-        };
-        let pane_id = self.alloc_pane();
-        let tab_id = self
-            .tabs
-            .update(cx, |s, cx| s.open_workspace(session_id, cwd, cx));
-        let view = self.new_terminal_view(handle.clone(), tab_id, pane_id, window, cx);
-        self.panes.insert(
-            pane_id,
-            PaneEntry {
-                session_id,
-                view,
-                scrollback_id,
-            },
-        );
-        self.layouts.insert(tab_id, WorkspaceLayout::new(pane_id));
-        self.focus_active(window, cx);
-        self.save_session_soon(cx);
-        let _ = handle.write(format!("{}\n", command.trim_end()).as_bytes());
-        cx.notify();
+    ) -> Option<String> {
+        if !self.can_publish_tab(cx) {
+            return None;
+        }
+        let session = self.spawn_session(cwd.clone(), None, cx)?;
+        let _ = session
+            .1
+            .write(format!("{}\n", command.trim_end()).as_bytes());
+        self.publish_terminal_tab(session, cwd, cx)
+            .map(|tab| tab.to_string())
     }
 
     /// Open (or reuse a connection to) an SSH tab for `host_id` and run
@@ -3135,17 +2583,21 @@ impl Workspace {
         command: String,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> Option<String> {
         if let Some(ssh_id) = self.connect_host(host_id, window, cx) {
-            self.pending_snippet_ssh.insert(ssh_id, command);
+            self.ssh_connect
+                .update(cx, |c, _| c.run_when_connected(&ssh_id, command));
+            Some(ssh_id)
+        } else {
+            None
         }
     }
 
     /// The `ssh_id` of a live SSH session for `host_id`, if one is open — used
     /// by snippet "silent" mode against SSH targets.
     pub fn ssh_session_for_host(&self, host_id: &str) -> Option<String> {
-        self.ssh_tabs
-            .values()
+        self.panes
+            .ssh_links()
             .find(|t| t.host_id == host_id)
             .map(|t| t.ssh_id.clone())
     }
@@ -3199,7 +2651,7 @@ impl Workspace {
         let peek_tab = self
             .tabs
             .read(cx)
-            .tabs_by_kind(TabKind::Editor)
+            .tabs_by_kind(PaneKind::Editor)
             .iter()
             .find(|t| t.peek)
             .map(|t| t.id);
@@ -3215,7 +2667,7 @@ impl Workspace {
         } else {
             let tab_id = self.tabs.update(cx, |s, cx| {
                 let id = s.open(
-                    TabKind::Editor,
+                    PaneKind::Editor,
                     TabData {
                         path: Some(path.clone()),
                         ..TabData::default()
@@ -3338,7 +2790,7 @@ impl Workspace {
     /// Open one Finder result only after re-validating it against the current
     /// explicit workspace root. Finder results may outlive a root transition
     /// or a file deletion, so the adapter never trusts stale UI metadata.
-    pub fn open_file_finder_candidate(
+    pub(crate) fn open_file_finder_candidate(
         &mut self,
         candidate: FileFinderCandidate,
         window: &mut Window,
@@ -3360,18 +2812,19 @@ impl Workspace {
     }
 
     /// `Cmd-E` / File ▸ New Editor Tab — an empty, pathless editor.
-    pub fn new_editor_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn new_editor_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) -> u64 {
         let tab_id = self
             .tabs
-            .update(cx, |s, cx| s.open(TabKind::Editor, TabData::default(), cx));
+            .update(cx, |s, cx| s.open(PaneKind::Editor, TabData::default(), cx));
         let view = self.new_editor_view(tab_id, cx);
         self.watch_editor(tab_id, &view, cx);
         self.editors.insert(tab_id, view);
         self.focus_active(window, cx);
+        tab_id
     }
 
-    /// Open `target` in the Editor in Preview mode when its type has a preview
-    /// (ADR 0015). URLs open in the system browser.
+    /// Open `target` in the Editor in Preview mode when its type has a preview.
+    /// URLs open in the system browser.
     pub fn open_preview(&mut self, target: String, window: &mut Window, cx: &mut Context<Self>) {
         if target.contains("://") {
             cx.open_url(&target);
@@ -3395,52 +2848,47 @@ impl Workspace {
         }
     }
 
-    /// Apply a registry-backed image-viewer command to the active preview tab.
-    /// Other preview content and tab kinds ignore image-only commands.
-    pub fn apply_active_preview_image_action(
-        &mut self,
-        action: PreviewImageAction,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) {
-        let viewport = window.viewport_size();
-        if let Some(editor) = self.active_editor_view(cx) {
-            editor.update(cx, |editor, cx| {
-                editor.perform_preview_image_action(
-                    action,
-                    f32::from(viewport.width),
-                    f32::from(viewport.height),
-                    cx,
-                )
-            });
-        }
-    }
-
-    /// Save the active editor tab (`Cmd-S`).
-    pub fn save_active(&mut self, cx: &mut Context<Self>) {
-        let id = self.tabs.read(cx).active_id();
-        if let Some(view) = self.editors.get(&self.editor_slot_for_tab(id)).cloned() {
-            view.update(cx, |e, cx| e.save(cx));
-        }
-    }
-
-    /// Resolve the canonical command id to the active Editor owner. Workspace
-    /// supplies only the active-view lookup; command meaning and execution
-    /// remain in `EditorView`/`labonair-editor`.
-    pub(crate) fn dispatch_active_editor_command(
+    /// Resolve the canonical command id to the Editor view bound to `pane_id`.
+    /// Command meaning and execution remain in `EditorView`/`labonair-editor`.
+    pub(crate) fn dispatch_editor_command(
         &mut self,
         id: CommandId,
+        pane_id: &str,
         cx: &mut Context<Self>,
-    ) -> EditorCommandDispatchResult {
-        let tab_id = self.tabs.read(cx).active_id();
-        let Some(editor) = self.editors.get(&self.editor_slot_for_tab(tab_id)).cloned() else {
-            return EditorCommandDispatchResult::NoActiveEditor;
+    ) -> Result<EditorCommandDispatchResult, CommandError> {
+        let (_, pane) = self.pane_with_public_id(pane_id, cx)?;
+        let Some((editor, group)) = self.editor_binding(pane, cx) else {
+            return Ok(EditorCommandDispatchResult::NoActiveEditor);
         };
-        if editor.update(cx, |editor, cx| editor.dispatch_registered_command(id, cx)) {
-            EditorCommandDispatchResult::Forwarded
+        if editor.update(cx, |editor, cx| {
+            editor.dispatch_registered_command_in_group(id, group, cx)
+        }) {
+            Ok(EditorCommandDispatchResult::Forwarded)
         } else {
-            EditorCommandDispatchResult::Unsupported(id)
+            Ok(EditorCommandDispatchResult::Unsupported(id))
         }
+    }
+
+    pub(crate) fn dispatch_editor_invocation(
+        &mut self,
+        invocation: labonair_editor::command_provider::EditorCommandInvocation,
+        pane_id: &str,
+        cx: &mut Context<Self>,
+    ) -> Result<EditorCommandDispatchResult, CommandError> {
+        let (_, pane) = self.pane_with_public_id(pane_id, cx)?;
+        let Some((editor, group)) = self.editor_binding(pane, cx) else {
+            return Ok(EditorCommandDispatchResult::NoActiveEditor);
+        };
+        editor
+            .update(cx, |editor, cx| {
+                editor.dispatch_command_invocation_in_group(invocation, group, cx)
+            })
+            .map(|position| {
+                position.map_or(
+                    EditorCommandDispatchResult::Forwarded,
+                    EditorCommandDispatchResult::Position,
+                )
+            })
     }
 
     fn new_editor_view(&mut self, tab_id: u64, cx: &mut Context<Self>) -> Entity<EditorView> {
@@ -3455,9 +2903,12 @@ impl Workspace {
             .unwrap_or_else(|| self.spaces.read(cx).active_id());
         let diagnostics = self.editor_diagnostics.entry(space_id).or_default().clone();
         let workspace = cx.entity();
+        let language_servers = self.language_servers.clone();
+        language_servers.set_open_projects(self.project_folders(cx));
         cx.new(|cx| {
             let mut view =
                 EditorView::new_with_project_diagnostics(theme, language_services, diagnostics, cx);
+            view.set_language_servers(language_servers);
             view.set_git_bridge(bridge.clone(), bridge.clone());
             let call_hierarchy_workspace = workspace.clone();
             view.set_call_hierarchy_navigator(move |uri, position, window, app| {
@@ -3473,26 +2924,6 @@ impl Workspace {
             });
             view
         })
-    }
-
-    /// Composition seam for the app/shell to inject an explicitly configured
-    /// local language-service runtime. Workspace stores only the handle and
-    /// forwards it to existing editor views; it owns no LSP state.
-    pub fn set_editor_language_services(
-        &mut self,
-        runtime: Arc<LanguageServiceRuntime>,
-        cx: &mut Context<Self>,
-    ) {
-        runtime.set_tokio_handle(self.tokio.clone());
-        self.editor_language_services = runtime.clone();
-        for view in self.editors.values() {
-            let runtime = runtime.clone();
-            view.update(cx, |view, _cx| view.set_language_services(runtime));
-        }
-    }
-
-    pub fn editor_language_services(&self) -> Arc<LanguageServiceRuntime> {
-        self.editor_language_services.clone()
     }
 
     /// Drain editor review intents and resolve them through the one canonical
@@ -3531,13 +2962,16 @@ impl Workspace {
                 .await
             });
             cx.spawn(async move |this, cx| {
-                let result = task.await.unwrap_or_else(|error| Err(error.to_string()));
+                let result = match task.await {
+                    Ok(result) => result.map_err(|error| error.message),
+                    Err(error) => Err(error.to_string()),
+                };
                 let _ = this.update(cx, |this, cx| {
                     if this.editor_git_bridge.context() != context {
                         return;
                     }
                     match result {
-                        Ok(request) => this.open_project_diff(request, cx),
+                        Ok(request) => this.open_project_diff(request, None, cx),
                         Err(error) => {
                             labonair_notifications::notify_err::<()>(
                                 "Open Project Diff",
@@ -3575,25 +3009,28 @@ impl Workspace {
 
         cx.subscribe(view, move |this, view, ev: &EditorEvent, cx| {
             if matches!(ev, EditorEvent::CloseRequested) {
-                // Vim `:q` / `:wq` — close the pane that shows this editor
-                // (the tab when it is the last pane). Needs a window, so it is
-                // drained from `render`.
-                let pane = this
-                    .layouts
-                    .values()
-                    .flat_map(|l| l.leaves())
-                    .find(|p| this.editor_slot_of_pane(*p) == Some(tab_id))
+                let tab = this
+                    .pane_candidates(cx)
+                    .into_iter()
+                    .find(|candidate| this.editor_slot_of_pane(candidate.pane) == Some(tab_id))
+                    .map(|candidate| candidate.tab_key)
                     .unwrap_or(tab_id);
-                this.pending_tab_close.push(pane);
-                cx.notify();
+                if let Some(shared_id) = this.tabs.read(cx).get(tab).map(|tab| tab.shared_id) {
+                    labonair_commands::dispatch_user_to(
+                        cx,
+                        crate::command_ids::TAB_CLOSE,
+                        serde_json::Value::Null,
+                        CommandTarget {
+                            tab: Some(crate::command_exec::tab_public(shared_id)),
+                            ..CommandTarget::default()
+                        },
+                    );
+                }
                 return;
             }
             match ev {
                 EditorEvent::GroupFocused(group) => {
                     this.on_editor_group_focused(tab_id, *group, cx);
-                }
-                EditorEvent::LanguagePickerRequested => {
-                    cx.emit(WorkspaceEvent::OpenLanguagePicker);
                 }
                 EditorEvent::ProjectDiagnosticsChanged => cx.notify(),
                 EditorEvent::ProjectDiagnosticsRefreshRequested => {
@@ -3619,22 +3056,8 @@ impl Workspace {
                 _ => {}
             }
             let dirty = view.read(cx).is_dirty();
-            let showing: Vec<u64> = this
-                .layouts
-                .iter()
-                .filter(|(_, l)| {
-                    l.leaves()
-                        .iter()
-                        .any(|p| this.editor_slot_of_pane(*p) == Some(tab_id))
-                })
-                .map(|(tab, _)| *tab)
-                .collect();
-            for tab in showing {
-                this.sync_tab_dirty(tab, cx);
-            }
-            let is_remote_edit = this.remote_edits.contains_key(&tab_id);
+            let is_remote_edit = this.remote_edits.read(cx).contains(tab_id);
             this.tabs.update(cx, |s, cx| {
-                s.set_dirty(tab_id, dirty, cx);
                 if matches!(ev, EditorEvent::Edited) {
                     s.set_peek(tab_id, false, cx);
                 }
@@ -3649,75 +3072,69 @@ impl Workspace {
                 }
             });
 
-            // Remote-edit tab: a `dirty → clean` transition means the editor
-            // just saved the local temp copy — push it back to the host.
-            if let Some(re) = this.remote_edits.get_mut(&tab_id) {
-                let saved = re.dirty && !dirty;
-                re.dirty = dirty;
-                if saved {
-                    let service = this.ssh_remote_file.clone();
-                    let (sid, rpath, tpath) = (
-                        re.session_id.clone(),
-                        re.remote_path.clone(),
-                        re.temp_path.clone(),
-                    );
-                    let jh = this.tokio.spawn(async move {
-                        service
-                            .save_remote_edit(SshSessionId::new(sid), rpath, tpath)
-                            .await
-                    });
-                    cx.spawn(async move |_this, cx| {
-                        if let Ok(Err(e)) = jh.await {
-                            tracing::warn!(%e, "save_remote_edit failed");
-                            cx.update(|cx| {
-                                Self::report_remote_file_error("Could not save remote file", e, cx)
-                            })
-                            .ok();
-                        }
-                    })
-                    .detach();
-                }
-            }
+            let wrote = matches!(ev, EditorEvent::Saved);
+            this.remote_edits.update(cx, |edits, cx| {
+                edits.editor_changed(tab_id, dirty, wrote, cx)
+            });
+            this.refresh_unsaved_markers(tab_id, cx);
             cx.notify();
         })
         .detach();
     }
 
-    /// Split the focused pane of the active tab in `dir` (`pane::Split*`).
-    pub fn split(&mut self, dir: SplitDirection, window: &mut Window, cx: &mut Context<Self>) {
-        self.split_focused(dir, window, cx);
+    /// Whether the document of `slot` holds changes that closing would lose: an
+    /// unsaved buffer, or a remote copy the server has not accepted.
+    pub(crate) fn editor_unsaved(&self, slot: u64, cx: &App) -> bool {
+        self.editors
+            .get(&slot)
+            .is_some_and(|editor| editor.read(cx).is_dirty())
+            || self.remote_edits.read(cx).awaits_server(slot)
     }
 
-    /// Evenly redistribute every divider in the active tab's pane tree.
-    pub fn reset_pane_sizes(&mut self, cx: &mut Context<Self>) {
-        let tab_id = self.tabs.read(cx).active_id();
-        if self
+    fn refresh_unsaved_markers(&mut self, slot: u64, cx: &mut Context<Self>) {
+        let showing: Vec<u64> = self
             .layouts
-            .get_mut(&tab_id)
-            .is_some_and(WorkspaceLayout::reset_sizes)
-        {
+            .iter()
+            .filter(|(_, l)| {
+                l.leaves()
+                    .iter()
+                    .any(|p| self.editor_slot_of_pane(*p) == Some(slot))
+            })
+            .map(|(tab, _)| *tab)
+            .collect();
+        for tab in showing {
+            self.sync_tab_dirty(tab, cx);
+        }
+        let unsaved = self.editor_unsaved(slot, cx);
+        self.tabs
+            .update(cx, |tabs, cx| tabs.set_dirty(slot, unsaved, cx));
+    }
+
+    /// Evenly redistribute every divider in `tab`'s pane tree.
+    pub(crate) fn reset_pane_sizes_of(&mut self, tab: u64, cx: &mut Context<Self>) -> bool {
+        let changed = self
+            .layouts
+            .get_mut(&tab)
+            .is_some_and(WorkspaceLayout::reset_sizes);
+        if changed {
             cx.notify();
         }
+        changed
     }
 
     /// `Close Tab`: close the focused pane if the tab is split, else the tab.
-    pub fn close_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn close_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_active_pane_or_tab(window, cx);
     }
 
-    /// `Close Pane`: close just the focused pane.
-    pub fn close_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.close_focused_pane(window, cx);
-    }
-
     /// Cycle to the next (`forward`) or previous tab.
-    pub fn cycle(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn cycle(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.cycle_tab(forward, window, cx);
     }
 
     fn active_editor_history_state(&self, cx: &App) -> Option<(bool, bool)> {
         let tab = self.tabs.read(cx).active()?;
-        if tab.kind != TabKind::Editor {
+        if tab.kind != PaneKind::Editor {
             return None;
         }
         Some(
@@ -3733,59 +3150,6 @@ impl Workspace {
         )
     }
 
-    fn navigate_tab_bar(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let editor_id = self
-            .tabs
-            .read(cx)
-            .active()
-            .filter(|tab| tab.kind == TabKind::Editor)
-            .map(|tab| tab.id);
-        if let Some(editor) =
-            editor_id.and_then(|id| self.editors.get(&self.editor_slot_for_tab(id)).cloned())
-        {
-            let command = if forward {
-                labonair_editor::command_ids::GO_FORWARD
-            } else {
-                labonair_editor::command_ids::GO_BACK
-            };
-            editor.update(cx, |editor, cx| {
-                editor.dispatch_registered_command(command, cx);
-            });
-            return;
-        }
-        self.cycle(forward, window, cx);
-    }
-
-    fn cycle_from_tab(
-        &mut self,
-        source_id: u64,
-        forward: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if let Some(target_id) = self.tabs.read(cx).adjacent_in_space(source_id, forward) {
-            self.select_tab(target_id, window, cx);
-        }
-    }
-
-    /// Jump to the tab at position `index` (0-based). No-op when no tab holds
-    /// that slot. Port of `useTabsStore.selectByIndex` (T13-005).
-    pub fn select_tab_by_index(
-        &mut self,
-        index: usize,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if let Some(id) = self.tabs.read(cx).tabs().get(index).map(|t| t.id) {
-            self.select_tab(id, window, cx);
-        }
-    }
-
-    /// Cycle focus to the next pane of the active tab (`pane::FocusNext`).
-    pub fn focus_next_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.focus_pane_cycle(true, window, cx);
-    }
-
     /// Whether the active tab holds two or more panes.
     pub fn active_has_split(&self, cx: &App) -> bool {
         self.active_layout(cx).map(|l| l.len() > 1).unwrap_or(false)
@@ -3795,11 +3159,6 @@ impl Workspace {
     pub fn active_can_split(&self, cx: &App) -> bool {
         self.active_pane(cx)
             .is_some_and(|(_, pane)| self.pane_can_split(pane, cx))
-    }
-
-    /// Whether the focused pane is a terminal.
-    pub fn active_focus_is_terminal(&self, cx: &App) -> bool {
-        self.active_pane_view(cx).is_some()
     }
 
     fn theme_colors(&self, cx: &App) -> TerminalColors {
@@ -3813,7 +3172,7 @@ impl Workspace {
     /// Spawn a local terminal session in `cwd` and return its id + handle +
     /// scrollback-file UUID. When `replay_scrollback_id` is `Some`, that id is
     /// reused (session restore) and its persisted scrollback — if any — is fed
-    /// into the emulator before the shell starts (T14-002); otherwise a fresh
+    /// into the emulator before the shell starts; otherwise a fresh
     /// id is minted.
     fn spawn_session(
         &self,
@@ -3846,7 +3205,7 @@ impl Workspace {
             .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
         let replay_scrollback = replay_scrollback_id.and_then(|id| {
             labonair_terminal::scrollback::load(
-                &labonair_filesystem::paths::data_dir(),
+                &WorkspaceDirs::data(cx),
                 id,
                 Some(ts.scrollback_max_bytes()),
             )
@@ -3883,10 +3242,9 @@ impl Workspace {
         Some((session_id, handle, scrollback_id))
     }
 
-    /// Create the registry session of a new pane. The host is chosen now and
-    /// stays fixed for the session (ADR 0009): `detached` starts or reuses the
-    /// background host; if it cannot be used the pane falls back to an
-    /// app-bound session and the problem is reported.
+    /// Create the registry session of a new pane in the host server, starting
+    /// it when it is not running (ADR 0006, ADR 0007). The server is only asked
+    /// on a worker thread; a failure ends the pane's session and is reported.
     fn create_registry_session(
         &self,
         ts: &TerminalSettings,
@@ -3894,62 +3252,56 @@ impl Workspace {
         options: SessionOptions,
         cx: &mut App,
     ) -> Result<SessionId, String> {
-        let colors = self.theme_colors(cx);
-        let dimensions = TermDimensions::new(80, 24);
-        if ts.session_host() == SessionHostMode::Detached {
-            let hosted = DaemonHost::connect(
-                &labonair_filesystem::paths::data_dir(),
-                ts.detached_scrollback_lines(),
-                true,
-            )
-            .and_then(|host| {
-                self.registry.create_with_host(
-                    &host.for_pane(scrollback_id),
-                    colors,
-                    dimensions,
-                    options.clone(),
-                )
-            });
-            match hosted {
-                Ok(id) => return Ok(id),
-                Err(err) => {
-                    labonair_notifications::notification_center(cx).update(cx, |center, cx| {
-                        center.push(
-                            labonair_notifications::Notification::error(
-                                "Background session host unavailable",
-                                "The terminal runs inside the app and ends when the app quits.",
-                            )
-                            .source("terminal")
-                            .details(err)
-                            .dedupe_key("terminal:session-host-unavailable"),
-                            cx,
-                        );
-                    });
-                }
-            }
+        let report = |err: String, cx: &mut App| {
+            report_session_host_unavailable(
+                "The terminal could not be started.",
+                "terminal",
+                err,
+                cx,
+            );
+        };
+        if self.session_server_down(cx) {
+            let err = SERVER_STOPPED_REASON.to_string();
+            report(err.clone(), cx);
+            return Err(err);
         }
-        self.registry.create(colors, dimensions, options)
+        let (host, outcome) =
+            DaemonHost::deferred(&WorkspaceDirs::data(cx), ts.detached_scrollback_lines());
+        let session = self.registry.create_with_host(
+            &host.for_pane(scrollback_id),
+            self.theme_colors(cx),
+            TermDimensions::new(80, 24),
+            options,
+        );
+        match &session {
+            Err(err) => report(err.clone(), cx),
+            Ok(_) => cx
+                .spawn(async move |cx| {
+                    if let Ok(Err(err)) = outcome.await {
+                        cx.update(|cx| report(err, cx)).ok();
+                    }
+                })
+                .detach(),
+        }
+        session
     }
 
     /// Attach the daemon session `host_session_id` (session restore, recovered
-    /// sessions) instead of spawning a shell. Same return as
-    /// [`Self::spawn_session`]; `scrollback_id` keys the pane's persisted
-    /// scrollback.
+    /// sessions) instead of spawning a shell. `scrollback_id` keys the pane's
+    /// persisted scrollback. The attach runs on a worker thread; the receiver
+    /// yields its outcome.
     fn adopt_hosted_session(
         &self,
         host_session_id: u64,
         scrollback_id: String,
         cx: &mut App,
-    ) -> Result<(SessionId, SessionHandle, String), String> {
+    ) -> Result<AdoptedSession, String> {
         let ts = terminal_settings(cx);
-        // Never starts a daemon: a session can only be alive in a running one.
-        let host = DaemonHost::connect(
-            &labonair_filesystem::paths::data_dir(),
-            ts.detached_scrollback_lines(),
-            false,
-        )?
-        .for_pane(scrollback_id.clone())
-        .adopting(host_session_id);
+        let (host, attached) =
+            DaemonHost::deferred(&WorkspaceDirs::data(cx), ts.detached_scrollback_lines());
+        let host = host
+            .for_pane(scrollback_id.clone())
+            .adopting(host_session_id);
         let session_id = self.registry.create_with_host(
             &host,
             self.theme_colors(cx),
@@ -3960,7 +3312,12 @@ impl Workspace {
             .registry
             .handle(session_id)
             .ok_or_else(|| "session vanished".to_string())?;
-        Ok((session_id, handle, scrollback_id))
+        Ok(AdoptedSession {
+            session_id,
+            handle,
+            scrollback_id,
+            attached,
+        })
     }
 
     pub(crate) fn new_terminal_view(
@@ -3986,15 +3343,17 @@ impl Workspace {
                 cx,
             )
         });
+        cx.observe(&view, |this, _, cx| this.save_session_lazily(cx))
+            .detach();
         cx.subscribe_in(
             &view,
             window,
             |this, view, ev: &crate::views::terminal::HostedMenuAction, window, cx| {
                 let pane = this
                     .panes
-                    .iter()
+                    .terminals()
                     .find(|(_, e)| e.view == *view)
-                    .map(|(p, _)| *p);
+                    .map(|(p, _)| p);
                 if let Some(pane) = pane {
                     this.run_hosted_action(pane, ev.0, window, cx);
                 }
@@ -4007,9 +3366,9 @@ impl Workspace {
             |this, view, ev: &crate::views::terminal::ProgramNotification, _, cx| {
                 let pane = this
                     .panes
-                    .iter()
+                    .terminals()
                     .find(|(_, e)| e.view == *view)
-                    .map(|(p, _)| *p);
+                    .map(|(p, _)| p);
                 if let Some(pane) = pane {
                     this.publish_program_notification(pane, &ev.0, cx);
                 }
@@ -4042,30 +3401,24 @@ impl Workspace {
         }
     }
 
-    /// Spawn a new local terminal session and open a workspace tab for it.
-    fn open_terminal_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let cwd = self.terminal_spawn_cwd(cx);
-        let Some((session_id, handle, scrollback_id)) = self.spawn_session(cwd.clone(), None, cx)
-        else {
+    /// Spawn a new local terminal session and add a workspace tab for it.
+    fn open_terminal_tab(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        if !self.can_publish_tab(cx) {
             return;
-        };
-        let pane_id = self.alloc_pane();
-        let tab_id = self
-            .tabs
-            .update(cx, |s, cx| s.open_workspace(session_id, cwd, cx));
-        let view = self.new_terminal_view(handle, tab_id, pane_id, window, cx);
-        self.panes.insert(
-            pane_id,
-            PaneEntry {
-                session_id,
-                view,
-                scrollback_id,
-            },
-        );
-        self.register_pane(pane_id, crate::pane_kind::PaneKind::Terminal);
-        self.layouts.insert(tab_id, WorkspaceLayout::new(pane_id));
-        self.focus_active(window, cx);
-        self.save_session_soon(cx);
+        }
+        let cwd = self.terminal_spawn_cwd(cx);
+        self.start_terminal_tab(cwd, cx);
+    }
+
+    /// Start a local shell in `cwd` and add its tab through the server.
+    /// `None` when the shell could not start; the tab appears with the push.
+    pub(crate) fn start_terminal_tab(
+        &mut self,
+        cwd: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> Option<labonair_workspace_storage::TabId> {
+        let session = self.spawn_session(cwd.clone(), None, cx)?;
+        self.publish_terminal_tab(session, cwd, cx)
     }
 
     /// `Cmd-W`: close the focused pane if the tab is split, otherwise close
@@ -4081,6 +3434,9 @@ impl Workspace {
 
     pub(crate) fn reset_axis(&mut self, axis_id: PaneId, cx: &mut Context<Self>) {
         let tab_id = self.tabs.read(cx).active_id();
+        if self.reset_axis_through_server(tab_id, axis_id, cx) {
+            return;
+        }
         if let Some(layout) = self.layouts.get_mut(&tab_id) {
             if layout.reset_axis(axis_id) {
                 cx.notify();
@@ -4098,12 +3454,12 @@ impl Workspace {
     /// The terminal view of the focused pane, when the focused pane is one.
     fn active_pane_view(&self, cx: &App) -> Option<Entity<TerminalView>> {
         let (_, pane) = self.active_pane(cx)?;
-        self.panes.get(&pane).map(|e| e.view.clone())
+        self.panes.terminal(pane).map(|e| e.view.clone())
     }
 
     /// The active editor / terminal selection, tagged with its source label,
     /// for "Ask AI about Selection".
-    pub fn active_selection(&self, cx: &App) -> Option<(&'static str, String)> {
+    pub(crate) fn active_selection(&self, cx: &App) -> Option<(&'static str, String)> {
         if let Some(editor) = self
             .active_editor_slot(cx)
             .and_then(|slot| self.editors.get(&slot))
@@ -4135,19 +3491,7 @@ impl Workspace {
         self.focus_active(window, cx);
     }
 
-    /// Request closing a tab. Editor tabs with unsaved changes first ask for
-    /// confirmation; everything else closes immediately, sessions torn down.
-    fn request_close(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
-        if self.close_requires_confirmation(id, cx) && self.confirm_close != Some(id) {
-            self.confirm_close = Some(id);
-            window.focus(&self.focus_handle);
-            cx.notify();
-            return;
-        }
-        self.do_close(id, window, cx);
-    }
-
-    fn close_requires_confirmation(&self, id: u64, cx: &App) -> bool {
+    pub(crate) fn close_requires_confirmation(&self, id: u64, cx: &App) -> bool {
         // Unsaved edits are per document: any editor document shown by this
         // tab that no pane outside the tab keeps alive asks first.
         let panes = self.tab_pane_ids(id);
@@ -4162,12 +3506,10 @@ impl Workspace {
 
     /// An editor document shown by this tab that no pane outside it keeps alive
     /// has unsaved edits.
-    fn tab_has_dirty_document(&self, id: u64, cx: &App) -> bool {
+    pub(crate) fn tab_has_dirty_document(&self, id: u64, cx: &App) -> bool {
         self.tab_pane_ids(id).iter().any(|pane| {
             self.editor_slot_of_pane(*pane).is_some_and(|slot| {
-                self.editors
-                    .get(&slot)
-                    .is_some_and(|e| e.read(cx).is_dirty())
+                self.editor_unsaved(slot, cx)
                     && !self
                         .layouts
                         .iter()
@@ -4178,90 +3520,51 @@ impl Workspace {
         })
     }
 
-    fn request_close_many(&mut self, ids: Vec<u64>, window: &mut Window, cx: &mut Context<Self>) {
-        self.pending_close = ids.into_iter().collect();
-        self.advance_pending_close(window, cx);
-    }
-
-    fn advance_pending_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        while let Some(id) = self.pending_close.pop_front() {
-            if self.tabs.read(cx).get(id).is_none() {
-                continue;
-            }
-            if self.close_requires_confirmation(id, cx) {
-                self.confirm_close = Some(id);
-                window.focus(&self.focus_handle);
-                cx.notify();
-                return;
-            }
-            if self.closing_space.is_none() {
-                self.do_close(id, window, cx);
-            }
-        }
-        if let Some(space) = self.closing_space.take() {
-            self.finish_close_space(space, window, cx);
-        }
-    }
-
-    fn confirm_close(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
-        if self.closing_space.is_some() {
-            // Accepted as part of Close Space: the tab goes with the Space.
-            self.confirm_close = None;
-        } else if self.tabs.read(cx).get(id).is_some() {
-            self.do_close(id, window, cx);
-        } else {
-            self.do_close_pane(id, window, cx);
-        }
-        self.advance_pending_close(window, cx);
-    }
-
-    fn cancel_pending_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.confirm_close = None;
-        self.pending_close.clear();
-        self.closing_space = None;
-        self.focus_active(window, cx);
-        cx.notify();
-    }
-
-    /// Whether *any* open pane — terminal or SSH — still has a live shell.
-    /// Gates `confirmQuitWithActiveSessions` at the window-close boundary.
-    pub fn has_running_shells(&self, cx: &App) -> bool {
-        // Hosted sessions survive the quit (they only detach), so they never
-        // count; app-bound ones still do.
-        self.panes.values().any(|entry| {
-            let handle = entry.view.read(cx).handle();
-            !handle.is_hosted()
-                && matches!(handle.status(), labonair_terminal::SessionStatus::Running)
+    /// Whether a live host session is open in this window.
+    fn has_live_sessions(&self, cx: &App) -> bool {
+        self.panes.terminals().map(|(_, e)| e).any(|entry| {
+            matches!(
+                entry.view.read(cx).handle().status(),
+                labonair_terminal::SessionStatus::Running
+            )
         })
     }
 
-    /// Whether a live hosted (detached) session is open in this window.
-    fn has_hosted_sessions(&self, cx: &App) -> bool {
-        self.panes.values().any(|entry| {
-            let handle = entry.view.read(cx).handle();
-            handle.is_hosted()
-                && matches!(handle.status(), labonair_terminal::SessionStatus::Running)
-        })
+    /// Remote copies holding changes the server has not accepted, by file
+    /// path on the server.
+    pub(crate) fn unsent_remote_edits(&self, cx: &App) -> Vec<String> {
+        let mut paths: Vec<String> = self
+            .remote_edits
+            .read(cx)
+            .paths()
+            .filter(|(slot, _)| self.editor_unsaved(*slot, cx))
+            .map(|(_, path)| path.to_string())
+            .collect();
+        paths.sort();
+        paths
     }
 
-    /// Window close / quit hook: opens the quit confirmation when
-    /// `confirmQuitWithActiveSessions` asks for one and returns `true` (the
-    /// close is vetoed); `false` means close now.
+    /// Window close / quit hook: opens the quit confirmation and returns
+    /// `true` (the quit is vetoed) when it would discard unsent remote edits,
+    /// or when `confirmQuitWithActiveSessions` asks for one (only with a
+    /// server tied to the app, ADR 0007); `false` means quit now.
     pub fn request_quit(
         &mut self,
+        kind: QuitKind,
         confirm_setting: bool,
+        tied_to_app: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let kind = crate::session_lifecycle::quit_prompt_kind(
-            terminal_settings(cx).session_host(),
-            self.has_hosted_sessions(cx),
-            self.has_running_shells(cx),
-            confirm_setting,
-        );
-        let Some(kind) = kind else {
+        let sessions_end = kind != QuitKind::StopAll
+            && crate::session_lifecycle::quit_needs_confirmation(
+                tied_to_app,
+                self.has_live_sessions(cx),
+                confirm_setting,
+            );
+        if !sessions_end && self.unsent_remote_edits(cx).is_empty() {
             return false;
-        };
+        }
         self.pending_quit = Some(kind);
         window.focus(&self.focus_handle);
         cx.notify();
@@ -4274,9 +3577,10 @@ impl Workspace {
         cx.notify();
     }
 
-    fn confirm_quit(&mut self, stop_all: bool, cx: &mut Context<Self>) {
-        self.pending_quit = None;
-        cx.emit(WorkspaceEvent::QuitConfirmed { stop_all });
+    fn confirm_quit(&mut self, cx: &mut Context<Self>) {
+        if let Some(kind) = self.pending_quit.take() {
+            cx.emit(WorkspaceEvent::QuitConfirmed(kind));
+        }
         cx.notify();
     }
 
@@ -4287,7 +3591,7 @@ impl Workspace {
             return false;
         };
         layout.leaves().iter().any(|leaf| {
-            self.panes.get(leaf).is_some_and(|entry| {
+            self.panes.terminal(*leaf).is_some_and(|entry| {
                 matches!(
                     entry.view.read(cx).handle().status(),
                     labonair_terminal::SessionStatus::Running
@@ -4302,8 +3606,12 @@ impl Workspace {
     /// visible immediately. Called from the shell's `SettingsStore` observer.
     pub fn reapply_terminal_settings(&mut self, cx: &mut Context<Self>) {
         let cfg = terminal_emulator_config(cx);
-        let views: Vec<Entity<TerminalView>> =
-            self.panes.values().map(|e| e.view.clone()).collect();
+        let views: Vec<Entity<TerminalView>> = self
+            .panes
+            .terminals()
+            .map(|(_, e)| e)
+            .map(|e| e.view.clone())
+            .collect();
         for view in views {
             let handle = view.read(cx).handle().clone();
             let _ = handle.with(|s| s.apply_runtime_config(cfg.clone()));
@@ -4312,8 +3620,33 @@ impl Workspace {
     }
 
     pub(crate) fn do_close(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
-        if self.confirm_close == Some(id) {
-            self.confirm_close = None;
+        let waited = self.forget_pending_close(crate::close_commands::CloseTarget::Tab(id));
+        if let Some(tab) = self.tabs.read(cx).get(id) {
+            if matches!(tab.kind, PaneKind::Editor | PaneKind::Terminal) {
+                self.closed_tabs.push_back(ClosedTab {
+                    kind: tab.kind,
+                    data: tab.data.clone(),
+                    custom_title: tab.custom_title.clone(),
+                    pinned: tab.pinned,
+                });
+                while self.closed_tabs.len() > 20 {
+                    self.closed_tabs.pop_front();
+                }
+            }
+        }
+        self.close_tab_now(id, window, cx);
+        if waited {
+            self.advance_pending_close(window, cx);
+        }
+    }
+
+    fn close_tab_now(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        // A tab the server stores closes when the server's push says so; the
+        // push also moves focus on (`apply_shared_space`).
+        if let Some(shared) = self.server_tab_id(id, cx) {
+            self.shared_sync.refocus = true;
+            self.submit_tab_intent(crate::tab_intents::TabIntent::Close(shared), cx);
+            return;
         }
         if let Some(removed) = self.tabs.update(cx, |s, cx| s.close(id, cx)) {
             self.retire_closed_tab(&removed, cx);
@@ -4321,406 +3654,192 @@ impl Workspace {
         self.focus_active(window, cx);
     }
 
-    fn close_others(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(space_id) = self.tabs.read(cx).get(id).map(|tab| tab.space_id) else {
-            return;
-        };
-        let ids = self
+    /// Rename tab `id` (`None` clears the user title). A terminal tab's title
+    /// is stored by the server, so the rename goes through it; other tabs
+    /// derive their label locally.
+    pub(crate) fn set_tab_title(&mut self, id: u64, title: Option<String>, cx: &mut Context<Self>) {
+        let stored = self
             .tabs
             .read(cx)
-            .tabs_in_space(space_id)
-            .into_iter()
-            .filter(|tab| tab.id != id)
-            .map(|tab| tab.id)
-            .collect();
-        self.request_close_many(ids, window, cx);
+            .get(id)
+            .is_some_and(|tab| tab.kind == PaneKind::Terminal)
+            .then(|| self.server_tab_id(id, cx))
+            .flatten();
+        match stored {
+            Some(tab) => {
+                self.submit_tab_intent(crate::tab_intents::TabIntent::Rename { tab, title }, cx)
+            }
+            None => {
+                self.tabs
+                    .update(cx, |s, cx| s.set_custom_title(id, title, cx));
+                self.save_session_soon(cx);
+            }
+        }
     }
 
-    /// Close tabs in one Space sequentially so each dirty editor can be
-    /// confirmed before the next item is removed.
-    fn close_all_tabs(&mut self, space_id: SpaceId, window: &mut Window, cx: &mut Context<Self>) {
-        let ids = self
-            .tabs
-            .read(cx)
-            .tabs_in_space(space_id)
-            .into_iter()
-            .map(|tab| tab.id)
-            .collect();
-        self.request_close_many(ids, window, cx);
+    /// Drop tab `dragged` at the slot of `target` (tab strip drag).
+    pub(crate) fn move_tab(&mut self, dragged: u64, target: u64, cx: &mut Context<Self>) {
+        match (
+            self.server_tab_id(dragged, cx),
+            self.server_tab_id(target, cx),
+        ) {
+            (Some(dragged), Some(target)) => {
+                self.submit_tab_intent(crate::tab_intents::TabIntent::Move { dragged, target }, cx)
+            }
+            _ => self.tabs.update(cx, |s, cx| s.reorder(dragged, target, cx)),
+        }
     }
 
-    fn close_by_kind(
-        &mut self,
-        space_id: SpaceId,
-        kind: TabKind,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let ids = self
-            .tabs
-            .read(cx)
-            .tabs_in_space(space_id)
-            .into_iter()
-            .filter(|tab| tab.kind == kind)
-            .map(|tab| tab.id)
-            .collect();
-        self.request_close_many(ids, window, cx);
+    /// Pin or unpin tab `id`.
+    pub(crate) fn set_tab_pinned(&mut self, id: u64, pinned: bool, cx: &mut Context<Self>) {
+        match self.server_tab_id(id, cx) {
+            Some(tab) => {
+                self.submit_tab_intent(crate::tab_intents::TabIntent::Pin { tab, pinned }, cx)
+            }
+            None => self.tabs.update(cx, |s, cx| s.set_pinned(id, pinned, cx)),
+        }
     }
-
-    fn close_tabs_to_side(
-        &mut self,
-        id: u64,
-        close_right: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(space_id) = self.tabs.read(cx).get(id).map(|tab| tab.space_id) else {
-            return;
-        };
-        let tabs = self.tabs.read(cx).tabs_in_space(space_id);
-        let Some(index) = tabs.iter().position(|tab| tab.id == id) else {
-            return;
-        };
-        let ids = if close_right {
-            tabs.iter().skip(index + 1).map(|tab| tab.id).collect()
-        } else {
-            tabs.iter().take(index).map(|tab| tab.id).collect()
-        };
-        self.request_close_many(ids, window, cx);
-    }
-
-    fn close_clean_tabs(&mut self, space_id: SpaceId, window: &mut Window, cx: &mut Context<Self>) {
-        let ids = self
-            .tabs
-            .read(cx)
-            .tabs_in_space(space_id)
-            .into_iter()
-            .filter(|tab| !tab.dirty)
-            .map(|tab| tab.id)
-            .collect();
-        self.request_close_many(ids, window, cx);
-    }
-
-    /// Activate a tab by id and move focus into it — used by the header
-    /// agent-access badge's "jump to tab".
-    pub fn reveal_tab(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
-        self.tabs.update(cx, |s, cx| s.set_active(id, cx));
-        self.focus_active(window, cx);
-    }
-
-    // ── Command-palette entry points (T12-002) ─────────────────────────────
 
     /// The `CommandContext` the active tab exposes, driving which
     /// context-scoped palette commands are offered.
-    pub fn active_context(&self, cx: &App) -> Option<labonair_command_palette::CommandContext> {
+    pub(crate) fn active_context(
+        &self,
+        cx: &App,
+    ) -> Option<labonair_commands_core::CommandContext> {
         let (_, pane) = self.active_pane(cx)?;
-        let kind = self.pane_kind(pane, cx).tab_kind();
-        let is_ssh = self
-            .panes
-            .get(&pane)
-            .is_some_and(|entry| self.ssh_tabs.contains_key(&entry.session_id));
-        labonair_command_palette::context_of(palette_tab_kind(kind), is_ssh)
+        let kind = self.pane_kind(pane, cx);
+        let is_ssh = self.panes.ssh(pane).is_some();
+        command_context(kind, is_ssh)
     }
 
-    /// Forwards known to the forward service with their host names — feeds
-    /// the palette's forward pickers.
-    pub fn palette_forward_rows(&self, cx: &App) -> Vec<labonair_forwards::ForwardRow> {
-        let hosts = self.saved_forwards_by_host(cx);
-        labonair_forwards::forward_rows(&hosts, self.ssh_forwards.list(), |id| {
-            self.host_view
-                .host_name(id, cx)
-                .unwrap_or_else(|| id.to_string())
-        })
+    pub(crate) fn ssh_store(&self, cx: &App) -> Entity<ConnectionStatusStore> {
+        self.ssh_connect.read(cx).store()
     }
 
-    /// Saved forwards of every known host (typed, from the hosts catalog).
-    pub fn saved_forwards_by_host(&self, cx: &App) -> Vec<labonair_forwards::HostForwards> {
-        self.host_view
-            .host_ids(cx)
-            .into_iter()
-            .filter_map(|id| {
-                let forwards = self.host_view.saved_forwards(&id, cx);
-                (!forwards.is_empty()).then(|| labonair_forwards::HostForwards {
-                    host_name: self
-                        .host_view
-                        .host_name(&id, cx)
-                        .unwrap_or_else(|| id.clone()),
-                    host_id: id,
-                    forwards,
-                })
-            })
-            .collect()
-    }
-
-    /// Ask the shell to present the forward editor for a host, prefilled from
-    /// a saved forward when `edit` is set.
-    pub fn request_forward_editor(
-        &mut self,
-        host_id: String,
-        edit: Option<labonair_forwards::SavedForward>,
-        cx: &mut Context<Self>,
-    ) {
-        cx.emit(WorkspaceEvent::OpenForwardEditor {
-            host_id: Some(host_id),
-            quick: None,
-            edit,
-        });
-    }
-
-    /// Start (when not running) or stop a saved forward by id, across all hosts.
-    fn toggle_saved_forward(&mut self, forward_id: String, cx: &mut Context<Self>) {
-        let service = self.ssh_forwards.clone();
-        let id = labonair_ssh::ForwardId(forward_id.clone());
-        if service
-            .list()
-            .iter()
-            .any(|f| f.spec.id == id && f.is_running())
-        {
-            self.tokio.spawn(async move {
-                if let Err(error) = service.close(id).await {
-                    tracing::warn!(%error, "closing port forward failed");
+    pub(crate) fn handle_ssh_event(&mut self, ev: SshConnectionEvent, cx: &mut Context<Self>) {
+        self.ssh_connect
+            .update(cx, |c, cx| c.handle_event(ev.clone(), cx));
+        match ev {
+            SshConnectionEvent::SessionEstablished { session_id, .. } => {
+                if let Some(host) = self.panes.ssh_by_id(&session_id).map(|t| t.host_id.clone()) {
+                    self.set_host_status(&host, HostStatus::Connected, cx);
+                    self.port_forwards
+                        .update(cx, |f, cx| f.attach_host(&session_id, &host, cx));
                 }
-            });
-            return;
-        }
-        let Some((host_id, saved)) = self.saved_forwards_by_host(cx).into_iter().find_map(|h| {
-            let f = h.forwards.into_iter().find(|f| f.id == forward_id)?;
-            Some((h.host_id, f))
-        }) else {
-            tracing::debug!(%forward_id, "toggle of unknown saved forward");
-            return;
-        };
-        self.open_forward(
-            labonair_ssh::ForwardOpenRequest {
-                spec: saved.into_spec(&host_id),
-                lifetime: labonair_ssh::ForwardLifetime::Pinned,
-            },
-            cx,
-        );
-    }
-
-    /// Open a forward; a failure goes to Notifications.
-    fn open_forward(&mut self, request: labonair_ssh::ForwardOpenRequest, cx: &mut Context<Self>) {
-        self.user_started_forwards.insert(request.spec.id.clone());
-        let service = self.ssh_forwards.clone();
-        let task = self.tokio.spawn(async move { service.open(request).await });
-        cx.spawn(async move |_, cx| {
-            let error = match task.await {
-                Ok(Ok(_)) => return,
-                Ok(Err(error)) => error,
-                Err(error) => error.to_string(),
-            };
-            cx.update(|cx| {
-                let title = if error.contains(forward_notify::RESTART_HOST_HINT) {
-                    "Background host needs a restart"
-                } else {
-                    "Port forward failed"
-                };
-                labonair_notifications::notify_err::<()>(title, Err(error), cx);
-            })
-            .ok();
-        })
-        .detach();
-    }
-
-    /// A host's saved forwards were persisted: reconcile its running forwards
-    /// (only when it has any, so editing an idle host never opens anything).
-    /// Runs from the Hosts view's `ForwardsSaved` event (form autosave and
-    /// `save_forward`), the single point where saved forwards change.
-    pub fn apply_saved_forwards(
-        &mut self,
-        host_id: &str,
-        saved: &[labonair_forwards::SavedForward],
-        cx: &mut Context<Self>,
-    ) {
-        use labonair_forwards::Change;
-        let running: Vec<_> = self
-            .ssh_forwards
-            .list()
-            .into_iter()
-            .filter(|f| f.spec.host_id == host_id && f.is_running())
-            .collect();
-        if running.is_empty() {
-            return;
-        }
-        for change in labonair_forwards::plan_forward_changes(saved, &running) {
-            match change {
-                Change::Close(id) => self.close_forward(id),
-                Change::Open(f) => self.open_saved(
-                    host_id,
-                    f,
-                    labonair_ssh::ForwardLifetime::WithConnection,
-                    cx,
-                ),
-                Change::Restart(f) => {
-                    // Closing is async; open after it finishes so the id is free.
-                    let service = self.ssh_forwards.clone();
-                    let id = labonair_ssh::ForwardId(f.id.clone());
-                    let request = labonair_ssh::ForwardOpenRequest {
-                        spec: f.into_spec(host_id),
-                        lifetime: labonair_ssh::ForwardLifetime::WithConnection,
-                    };
-                    let close = self.tokio.spawn(async move { service.close(id).await });
-                    cx.spawn(async move |this, cx| {
-                        if let Ok(Err(error)) = close.await {
-                            tracing::warn!(%error, "closing port forward failed");
-                        }
-                        this.update(cx, |this, cx| this.open_forward(request, cx))
-                            .ok();
-                    })
-                    .detach();
+                let queued = self
+                    .ssh_connect
+                    .update(cx, |c, _| c.take_queued_input(&session_id));
+                let handle = self
+                    .panes
+                    .ssh_by_id(&session_id)
+                    .and_then(|t| self.panes.terminal(t.pane_id))
+                    .and_then(|e| self.registry.handle(e.session_id));
+                if let Some(handle) = handle {
+                    for input in queued {
+                        let _ = handle.write(input.as_bytes());
+                    }
                 }
             }
-        }
-    }
-
-    fn close_forward(&self, id: labonair_ssh::ForwardId) {
-        let service = self.ssh_forwards.clone();
-        self.tokio.spawn(async move {
-            if let Err(error) = service.close(id).await {
-                tracing::warn!(%error, "closing port forward failed");
+            SshConnectionEvent::ConnectionLost { session_id } => {
+                if let Some(host) = self.panes.ssh_by_id(&session_id).map(|t| t.host_id.clone()) {
+                    self.set_host_status(&host, HostStatus::Failed, cx);
+                }
+                self.port_forwards
+                    .update(cx, |f, _| f.release_host(&session_id));
+                if let Some(view) = self.sftp_view_of(&session_id) {
+                    view.update(cx, |view, cx| view.connection_lost(cx));
+                }
             }
-        });
+            _ => {}
+        }
+        cx.notify();
     }
 
-    fn open_saved(
-        &mut self,
-        host_id: &str,
-        saved: labonair_forwards::SavedForward,
-        lifetime: labonair_ssh::ForwardLifetime,
-        cx: &mut Context<Self>,
-    ) {
-        self.open_forward(
-            labonair_ssh::ForwardOpenRequest {
-                spec: saved.into_spec(host_id),
-                lifetime,
-            },
-            cx,
-        );
-    }
-
-    /// Perform a typed forwards request. Close/Restart/StopAll go through the
-    /// forward service; the editor, saved-toggle and manage flows are
-    /// consumed by the forwards UI (R12 U2/U3/U4) and only log for now.
-    pub fn handle_forwards_event(
-        &mut self,
-        event: labonair_forwards::ForwardsUiEvent,
-        cx: &mut Context<Self>,
-    ) {
-        use labonair_forwards::ForwardsUiEvent as E;
-        let service = self.ssh_forwards.clone();
+    fn on_ssh_connect_event(&mut self, event: &SshConnectEvent, cx: &mut Context<Self>) {
         match event {
-            E::Close(id) => {
-                self.tokio.spawn(async move {
-                    if let Err(error) = service.close(id).await {
-                        tracing::warn!(%error, "closing port forward failed");
-                    }
+            SshConnectEvent::Failed { host_id } => {
+                self.set_host_status(host_id, HostStatus::Failed, cx)
+            }
+            SshConnectEvent::Close { ssh_id } => {
+                let pane = self.panes.ssh_by_id(ssh_id).map(|t| t.pane_id).or_else(|| {
+                    self.panes
+                        .sftps()
+                        .find(|(_, s)| s.session_id == *ssh_id)
+                        .map(|(pane, _)| pane)
                 });
-            }
-            E::Restart(id) => {
-                self.user_started_forwards.insert(id.clone());
-                self.tokio.spawn(async move {
-                    if let Err(error) = service.restart(id).await {
-                        tracing::warn!(%error, "restarting port forward failed");
-                    }
-                });
-            }
-            E::StopAll => {
-                let running: Vec<_> = service
-                    .list()
-                    .into_iter()
-                    .filter(|f| f.is_running())
-                    .map(|f| f.spec.id)
-                    .collect();
-                self.tokio.spawn(async move {
-                    for id in running {
-                        if let Err(error) = service.close(id).await {
-                            tracing::warn!(%error, "closing port forward failed");
-                        }
-                    }
-                });
-            }
-            // The Hosts page consumes the route editor in U4; open the page.
-            E::EditRoute { host_id } => {
-                tracing::debug!(%host_id, "edit jump route requested");
-                self.open_hosts_settings(cx);
-            }
-            E::CopyAddress(address) => {
-                cx.write_to_clipboard(gpui::ClipboardItem::new_string(address));
-            }
-            E::OpenInBrowser(url) => cx.open_url(&url),
-            E::New { host_id, quick } => {
-                cx.emit(WorkspaceEvent::OpenForwardEditor {
-                    host_id,
-                    quick,
-                    edit: None,
-                });
-            }
-            E::Toggle(id) => self.toggle_saved_forward(id.0, cx),
-            E::Manage { .. } => cx.emit(WorkspaceEvent::ManageForwards),
-            E::Prompt(id) => cx.emit(WorkspaceEvent::OpenForwardPrompt(id)),
-        }
-    }
-
-    /// Answer a forward's pending prompt through the service (off the UI thread).
-    pub fn answer_forward_prompt(
-        &mut self,
-        id: labonair_ssh::ForwardId,
-        request_id: labonair_ssh::PromptRequestId,
-        answer: labonair_ssh::PromptAnswer,
-    ) {
-        let service = self.ssh_forwards.clone();
-        self.tokio.spawn(async move {
-            if let Err(error) = service.answer_prompt(id, request_id, answer).await {
-                tracing::warn!(%error, "answering forward prompt failed");
-            }
-        });
-    }
-
-    /// `(id, name)` of every known host — feeds the forward editor's picker.
-    pub fn forward_editor_hosts(&self, cx: &App) -> Vec<(String, String)> {
-        self.host_view
-            .picker_rows(cx)
-            .into_iter()
-            .map(|row| (row.id, row.name))
-            .collect()
-    }
-
-    /// Perform a forward-editor submit: persist into the host (Hosts owns the
-    /// write), then open the forward. Open errors go to Notifications.
-    pub fn submit_forward_editor(
-        &mut self,
-        event: labonair_forwards::ForwardEditorEvent,
-        cx: &mut Context<Self>,
-    ) {
-        use labonair_forwards::SubmitAction;
-        for action in labonair_forwards::plan_submit(event) {
-            match action {
-                SubmitAction::Save { host_id, forward } => {
-                    self.host_view.save_forward(&host_id, forward, cx);
+                if let Some(pane) = pane {
+                    let pane = self.public_pane_id(pane);
+                    labonair_commands::dispatch_user_to(
+                        cx,
+                        crate::command_ids::PANE_CLOSE,
+                        serde_json::Value::Null,
+                        labonair_commands_core::CommandTarget {
+                            pane: Some(pane),
+                            ..labonair_commands_core::CommandTarget::default()
+                        },
+                    );
                 }
-                SubmitAction::Open(request) => {
-                    self.user_started_forwards.insert(request.spec.id.clone());
-                    let service = self.ssh_forwards.clone();
-                    let task = self.tokio.spawn(async move { service.open(request).await });
-                    cx.spawn(async move |_, cx| {
-                        let error = match task.await {
-                            Ok(Ok(_)) => return,
-                            Ok(Err(error)) => error,
-                            Err(error) => error.to_string(),
+            }
+            SshConnectEvent::EditHost { host_id } => {
+                labonair_commands::dispatch_user(
+                    cx,
+                    labonair_hosts::command_ids::HOST_EDIT,
+                    serde_json::json!({"host": host_id}),
+                );
+            }
+            SshConnectEvent::RetrySftp { ssh_id } => {
+                if let Some(view) = self.sftp_view_of(ssh_id) {
+                    view.update(cx, |v, cx| v.reconnect(cx));
+                }
+            }
+            SshConnectEvent::RestartHostThenRetry { ssh_id, is_sftp } => {
+                let retry_id = ssh_id.clone();
+                let is_sftp = *is_sftp;
+                let ssh_connect = self.ssh_connect.clone();
+                let task = labonair_commands::dispatch(
+                    cx,
+                    labonair_terminal::command_ids::RESTART_BACKGROUND_HOST,
+                    serde_json::Value::Null,
+                    labonair_commands_core::Actor::User,
+                    labonair_commands_core::CommandTarget::default(),
+                );
+                cx.spawn(async move |_, cx| match task.await {
+                    Ok(_) => {
+                        ssh_connect
+                            .update(cx, |connect, cx| connect.retry(&retry_id, is_sftp, cx))
+                            .ok();
+                    }
+                    Err(error)
+                        if error.code == labonair_commands_core::CommandErrorCode::Cancelled => {}
+                    Err(error) => {
+                        let note = if labonair_terminal::SkewDirection::from_text(&error.message)
+                            == Some(labonair_terminal::SkewDirection::AppOlder)
+                        {
+                            crate::host_sessions_notices::app_older(error.message)
+                        } else {
+                            crate::host_sessions_notices::host_restart_failed(error.message)
                         };
                         cx.update(|cx| {
-                            labonair_notifications::notify_err::<()>(
-                                "Port forward failed",
-                                Err(error),
-                                cx,
-                            );
+                            labonair_notifications::notification_center(cx)
+                                .update(cx, |center, cx| center.push(note, cx))
                         })
                         .ok();
-                    })
-                    .detach();
-                }
+                    }
+                })
+                .detach();
             }
+        }
+        cx.notify();
+    }
+
+    /// The port-forward controller.
+    pub fn port_forwards(&self) -> Entity<PortForwards> {
+        self.port_forwards.clone()
+    }
+
+    fn on_port_forwards_event(&mut self, event: &PortForwardsEvent, cx: &mut Context<Self>) {
+        match event {
+            PortForwardsEvent::Prompt(id) => cx.emit(WorkspaceEvent::OpenForwardPrompt(id.clone())),
         }
     }
 
@@ -4734,50 +3853,28 @@ impl Workspace {
         self.host_view.recent_picker_rows(n, cx)
     }
 
-    /// The host the active tab targets (SSH terminal or SFTP browser), if any.
-    pub fn active_host_id(&self, cx: &App) -> Option<String> {
-        let active = self.tabs.read(cx).active()?;
-        if let Some(t) = self.ssh_tabs.values().find(|t| t.tab_id == active.id) {
-            return Some(t.host_id.clone());
-        }
-        if active.kind == TabKind::Sftp {
-            return active.data.host_id.clone();
-        }
-        None
-    }
-
     /// Open (or re-focus) an SFTP browser tab for `host_id`.
-    pub fn open_sftp_tab(&mut self, host_id: String, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_sftp(host_id, window, cx);
-    }
-
-    /// Open a saved host through the typed Hosts request contract.
-    pub fn open_host_request(
+    pub(crate) fn open_sftp_tab(
         &mut self,
-        request: HostOpenRequest,
+        host_id: String,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        match request.mode {
-            HostOpenMode::Ssh => {
-                let _ = self.connect_host_with(request.host_id, request.route_override, window, cx);
-            }
-            HostOpenMode::Sftp => self.open_sftp_tab(request.host_id, window, cx),
+        if let Err(error) = self.open_sftp_target(host_id, window, cx) {
+            labonair_notifications::notify_err::<()>("Workspace", Err(error.to_string()), cx);
         }
     }
 
     /// Queue a Hosts request emitted by the management window, which has no
     /// access to the workspace window handle.
-    pub fn enqueue_host_request(&mut self, request: HostOpenRequest, cx: &mut Context<Self>) {
-        match request.mode {
-            HostOpenMode::Ssh => self.pending_connect.push(request.host_id),
-            HostOpenMode::Sftp => self.pending_sftp.push(request.host_id),
-        }
-        cx.notify();
-    }
-
     /// Open (or reuse) an SSH terminal tab for `host_id` (`+` dropdown / menu).
-    pub fn open_ssh_tab(&mut self, host_id: String, window: &mut Window, cx: &mut Context<Self>) {
+    #[cfg(test)]
+    pub(crate) fn open_ssh_tab(
+        &mut self,
+        host_id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let _ = self.connect_host(host_id, window, cx);
     }
 
@@ -4806,10 +3903,10 @@ impl Workspace {
     }
 
     /// The app's [`PanelRegistry`](labonair_panel::PanelRegistry). Populated
-    /// once by `labonair_shell::register_builtin_panels` right after the
+    /// once by the shell right after the
     /// `Workspace` is constructed; read by the shell's dock rendering and
     /// status-bar toggles so adding a panel never touches a `match`.
-    pub fn panel_registry(&self) -> &labonair_panel::PanelRegistry {
+    pub(crate) fn panel_registry(&self) -> &labonair_panel::PanelRegistry {
         &self.panel_registry
     }
 
@@ -4821,7 +3918,7 @@ impl Workspace {
     /// The app's [`StatusItemRegistry`](labonair_panel::StatusItemRegistry).
     /// Populated once by `labonair_shell::register_builtin_status_items`; read
     /// by the [`StatusBar`](crate::status_bar::StatusBar) component.
-    pub fn status_item_registry(&self) -> &labonair_panel::StatusItemRegistry {
+    pub(crate) fn status_item_registry(&self) -> &labonair_panel::StatusItemRegistry {
         &self.status_item_registry
     }
 
@@ -4848,7 +3945,7 @@ impl Workspace {
 
     /// Re-reads the persisted `statusBarItemPlacements` blob from disk and
     /// applies it to the [`StatusItemRegistry`](labonair_panel::StatusItemRegistry)
-    /// overrides (T18-005). Called once at startup and whenever another
+    /// overrides. Called once at startup and whenever another
     /// window bumps [`status_placements::StatusBarLayoutTick`].
     pub fn reload_status_bar_placements(&mut self) {
         let blob = status_placements::status_bar_item_placements_load();
@@ -4857,7 +3954,7 @@ impl Workspace {
     }
 
     /// The right-click "move left/right" / "hide" action on a status-bar item
-    /// (T18-005): applies the change to the local registry immediately (so
+    ///: applies the change to the local registry immediately (so
     /// this window's `StatusBar` re-renders without waiting on the write),
     /// then persists it through the workspace owner's atomic read-merge-write and, on
     /// completion, bumps [`status_placements::StatusBarLayoutTick`] so every
@@ -4866,7 +3963,7 @@ impl Workspace {
     /// lands — bumping it eagerly would race the still-in-flight write, and
     /// this window's own tick observer would reload the pre-write blob from
     /// disk and clobber the override just set above.
-    pub fn set_status_bar_placement(
+    pub(crate) fn set_status_bar_placement(
         &mut self,
         id: &'static str,
         side: Option<labonair_panel::StatusSide>,
@@ -4891,67 +3988,29 @@ impl Workspace {
         .detach();
     }
 
-    /// Show a status-bar item selected from the dynamic command palette.
-    /// Resolution from the persisted string to the registry's stable static
-    /// id belongs to Workspace, not to the shell composition layer.
-    pub fn show_status_bar_item(&mut self, id: &str, cx: &mut Context<Self>) {
+    pub(crate) fn show_status_bar_item(&mut self, id: &str, cx: &mut Context<Self>) {
         if let Some(item_id) = self.status_item_registry().get(id).map(|item| item.id) {
             self.set_status_bar_placement(item_id, None, Some(false), cx);
         }
     }
 
-    /// "Reset to default" on the Personalization settings pane (T18-007):
-    /// clears every user override in the local registry immediately, then
-    /// deletes the persisted `statusBarItemPlacements` blob and bumps
-    /// [`status_placements::StatusBarLayoutTick`] so every window (including
-    /// this one) re-reads the now-empty blob. Only the statusbar layout is
-    /// reset — panel-toggle visibility is untouched (Notizen: scoped to this
-    /// pane's own data, not a global reset).
-    pub fn reset_status_bar_placements(&mut self, cx: &mut Context<Self>) {
-        self.status_item_registry.set_overrides(HashMap::new());
-        cx.notify();
-
-        let jh = self
-            .tokio
-            .spawn(async move { status_placements::clear_status_bar_item_placements().await });
-        cx.spawn(async move |_this, cx| {
-            let _ = jh.await;
-            let _ = cx.update(|app| {
-                app.default_global::<status_placements::StatusBarLayoutTick>()
-                    .0 += 1;
-            });
-        })
-        .detach();
-    }
-
-    /// The persisted `panelToggleVisibility` blob (T18-007): whether `name`'s
-    /// toggle shows in the status bar's fixed-left panel-toggle cluster. A
-    /// panel absent from the blob defaults to visible. Does not affect the
-    /// panel's dock position or whether it can still be opened from the
-    /// command palette.
-    pub fn panel_toggle_visible(name: &str) -> bool {
-        status_placements::panel_toggle_visibility_load()
-            .get(name)
-            .and_then(serde_json::Value::as_bool)
-            .unwrap_or(true)
-    }
-
-    /// The single write path for panel-toggle visibility (T18-007): both the
+    /// The single write path for panel-toggle visibility: both the
     /// status bar's own "Hide from toggle bar" right-click action and the
     /// Personalization settings pane's per-panel switch call this. Persists
     /// through the workspace owner's atomic read-merge-write and bumps
     /// [`status_placements::StatusBarLayoutTick`] so every window's panel
     /// toggle cluster (which observes that global) re-reads the blob and
     /// reflects the change live.
-    pub fn set_panel_toggle_visible(
+    pub(crate) fn set_panel_toggle_visible(
         &mut self,
         name: String,
         visible: bool,
         cx: &mut Context<Self>,
     ) {
+        let config_dir = WorkspaceDirs::config(cx);
         let panel_name = name.clone();
         let jh = self.tokio.spawn(async move {
-            status_placements::set_panel_toggle_visibility(panel_name, visible).await
+            status_placements::set_panel_toggle_visibility_in(&config_dir, panel_name, visible)
         });
         cx.spawn(async move |_this, cx| {
             let _ = jh.await;
@@ -4975,23 +4034,22 @@ impl Workspace {
 
     /// Which dock hosts `name` — live membership, falling back to the primary
     /// edge when the panel is somehow unregistered.
-    pub fn dock_for_panel(&self, name: &str) -> labonair_panel::DockPosition {
+    pub(crate) fn dock_for_panel(&self, name: &str) -> labonair_panel::DockPosition {
         self.dock_of_panel(name)
             .unwrap_or_else(|| self.primary_dock())
     }
 
-    /// Whether `name` is the active panel of an open dock.
-    pub fn panel_is_active(&self, name: &str) -> bool {
-        self.docks()
-            .iter()
-            .any(|d| d.is_open() && d.active_name() == Some(name))
-    }
-
-    /// Status-bar-toggle intent: open + activate `name`, or close its dock if it
-    /// is already the active panel there. Persists the layout.
-    pub fn select_panel(&mut self, name: &str, cx: &mut Context<Self>) {
-        let pos = self.dock_for_panel(name);
-        self.dock_mut(pos).toggle_panel(name);
+    pub(crate) fn set_dock_visible(&mut self, name: &str, visible: bool, cx: &mut Context<Self>) {
+        let Some(position) = self.dock_of_panel(name) else {
+            return;
+        };
+        let dock = self.dock_mut(position);
+        if visible {
+            dock.activate_panel(name);
+            dock.set_open(true);
+        } else if dock.active_name() == Some(name) {
+            dock.set_open(false);
+        }
         self.persist_docks(cx);
         cx.notify();
     }
@@ -5044,23 +4102,41 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Debounced write of the full dock layout through the workspace-owned
-    /// persistence file (mirrors the reference `onLayoutChanged` 300ms persist).
+    /// Trailing-debounced write of the full dock layout through the
+    /// workspace-owned persistence file.
     pub fn persist_docks(&mut self, cx: &mut Context<Self>) {
-        let now = std::time::Instant::now();
-        if let Some(last) = self.last_dock_save {
-            if now.duration_since(last) < Duration::from_millis(300) {
+        self.dock_save = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(300))
+                .await;
+            let Ok(snapshot) = this.update(cx, |this, _| {
+                this.dock_save = None;
+                this.layout_snapshot()
+            }) else {
                 return;
-            }
-        }
-        self.last_dock_save = Some(now);
-        let data: Vec<crate::dock::DockData> = self.docks().iter().map(|d| d.to_data()).collect();
-        let snapshot = crate::layout::WorkspaceLayoutSnapshot::new(self.primary_dock(), data);
-        crate::layout::save(&snapshot);
-        let _ = cx;
+            };
+            let Ok(config_dir) = cx.update(|cx| WorkspaceDirs::config(cx)) else {
+                return;
+            };
+            cx.background_executor()
+                .spawn(async move { crate::layout::save(&config_dir, &snapshot) })
+                .detach();
+        }));
     }
 
-    /// One of the three edge docks (T17-002).
+    /// Write a still pending dock layout now (app quit).
+    fn flush_docks(&mut self, cx: &App) {
+        if self.dock_save.take().is_some() {
+            crate::layout::save(&WorkspaceDirs::config(cx), &self.layout_snapshot());
+        }
+    }
+
+    fn layout_snapshot(&self) -> crate::layout::WorkspaceLayoutSnapshot {
+        let data: Vec<crate::dock::DockData> = self.docks().iter().map(|d| d.to_data()).collect();
+        crate::layout::WorkspaceLayoutSnapshot::new(self.primary_dock(), data)
+    }
+
+    /// One of the three edge docks.
     pub fn dock(&self, position: labonair_panel::DockPosition) -> &crate::dock::Dock {
         use labonair_panel::DockPosition::*;
         match position {
@@ -5082,12 +4158,12 @@ impl Workspace {
 
     /// `[left, right, bottom]`, for read-only iteration (status-bar toggles,
     /// persistence).
-    pub fn docks(&self) -> [&crate::dock::Dock; 3] {
+    pub(crate) fn docks(&self) -> [&crate::dock::Dock; 3] {
         [&self.left_dock, &self.right_dock, &self.bottom_dock]
     }
 
     /// Which dock currently holds the panel named `name`, if any.
-    pub fn dock_of_panel(&self, name: &str) -> Option<labonair_panel::DockPosition> {
+    pub(crate) fn dock_of_panel(&self, name: &str) -> Option<labonair_panel::DockPosition> {
         labonair_panel::DockPosition::ALL
             .into_iter()
             .find(|p| self.dock(*p).has_panel(name))
@@ -5149,15 +4225,14 @@ impl Workspace {
         }
 
         // First run (no persisted layout at all): open the left dock so the
-        // explorer is visible, matching the pre-T17-002 default.
+        // explorer is visible.
         if parsed.is_empty() {
             self.left_dock.set_open(true);
         }
     }
 
     /// Move the panel `name` to the dock at `to`, if the panel allows that
-    /// position. Returns `true` when the move happened. (T17-002 — the UI that
-    /// calls this lands in T18-007; a debug shortcut exercises it meanwhile.)
+    /// position. Returns `true` when the move happened. A debug shortcut exercises it.
     pub fn move_panel(&mut self, name: &str, to: labonair_panel::DockPosition, cx: &App) -> bool {
         let Some(from) = self.dock_of_panel(name) else {
             return false;
@@ -5178,7 +4253,7 @@ impl Workspace {
         true
     }
 
-    pub fn open_git_graph_tab(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn open_git_graph_tab(&mut self, cx: &mut Context<Self>) {
         let view = self.ensure_git_graph_view(cx);
         view.update(cx, |graph, cx| graph.clear_file_history(cx));
         let anchor = self.anchor_dir(None, cx);
@@ -5189,7 +4264,7 @@ impl Workspace {
                     s.set_active(id, cx);
                     id
                 }
-                None => s.open(TabKind::GitGraph, TabData::default(), cx),
+                None => s.open(PaneKind::GitGraph, TabData::default(), cx),
             };
             s.set_custom_title(id, None, cx);
             id
@@ -5200,14 +4275,14 @@ impl Workspace {
     /// Pin the singleton Git Graph pane to the directory it was opened for.
     fn anchor_git_graph(&mut self, tab_id: u64, dir: Option<String>) {
         let pane = self
-            .pane_meta
+            .panes
             .find_singleton(crate::pane_kind::PaneKind::GitGraph)
             .unwrap_or(tab_id);
         self.set_pane_anchor(pane, dir);
     }
 
     /// Open the Git Graph tab scoped to the history of one local editor file.
-    pub fn open_file_history_tab(&mut self, path: String, cx: &mut Context<Self>) {
+    pub(crate) fn open_file_history_tab(&mut self, path: String, cx: &mut Context<Self>) {
         let graph = self.ensure_git_graph_view(cx);
         if let Err(error) = graph.update(cx, |graph, cx| graph.set_file_history(path.clone(), cx)) {
             labonair_notifications::notify_err::<()>("File History", Err(error), cx);
@@ -5226,61 +4301,12 @@ impl Workspace {
                     tabs.set_active(id, cx);
                     id
                 }
-                None => tabs.open(TabKind::GitGraph, TabData::default(), cx),
+                None => tabs.open(PaneKind::GitGraph, TabData::default(), cx),
             };
             tabs.set_custom_title(id, Some(title), cx);
             id
         });
         self.anchor_git_graph(tab_id, anchor);
-    }
-
-    /// Open (or focus) the single keymap-management tab. The keymap tab
-    /// presents the full command catalog, so composition supplies the
-    /// descriptor snapshot; `labonair-keymap-ui` renders it while the
-    /// workspace owns the tab lifecycle (mirrors [`Self::open_git_graph_tab`]).
-    pub fn open_keymap_tab(
-        &mut self,
-        descriptors: Vec<labonair_command_palette_core::CommandDescriptor>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.keymap.is_none() {
-            let theme = self.theme.clone();
-            let weak = cx.entity().downgrade();
-            let open_raw: labonair_keymap_ui::OpenRawCallback = Box::new(move |window, cx| {
-                let _ = weak.update(cx, |workspace, cx| {
-                    workspace.open_or_create_user_keymap_json(window, cx);
-                });
-            });
-            let all = with_runtime_descriptors(descriptors.clone(), cx);
-            let view = cx.new(|cx| KeymapManagementView::new(theme, all, open_raw, window, cx));
-            let view_for_commands = view.downgrade();
-            cx.observe_global::<RuntimeCommands>(move |_, cx| {
-                let all = with_runtime_descriptors(descriptors.clone(), cx);
-                let _ = view_for_commands.update(cx, |view, cx| view.set_descriptors(all, cx));
-            })
-            .detach();
-            cx.observe(&view, |_, _, cx| cx.notify()).detach();
-            // Keep the surface current when `keymap.json` is edited outside it
-            // (the raw editor tab, another editor, a sync). The keymap module
-            // owns loading/merging; this only nudges the view to re-read.
-            let view_for_watch = view.downgrade();
-            labonair_settings::watch_file(
-                cx,
-                labonair_keymap::file::user_keymap_path(),
-                move |cx| {
-                    let _ = view_for_watch.update(cx, |view, cx| view.reload(cx));
-                },
-            );
-            self.keymap = Some(view);
-        }
-        let existing = self.find_singleton_tab(crate::pane_kind::PaneKind::Keymap, cx);
-        self.tabs.update(cx, |s, cx| match existing {
-            Some(id) => s.set_active(id, cx),
-            None => {
-                s.open(TabKind::Keymap, TabData::default(), cx);
-            }
-        });
     }
 
     /// Focus the onboarding tab if it is open. Returns `false` (and does
@@ -5303,7 +4329,7 @@ impl Workspace {
     ) {
         self.onboarding = Some((view, focus));
         self.tabs.update(cx, |s, cx| {
-            s.open(TabKind::Onboarding, TabData::default(), cx);
+            s.open(PaneKind::Onboarding, TabData::default(), cx);
         });
     }
 
@@ -5317,453 +4343,47 @@ impl Workspace {
 
     /// Ask the shell to open Settings on the Hosts page. Host management
     /// lives there; `self.hosts` is only the live host-data hub here.
-    pub fn open_hosts_settings(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn open_hosts_settings(&mut self, cx: &mut Context<Self>) {
         cx.emit(WorkspaceEvent::OpenHosts);
     }
 
     /// The host manager entity, which Settings embeds as its Hosts page.
-    pub fn hosts_view(&self) -> Entity<HostManagerView> {
+    pub(crate) fn hosts_view(&self) -> Entity<HostManagerView> {
         self.hosts.clone()
     }
 
-    /// Open the Project Diff item, or focus and re-point it if it already exists.
-    /// Repeated requests never open a duplicate tab; a request carrying a new
-    /// `selected` just moves the selection inside the existing item.
-    pub fn open_project_diff(
+    /// Replace the session of terminal pane `pane_id`: SSH reconnects, a local
+    /// pane gets a new shell in its own cwd (else the tab's).
+    pub(crate) fn respawn_terminal_pane(
         &mut self,
-        req: labonair_panel::ProjectDiffRequest,
+        tab_id: u64,
+        pane_id: PaneId,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let view = match &self.project_diff {
-            Some(v) => v.clone(),
-            None => {
-                let theme = self.theme.clone();
-                let git = self.git.clone();
-                let tokio = self.tokio.clone();
-                let v = cx.new(|cx| {
-                    crate::views::project_diff::ProjectDiffView::new(theme, git, tokio, cx)
-                });
-                let workspace = cx.weak_entity();
-                v.update(cx, |view, _| {
-                    let open = workspace.clone();
-                    view.set_on_open_file(move |path, window, cx| {
-                        open.update(cx, |ws, cx| ws.open_file(path, false, window, cx))
-                            .ok();
-                    });
-                    let close = workspace.clone();
-                    view.set_on_close(move |window, cx| {
-                        close.update(cx, |ws, cx| ws.close_active(window, cx)).ok();
-                    });
-                    view.set_on_commit(move |_window, cx| {
-                        workspace
-                            .update(cx, |ws, cx| ws.open_panel("source-control", cx))
-                            .ok();
-                    });
-                });
-                cx.observe(&v, |_, _, cx| cx.notify()).detach();
-                cx.subscribe(&v, |_, _, event, cx| match event {
-                    crate::views::project_diff::ProjectDiffEvent::CursorFile(path) => {
-                        cx.emit(WorkspaceEvent::DiffCursorFile(path.clone()));
-                    }
-                })
-                .detach();
-                self.project_diff = Some(v.clone());
-                v
-            }
-        };
-        let repo_root = req.repo_root.clone();
-        view.update(cx, |v, cx| v.apply_request(req, cx));
-
-        let existing = self.find_singleton_tab(crate::pane_kind::PaneKind::Diff, cx);
-        let tab_id = self.tabs.update(cx, |s, cx| match existing {
-            Some(id) => {
-                s.set_active(id, cx);
-                id
-            }
-            None => s.open(TabKind::Diff, TabData::default(), cx),
-        });
-        // The diff stays on the repository it shows, whatever the focus did.
-        let pane = self
-            .pane_meta
-            .find_singleton(crate::pane_kind::PaneKind::Diff)
-            .unwrap_or(tab_id);
-        self.set_pane_anchor(pane, Some(repo_root));
-    }
-
-    /// Open the DiffView for `source` over the repository of the active
-    /// workspace (`git: View Uncommitted / Unstaged / Staged Changes`).
-    pub fn open_diff_source(&mut self, source: labonair_panel::DiffSource, cx: &mut Context<Self>) {
-        let context = self.editor_git_bridge.context();
-        let Some(root) = self.diff_root(&context, cx) else {
-            labonair_notifications::notify_err::<()>(
-                "Open Diff",
-                Err("Git actions require an explicit repository workspace.".to_string()),
-                cx,
-            );
+        let Some(entry) = self.panes.terminal(pane_id) else {
             return;
         };
-        let git = self.git.clone();
-        let session = context.session_id.clone();
-        let task = self.tokio.spawn(async move {
-            working_tree_diff_request(git, root, session, source, None).await
-        });
-        cx.spawn(async move |this, cx| {
-            let result = task.await.unwrap_or_else(|error| Err(error.to_string()));
-            let _ = this.update(cx, |this, cx| match result {
-                Ok(request) => this.open_project_diff(request, cx),
-                Err(error) => {
-                    labonair_notifications::notify_err::<()>("Open Diff", Err(error), cx);
-                }
-            });
-        })
-        .detach();
-    }
-
-    /// Repository directory for diffs opened from commands: the project root,
-    /// else (standalone) the active pane's local context directory.
-    fn diff_root(&self, context: &EditorGitContext, cx: &App) -> Option<String> {
-        context.root.clone().or_else(|| {
-            self.active_ssh_session_id(cx)
-                .is_none()
-                .then(|| self.git_root(cx))
-                .flatten()
-        })
-    }
-
-    /// `git: Diff`: the working tree against HEAD or, with `editorDiffBase =
-    /// "defaultBranch"`, against the default branch.
-    pub fn open_default_diff(&mut self, cx: &mut Context<Self>) {
-        use labonair_settings::Settings as _;
-        let default_branch = labonair_settings::EditorSettings::try_get(cx)
-            .is_some_and(|settings| settings.diff_base_is_default_branch());
-        if default_branch {
-            self.open_diff_since_default(cx);
-        } else {
-            self.open_diff_source(labonair_panel::DiffSource::WorkingTree, cx);
-        }
-    }
-
-    /// `git: Toggle Diff Base`: flip the open diff between HEAD and the
-    /// default branch.
-    pub fn toggle_diff_base(&mut self, cx: &mut Context<Self>) {
-        let since = self
-            .project_diff
-            .as_ref()
-            .is_some_and(|view| view.read(cx).is_since());
-        if since {
-            self.open_diff_source(labonair_panel::DiffSource::WorkingTree, cx);
-        } else {
-            self.open_diff_since_default(cx);
-        }
-    }
-
-    /// Open "Changes since <default branch>" (`main`, else `master`, else the
-    /// first other local branch); the base can be switched in the view.
-    pub fn open_diff_since_default(&mut self, cx: &mut Context<Self>) {
-        let context = self.editor_git_bridge.context();
-        let Some(root) = self.diff_root(&context, cx) else {
-            labonair_notifications::notify_err::<()>(
-                "Open Diff",
-                Err("Git actions require an explicit repository workspace.".to_string()),
-                cx,
-            );
-            return;
-        };
-        let git = self.git.clone();
-        let session = context.session_id.clone();
-        let task = self.tokio.spawn(async move {
-            let repo_root = git.repo_root(root, session.clone()).await?;
-            let state = git
-                .workspace_state(repo_root.clone(), session.clone())
-                .await?;
-            let base = default_base_branch(&state.branches)
-                .ok_or_else(|| "No other branch to compare with.".to_string())?;
-            Ok::<_, String>(labonair_panel::ProjectDiffRequest {
-                repo_root,
-                session_id: session,
-                source: labonair_panel::DiffSource::Since { base },
-                files: Vec::new(),
-                selected: None,
-                mode: labonair_panel::ProjectDiffMode::Unified,
-            })
-        });
-        cx.spawn(async move |this, cx| {
-            let result = task.await.unwrap_or_else(|error| Err(error.to_string()));
-            let _ = this.update(cx, |this, cx| match result {
-                Ok(request) => this.open_project_diff(request, cx),
-                Err(error) => {
-                    labonair_notifications::notify_err::<()>("Open Diff", Err(error), cx);
-                }
-            });
-        })
-        .detach();
-    }
-
-    fn active_editor_path(&self, cx: &App) -> Option<String> {
-        self.tabs
-            .read(cx)
-            .active()
-            .filter(|tab| tab.kind == TabKind::Editor)
-            .and_then(|tab| tab.data.path.clone())
-    }
-
-    /// `Select for Compare`: remember the active editor's file as the left
-    /// side of a file-vs-file diff.
-    pub fn select_for_diff_compare(&mut self, cx: &mut Context<Self>) {
-        self.diff_compare_mark = self.active_editor_path(cx);
-    }
-
-    /// `Compare with Selected`: diff the marked file (old side) against the
-    /// active editor's file (new side) in the DiffView. Local files only.
-    pub fn compare_with_selected_file(&mut self, cx: &mut Context<Self>) {
-        let (Some(old_path), Some(new_path)) =
-            (self.diff_compare_mark.clone(), self.active_editor_path(cx))
-        else {
-            labonair_notifications::notify_err::<()>(
-                "Compare Files",
-                Err("Select a file for compare first, then run this in another file.".to_string()),
-                cx,
-            );
-            return;
-        };
-        let task = self.tokio.spawn({
-            let (old_path, new_path) = (old_path.clone(), new_path.clone());
-            async move {
-                let read = |path: String| async move {
-                    tokio::fs::read_to_string(&path)
-                        .await
-                        .map_err(|error| format!("{path}: {error}"))
-                };
-                Ok::<_, String>((read(old_path).await?, read(new_path).await?))
-            }
-        });
-        cx.spawn(async move |this, cx| {
-            let result = task.await.unwrap_or_else(|error| Err(error.to_string()));
-            let _ = this.update(cx, |this, cx| match result {
-                Ok((old, new)) => {
-                    let name = |path: &str| {
-                        std::path::Path::new(path)
-                            .file_name()
-                            .map_or_else(|| path.to_string(), |n| n.to_string_lossy().into_owned())
-                    };
-                    this.open_project_diff(
-                        labonair_panel::ProjectDiffRequest {
-                            repo_root: String::new(),
-                            session_id: None,
-                            source: labonair_panel::DiffSource::Text {
-                                title: format!("{} \u{2194} {}", name(&old_path), name(&new_path)),
-                                old,
-                                new,
-                            },
-                            files: Vec::new(),
-                            selected: None,
-                            mode: labonair_panel::ProjectDiffMode::Unified,
-                        },
-                        cx,
-                    );
-                }
-                Err(error) => {
-                    labonair_notifications::notify_err::<()>("Compare Files", Err(error), cx);
-                }
-            });
-        })
-        .detach();
-    }
-
-    /// Compare the clipboard text (old side) with the editor selection (new
-    /// side) in the DiffView.
-    pub fn diff_clipboard_with_selection(&mut self, cx: &mut Context<Self>) {
-        let Some(selection) = self
-            .active_selection(cx)
-            .filter(|(kind, _)| *kind == "editor")
-            .map(|(_, text)| text)
-        else {
-            return;
-        };
-        let clipboard = cx
-            .read_from_clipboard()
-            .and_then(|item| item.text())
-            .unwrap_or_default();
-        self.open_project_diff(
-            labonair_panel::ProjectDiffRequest {
-                repo_root: String::new(),
-                session_id: None,
-                source: labonair_panel::DiffSource::Text {
-                    title: "Clipboard \u{2194} Selection".to_string(),
-                    old: clipboard,
-                    new: selection,
-                },
-                files: Vec::new(),
-                selected: None,
-                mode: labonair_panel::ProjectDiffMode::Unified,
-            },
-            cx,
-        );
-    }
-
-    /// Open the single-file diff of the active editor's file.
-    pub fn open_active_file_diff(&mut self, cx: &mut Context<Self>) {
-        let Some(path) = self
-            .tabs
-            .read(cx)
-            .active()
-            .filter(|tab| tab.kind == TabKind::Editor)
-            .and_then(|tab| tab.data.path.clone())
-        else {
-            return;
-        };
-        let context = self.editor_git_bridge.context();
-        let Some(root) = self.diff_root(&context, cx) else {
-            labonair_notifications::notify_err::<()>(
-                "Open File Diff",
-                Err("Git actions require an explicit repository workspace.".to_string()),
-                cx,
-            );
-            return;
-        };
-        let git = self.git.clone();
-        let session = context.session_id.clone();
-        let task = self.tokio.spawn(async move {
-            let mut request = working_tree_diff_request(
-                git,
-                root,
-                session,
-                labonair_panel::DiffSource::WorkingTree,
-                Some(path),
-            )
-            .await?;
-            let selected = request.selected.clone().unwrap_or_default();
-            request.files.retain(|file| file.path == selected);
-            request.source = labonair_panel::DiffSource::File { path: selected };
-            Ok::<_, String>(request)
-        });
-        cx.spawn(async move |this, cx| {
-            let result = task.await.unwrap_or_else(|error| Err(error.to_string()));
-            let _ = this.update(cx, |this, cx| match result {
-                Ok(request) => this.open_project_diff(request, cx),
-                Err(error) => {
-                    labonair_notifications::notify_err::<()>("Open File Diff", Err(error), cx);
-                }
-            });
-        })
-        .detach();
-    }
-
-    /// Forward a keyboard / palette operation to the DiffView.
-    pub fn perform_project_diff_action(
-        &mut self,
-        action: crate::views::project_diff::DiffAction,
-        cx: &mut Context<Self>,
-    ) {
-        if let Some(view) = self.project_diff.clone() {
-            view.update(cx, |view, cx| view.perform(action, cx));
-        }
-    }
-
-    /// Close every tab except the active one (palette "Close Other Tabs").
-    pub fn close_other_tabs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let id = self.tabs.read(cx).active_id();
-        self.close_others(id, window, cx);
-    }
-
-    /// Open a fresh copy of the active tab (palette "Duplicate Tab").
-    /// Terminal tabs re-spawn (inheriting cwd); editor tabs re-open the file.
-    pub fn duplicate_active_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(active) = self.tabs.read(cx).active().cloned() else {
-            return;
-        };
-        match active.kind {
-            TabKind::Workspace => self.open_terminal_tab(window, cx),
-            TabKind::Editor => {
-                if let Some(path) = active.data.path.clone() {
-                    self.open_file(path, false, window, cx);
-                }
-            }
-            _ => {}
-        }
-    }
-
-    /// Send the ANSI clear-screen sequence to the active terminal pane
-    /// (palette "Clear Terminal").
-    pub fn clear_active_terminal(&self, cx: &App) {
-        self.inject_into_active_terminal("\x1b[2J\x1b[H", cx);
-    }
-
-    pub fn terminal_copy_selection(&self, cx: &mut Context<Self>) {
-        if let Some(view) = self.active_pane_view(cx) {
-            view.update(cx, |view, cx| view.copy_selection(cx));
-        }
-    }
-
-    pub fn terminal_paste(&self, cx: &mut Context<Self>) {
-        if let Some(view) = self.active_pane_view(cx) {
-            view.update(cx, |view, cx| view.paste_from_clipboard(cx));
-        }
-    }
-
-    pub fn terminal_scroll_to_top(&self, cx: &App) {
-        if let Some(view) = self.active_pane_view(cx) {
-            view.read(cx).scroll_to_top();
-        }
-    }
-
-    pub fn terminal_scroll_to_bottom(&self, cx: &App) {
-        if let Some(view) = self.active_pane_view(cx) {
-            view.read(cx).snap_to_bottom();
-        }
-    }
-
-    /// Scroll the active terminal's viewport (`Delta(n)`: positive = up).
-    pub fn terminal_scroll(&self, scroll: Scroll, cx: &App) {
-        if let Some(view) = self.active_pane_view(cx) {
-            view.read(cx).scroll(scroll);
-        }
-    }
-
-    pub fn terminal_paste_text(&self, cx: &mut Context<Self>) {
-        if let Some(view) = self.active_pane_view(cx) {
-            view.update(cx, |view, cx| view.paste_text(cx));
-        }
-    }
-
-    /// Start inline rename of the active tab.
-    pub fn rename_active_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let id = self.tabs.read(cx).active_id();
-        self.begin_tab_rename(id, window, cx);
-    }
-
-    pub fn terminal_reset(&self, cx: &App) {
-        if let Some(view) = self.active_pane_view(cx) {
-            view.read(cx).reset();
-        }
-    }
-
-    /// `Restart Terminal Shell`: restart the shell of the focused terminal
-    /// pane (local or SSH). SSH panes open a fresh connection; local panes
-    /// get a new shell in the pane's tab cwd. Non-terminal panes are ignored.
-    pub fn restart_terminal_shell(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((tab_id, pane_id)) = self.active_pane(cx) else {
-            return;
-        };
-        let Some(old_session) = self.panes.get(&pane_id).map(|e| e.session_id) else {
-            return;
-        };
-        if self.ssh_tabs.values().any(|t| t.pane_id == pane_id) {
+        let (old_session, pane_cwd) = (entry.session_id, entry.view.read(cx).cwd());
+        let old_scrollback = entry.scrollback_id.clone();
+        if self.panes.ssh(pane_id).is_some() {
             self.reconnect_ssh_pane(pane_id, window, cx);
             return;
         }
-        let cwd = self
-            .tabs
-            .read(cx)
-            .get(tab_id)
-            .and_then(|t| t.data.cwd.clone());
-        let Some((session_id, handle, scrollback_id)) = self.spawn_session(cwd.clone(), None, cx)
+        let cwd = pane_cwd.or_else(|| {
+            self.tabs
+                .read(cx)
+                .get(tab_id)
+                .and_then(|t| t.data.cwd.clone())
+        });
+        let Some((session_id, handle, scrollback_id)) =
+            self.spawn_session(cwd.clone(), Some(&old_scrollback), cx)
         else {
             return;
         };
         self.registry.close(old_session);
         let view = self.new_terminal_view(handle, tab_id, pane_id, window, cx);
-        self.panes.insert(
+        self.panes.set_terminal(
             pane_id,
             PaneEntry {
                 session_id,
@@ -5783,13 +4403,6 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Tear down one pane's session + content view.
-    fn retire_pane(&mut self, pane_id: PaneId) {
-        if let Some(entry) = self.panes.remove(&pane_id) {
-            self.registry.close(entry.session_id);
-        }
-    }
-
     /// Closing a tab revokes any agent-access grant that followed it —
     /// backend (so the bridge stops exposing the session) and local mirror.
     fn revoke_tab_grant(&mut self, tab_id: u64, cx: &mut Context<Self>) {
@@ -5797,11 +4410,13 @@ impl Workspace {
             self.agent_access.update(cx, |s, cx| {
                 s.set_grant(
                     tab_id,
-                    String::new(),
-                    false,
-                    String::new(),
-                    SessionKind::Ssh,
-                    None,
+                    GrantChange {
+                        session_id: String::new(),
+                        granted: false,
+                        label: String::new(),
+                        kind: SessionKind::Ssh,
+                        host_id: None,
+                    },
                     cx,
                 );
             });
@@ -5815,7 +4430,7 @@ impl Workspace {
     }
 
     /// `retire_tab` for a tab the user (or a peer) closed: hosted sessions
-    /// nothing else references end with it (ADR 0026).
+    /// nothing else references end with it (ADR 0008).
     pub(crate) fn retire_closed_tab(&mut self, tab: &Tab, cx: &mut Context<Self>) {
         let closing = self.closing_ref(tab, cx);
         self.retire_tab_inner(tab, closing, cx);
@@ -5829,6 +4444,8 @@ impl Workspace {
     ) {
         self.revoke_tab_grant(tab.id, cx);
         self.zoom.clear(tab.id);
+        self.pane_sync.remove(&tab.id);
+        self.pane_motion.remove(&tab.id);
         let panes = self
             .layouts
             .remove(&tab.id)
@@ -5839,17 +4456,13 @@ impl Workspace {
         }
     }
 
-    /// Disconnect the SSH connection that backs terminal session `session`.
-    pub(crate) fn disconnect_ssh_session(&mut self, session: SessionId, cx: &mut Context<Self>) {
-        let Some(t) = self.ssh_tabs.remove(&session) else {
-            return;
-        };
-        self.ssh_connection
-            .update(cx, |s, cx| s.remove(&t.ssh_id, cx));
-        self.route_overrides.remove(&t.ssh_id);
+    /// Disconnect the SSH connection of a removed pane.
+    pub(crate) fn disconnect_ssh_link(&mut self, t: SshTab, cx: &mut Context<Self>) {
+        self.ssh_connect.update(cx, |c, cx| c.forget(&t.ssh_id, cx));
         let mcp_access = self.mcp_access.clone();
         let ssh = self.ssh.clone();
-        self.stop_tunnels(&t.ssh_id);
+        self.port_forwards
+            .update(cx, |f, _| f.release_host(&t.ssh_id));
         let ssh_id = t.ssh_id.clone();
         let tab_key = t.tab_id.to_string();
         self.tokio.spawn(async move {
@@ -5866,18 +4479,15 @@ impl Workspace {
                 .await;
             let _ = ssh.disconnect(SshSessionId::new(ssh_id)).await;
         });
-        if let Some(p) = &self.ssh_prompt {
-            if p.ssh_id() == t.ssh_id {
-                self.ssh_prompt = None;
-            }
-        }
     }
 
-    // ── SFTP browser (T08-001) ────────────────────────────────────────────
-
-    /// Open (or re-focus) a dual-pane SFTP browser tab for `host_id`.
-    fn open_sftp(&mut self, host_id: String, window: &mut Window, cx: &mut Context<Self>) {
-        let existing = self.sftp_views.keys().copied().find(|id| {
+    pub(crate) fn open_sftp_target(
+        &mut self,
+        host_id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<SftpOpen, labonair_commands_core::CommandError> {
+        let existing = self.panes.sftps().map(|(id, _)| id).find(|id| {
             self.tabs
                 .read(cx)
                 .get(*id)
@@ -5887,57 +4497,47 @@ impl Workspace {
         if let Some(tab_id) = existing {
             self.tabs.update(cx, |s, cx| s.set_active(tab_id, cx));
             self.focus_active(window, cx);
-            return;
+            return Ok(SftpOpen::Ready(tab_id, self.focused_pane(tab_id)));
         }
 
-        let session_id = uuid::Uuid::new_v4().to_string();
-        let label = self
-            .host_view
-            .host_name(&host_id, cx)
-            .unwrap_or_else(|| host_id.clone());
-        let tab_id = self.tabs.update(cx, |s, cx| {
-            let id = s.open(
-                TabKind::Sftp,
-                TabData {
-                    host_id: Some(host_id.clone()),
-                    ..TabData::default()
-                },
-                cx,
-            );
-            s.set_custom_title(id, Some(label.to_string()), cx);
-            id
-        });
-        self.ssh_connection.update(cx, |s, cx| {
-            s.begin(
-                session_id.clone(),
-                host_id.clone(),
-                label.clone(),
-                ConnectionKind::Sftp,
-                Vec::new(),
-                cx,
-            );
-        });
-        let view = self.new_sftp_view(session_id.clone(), host_id, label, cx);
-        self.sftp_views.insert(tab_id, view);
-        self.sftp_sessions.insert(tab_id, session_id);
-        self.focus_active(window, cx);
-        cx.notify();
+        if !self.can_publish_now(cx) {
+            return Err(labonair_commands_core::CommandError::unavailable(
+                "The Workspace is not connected to the session server yet.",
+            ));
+        }
+        self.publish_sftp_tab(host_id, cx)
+            .map(SftpOpen::Pending)
+            .ok_or_else(|| {
+                labonair_commands_core::CommandError::failed("the SFTP tab could not be opened")
+            })
     }
 
     fn on_sftp_event(&mut self, ev: &SftpEvent, cx: &mut Context<Self>) {
         match ev {
+            SftpEvent::RequestLog { session_id } => {
+                let log = self
+                    .ssh_store(cx)
+                    .read(cx)
+                    .get(session_id)
+                    .map(|c| c.log.clone())
+                    .unwrap_or_default();
+                if let Some(view) = self.sftp_view_of(session_id) {
+                    view.update(cx, |view, cx| view.show_connection_log(log, cx));
+                }
+            }
             SftpEvent::ConnResult { session_id, error } => {
                 if error.is_none() {
                     if let Some(host_id) = self
-                        .ssh_connection
+                        .ssh_store(cx)
                         .read(cx)
                         .get(session_id)
                         .map(|e| e.host_id.clone())
                     {
-                        self.start_tunnels(session_id, &host_id, cx);
+                        self.port_forwards
+                            .update(cx, |f, cx| f.attach_host(session_id, &host_id, cx));
                     }
                 }
-                self.ssh_connection.update(cx, |s, cx| match error {
+                self.ssh_store(cx).update(cx, |s, cx| match error {
                     None => s.set_state(session_id, ConnectionState::Connected, cx),
                     Some(msg) => {
                         // Only surface the error screen if we never connected.
@@ -5951,51 +4551,59 @@ impl Workspace {
                     }
                 });
             }
-            SftpEvent::OpenLocalFile(path) => {
-                self.pending_open.push(PendingOpen::Local(path.clone()));
-                cx.notify();
-            }
-            SftpEvent::OpenRemoteFile {
-                session_id,
-                remote_path,
-                host_id,
-            } => {
-                self.stage_remote_edit(
-                    session_id.clone(),
-                    remote_path.clone(),
-                    host_id.clone(),
-                    cx,
-                );
-            }
-            SftpEvent::Enqueue {
-                session_id,
-                src_path,
-                dest_path,
-                direction,
-            } => {
-                let service = self.transfer_service.clone();
-                let request = TransferRequest {
-                    session_id: session_id.clone(),
-                    src_path: src_path.clone(),
-                    dest_path: dest_path.clone(),
-                    direction: *direction,
-                };
-                self.tokio.spawn(async move {
-                    if let Err(e) = service.enqueue(request).await {
-                        tracing::warn!(%e, "enqueue_transfer failed");
-                    }
-                });
-            }
-            SftpEvent::OpenRemoteTerminal { host_id } => {
-                self.pending_open.push(PendingOpen::SshTab(host_id.clone()));
-                cx.notify();
-            }
-            SftpEvent::OpenLocalTerminal { cwd } => {
-                self.pending_open
-                    .push(PendingOpen::LocalTerminal(cwd.clone()));
-                cx.notify();
-            }
         }
+    }
+
+    pub(crate) fn sftp_view_for_public_id(
+        &self,
+        pane_id: &str,
+    ) -> Result<gpui::Entity<labonair_sftp_ui::SftpView>, labonair_commands_core::CommandError>
+    {
+        let Some((_, record)) = self
+            .panes
+            .records()
+            .find(|(_, record)| crate::command_exec::pane_public(record.public_id) == pane_id)
+        else {
+            return Err(labonair_commands_core::CommandError::no_target(
+                "the SFTP pane no longer exists",
+            ));
+        };
+        record
+            .sftp
+            .as_ref()
+            .map(|sftp| sftp.view.clone())
+            .ok_or_else(|| {
+                labonair_commands_core::CommandError::unavailable(
+                    "the target pane is not an SFTP browser",
+                )
+            })
+    }
+
+    pub(crate) fn open_sftp_remote_file(
+        &mut self,
+        pane_id: &str,
+        path: String,
+        cx: &mut Context<Self>,
+    ) -> Task<CommandResult> {
+        let view = match self.sftp_view_for_public_id(pane_id) {
+            Ok(view) => view,
+            Err(error) => return Task::ready(Err(error)),
+        };
+        let (session_id, host_id) = {
+            let view = view.read(cx);
+            if view.sftp_handle().is_none() {
+                return Task::ready(Err(labonair_commands_core::CommandError::unavailable(
+                    "the SFTP session is not connected",
+                )));
+            }
+            (view.session_id().to_owned(), view.host_id().to_owned())
+        };
+        let task = self.stage_remote_edit_for_command(session_id, path, host_id, cx);
+        cx.spawn(async move |_, _cx| {
+            task.await
+                .map(|()| serde_json::Value::Null)
+                .map_err(CommandError::failed)
+        })
     }
 
     /// Open `remote_path` of the live SSH session `ssh_id` (Explorer sidebar
@@ -6006,19 +4614,13 @@ impl Workspace {
         remote_path: String,
         cx: &mut Context<Self>,
     ) {
-        let Some(host_id) = self
-            .ssh_tabs
-            .values()
-            .find(|t| t.ssh_id == ssh_id)
-            .map(|t| t.host_id.clone())
-        else {
+        let Some(host_id) = self.panes.ssh_by_id(&ssh_id).map(|t| t.host_id.clone()) else {
             return;
         };
         self.stage_remote_edit(ssh_id, remote_path, host_id, cx);
     }
 
-    /// Download a remote file into a local temp copy off-thread, then queue it
-    /// for [`Self::open_remote_edit`]. An already-open copy is just focused.
+    /// Open the temp copy of a remote file; an already open one is focused.
     fn stage_remote_edit(
         &mut self,
         session_id: String,
@@ -6026,56 +4628,32 @@ impl Workspace {
         host_id: String,
         cx: &mut Context<Self>,
     ) {
-        if let Some(tab_id) = self
-            .remote_edits
-            .iter()
-            .find(|(_, re)| re.session_id == session_id && re.remote_path == remote_path)
-            .map(|(id, _)| *id)
-        {
-            self.tabs.update(cx, |s, cx| s.set_active(tab_id, cx));
-            return;
-        }
-        let service = self.ssh_remote_file.clone();
-        let (sid, rpath, hid) = (session_id, remote_path, host_id);
-        let (jh_sid, jh_rpath) = (sid.clone(), rpath.clone());
-        let jh = self.tokio.spawn(async move {
-            service
-                .prepare_remote_edit(SshSessionId::new(jh_sid), jh_rpath, None)
-                .await
+        let (open, task) = self.remote_edits.update(cx, |edits, cx| {
+            edits.stage(session_id, remote_path, host_id, true, cx)
         });
-        cx.spawn(async move |this, cx| {
-            let res = jh.await.unwrap_or_else(|e| Err(e.to_string()));
-            let _ = this.update(cx, |this, cx| match res {
-                Ok(temp_path) => {
-                    this.pending_open.push(PendingOpen::RemoteEdit {
-                        session_id: sid,
-                        remote_path: rpath,
-                        host_id: hid,
-                        temp_path,
-                    });
-                    cx.notify();
-                }
-                Err(e) => {
-                    tracing::warn!(%e, "prepare_remote_edit failed");
-                    Self::report_remote_file_error("Could not open remote file", e, cx);
-                }
-            });
-        })
-        .detach();
+        if let Some(slot) = open {
+            self.tabs.update(cx, |s, cx| s.set_active(slot, cx));
+        } else {
+            task.detach();
+        }
     }
 
-    fn report_remote_file_error(title: &'static str, err: String, cx: &mut App) {
-        labonair_notifications::notification_center(cx).update(cx, |center, cx| {
-            center.push(
-                labonair_notifications::Notification::error(
-                    title,
-                    "The file could not be transferred over SSH.",
-                )
-                .source("ssh")
-                .details(err),
-                cx,
-            );
+    fn stage_remote_edit_for_command(
+        &mut self,
+        session_id: String,
+        remote_path: String,
+        host_id: String,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<(), String>> {
+        let (open, task) = self.remote_edits.update(cx, |edits, cx| {
+            edits.stage(session_id, remote_path, host_id, false, cx)
         });
+        if let Some(slot) = open {
+            self.tabs.update(cx, |s, cx| s.set_active(slot, cx));
+            Task::ready(Ok(()))
+        } else {
+            task
+        }
     }
 
     /// Open an editor tab on a remote-edit temp copy and register it so a
@@ -6090,12 +4668,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         // Already open → just activate.
-        if let Some(tab_id) = self
-            .remote_edits
-            .iter()
-            .find(|(_, re)| re.temp_path == temp_path)
-            .map(|(id, _)| *id)
-        {
+        if let Some(tab_id) = self.remote_edits.read(cx).slot_of_temp(&temp_path) {
             self.tabs.update(cx, |s, cx| s.set_active(tab_id, cx));
             self.focus_active(window, cx);
             return;
@@ -6108,10 +4681,10 @@ impl Workspace {
             .to_string();
         let tab_id = self.tabs.update(cx, |s, cx| {
             let id = s.open(
-                TabKind::Editor,
+                PaneKind::Editor,
                 TabData {
                     path: Some(temp_path.clone()),
-                    host_id: Some(host_id),
+                    host_id: Some(host_id.clone()),
                     ..TabData::default()
                 },
                 cx,
@@ -6125,15 +4698,9 @@ impl Workspace {
             e.open_path(std::path::PathBuf::from(&temp_path), cx)
         });
         self.editors.insert(tab_id, view);
-        self.remote_edits.insert(
-            tab_id,
-            RemoteEdit {
-                session_id,
-                remote_path,
-                temp_path,
-                dirty: false,
-            },
-        );
+        self.remote_edits.update(cx, |edits, _| {
+            edits.register(tab_id, session_id, remote_path, host_id, temp_path)
+        });
         self.focus_active(window, cx);
         cx.notify();
     }
@@ -6149,16 +4716,15 @@ impl Workspace {
     ) {
         let remote = matches!(direction, TransferDirection::Upload);
         let view = self
-            .sftp_views
-            .values()
+            .panes
+            .sftps()
+            .map(|(_, s)| &s.view)
             .find(|view| view.read(cx).session_id() == session_id)
             .cloned();
         if let Some(view) = view {
             view.update(cx, |view, cx| view.reload_side(remote, cx));
         }
     }
-
-    // ── SSH connection flow (T07-001) ──────────────────────────────────────
 
     fn set_host_status(&mut self, host_id: &str, status: HostStatus, cx: &mut Context<Self>) {
         self.host_view.set_status(host_id, status, cx);
@@ -6202,9 +4768,8 @@ impl Workspace {
         let tab = self
             .connect_host(host_id.clone(), window, cx)
             .and_then(|ssh_id| {
-                self.ssh_tabs
-                    .values()
-                    .find(|t| t.ssh_id == ssh_id)
+                self.panes
+                    .ssh_by_id(&ssh_id)
                     .map(|t| (ssh_id.clone(), t.tab_id))
             });
         let Some((ssh_id, tab_id)) = tab else {
@@ -6260,12 +4825,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(tab_id) = self
-            .ssh_tabs
-            .values()
-            .find(|t| t.ssh_id == session_id)
-            .map(|t| t.tab_id)
-        else {
+        let Some(tab_id) = self.panes.ssh_by_id(&session_id).map(|t| t.tab_id) else {
             self.respond_mcp_tab_op(
                 request_id,
                 TabOpResult {
@@ -6331,13 +4891,14 @@ impl Workspace {
             None => self.host_view.route_labels(&host_id, cx),
         };
         if let Some(ids) = route_override {
-            self.route_overrides.insert(ssh_id.clone(), ids);
+            self.ssh_connect
+                .update(cx, |c, _| c.set_route_override(&ssh_id, ids));
         }
         let tab_title = ssh_route_title(&host_label, &route);
         let pane_id = self.alloc_pane();
         let tab_id = self.tabs.update(cx, |s, cx| {
             let id = s.open(
-                TabKind::Workspace,
+                PaneKind::Terminal,
                 TabData {
                     session_id: Some(session_id),
                     host_id: Some(host_id.clone()),
@@ -6350,11 +4911,13 @@ impl Workspace {
         });
         self.layouts.insert(tab_id, WorkspaceLayout::new(pane_id));
         self.attach_ssh_terminal(
-            host_id,
-            ssh_id.clone(),
-            session_id,
-            feed,
-            handle,
+            SshPaneSession {
+                host_id,
+                ssh_id: ssh_id.clone(),
+                session_id,
+                feed,
+                handle,
+            },
             pane_id,
             tab_id,
             window,
@@ -6363,80 +4926,51 @@ impl Workspace {
         Some(ssh_id)
     }
 
-    /// Create the remote terminal session for `host_id` (registry session plus
-    /// the PTY writer / resizer bridges). Nothing is connected yet.
+    /// Create the remote terminal session for `host_id`: a registry session
+    /// hosted by the background host (ADR 0006, ADR 0007), whose SSH
+    /// connection lives there too. Nothing is connected yet. When the host
+    /// cannot be used no session exists and the problem is reported.
     pub(crate) fn new_ssh_session(
         &mut self,
         _host_id: &str,
         cx: &mut Context<Self>,
     ) -> Option<(String, SessionId, RemoteFeed, SessionHandle)> {
+        if self.session_server_down(cx) {
+            report_session_host_unavailable(
+                "The SSH session could not be started.",
+                "ssh",
+                SERVER_STOPPED_REASON.to_string(),
+                cx,
+            );
+            return None;
+        }
         let ssh_id = uuid::Uuid::new_v4().to_string();
         let colors = self.theme_colors(cx);
-        let dims = TermDimensions::new(80, 24);
-
-        // The host is chosen now and stays fixed for the session (ADR 0009).
-        // `detached`: the pane is a hosted session whose SSH connection lives
-        // in the background host; if that cannot be used the pane stays
-        // app-bound and the problem is reported.
-        let ts = terminal_settings(cx);
-        if ts.session_host() == SessionHostMode::Detached {
-            let options = emulator_session_options(terminal_emulator_config(cx));
-            match self.new_hosted_ssh_session(&ssh_id, &ts, colors, options) {
-                Ok((session_id, feed, handle)) => return Some((ssh_id, session_id, feed, handle)),
-                Err(err) => self.report_session_host_unavailable(err, cx),
+        let options = emulator_session_options(terminal_emulator_config(cx));
+        match self.new_hosted_ssh_session(&ssh_id, colors, options) {
+            Ok((session_id, feed, handle)) => Some((ssh_id, session_id, feed, handle)),
+            Err(err) => {
+                report_session_host_unavailable(
+                    "The SSH session could not be started.",
+                    "ssh",
+                    err,
+                    cx,
+                );
+                None
             }
         }
-
-        let writer: RemoteWriter = {
-            let (id, service, tk) = (ssh_id.clone(), self.ssh_pty.clone(), self.tokio.clone());
-            Arc::new(move |bytes: Vec<u8>| {
-                let (id, service) = (id.clone(), service.clone());
-                tk.spawn(async move {
-                    let _ = service
-                        .write(
-                            SshSessionId::new(id),
-                            String::from_utf8_lossy(&bytes).into_owned(),
-                        )
-                        .await;
-                });
-            })
-        };
-        let resizer: RemoteResizer = {
-            let (id, service, tk) = (ssh_id.clone(), self.ssh_pty.clone(), self.tokio.clone());
-            Arc::new(move |cols: u16, rows: u16| {
-                let (id, service) = (id.clone(), service.clone());
-                tk.spawn(async move {
-                    let _ = service
-                        .resize(SshSessionId::new(id), cols as u32, rows as u32)
-                        .await;
-                });
-            })
-        };
-
-        let (session_id, feed) = self.registry.create_remote(colors, dims, writer, resizer);
-        let handle = self.registry.handle(session_id)?;
-        // Nothing is connected yet, so no output precedes the settings.
-        let _ = handle.with(|s| s.apply_runtime_config(terminal_emulator_config(cx)));
-        Some((ssh_id, session_id, feed, handle))
     }
 
     /// A registry session for the SSH pane `ssh_id` whose connection will live
-    /// in the background host. The pane tag is the SSH session id: it is how a
+    /// in the background host, reached when the pane connects. The pane tag is the SSH session id: it is how a
     /// restart finds the session again.
     fn new_hosted_ssh_session(
         &self,
         ssh_id: &str,
-        ts: &TerminalSettings,
         colors: TerminalColors,
         options: SessionOptions,
     ) -> Result<(SessionId, RemoteFeed, SessionHandle), String> {
-        let host = SshHostedHost::connect(
-            &labonair_filesystem::paths::data_dir(),
-            ts.detached_scrollback_lines(),
-            true,
-            ssh_id,
-            ssh_id,
-        )?;
+        let host = SshHostedHost::deferred(self.daemon_services.clone(), ssh_id, ssh_id);
         self.registry_hosted_ssh(&host, colors, options)
     }
 
@@ -6459,58 +4993,39 @@ impl Workspace {
         Ok((session_id, feed, handle))
     }
 
-    fn report_session_host_unavailable(&self, err: String, cx: &mut App) {
-        labonair_notifications::notification_center(cx).update(cx, |center, cx| {
-            center.push(
-                labonair_notifications::Notification::error(
-                    "Background session host unavailable",
-                    "The SSH session runs inside the app and ends when the app quits.",
-                )
-                .source("ssh")
-                .details(err)
-                .dedupe_key("terminal:session-host-unavailable"),
-                cx,
-            );
-        });
-    }
-
     /// Show `session_id` in terminal pane `pane_id` of `tab_id` and start the
     /// connection (loading screen, prompts and tunnels follow from there).
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn attach_ssh_terminal(
         &mut self,
-        host_id: String,
-        ssh_id: String,
-        session_id: SessionId,
-        feed: RemoteFeed,
-        handle: SessionHandle,
+        ssh: SshPaneSession,
         pane_id: PaneId,
         tab_id: u64,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.attach_ssh_terminal_with(
-            host_id, ssh_id, session_id, feed, handle, pane_id, tab_id, None, window, cx,
-        );
+        self.attach_ssh_terminal_with(ssh, pane_id, tab_id, None, window, cx);
     }
 
     /// [`Self::attach_ssh_terminal`]. `adopted` = the SSH session is already
-    /// alive in the background host (restore): `Some(connected)` shows it as
-    /// connected (or lost) instead of connecting again.
-    #[allow(clippy::too_many_arguments)]
+    /// alive in the background host (restore): once the attach succeeds it
+    /// shows as connected (or lost) instead of connecting again, and if it
+    /// fails the pane connects anew.
     pub(crate) fn attach_ssh_terminal_with(
         &mut self,
-        host_id: String,
-        ssh_id: String,
-        session_id: SessionId,
-        feed: RemoteFeed,
-        handle: SessionHandle,
+        ssh: SshPaneSession,
         pane_id: PaneId,
         tab_id: u64,
-        adopted: Option<bool>,
+        adopted: Option<(bool, AttachOutcome)>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let SshPaneSession {
+            host_id,
+            ssh_id,
+            session_id,
+            feed,
+            handle,
+        } = ssh;
         let (host_label, route) = (
             self.host_view
                 .host_name(&host_id, cx)
@@ -6527,26 +5042,24 @@ impl Workspace {
             },
         )
         .detach();
-        self.panes.insert(
+        self.panes.set_terminal(
             pane_id,
             PaneEntry {
                 session_id,
                 view,
-                // SSH panes are not persisted with scrollback (T14-002).
+                // SSH panes are not persisted with scrollback.
                 scrollback_id: uuid::Uuid::new_v4().to_string(),
             },
         );
-        self.ssh_tabs.insert(
-            session_id,
-            SshTab {
-                ssh_id: ssh_id.clone(),
-                host_id: host_id.clone(),
-                feed: feed.clone(),
-                tab_id,
-                pane_id,
-            },
-        );
-        self.ssh_connection.update(cx, |s, cx| {
+        self.panes.record_mut(pane_id).ssh = Some(SshTab {
+            ssh_id: ssh_id.clone(),
+            host_id: host_id.clone(),
+            tab_id,
+            pane_id,
+        });
+        self.ssh_connect
+            .update(cx, |c, _| c.set_target(&ssh_id, host_id.clone(), feed));
+        self.ssh_store(cx).update(cx, |s, cx| {
             s.begin(
                 ssh_id.clone(),
                 host_id.clone(),
@@ -6559,22 +5072,44 @@ impl Workspace {
         match adopted {
             None => {
                 self.set_host_status(&host_id, HostStatus::Connecting, cx);
-                self.spawn_ssh_connect(ssh_id, host_id, None, None, feed, cx);
+                self.ssh_connect
+                    .update(cx, |c, cx| c.connect(ssh_id, None, None, cx));
             }
-            // Alive in the background host: no connect, the same state change
-            // the host's `session_established` / `ssh_connection_lost` replay
-            // would cause (it may have arrived before this pane existed).
-            Some(true) => self.handle_ssh_event(
-                SshConnectionEvent::SessionEstablished {
-                    session_id: ssh_id,
-                    default_path: None,
-                },
-                cx,
-            ),
-            Some(false) => self.handle_ssh_event(
-                SshConnectionEvent::ConnectionLost { session_id: ssh_id },
-                cx,
-            ),
+            Some((connected, attached)) => cx
+                .spawn_in(window, async move |this, cx| {
+                    let Ok(attached) = attached.await else {
+                        return;
+                    };
+                    this.update_in(cx, |this, window, cx| {
+                        let current = this
+                            .panes
+                            .terminal(pane_id)
+                            .is_some_and(|e| e.session_id == session_id);
+                        if !current {
+                            return;
+                        }
+                        if let Err(error) = attached {
+                            tracing::warn!(%error, "could not attach the hosted SSH session");
+                            this.reconnect_ssh_pane(pane_id, window, cx);
+                            return;
+                        }
+                        // No connect: the same state change the host's
+                        // `session_established` / `ssh_connection_lost` replay
+                        // would cause (it may have arrived before this pane
+                        // existed).
+                        let event = if connected {
+                            SshConnectionEvent::SessionEstablished {
+                                session_id: ssh_id,
+                                default_path: None,
+                            }
+                        } else {
+                            SshConnectionEvent::ConnectionLost { session_id: ssh_id }
+                        };
+                        this.handle_ssh_event(event, cx);
+                    })
+                    .ok();
+                })
+                .detach(),
         }
         self.focus_active(window, cx);
         cx.notify();
@@ -6583,21 +5118,26 @@ impl Workspace {
     /// Enter in a closed SSH pane: start a fresh connection to the same host
     /// in that pane (a closed remote session cannot be restarted in place).
     fn reconnect_ssh_pane(&mut self, pane_id: PaneId, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((old_session, host_id, tab_id, old_ssh_id)) = self
-            .ssh_tabs
-            .iter()
-            .find(|(_, t)| t.pane_id == pane_id)
-            .map(|(sid, t)| (*sid, t.host_id.clone(), t.tab_id, t.ssh_id.clone()))
+        let Some((old_session, host_id, tab_id, old_ssh_id)) =
+            self.panes.record(pane_id).and_then(|r| {
+                let (t, entry) = (r.ssh.as_ref()?, r.terminal.as_ref()?);
+                Some((
+                    entry.session_id,
+                    t.host_id.clone(),
+                    t.tab_id,
+                    t.ssh_id.clone(),
+                ))
+            })
         else {
             return;
         };
         let Some((ssh_id, session_id, feed, handle)) = self.new_ssh_session(&host_id, cx) else {
             return;
         };
-        self.ssh_tabs.remove(&old_session);
-        self.stop_tunnels(&old_ssh_id);
-        self.ssh_connection
-            .update(cx, |s, cx| s.remove(&old_ssh_id, cx));
+        self.port_forwards
+            .update(cx, |f, _| f.release_host(&old_ssh_id));
+        self.ssh_connect
+            .update(cx, |c, cx| c.forget(&old_ssh_id, cx));
         self.registry.close(old_session);
         self.tabs.update(cx, |s, cx| {
             if let Some(tab) = s
@@ -6609,458 +5149,18 @@ impl Workspace {
             }
         });
         self.attach_ssh_terminal(
-            host_id, ssh_id, session_id, feed, handle, pane_id, tab_id, window, cx,
+            SshPaneSession {
+                host_id,
+                ssh_id,
+                session_id,
+                feed,
+                handle,
+            },
+            pane_id,
+            tab_id,
+            window,
+            cx,
         );
-    }
-
-    /// (Re)run `ssh_connect` for `ssh_id`, streaming remote output into `feed`.
-    fn spawn_ssh_connect(
-        &self,
-        ssh_id: String,
-        host_id: String,
-        passphrase: Option<String>,
-        password: Option<String>,
-        feed: RemoteFeed,
-        cx: &mut Context<Self>,
-    ) {
-        let ssh = self.ssh.clone();
-        let event_sink = Arc::new(WorkspaceSshEventSink(feed));
-        let connect_id = ssh_id.clone();
-        let route_override = self.route_overrides.get(&ssh_id).cloned();
-        let conns = connections_settings(cx);
-        let (connect_timeout_secs, keepalive_interval_secs, keepalive_max_failures) = (
-            conns.connect_timeout_secs(),
-            conns.keepalive_interval_secs(),
-            conns.keepalive_max_failures(),
-        );
-        let jh = self.tokio.spawn(async move {
-            ssh.connect(
-                SshConnectRequest {
-                    session_id: SshSessionId::new(connect_id),
-                    host_id,
-                    passphrase,
-                    password,
-                    initial_cols: Some(80),
-                    initial_rows: Some(24),
-                    blocks: false,
-                    connect_timeout_secs: Some(connect_timeout_secs),
-                    keepalive_interval_secs: Some(keepalive_interval_secs),
-                    keepalive_max_failures: Some(keepalive_max_failures),
-                    route_override,
-                    auth_sock: None,
-                },
-                event_sink,
-            )
-            .await
-            .map_err(|e| e.to_string())
-        });
-        cx.spawn(async move |this, cx| {
-            if let Ok(Err(err)) = jh.await {
-                let low = err.to_lowercase();
-                let expected_prompt = low.contains("passphrase")
-                    || low.contains("auth")
-                    || low.contains("trust")
-                    || low.contains("host key");
-                if !expected_prompt {
-                    let _ = this.update(cx, |this, cx| {
-                        labonair_notifications::notification_center(cx).update(cx, |center, cx| {
-                            center.push(
-                                labonair_notifications::Notification::error(
-                                    "SSH connection failed",
-                                    "The SSH session could not be established.",
-                                )
-                                .source("ssh")
-                                .details(err.clone())
-                                .dedupe_key(format!("ssh:connect:{ssh_id}")),
-                                cx,
-                            );
-                        });
-                        this.ssh_connection
-                            .update(cx, |s, cx| s.set_error(&ssh_id, err.clone(), cx));
-                        if let Some(host) = this
-                            .ssh_tabs
-                            .values()
-                            .find(|t| t.ssh_id == ssh_id)
-                            .map(|t| t.host_id.clone())
-                        {
-                            this.set_host_status(&host, HostStatus::Failed, cx);
-                        }
-                        cx.notify();
-                    });
-                }
-            }
-        })
-        .detach();
-    }
-
-    /// Bring up this host's configured local port-forwards on a dedicated
-    /// background SSH connection (ref-counted per host by the backend). Mirrors
-    /// the reference app's `ssh_start_tunnels` call on `session_established`.
-    fn start_tunnels(&mut self, key: &str, host_id: &str, cx: &mut Context<Self>) {
-        if !self.forward_attachments.attach(key, host_id) {
-            return;
-        }
-        let forwards = self.ssh_forwards.clone();
-        let hid = host_id.to_string();
-        let jh = self
-            .tokio
-            .spawn(async move { forwards.attach_host(hid).await });
-        cx.spawn(async move |_, _| {
-            if let Ok(Err(e)) = jh.await {
-                tracing::warn!(%e, "failed to start SSH tunnels");
-            }
-        })
-        .detach();
-    }
-
-    /// Release the forward-engine attachment held by `key`, if any (exactly once).
-    pub(crate) fn stop_tunnels(&mut self, key: &str) {
-        if let Some(host_id) = self.forward_attachments.detach(key) {
-            let forwards = self.ssh_forwards.clone();
-            self.tokio.spawn(async move {
-                let _ = forwards.detach_host(host_id).await;
-            });
-        }
-    }
-
-    /// Latest snapshot of the forward engine's forwards.
-    pub fn forwards(&self) -> &[labonair_ssh::ForwardInfo] {
-        &self.forwards
-    }
-
-    /// Host display name and jump route (outermost first) for the forwards UI.
-    pub fn forward_host_label(&self, host_id: &str, cx: &App) -> (String, Vec<String>) {
-        (
-            self.host_view
-                .host_name(host_id, cx)
-                .unwrap_or_else(|| host_id.to_string()),
-            self.host_view.route_labels(host_id, cx),
-        )
-    }
-
-    /// Push the current set of running forwards into the host manager panel.
-    /// Publish/replace/resolve forward notifications for state transitions
-    /// between the previous snapshot and `new` (registry only).
-    fn publish_forward_notices(
-        &mut self,
-        new: &[labonair_ssh::ForwardInfo],
-        cx: &mut Context<Self>,
-    ) {
-        use forward_notify::{forward_notification, ForwardNotice as N};
-        use labonair_notifications::{notification_center, Notification};
-        if !cx.has_global::<labonair_notifications::GlobalNotificationCenter>() {
-            return;
-        }
-        let center = notification_center(cx);
-        for f in new {
-            let id = &f.spec.id;
-            let prev = self
-                .forwards
-                .iter()
-                .find(|p| p.spec.id == *id)
-                .map(|p| &p.state);
-            let Some(notice) =
-                forward_notification(prev, &f.state, self.user_started_forwards.contains(id))
-            else {
-                continue;
-            };
-            let old = self.forward_notices.remove(id);
-            if let Some(old) = old {
-                center.update(cx, |c, cx| c.dismiss(old, cx));
-            }
-            let label = labonair_forwards::route_label(&f.spec);
-            let note = match &notice {
-                N::Recovered => continue,
-                N::Failed { reason } => {
-                    Notification::error("Port forward failed", format!("{label}: {reason}"))
-                        .action(forward_notify::SHOW_ACTION, "Show")
-                }
-                N::Lost { reason } => {
-                    Notification::error("Port forward lost", format!("{label}: {reason}"))
-                        .action(forward_notify::SHOW_ACTION, "Show")
-                }
-                N::NeedsInput => Notification::warning("Port forward needs input", label).action(
-                    format!("{}{}", forward_notify::AUTH_ACTION_PREFIX, id.0),
-                    "Authenticate",
-                ),
-            }
-            .dedupe_key(notice.key(&id.0));
-            if let Some(nid) = center.update(cx, |c, cx| c.push(note, cx)) {
-                self.forward_notices.insert(id.clone(), nid);
-            }
-        }
-        // Recovery (and removal) resolves what is still open.
-        for f in new {
-            if matches!(f.state, labonair_ssh::ForwardState::Active) {
-                if let Some(old) = self.forward_notices.remove(&f.spec.id) {
-                    center.update(cx, |c, cx| c.dismiss(old, cx));
-                }
-            }
-        }
-        self.forward_notices
-            .retain(|id, _| new.iter().any(|f| f.spec.id == *id));
-    }
-
-    /// Feed `forwards.autoReconnect` into the forward engine.
-    pub(crate) fn sync_forward_policy(&self, cx: &App) {
-        self.ssh_forwards
-            .set_reconnect_policy(connections_settings(cx).forwards_auto_reconnect());
-    }
-
-    /// Editor defaults from the current `connections` settings.
-    pub fn forward_editor_defaults(&self, cx: &App) -> labonair_forwards::EditorDefaults {
-        let s = connections_settings(cx);
-        labonair_forwards::EditorDefaults::from_settings(
-            s.forwards_default_listen_host(),
-            s.forwards_confirm_public_bind(),
-        )
-    }
-
-    fn refresh_active_tunnels(&mut self, cx: &mut Context<Self>) {
-        let new = self.ssh_forwards.list();
-        let prompt = new
-            .iter()
-            .find(|f| {
-                let previous = self
-                    .forwards
-                    .iter()
-                    .find(|p| p.spec.id == f.spec.id)
-                    .map(|p| &p.state);
-                should_auto_prompt(
-                    self.user_started_forwards.contains(&f.spec.id),
-                    previous,
-                    &f.state,
-                )
-            })
-            .map(|f| f.spec.id.clone());
-        // A settled forward no longer needs the user-started marker.
-        self.user_started_forwards.retain(|id| {
-            !new.iter().any(|f| {
-                f.spec.id == *id
-                    && matches!(
-                        f.state,
-                        labonair_ssh::ForwardState::Active
-                            | labonair_ssh::ForwardState::Failed { .. }
-                    )
-            })
-        });
-        self.publish_forward_notices(&new, cx);
-        self.forwards = new;
-        if let Some(id) = prompt {
-            cx.emit(WorkspaceEvent::OpenForwardPrompt(id));
-        }
-        self.host_view
-            .set_forward_states(forward_states(&self.forwards), cx);
-        cx.notify();
-    }
-
-    fn retry_ssh(
-        &mut self,
-        ssh_id: &str,
-        passphrase: Option<String>,
-        password: Option<String>,
-        cx: &mut Context<Self>,
-    ) {
-        let Some((host_id, feed)) = self
-            .ssh_tabs
-            .values()
-            .find(|t| t.ssh_id == ssh_id)
-            .map(|t| (t.host_id.clone(), t.feed.clone()))
-        else {
-            return;
-        };
-        self.ssh_connection.update(cx, |s, cx| s.resume(ssh_id, cx));
-        self.spawn_ssh_connect(ssh_id.to_string(), host_id, passphrase, password, feed, cx);
-    }
-
-    pub(crate) fn handle_ssh_event(&mut self, ev: SshConnectionEvent, cx: &mut Context<Self>) {
-        match ev {
-            SshConnectionEvent::ConnectLog {
-                session_id,
-                message,
-            } => {
-                self.ssh_connection
-                    .update(cx, |s, cx| s.push_log(&session_id, &message, cx));
-            }
-            SshConnectionEvent::KnownHostsWarning {
-                session_id,
-                prompt_request_id,
-                fingerprint,
-                sha256,
-                host,
-                is_mismatch,
-            } => {
-                let session_id = labonair_ssh::split_hop_session_id(&session_id)
-                    .0
-                    .to_string();
-                self.ssh_connection.update(cx, |s, cx| {
-                    s.set_trust(&session_id, fingerprint.clone(), sha256, is_mismatch, cx)
-                });
-                let _ = (host, fingerprint, is_mismatch);
-                self.ssh_prompt = Some(SshPrompt::Trust {
-                    ssh_id: session_id,
-                    prompt_request_id,
-                });
-            }
-            SshConnectionEvent::AuthRequired {
-                session_id,
-                prompt_message,
-                is_2fa,
-            } => {
-                let session_id = labonair_ssh::split_hop_session_id(&session_id)
-                    .0
-                    .to_string();
-                self.ssh_connection.update(cx, |s, cx| {
-                    s.set_auth_prompt(&session_id, prompt_message.clone(), is_2fa, cx)
-                });
-                self.ssh_prompt = Some(SshPrompt::Password {
-                    ssh_id: session_id,
-                    buffer: String::new(),
-                });
-            }
-            SshConnectionEvent::PassphraseRequired { session_id } => {
-                let session_id = labonair_ssh::split_hop_session_id(&session_id)
-                    .0
-                    .to_string();
-                self.ssh_connection
-                    .update(cx, |s, cx| s.set_passphrase(&session_id, cx));
-                self.ssh_prompt = Some(SshPrompt::Passphrase {
-                    ssh_id: session_id,
-                    buffer: String::new(),
-                });
-            }
-            SshConnectionEvent::SessionEstablished { session_id, .. } => {
-                self.ssh_connection.update(cx, |s, cx| {
-                    s.set_state(&session_id, ConnectionState::Connected, cx)
-                });
-                if let Some(host) = self
-                    .ssh_tabs
-                    .values()
-                    .find(|t| t.ssh_id == session_id)
-                    .map(|t| t.host_id.clone())
-                {
-                    self.set_host_status(&host, HostStatus::Connected, cx);
-                    self.start_tunnels(&session_id, &host, cx);
-                }
-                if self.ssh_prompt.as_ref().map(|p| p.ssh_id()) == Some(session_id.as_str()) {
-                    self.ssh_prompt = None;
-                }
-                if let Some(input) = self.pending_input_ssh.remove(&session_id) {
-                    if let Some(handle) = self
-                        .ssh_tabs
-                        .iter()
-                        .find(|(_, t)| t.ssh_id == session_id)
-                        .and_then(|(sid, _)| self.registry.handle(*sid))
-                    {
-                        let _ = handle.write(input.as_bytes());
-                    }
-                }
-                if let Some(command) = self.pending_snippet_ssh.remove(&session_id) {
-                    if let Some(sid) = self
-                        .ssh_tabs
-                        .iter()
-                        .find(|(_, t)| t.ssh_id == session_id)
-                        .map(|(sid, _)| *sid)
-                    {
-                        if let Some(handle) = self.registry.handle(sid) {
-                            let _ = handle.write(format!("{}\n", command.trim_end()).as_bytes());
-                        }
-                    }
-                }
-            }
-            SshConnectionEvent::HopPrompt {
-                session_id,
-                pending,
-            } => {
-                let ssh_id = labonair_ssh::split_hop_session_id(&session_id)
-                    .0
-                    .to_string();
-                let title = |what: &str| hop_title(pending.hop.as_ref(), what);
-                match &pending.kind {
-                    labonair_ssh::PromptKind::HostKey {
-                        host,
-                        fingerprint,
-                        sha256,
-                        is_mismatch,
-                    } => {
-                        let (fp, mm) = (fingerprint.clone(), *is_mismatch);
-                        let sha = sha256.clone();
-                        let line = title(&format!("host key for {host}"));
-                        self.ssh_connection.update(cx, |s, cx| {
-                            s.set_trust(&ssh_id, fp, sha, mm, cx);
-                            s.push_log(&ssh_id, &line, cx);
-                        });
-                    }
-                    labonair_ssh::PromptKind::Password => {
-                        let msg = title("password required");
-                        self.ssh_connection
-                            .update(cx, |s, cx| s.set_auth_prompt(&ssh_id, msg, false, cx));
-                    }
-                    labonair_ssh::PromptKind::Passphrase => {
-                        let msg = title("key passphrase required");
-                        self.ssh_connection.update(cx, |s, cx| {
-                            s.set_auth_prompt(&ssh_id, msg, false, cx);
-                            s.set_passphrase(&ssh_id, cx);
-                        });
-                    }
-                }
-                self.ssh_prompt = Some(SshPrompt::Hop {
-                    ssh_id,
-                    pending,
-                    buffer: String::new(),
-                });
-            }
-            SshConnectionEvent::ConnectionLost { session_id } => {
-                let known = self.ssh_connection.read(cx).get(&session_id).is_some();
-                if let Some(host) =
-                    self.ssh_tabs
-                        .values()
-                        .find(|t| t.ssh_id == session_id)
-                        .map(|t| {
-                            t.feed.mark_disconnected();
-                            t.host_id.clone()
-                        })
-                {
-                    self.set_host_status(&host, HostStatus::Failed, cx);
-                }
-                self.stop_tunnels(&session_id);
-                // Only surface the error screen if the connection never reached
-                // the shell — a drop after `Connected` belongs in the terminal.
-                if known {
-                    self.ssh_connection.update(cx, |s, cx| {
-                        let was_connected = s
-                            .get(&session_id)
-                            .map(|e| e.state == ConnectionState::Connected)
-                            .unwrap_or(false);
-                        if !was_connected {
-                            labonair_notifications::notification_center(cx).update(
-                                cx,
-                                |center, cx| {
-                                    center.push(
-                                        labonair_notifications::Notification::error(
-                                            "SSH connection lost",
-                                            "The session ended before the shell became ready.",
-                                        )
-                                        .source("ssh")
-                                        .details(
-                                            "The connection was lost before the remote shell was ready.",
-                                        )
-                                        .dedupe_key(format!("ssh:lost:{session_id}")),
-                                        cx,
-                                    );
-                                },
-                            );
-                            s.set_error(
-                                &session_id,
-                                "Connection lost before the session was ready.",
-                                cx,
-                            );
-                        }
-                    });
-                }
-            }
-        }
-        cx.notify();
     }
 
     pub(crate) fn handle_mcp_event(&mut self, ev: McpEvent, cx: &mut Context<Self>) {
@@ -7103,9 +5203,9 @@ impl Workspace {
             McpEvent::ServerError { message } => {
                 let center = labonair_notifications::notification_center(cx);
                 center.update(cx, |c, cx| {
-                    c.push_action_result(
-                        labonair_notifications::Notification::error(
-                            "AI Agent Bridge failed to start",
+                    c.push(
+                        labonair_notifications::Notification::problem(
+                            &crate::problems::AI_AGENT_BRIDGE_FAILED_TO_START,
                             message,
                         ),
                         cx,
@@ -7125,7 +5225,7 @@ impl Workspace {
                 action,
                 detail,
             } => {
-                tracing::debug!(%label, %action, %detail, "mcp agent activity");
+                tracing::debug!(%label, %action, "mcp agent activity");
                 if self.agent_access.read(cx).notify_on_activity() {
                     let center = labonair_notifications::notification_center(cx);
                     center.update(cx, |c, cx| {
@@ -7143,649 +5243,38 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Retry a failed SSH terminal or SFTP connection (Retry button / Enter).
-    fn retry_connection(
-        &mut self,
-        ssh_id: &str,
-        is_sftp: bool,
-        tab_id: Option<u64>,
-        cx: &mut Context<Self>,
-    ) {
-        self.ssh_prompt = None;
-        if is_sftp {
-            self.ssh_connection.update(cx, |s, cx| s.resume(ssh_id, cx));
-            if let Some(view) = tab_id.and_then(|tid| self.sftp_views.get(&tid).cloned()) {
-                view.update(cx, |v, cx| v.reconnect(cx));
-            }
-        } else {
-            self.retry_ssh(ssh_id, None, None, cx);
+    fn sftp_view_of(&self, session_id: &str) -> Option<Entity<labonair_sftp_ui::SftpView>> {
+        self.panes
+            .sftps()
+            .find(|(_, s)| s.session_id == session_id)
+            .map(|(_, s)| s.view.clone())
+    }
+
+    /// Mirror every blocking problem on screen into the problem registry.
+    fn sync_problems(&self, cx: &App) {
+        for (pane, entry) in self.panes.terminals() {
+            problems::sync_pane(pane, entry.view.read(cx).link_problem());
         }
-    }
-
-    /// Stop an incompatible background session host (ending its sessions),
-    /// start a fresh one, then retry the connection.
-    fn restart_background_host(
-        &mut self,
-        ssh_id: String,
-        is_sftp: bool,
-        tab_id: Option<u64>,
-        cx: &mut Context<Self>,
-    ) {
-        let control = crate::host_sessions::host_control(cx);
-        cx.spawn(async move |this, cx| {
-            let result: Result<(), String> = control.restart().await;
-            this.update(cx, |this, cx| match result {
-                Ok(()) => this.retry_connection(&ssh_id, is_sftp, tab_id, cx),
-                Err(error) => tracing::warn!(%error, "restarting the background host failed"),
-            })
-            .ok();
-        })
-        .detach();
-    }
-
-    fn submit_prompt(&mut self, cx: &mut Context<Self>) {
-        let Some(prompt) = self.ssh_prompt.take() else {
-            return;
+        let ssh = self.ssh_store(cx).read(cx);
+        for tab in self.panes.ssh_links() {
+            problems::sync_ssh_connect(tab.pane_id, ssh.get(&tab.ssh_id));
+        }
+        let state = self.server_workspace.read(cx).state();
+        let reason = match state {
+            crate::server_workspace::ConnectionState::Failed(r) => Some(r.clone()),
+            _ => None,
         };
-        match prompt {
-            SshPrompt::Trust {
-                ssh_id,
-                prompt_request_id,
-            } => {
-                self.ssh_connection
-                    .update(cx, |s, cx| s.resume(&ssh_id, cx));
-                let ssh = self.ssh.clone();
-                self.tokio.spawn(async move {
-                    let _ = ssh
-                        .trust_host(SshSessionId::new(ssh_id), prompt_request_id, true)
-                        .await;
-                });
-            }
-            SshPrompt::Password { ssh_id, buffer, .. } => {
-                self.retry_ssh(&ssh_id, None, Some(buffer), cx);
-            }
-            SshPrompt::Passphrase { ssh_id, buffer } => {
-                self.retry_ssh(&ssh_id, Some(buffer), None, cx);
-            }
-            SshPrompt::Hop {
-                ssh_id,
-                pending,
-                buffer,
-            } => {
-                self.ssh_connection
-                    .update(cx, |s, cx| s.resume(&ssh_id, cx));
-                self.answer_hop(ssh_id, pending, buffer, true);
-            }
-        }
-        cx.notify();
-    }
-
-    fn answer_hop(
-        &self,
-        ssh_id: String,
-        pending: labonair_ssh::PendingPrompt,
-        buffer: String,
-        submit: bool,
-    ) {
-        let answer = hop_answer(&pending.kind, buffer, submit);
-        let ssh = self.ssh.clone();
-        self.tokio.spawn(async move {
-            let _ = ssh
-                .answer_prompt(SshSessionId::new(ssh_id), pending.request_id, answer)
-                .await;
-        });
-    }
-
-    fn cancel_prompt(&mut self, cx: &mut Context<Self>) {
-        match self.ssh_prompt.take() {
-            Some(SshPrompt::Hop {
-                ssh_id,
-                pending,
-                buffer,
-            }) => {
-                self.ssh_connection.update(cx, |s, cx| {
-                    s.set_error(&ssh_id, "Jump host prompt cancelled.", cx)
-                });
-                self.answer_hop(ssh_id, pending, buffer, false);
-            }
-            Some(SshPrompt::Trust {
-                ssh_id,
-                prompt_request_id,
-            }) => {
-                self.ssh_connection.update(cx, |s, cx| {
-                    s.set_error(&ssh_id, "Host key was not trusted.", cx)
-                });
-                let ssh = self.ssh.clone();
-                self.tokio.spawn(async move {
-                    let _ = ssh
-                        .trust_host(SshSessionId::new(ssh_id), prompt_request_id, false)
-                        .await;
-                });
-            }
-            Some(SshPrompt::Password { ssh_id, .. } | SshPrompt::Passphrase { ssh_id, .. }) => {
-                self.ssh_connection.update(cx, |s, cx| {
-                    s.set_error(&ssh_id, "Authentication cancelled.", cx)
-                });
-            }
-            None => {}
-        }
-        cx.notify();
-    }
-
-    fn on_prompt_key(&mut self, ev: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
-        let ks = &ev.keystroke;
-        match ks.key.as_str() {
-            "escape" => self.cancel_prompt(cx),
-            "enter" => self.submit_prompt(cx),
-            "backspace" => {
-                if let Some(buffer) = self.ssh_prompt.as_mut().and_then(|p| p.buffer_mut()) {
-                    buffer.pop();
-                }
-            }
-            key => {
-                if ks.modifiers.platform || ks.modifiers.control || ks.modifiers.alt {
-                    return;
-                }
-                let ch = ks
-                    .key_char
-                    .clone()
-                    .filter(|s| !s.is_empty() && !s.chars().any(|c| c.is_control()))
-                    .or_else(|| (key.chars().count() == 1).then(|| key.to_string()));
-                if let (Some(ch), Some(buffer)) =
-                    (ch, self.ssh_prompt.as_mut().and_then(|p| p.buffer_mut()))
-                {
-                    buffer.push_str(&ch);
-                }
-            }
-        }
-        cx.stop_propagation();
-        cx.notify();
-    }
-
-    /// Full-pane SSH connecting screen (T16-015) — port of
-    /// `reference-src/src/modules/terminal/SshLoadingScreen.tsx`. Shown in the
-    /// tab body in place of the terminal until `session_established`, driving:
-    /// the 4-stage progress indicator, the live connection-log panel, and the
-    /// state-specific card (quick-connect password / trust / auth / passphrase
-    /// / error with retry+edit-host).
-    fn render_ssh_loading(
-        &mut self,
-        entry: crate::ssh_connection::ConnectionEntry,
-        cx: &mut Context<Self>,
-    ) -> gpui::AnyElement {
-        let theme = self.theme.read(cx);
-        let (bg, card, fg, border, accent, muted) = (
-            theme.background(),
-            theme.card(),
-            theme.foreground(),
-            theme.border(),
-            theme.accent(),
-            theme.muted_foreground(),
-        );
-        let c = Palette::from_theme(theme);
-        let severity = match entry.state {
-            ConnectionState::Error => Severity::Error,
-            ConnectionState::WaitingTrust if entry.trust_mismatch => Severity::Error,
-            ConnectionState::WaitingTrust => Severity::Warning,
-            ConnectionState::Connected => Severity::Success,
-            _ => Severity::Info,
-        };
-        let sev_color = severity.color(c);
-        let failed = entry.state == ConnectionState::Error;
-        let ssh_id = entry.session_id.clone();
-        let key_ssh_id = ssh_id.clone();
-        let is_sftp = matches!(entry.kind, ConnectionKind::Sftp);
-        let tab_id = self
-            .ssh_tabs
-            .values()
-            .find(|t| t.ssh_id == ssh_id)
-            .map(|t| t.pane_id)
-            .or_else(|| {
-                self.sftp_sessions
-                    .iter()
-                    .find(|(_, sid)| **sid == ssh_id)
-                    .map(|(tid, _)| *tid)
-            });
-        let host_id = entry.host_id.clone();
-
-        // ── 4-stage progress row ──────────────────────────────────────────
-        let stage_count = ConnStage::ORDER.len();
-        let stages =
-            div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .children(ConnStage::ORDER.iter().enumerate().map(|(i, &stage)| {
-                    let status = entry.stage_status(stage);
-                    // Done = success, in progress = info, the stage a failed
-                    // connection stopped at = error.
-                    let active_color = if failed { c.error } else { c.info };
-                    let (dot_bg, dot_fg, txt) = match status {
-                        StageStatus::Done => (c.success, bg, c.success),
-                        StageStatus::Active => (active_color.opacity(0.2), active_color, fg),
-                        StageStatus::Pending => (gpui::transparent_black(), muted, muted),
-                    };
-                    let ring = match status {
-                        StageStatus::Done => c.success,
-                        StageStatus::Active => active_color,
-                        StageStatus::Pending => border,
-                    };
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .child(
-                            div()
-                                .size(px(18.0))
-                                .rounded_full()
-                                .border_1()
-                                .border_color(ring)
-                                .bg(dot_bg)
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .text_size(labonair_ui_kit::ui_text(cx, 10.0))
-                                .text_color(dot_fg)
-                                .child(if status == StageStatus::Done {
-                                    "\u{2713}".to_string()
-                                } else {
-                                    (i + 1).to_string()
-                                }),
-                        )
-                        .child(
-                            div()
-                                .text_size(labonair_ui_kit::ui_text(cx, 12.0))
-                                .text_color(txt)
-                                .child(SharedString::from(stage.label(entry.kind))),
-                        )
-                        .when(i + 1 < stage_count, |d| {
-                            d.child(div().w(px(16.0)).h(px(1.0)).bg(border))
-                        })
-                }));
-
-        // ── state card ────────────────────────────────────────────────────
-        let is_prompt = matches!(
-            entry.state,
-            ConnectionState::WaitingAuth
-                | ConnectionState::WaitingPassphrase
-                | ConnectionState::QuickConnectPassword
-        );
-        let buffer_dots = self
-            .ssh_prompt
-            .as_ref()
-            .and_then(|p| p.buffer_len())
-            .map(|n| "\u{2022}".repeat(n))
-            .unwrap_or_default();
-
-        let (card_title, card_body): (String, String) = match &entry.state {
-            ConnectionState::Error => {
-                let (title, hint) =
-                    crate::ssh_connection::classify_error(entry.error.as_deref().unwrap_or(""));
-                (title.to_string(), hint.to_string())
-            }
-            ConnectionState::WaitingTrust => (
-                if entry.trust_mismatch {
-                    "Host key CHANGED".to_string()
-                } else {
-                    "Unknown host key".to_string()
-                },
-                format!(
-                    "{}MD5: {}\n\n{}",
-                    entry
-                        .trust_sha256
-                        .as_deref()
-                        .map(|s| format!("{s}\n"))
-                        .unwrap_or_default(),
-                    entry.trust_fingerprint.as_deref().unwrap_or("(unknown)"),
-                    if entry.trust_mismatch {
-                        "The key differs from the one on record. Only continue if you know why."
-                    } else {
-                        "This host is not yet in known_hosts."
-                    }
-                ),
-            ),
-            ConnectionState::WaitingAuth => (
-                if entry.is_2fa {
-                    "Two-factor code required".to_string()
-                } else {
-                    "Password required".to_string()
-                },
-                format!(
-                    "{}\n{}",
-                    entry
-                        .prompt_message
-                        .as_deref()
-                        .unwrap_or("Enter your password"),
-                    buffer_dots
-                ),
-            ),
-            ConnectionState::WaitingPassphrase | ConnectionState::QuickConnectPassword => (
-                "Key passphrase".to_string(),
-                format!("Enter the passphrase for the private key.\n{buffer_dots}"),
-            ),
-            _ => (
-                format!("Connecting to {}\u{2026}", entry.host_label),
-                "Negotiating a secure channel.".to_string(),
-            ),
-        };
-
-        let card_title = match &self.ssh_prompt {
-            Some(SshPrompt::Hop { pending, .. })
-                if is_prompt || entry.state == ConnectionState::WaitingTrust =>
-            {
-                hop_title(pending.hop.as_ref(), &card_title)
-            }
-            _ => card_title,
-        };
-
-        let host_incompatible = entry
-            .error
-            .as_deref()
-            .is_some_and(|e| e.contains("incompatible with this version"));
-        let mut actions = div().flex().gap_2().justify_end().pt_1();
-        match entry.state {
-            ConnectionState::Error => {
-                actions = actions
-                    .child(
-                        loading_btn("ssh-l-close", "Close", c, false).on_click(cx.listener(
-                            move |this, _: &ClickEvent, _w, _cx| {
-                                if let Some(id) = tab_id {
-                                    this.pending_tab_close.push(id);
-                                }
-                            },
-                        )),
-                    )
-                    .child(
-                        loading_btn("ssh-l-edit", "Edit Host", c, false).on_click(cx.listener(
-                            move |this, _: &ClickEvent, _w, cx| this.open_hosts_settings(cx),
-                        )),
-                    )
-                    .when(host_incompatible, |d| {
-                        let confirming = self
-                            .host_restart_confirm
-                            .as_ref()
-                            .filter(|(id, _)| *id == ssh_id)
-                            .map(|(_, n)| *n);
-                        let label = match confirming {
-                            Some(n) => crate::host_sessions::restart_confirm_label(n),
-                            None => "Restart host".to_string(),
-                        };
-                        let ssh_id = ssh_id.clone();
-                        d.when(confirming.is_some(), |d| {
-                            d.child(
-                                loading_btn("ssh-l-restart-cancel", "Cancel", c, false).on_click(
-                                    cx.listener(|this, _: &ClickEvent, _w, cx| {
-                                        this.host_restart_confirm = None;
-                                        cx.notify();
-                                    }),
-                                ),
-                            )
-                        })
-                        .child(
-                            loading_btn("ssh-l-restart-host", label, c, false).on_click(
-                                cx.listener(move |this, _: &ClickEvent, _w, cx| {
-                                    if this.host_restart_confirm.as_ref().map(|(id, _)| id)
-                                        == Some(&ssh_id)
-                                    {
-                                        this.host_restart_confirm = None;
-                                        this.restart_background_host(
-                                            ssh_id.clone(),
-                                            is_sftp,
-                                            tab_id,
-                                            cx,
-                                        );
-                                    } else {
-                                        this.host_restart_confirm = Some((ssh_id.clone(), None));
-                                        cx.notify();
-                                        let control = crate::host_sessions::host_control(cx);
-                                        let id = ssh_id.clone();
-                                        cx.spawn(async move |this, cx| {
-                                            let n = control.list().await.ok().map(|l| l.len());
-                                            this.update(cx, |this, cx| {
-                                                if let Some((cur, slot)) =
-                                                    &mut this.host_restart_confirm
-                                                {
-                                                    if *cur == id {
-                                                        *slot = n;
-                                                        cx.notify();
-                                                    }
-                                                }
-                                            })
-                                            .ok();
-                                        })
-                                        .detach();
-                                    }
-                                }),
-                            ),
-                        )
-                    })
-                    .child(
-                        loading_btn("ssh-l-retry", "Retry", c, true).on_click(cx.listener(
-                            move |this, _: &ClickEvent, _w, cx| {
-                                this.retry_connection(&ssh_id, is_sftp, tab_id, cx)
-                            },
-                        )),
-                    );
-                let _ = host_id;
-            }
-            ConnectionState::WaitingTrust => {
-                actions = actions
-                    .child(loading_btn("ssh-l-abort", "Abort", c, false).on_click(
-                        cx.listener(|this, _: &ClickEvent, _w, cx| this.cancel_prompt(cx)),
-                    ))
-                    .child(
-                        loading_btn(
-                            "ssh-l-trust",
-                            if entry.trust_mismatch {
-                                "Accept anyway"
-                            } else {
-                                "Trust & Connect"
-                            },
-                            c,
-                            true,
-                        )
-                        .on_click(
-                            cx.listener(|this, _: &ClickEvent, _w, cx| this.submit_prompt(cx)),
-                        ),
-                    );
-            }
-            _ if is_prompt => {
-                actions = actions
-                    .child(loading_btn("ssh-l-cancel", "Cancel", c, false).on_click(
-                        cx.listener(|this, _: &ClickEvent, _w, cx| this.cancel_prompt(cx)),
-                    ))
-                    .child(loading_btn("ssh-l-submit", "Submit", c, true).on_click(
-                        cx.listener(|this, _: &ClickEvent, _w, cx| this.submit_prompt(cx)),
-                    ));
-            }
-            _ => {
-                actions = actions.child(loading_btn("ssh-l-cancel2", "Cancel", c, false).on_click(
-                    cx.listener(move |this, _: &ClickEvent, _w, cx| {
-                        this.ssh_connection
-                            .update(cx, |s, cx| s.set_error(&ssh_id, "Cancelled by user.", cx));
-                    }),
-                ));
-            }
-        }
-
-        let card_border = sev_color.opacity(0.5);
-        // The raw error text, kept verbatim in a monospace block so the user
-        // can read or copy it (the title/hint above only summarise it).
-        let error_detail = entry.error.clone().filter(|_| failed).map(|e| {
-            div()
-                .w_full()
-                .p_2()
-                .rounded_md()
-                .bg(c.error.opacity(0.08))
-                .font(labonair_ui_kit::code_font(cx))
-                .text_size(labonair_ui_kit::ui_text(cx, 11.0))
-                .text_color(fg)
-                .whitespace_normal()
-                .child(SharedString::from(e))
-        });
-
-        let state_card = div()
-            .track_focus(&self.prompt_focus)
-            .key_context("SshPrompt")
-            .on_key_down({
-                cx.listener(move |this, ev: &KeyDownEvent, window, cx| {
-                    if failed && this.ssh_prompt.is_none() && ev.keystroke.key == "enter" {
-                        this.retry_connection(&key_ssh_id, is_sftp, tab_id, cx);
-                    } else {
-                        this.on_prompt_key(ev, window, cx);
-                    }
-                })
-            })
-            .flex()
-            .flex_col()
-            .gap_2()
-            .w_full()
-            .p_4()
-            .rounded_lg()
-            .bg(card)
-            .border_1()
-            .border_color(card_border)
-            .child(
-                h_stack()
-                    .gap_2()
-                    .when_some(severity.icon(), |d, icon| {
-                        d.child(icon.svg(sev_color).size(px(14.0)))
-                    })
-                    .child(
-                        div()
-                            .text_size(labonair_ui_kit::ui_text(cx, 14.0))
-                            .text_color(if failed { sev_color } else { fg })
-                            .child(SharedString::from(card_title)),
-                    ),
-            )
-            .child(
-                div()
-                    .text_size(labonair_ui_kit::ui_text(cx, 12.0))
-                    .text_color(muted)
-                    .whitespace_normal()
-                    .child(SharedString::from(card_body)),
-            )
-            .children(error_detail)
-            .child(actions);
-
-        // ── live connection log ───────────────────────────────────────────
-        let log_lines = entry.log.clone();
-        let log_panel = div()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .w_full()
-            // T20-001: shared `h_stack` + `Indicator` primitives.
-            .child(
-                h_stack()
-                    .gap_2()
-                    .child(indicator(IndicatorSize::Xs, accent))
-                    .child(
-                        div()
-                            .text_size(labonair_ui_kit::ui_text(cx, 12.0))
-                            .text_color(muted)
-                            .child("Connection Log"),
-                    ),
-            )
-            .child(
-                div()
-                    .id("ssh-connect-log")
-                    .flex()
-                    .flex_col()
-                    .gap_0p5()
-                    .w_full()
-                    .max_h(px(180.0))
-                    .overflow_y_scroll()
-                    .p_2()
-                    .rounded_md()
-                    .bg(c.card)
-                    .border_1()
-                    .border_color(border)
-                    .font(labonair_ui_kit::code_font(cx))
-                    .text_size(labonair_ui_kit::ui_text(cx, 11.0))
-                    .text_color(muted)
-                    .children(if log_lines.is_empty() {
-                        vec![div()
-                            .child("Waiting for the backend\u{2026}")
-                            .into_any_element()]
-                    } else {
-                        log_lines
-                            .iter()
-                            .map(|l| {
-                                div()
-                                    .child(SharedString::from(l.clone()))
-                                    .into_any_element()
-                            })
-                            .collect()
-                    }),
-            );
-
-        let jump_badge = (!entry.route.is_empty()).then(|| {
-            let j = entry.route.join(" \u{203a} ");
-            div()
-                .px_2()
-                .py_0p5()
-                .rounded_md()
-                .border_1()
-                .border_color(border)
-                .text_size(labonair_ui_kit::ui_text(cx, 12.0))
-                .text_color(muted)
-                .child(SharedString::from(format!("via {j}")))
-        });
-
-        let hop_line = entry
-            .current_hop
-            .as_ref()
-            .filter(|_| entry.state == ConnectionState::Connecting)
-            .map(|(i, n, label)| {
-                div()
-                    .text_size(labonair_ui_kit::ui_text(cx, 12.0))
-                    .text_color(muted)
-                    .child(SharedString::from(format!("Hop {i}/{n}: {label}")))
-            });
-
-        div()
-            .size_full()
-            .bg(bg)
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_4()
-                    .w(px(520.0))
-                    .max_w_full()
-                    .p_4()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .text_size(labonair_ui_kit::ui_text(cx, 14.0))
-                                    .text_color(fg)
-                                    .child(SharedString::from(entry.host_label.clone())),
-                            )
-                            .children(jump_badge),
-                    )
-                    .child(stages)
-                    .children(hop_line)
-                    .child(state_card)
-                    .child(log_panel),
-            )
-            .into_any_element()
+        problems::sync_server(state.is_down(), reason);
     }
 
     fn sync_meta(&mut self, cx: &mut Context<Self>) {
+        self.sync_problems(cx);
+        self.queue_lost_sessions(cx);
         let updates: Vec<(u64, Option<String>, Option<String>)> = self
             .layouts
             .iter()
             .filter_map(|(tab_id, layout)| {
-                let v = self.panes.get(&layout.active?)?.view.read(cx);
+                let v = self.panes.terminal(layout.active?)?.view.read(cx);
                 let (cwd, title) = v.shell_meta();
                 Some((*tab_id, cwd, title))
             })
@@ -7810,6 +5299,7 @@ impl Workspace {
     // ── Rendering ───────────────────────────────────────────────────────────
 
     fn render_content(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
+        self.resume_lost_sessions(window, cx);
         let active_space = self.spaces.read(cx).active_id();
         let active = self
             .tabs
@@ -7818,16 +5308,21 @@ impl Workspace {
             .filter(|tab| tab.space_id == active_space)
             .cloned();
         let Some(active) = active else {
+            if crate::server_workspace::shows_stopped_screen(
+                self.server_workspace.read(cx).state(),
+                !self.tabs.read(cx).is_empty(),
+            ) {
+                return div()
+                    .size_full()
+                    .relative()
+                    .child(self.render_server_stopped(cx))
+                    .into_any_element();
+            }
             let surface = self.render_empty_surface(cx).into_any_element();
             return self.under_corner_strip(surface, cx);
         };
         self.ensure_layout(active.id, cx);
-        let content = self.render_pane_area(active.id, window, cx);
-        // Split panes inset their corner bar; a lone pane has no bar.
-        if self.layouts.get(&active.id).is_some_and(|l| l.len() > 1) {
-            return content;
-        }
-        self.under_corner_strip(content, cx)
+        self.render_pane_area(active.id, window, cx)
     }
 
     fn under_corner_strip(
@@ -7862,6 +5357,54 @@ impl Workspace {
             )))
     }
 
+    /// The server is stopped or failed and nothing is starting it: no session
+    /// can be created (ADR 0007 decision 6).
+    pub(crate) fn session_server_down(&self, cx: &App) -> bool {
+        self.server_workspace.read(cx).state().is_down()
+    }
+
+    /// The "Labonair Server Is Stopped" empty state, in place of the tabs.
+    fn render_server_stopped(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let theme = self.theme.read(cx);
+        let bg = theme.background();
+        let c = Palette::from_theme(theme);
+        let reason = match self.server_workspace.read(cx).state() {
+            crate::server_workspace::ConnectionState::Failed(reason) => Some(reason.clone()),
+            _ => None,
+        };
+        let mut notice = labonair_ui_kit::state_screen(
+            labonair_ui_kit::Severity::Warning,
+            c,
+            problems::SERVER_STOPPED.title,
+        )
+        .background(bg)
+        .child(SharedString::from(problems::SERVER_STOPPED.detail));
+        if let Some(reason) = reason {
+            notice = notice.child(SharedString::from(reason));
+        }
+        notice
+            .action(
+                labonair_ui_kit::button(
+                    "server-diagnostics",
+                    c,
+                    ButtonVariant::Subtle,
+                    ButtonSize::Sm,
+                )
+                .child("Open Diagnostics\u{2026}")
+                .on_click(cx.listener(|_, _: &ClickEvent, _window, cx| {
+                    cx.emit(WorkspaceEvent::OpenSessionsSettings);
+                })),
+            )
+            .action(
+                labonair_ui_kit::button("server-start", c, ButtonVariant::Action, ButtonSize::Sm)
+                    .child("Start Again")
+                    .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+                        this.retry_session_server(cx);
+                    })),
+            )
+            .into_any_element()
+    }
+
     /// The empty-workspace surface, shown when no tabs are open. Double-click
     /// opens a local terminal; dropping files opens an editor tab for each.
     fn render_empty_surface(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -7888,21 +5431,26 @@ impl Workspace {
             }))
     }
 
-    /// Why `id` (a tab or a pane) asks before closing, and the name to show.
-    fn close_reason(&self, id: u64, cx: &App) -> (crate::session_lifecycle::CloseReason, String) {
+    /// Why `target` asks before closing, and the name to show.
+    pub(crate) fn close_reason(
+        &self,
+        target: crate::close_commands::CloseTarget,
+        cx: &App,
+    ) -> (crate::session_lifecycle::CloseReason, String) {
+        use crate::close_commands::CloseTarget;
         use crate::session_lifecycle::CloseReason;
-        let is_tab = self.tabs.read(cx).get(id).is_some();
-        let label = if is_tab {
-            self.tabs
+        let label = match target {
+            CloseTarget::Tab(id) => self
+                .tabs
                 .read(cx)
                 .get(id)
                 .map(Tab::label)
-                .unwrap_or_default()
-        } else {
-            self.pane_meta
-                .get(id)
+                .unwrap_or_default(),
+            CloseTarget::Pane(id) => self
+                .panes
+                .meta(id)
                 .map(|m| m.display_title().to_string())
-                .unwrap_or_default()
+                .unwrap_or_default(),
         };
         if let Some(space) = self.closing_space {
             let name = self
@@ -7920,10 +5468,9 @@ impl Workspace {
                 .count();
             return (CloseReason::CloseSpace(name, n.max(1)), label);
         }
-        let dirty = if is_tab {
-            self.tab_has_dirty_document(id, cx)
-        } else {
-            !self.pane_close_ends_foreground_job(id, cx)
+        let dirty = match target {
+            CloseTarget::Tab(id) => self.tab_has_dirty_document(id, cx),
+            CloseTarget::Pane(id) => !self.pane_close_ends_foreground_job(id, cx),
         };
         let reason = if dirty {
             CloseReason::DirtyEditor
@@ -7933,154 +5480,13 @@ impl Workspace {
         (reason, label)
     }
 
-    /// The quit confirmation (same overlay pattern as [`Self::render_confirm`]).
-    fn render_quit_confirm(
-        &mut self,
-        kind: crate::session_lifecycle::QuitPrompt,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        use crate::session_lifecycle::QuitPrompt;
-        let theme = self.theme.read(cx);
-        let (card, fg, border) = (theme.card(), theme.foreground(), theme.border());
-        let c = Palette::from_theme(theme);
-        let (message, quit_label) = match kind {
-            QuitPrompt::KeepOrStop => (
-                "Terminal sessions in the background host keep running after you quit; \
-                 shells that are not hosted end. Quit and stop all sessions ends everything.",
-                "Quit (keep sessions running)",
-            ),
-            QuitPrompt::Anyway => (
-                "A terminal or SSH shell is still running. Quitting ends running shells.",
-                "Quit anyway",
-            ),
-        };
-        let mut buttons = div().flex().gap_2().justify_end().child(
-            labonair_ui_kit::button("quit-cancel", c, ButtonVariant::Subtle, ButtonSize::Sm)
-                .child("Cancel")
-                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                    this.cancel_quit(window, cx);
-                })),
-        );
-        if kind == QuitPrompt::KeepOrStop {
-            buttons = buttons.child(
-                labonair_ui_kit::button(
-                    "quit-stop-all",
-                    c,
-                    ButtonVariant::TintedError,
-                    ButtonSize::Sm,
-                )
-                .child("Quit and stop all sessions")
-                .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
-                    this.confirm_quit(true, cx);
-                })),
-            );
-        }
-        buttons = buttons.child(
-            labonair_ui_kit::button(
-                "quit-confirm",
-                c,
-                if kind == QuitPrompt::KeepOrStop {
-                    ButtonVariant::Action
-                } else {
-                    ButtonVariant::TintedError
-                },
-                ButtonSize::Sm,
-            )
-            .child(quit_label)
-            .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
-                this.confirm_quit(false, cx);
-            })),
-        );
-        div()
-            .absolute()
-            .inset_0()
-            .flex()
-            .items_center()
-            .justify_center()
-            .bg(crate::theme::modal_scrim())
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_3()
-                    .p_4()
-                    .max_w(px(460.0))
-                    .rounded_lg()
-                    .bg(card)
-                    .border_1()
-                    .border_color(border)
-                    .text_color(fg)
-                    .child("Quit Labonair?")
-                    .child(SharedString::from(message))
-                    .child(buttons),
-            )
-    }
-
-    fn render_confirm(&mut self, id: u64, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = self.theme.read(cx);
-        let (card, fg, border) = (theme.card(), theme.foreground(), theme.border());
-        let c = Palette::from_theme(theme);
-        let (reason, label) = self.close_reason(id, cx);
-        let (message, confirm_label) = crate::session_lifecycle::close_prompt_text(&reason, &label);
-
-        div()
-            .absolute()
-            .inset_0()
-            .flex()
-            .items_center()
-            .justify_center()
-            .bg(crate::theme::modal_scrim())
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_3()
-                    .p_4()
-                    .rounded_lg()
-                    .bg(card)
-                    .border_1()
-                    .border_color(border)
-                    .text_color(fg)
-                    .child(SharedString::from(message))
-                    .child(
-                        div()
-                            .flex()
-                            .gap_2()
-                            .justify_end()
-                            .child(
-                                labonair_ui_kit::button(
-                                    "confirm-cancel",
-                                    c,
-                                    ButtonVariant::Subtle,
-                                    ButtonSize::Sm,
-                                )
-                                .child("Cancel")
-                                .on_click(cx.listener(
-                                    |this, _: &ClickEvent, window, cx| {
-                                        this.cancel_pending_close(window, cx);
-                                    },
-                                )),
-                            )
-                            .child(
-                                labonair_ui_kit::button(
-                                    "confirm-discard",
-                                    c,
-                                    ButtonVariant::TintedError,
-                                    ButtonSize::Sm,
-                                )
-                                .child(confirm_label)
-                                .on_click(cx.listener(
-                                    move |this, _: &ClickEvent, window, cx| {
-                                        this.confirm_close(id, window, cx);
-                                    },
-                                )),
-                            ),
-                    ),
-            )
-    }
-
     /// Start editing a tab's title inline (from the tab context menu).
-    fn begin_tab_rename(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn begin_tab_rename(
+        &mut self,
+        id: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.close_tab_menu(cx);
         let current = self
             .tabs
@@ -8089,54 +5495,12 @@ impl Workspace {
             .map(|t| t.label().to_string())
             .unwrap_or_default();
         self.space_rename = None;
-        self.rename_tab = Some((id, current));
-        window.focus(&self.rename_focus);
-        cx.notify();
-    }
-
-    fn commit_tab_rename(&mut self, cx: &mut Context<Self>) {
-        if let Some((id, buf)) = self.rename_tab.take() {
-            let trimmed = buf.trim();
-            let title = (!trimmed.is_empty()).then(|| trimmed.to_string());
-            self.tabs
-                .update(cx, |s, cx| s.set_custom_title(id, title, cx));
-        }
-        cx.notify();
-    }
-
-    fn on_rename_key(&mut self, ev: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
-        let Some((_, buf)) = self.rename_tab.as_mut() else {
-            return;
-        };
-        match ev.keystroke.key.as_str() {
-            "enter" => self.commit_tab_rename(cx),
-            "escape" => {
-                self.rename_tab = None;
-                cx.notify();
-            }
-            "backspace" => {
-                buf.pop();
-                self.rename_blink.update(cx, |b, cx| b.pause(cx));
-                cx.notify();
-            }
-            _ => {
-                if let Some(ch) = ev
-                    .keystroke
-                    .key_char
-                    .as_ref()
-                    .filter(|s| !s.is_empty() && !s.chars().any(|c| c.is_control()))
-                {
-                    buf.push_str(ch);
-                    self.rename_blink.update(cx, |b, cx| b.pause(cx));
-                    cx.notify();
-                }
-            }
-        }
+        self.rename_tab = Some(id);
+        self.edit_name(current, window, cx);
     }
 
     /// Start editing a space's name inline (Spaces popover / Tabs sidebar
-    /// header). Mutually exclusive with tab-rename — both share
-    /// `rename_focus`/`rename_blink`.
+    /// header).
     fn begin_space_rename(&mut self, id: SpaceId, window: &mut Window, cx: &mut Context<Self>) {
         let current = self
             .spaces
@@ -8145,63 +5509,60 @@ impl Workspace {
             .map(|s| s.name.clone())
             .unwrap_or_default();
         self.rename_tab = None;
-        self.space_rename = Some((id, current));
-        window.focus(&self.rename_focus);
+        self.space_rename = Some(id);
+        self.edit_name(current, window, cx);
+    }
+
+    fn edit_name(&mut self, current: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.rename_input.update(cx, |input, cx| {
+            input.set_value(current, window, cx);
+            input.focus(window, cx);
+        });
         cx.notify();
+    }
+
+    fn commit_tab_rename(&mut self, cx: &mut Context<Self>) {
+        if let Some(id) = self.rename_tab.take() {
+            let value = self.rename_input.read(cx).value();
+            let trimmed = value.trim();
+            let title = (!trimmed.is_empty()).then(|| trimmed.to_string());
+            self.set_tab_title(id, title, cx);
+            cx.notify();
+        }
     }
 
     fn commit_space_rename(&mut self, cx: &mut Context<Self>) {
-        if let Some((id, buf)) = self.space_rename.take() {
-            let trimmed = buf.trim();
+        if let Some(id) = self.space_rename.take() {
+            let value = self.rename_input.read(cx).value();
+            let trimmed = value.trim();
             if !trimmed.is_empty() {
                 self.spaces.update(cx, |s, cx| s.rename(id, trimmed, cx));
             }
+            cx.notify();
         }
-        cx.notify();
     }
 
-    fn on_space_rename_key(
+    /// Escape in the inline name field. Only the rename ends; a popover
+    /// hosting the field stays.
+    pub(crate) fn on_rename_key(
         &mut self,
         ev: &KeyDownEvent,
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some((_, buf)) = self.space_rename.as_mut() else {
-            return;
-        };
-        match ev.keystroke.key.as_str() {
-            "enter" => self.commit_space_rename(cx),
-            "escape" => {
-                // Cancel the rename only; the popover hosting the field stays.
-                self.space_rename = None;
-                cx.stop_propagation();
-                cx.notify();
-            }
-            "backspace" => {
-                buf.pop();
-                self.rename_blink.update(cx, |b, cx| b.pause(cx));
-                cx.notify();
-            }
-            _ => {
-                if let Some(ch) = ev
-                    .keystroke
-                    .key_char
-                    .as_ref()
-                    .filter(|s| !s.is_empty() && !s.chars().any(|c| c.is_control()))
-                {
-                    buf.push_str(ch);
-                    self.rename_blink.update(cx, |b, cx| b.pause(cx));
-                    cx.notify();
-                }
-            }
+        if ev.keystroke.key == "escape" {
+            self.rename_tab = None;
+            self.space_rename = None;
+            cx.stop_propagation();
+            cx.notify();
         }
     }
 
     /// `Recent Projects` entries matching the New Space dropdown's search
-    /// buffer (case-insensitive substring on the display name; empty buffer
+    /// field (case-insensitive substring on the display name; an empty field
     /// matches everything).
-    fn filtered_recent_projects(&self) -> Vec<recent_projects::RecentProject> {
-        let query = self.new_space_search.trim().to_lowercase();
+    pub(crate) fn filtered_recent_projects(&self, cx: &App) -> Vec<recent_projects::RecentProject> {
+        let query = self.new_space_search.read(cx).value().trim().to_lowercase();
         self.recent_projects
             .entries()
             .iter()
@@ -8210,44 +5571,27 @@ impl Workspace {
             .collect()
     }
 
-    fn on_new_space_search_key(
+    fn open_first_recent_match(&mut self, cx: &mut Context<Self>) {
+        if !self.new_space_menu.is_open() {
+            return;
+        }
+        if let Some(first) = self.filtered_recent_projects(cx).into_iter().next() {
+            self.close_new_space_menu(cx);
+            crate::spaces_ui::dispatch_recent_project(first.root, cx);
+        }
+    }
+
+    pub(crate) fn on_new_space_search_key(
         &mut self,
         ev: &KeyDownEvent,
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.new_space_menu.is_open() {
-            return;
-        }
-        match ev.keystroke.key.as_str() {
-            "escape" => self.close_new_space_menu(cx),
-            "enter" => {
-                if let Some(first) = self.filtered_recent_projects().into_iter().next() {
-                    self.close_new_space_menu(cx);
-                    self.open_or_create_project_space(first.root, cx);
-                }
-            }
-            "backspace" => {
-                self.new_space_search.pop();
-                self.new_space_search_blink.update(cx, |b, cx| b.pause(cx));
-                cx.notify();
-            }
-            _ => {
-                if let Some(ch) = ev
-                    .keystroke
-                    .key_char
-                    .as_ref()
-                    .filter(|s| !s.is_empty() && !s.chars().any(|c| c.is_control()))
-                {
-                    self.new_space_search.push_str(ch);
-                    self.new_space_search_blink.update(cx, |b, cx| b.pause(cx));
-                    cx.notify();
-                }
-            }
+        if ev.keystroke.key == "escape" && self.new_space_menu.is_open() {
+            self.close_new_space_menu(cx);
         }
     }
 
-    /// Resolve the MCP agent-access grant target for a tab, when it's an SSH or
     /// local terminal tab and the bridge is enabled.
     fn mcp_grant_target(&self, tab_id: u64, cx: &mut Context<Self>) -> Option<McpGrantTarget> {
         if !self.agent_access.read(cx).bridge_enabled() {
@@ -8255,7 +5599,7 @@ impl Workspace {
         }
         let tab = self.tabs.read(cx).get(tab_id)?.clone();
         let label = tab.label();
-        if let Some(ssh) = self.ssh_tabs.values().find(|t| t.tab_id == tab_id) {
+        if let Some(ssh) = self.panes.ssh_links().find(|t| t.tab_id == tab_id) {
             return Some((
                 ssh.ssh_id.clone(),
                 label,
@@ -8263,7 +5607,7 @@ impl Workspace {
                 Some(ssh.host_id.clone()),
             ));
         }
-        if tab.kind == TabKind::Workspace {
+        if tab.kind == PaneKind::Terminal {
             if let Some(sid) = tab.data.session_id {
                 return Some((sid.to_string(), label, SessionKind::Local, None));
             }
@@ -8279,15 +5623,14 @@ impl Focusable for Workspace {
 }
 
 /// Value carried while dragging a dock's edge handle — the position tells the
-/// drop handler which dock to resize and along which axis. Moved off `AppShell`
-/// in T17-006 together with [`Workspace::render_dock`].
+/// the drop handler which dock to resize and along which axis. See
+/// [`Workspace::render_dock`].
 #[derive(Clone, Copy)]
 struct DockResize(labonair_panel::DockPosition);
 
 impl Workspace {
     /// Resize the dock at `pos`, clamped by the active panel's `min_size` and
-    /// the dock's own bounds, then persist. Ported verbatim off `AppShell`
-    /// (T17-006).
+    /// the dock's own bounds, then persist.
     fn set_dock_size(
         &mut self,
         pos: labonair_panel::DockPosition,
@@ -8307,24 +5650,6 @@ impl Workspace {
         }
     }
 
-    /// Apply one queued [`LiveCommand`] from the AI live-bridge to the active
-    /// terminal (T17-006 — replaces `AppShell::sync_live_bridge`'s per-frame
-    /// `drain_commands` loop). Queued commands only ever exist while a terminal
-    /// is active (the bridge gates `enqueue` on `has_terminal`), so no
-    /// new-tab / `&mut Window` path is needed here.
-    pub fn apply_live_command(&mut self, cmd: LiveCommand, cx: &mut Context<Self>) {
-        let Some(view) = self.active_pane_view(cx) else {
-            return;
-        };
-        let payload = if cmd.execute {
-            format!("{}\n", cmd.text.trim_end())
-        } else {
-            cmd.text.clone()
-        };
-        let _ = view.read(cx).handle().write(payload.as_bytes());
-        cx.notify();
-    }
-
     /// Reset the dock at `pos` to its default size.
     fn reset_dock_size(&mut self, pos: labonair_panel::DockPosition, cx: &mut Context<Self>) {
         let floor = self.dock(pos).active_panel().and_then(|p| p.min_size(cx));
@@ -8341,7 +5666,7 @@ impl Workspace {
         }
     }
 
-    /// Render one edge dock (T17-002): the active panel's body filling the dock,
+    /// Render one edge dock: the active panel's body filling the dock,
     /// a 1px structural border on the workspace-facing edge, and an *overlaid*
     /// resize hit target straddling that border (no generic title/move header —
     /// panel movement lives on the status-bar button's context menu). Left/right
@@ -8383,6 +5708,10 @@ impl Workspace {
         );
         let card = Palette::from_theme(self.theme.read(cx));
         let is_bottom = pos == DockPosition::Bottom;
+        let integrated = Self::tabs_in_sidebar(cx)
+            && self.dock(pos).active_name() == Some("tabs")
+            && labonair_settings::ThemeSettings::try_get(cx)
+                .is_some_and(|s| s.sidebar_style() == "integrated");
         let (size, zoomed, body) = {
             let dock = self.dock(pos);
             let body: Option<gpui::AnyElement> = dock
@@ -8428,11 +5757,10 @@ impl Workspace {
         });
 
         let strip = match pos {
-            DockPosition::Left => self.corner_strip(CornerOwner::LeftDock, cx),
-            DockPosition::Right => self.corner_strip(CornerOwner::RightDock, cx),
+            DockPosition::Left => self.dock_top_strip(CornerOwner::LeftDock, cx),
+            DockPosition::Right => self.dock_top_strip(CornerOwner::RightDock, cx),
             DockPosition::Bottom => None,
-        }
-        .map(IntoElement::into_any_element);
+        };
         let body = match (&strip, body) {
             (Some(_), Some(body)) => Some(div().flex_1().min_h_0().child(body).into_any_element()),
             (_, body) => body,
@@ -8450,9 +5778,11 @@ impl Workspace {
             // Side docks get their height from the row's stretch: `h_full`
             // plus the top margin would push the card into the statusbar.
             .when(is_bottom, |d| d.w_full())
-            .bg(if framed { card.dock_card } else { sidebar_bg })
+            .when(!integrated, |d| {
+                d.bg(if framed { card.dock_card } else { sidebar_bg })
+            })
             .text_color(sidebar_fg)
-            .when(framed, |d| {
+            .when(framed && !integrated, |d| {
                 // GPUI clips to rectangles: the inset keeps square panel
                 // content inside the rounded corners (as pane bodies do).
                 d.rounded(px(card.radius.lg))
@@ -8468,7 +5798,7 @@ impl Workspace {
                     .mt(px(margins.top))
                     .mb(px(margins.bottom))
             })
-            .when(!framed && pos == DockPosition::Left, |d| {
+            .when(!framed && !integrated && pos == DockPosition::Left, |d| {
                 d.border_r_1().border_color(sidebar_border)
             })
             .when(!framed && pos == DockPosition::Right, |d| {
@@ -8489,7 +5819,7 @@ impl Render for Workspace {
             tracing::trace_span!(target: "labonair::perf", "render", view = "workspace").entered();
         self.apply_pending_shared_state(window, cx);
         self.drain_editor_git_actions(cx);
-        // T19-003: keep `labonair-settings`'s active project root in sync
+        // keep `labonair-settings`'s active project root in sync
         // with the explicit workspace identity (cheap no-op unless it
         // changed — see the method doc).
         // Drain host-manager connect requests here — `connect_host` needs a
@@ -8515,38 +5845,28 @@ impl Render for Workspace {
         }
         if !self.pending_sftp.is_empty() {
             for host_id in std::mem::take(&mut self.pending_sftp) {
-                self.open_sftp(host_id, window, cx);
-            }
-        }
-        if !self.pending_tab_close.is_empty() {
-            for id in std::mem::take(&mut self.pending_tab_close) {
-                if self.tabs.read(cx).get(id).is_some() {
-                    self.request_close(id, window, cx);
-                } else {
-                    self.close_pane_id(id, window, cx);
-                }
+                self.open_sftp_tab(host_id, window, cx);
             }
         }
         if !self.pending_open.is_empty() {
             for open in std::mem::take(&mut self.pending_open) {
                 match open {
-                    PendingOpen::Local(path) => self.open_file(path, false, window, cx),
                     PendingOpen::RemoteEdit {
                         session_id,
                         remote_path,
                         host_id,
                         temp_path,
-                    } => self.open_remote_edit(
-                        session_id,
-                        remote_path,
-                        host_id,
-                        temp_path,
-                        window,
-                        cx,
-                    ),
-                    PendingOpen::SshTab(host_id) => self.open_ssh_tab(host_id, window, cx),
-                    PendingOpen::LocalTerminal(cwd) => {
-                        self.new_terminal_tab_in(Some(cwd), window, cx)
+                        opened,
+                    } => {
+                        self.open_remote_edit(
+                            session_id,
+                            remote_path,
+                            host_id,
+                            temp_path,
+                            window,
+                            cx,
+                        );
+                        complete_remote_edit_open(&opened);
                     }
                 }
             }
@@ -8559,33 +5879,36 @@ impl Render for Workspace {
             .active()
             .map(|a| a.id)
             .and_then(|id| {
-                self.ssh_tabs
-                    .values()
+                self.panes
+                    .ssh_links()
                     .find(|t| t.tab_id == id)
                     .map(|t| t.ssh_id.clone())
-                    .or_else(|| self.sftp_sessions.get(&id).cloned())
+                    .or_else(|| self.panes.sftp(id).map(|s| s.session_id.clone()))
             })
             .and_then(|sid| {
-                self.ssh_connection
+                self.ssh_store(cx)
                     .read(cx)
                     .get(&sid)
                     .map(|e| e.state == ConnectionState::Error)
             })
             .unwrap_or(false);
-        let want_prompt = self.ssh_prompt.is_some() || active_failed;
+        let want_prompt = self.ssh_connect.read(cx).has_prompt() || active_failed;
         if want_prompt && !self.prompt_shown {
-            window.focus(&self.prompt_focus);
+            window.focus(self.ssh_connect.read(cx).focus_handle());
         }
         self.prompt_shown = want_prompt;
 
         self.update_corner(window, cx);
         let content = self.render_content(window, cx);
         let confirm = self
-            .confirm_close
-            .map(|id| self.render_confirm(id, cx).into_any_element());
+            .close_prompt()
+            .map(|target| self.render_confirm(target, cx).into_any_element());
         let quit_confirm = self
             .pending_quit
-            .map(|kind| self.render_quit_confirm(kind, cx).into_any_element());
+            .is_some()
+            .then(|| self.render_quit_confirm(cx).into_any_element());
+        let host_confirm = self.render_host_confirmation(cx);
+        let trust_prompt = self.render_project_trust(window, cx);
         self.tick_menus(window, cx);
         let context_menu = self
             .context_menu
@@ -8620,8 +5943,7 @@ impl Render for Workspace {
             .map(|(&pos, closing)| (pos, closing))
             .map(|(pos, closing)| self.render_new_space_menu(pos, closing, cx));
 
-        // T17-006: the three edge docks + the drag-to-resize handler used to
-        // live in `AppShell::render`; they compose here now so the shell only
+        // The three edge docks and the drag-to-resize handler compose here, so the shell only
         // has to `.child(workspace.clone())`.
         use labonair_panel::DockPosition;
         let left_dock = self.render_dock_slot(DockPosition::Left, window, cx);
@@ -8682,12 +6004,14 @@ impl Render for Workspace {
             .child(docked)
             .children(confirm)
             .children(quit_confirm)
+            .children(host_confirm)
             .children(context_menu)
             .children(new_tab_menu)
             .children(tab_hover)
             .children(spaces_menu)
             .children(space_actions_menu)
             .children(new_space_menu)
+            .children(trust_prompt)
     }
 }
 
@@ -8697,7 +6021,10 @@ impl Workspace {
         if self.pending_quit.is_some() && ks.key == "escape" {
             self.cancel_quit(window, cx);
             cx.stop_propagation();
-        } else if self.confirm_close.is_some() && ks.key == "escape" {
+        } else if self.pending_host_confirmation.is_some() && ks.key == "escape" {
+            self.cancel_host_confirmation(window, cx);
+            cx.stop_propagation();
+        } else if self.close_prompt().is_some() && ks.key == "escape" {
             self.cancel_pending_close(window, cx);
             cx.stop_propagation();
         }
@@ -8705,64 +6032,55 @@ impl Workspace {
 }
 
 /// POSIX single-quote a path for a `cd` command (breadcrumb navigation).
-fn shell_quote(s: &str) -> String {
+pub(crate) fn shell_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
 
-/// Maps a [`TabKind`] onto the palette crate's owned tab-kind enum so
-/// `crates/ui` never passes its `TabKind` across the crate boundary (T16-004).
-fn palette_tab_kind(kind: TabKind) -> labonair_command_palette::PaletteTabKind {
-    use labonair_command_palette::PaletteTabKind as K;
-    match kind {
-        TabKind::Workspace => K::Workspace,
-        TabKind::Editor => K::Editor,
-        TabKind::Diff => K::Diff,
-        TabKind::Sftp => K::Sftp,
-        _ => K::Other,
-    }
+/// The command context a pane of `kind` offers.
+fn command_context(kind: PaneKind, is_ssh: bool) -> Option<labonair_commands_core::CommandContext> {
+    use labonair_commands_core::CommandContext as Context;
+    Some(match kind {
+        PaneKind::Terminal if is_ssh => Context::SshTerminal,
+        PaneKind::Terminal => Context::Terminal,
+        PaneKind::Editor => Context::Editor,
+        PaneKind::Diff => Context::Diff,
+        PaneKind::Sftp => Context::Sftp,
+        PaneKind::GitGraph | PaneKind::Onboarding => return None,
+    })
 }
 
 /// Bridges [`Workspace`] to the `labonair-command-palette` view's
-/// [`PaletteWorkspace`](labonair_command_palette::PaletteWorkspace) contract
-/// (T16-004 decoupling). Both accessors mirror what the palette view read
+/// [`PaletteWorkspace`](labonair_command_palette_core::PaletteWorkspace) contract
+/// Both accessors mirror what the palette view read
 /// directly from `Workspace` before the split.
-impl labonair_command_palette::PaletteWorkspace for Workspace {
-    fn palette_active_context(&self, cx: &App) -> Option<labonair_command_palette::CommandContext> {
+impl labonair_command_palette_core::PaletteWorkspace for Workspace {
+    fn palette_active_context(&self, cx: &App) -> Option<labonair_commands_core::CommandContext> {
         self.active_context(cx)
     }
 
-    fn palette_tab_rows(&self, cx: &App) -> Vec<labonair_command_palette::PaletteTabRow> {
+    fn palette_tab_rows(&self, cx: &App) -> Vec<labonair_command_palette_core::PaletteTabRow> {
         self.tabs
             .read(cx)
             .tabs()
             .iter()
-            .map(|t| labonair_command_palette::PaletteTabRow {
-                id: t.id,
+            .map(|t| labonair_command_palette_core::PaletteTabRow {
+                id: crate::command_exec::tab_public(t.shared_id),
                 label: t.label(),
                 kind_title: t.kind.default_title().to_string(),
-                is_ssh: self.ssh_tabs.values().any(|s| s.tab_id == t.id),
+                is_ssh: self.panes.ssh_links().any(|s| s.tab_id == t.id),
             })
             .collect()
     }
 }
 
-/// Live state of every known forward by id, for the Hosts forwards tab.
-fn forward_states(
-    forwards: &[labonair_ssh::ForwardInfo],
-) -> std::collections::HashMap<labonair_ssh::ForwardId, ForwardLive> {
-    forwards
-        .iter()
-        .map(|f| {
-            (
-                f.spec.id.clone(),
-                ForwardLive {
-                    state: f.state.clone(),
-                    bound_port: f.bound_port,
-                },
-            )
-        })
-        .collect()
-}
+#[cfg(all(test, unix))]
+mod command_test_support;
+#[cfg(all(test, unix))]
+mod terminal_command_tests;
+#[cfg(all(test, unix))]
+mod test_fixture;
+#[cfg(all(test, unix))]
+mod workspace_tests;
 
 #[cfg(test)]
 mod tests {
@@ -8819,116 +6137,6 @@ mod tests {
         assert_eq!(depth(1_000, 50_000), Some(50_000));
         assert_eq!(depth(80_000, 5_000), Some(80_000));
         assert_eq!(depth(1_000, 5_000), Some(default));
-    }
-
-    #[test]
-    fn forward_states_cover_every_forward_with_bound_port() {
-        use labonair_ssh::{
-            ForwardId, ForwardInfo, ForwardKind, ForwardLifetime, ForwardOrigin, ForwardSpec,
-            ForwardState,
-        };
-        let info = |id: &str, state, port| ForwardInfo {
-            spec: ForwardSpec {
-                id: ForwardId(id.into()),
-                host_id: "h".into(),
-                kind: ForwardKind::Local,
-                name: None,
-                listen_host: "127.0.0.1".into(),
-                listen_port: 0,
-                target_host: "db".into(),
-                target_port: 5432,
-            },
-            state,
-            lifetime: ForwardLifetime::WithConnection,
-            origin: ForwardOrigin::App,
-            bound_port: port,
-            connections: 0,
-            bytes_in: 0,
-            bytes_out: 0,
-            saved: false,
-        };
-        let states = super::forward_states(&[
-            info("a", ForwardState::Active, Some(4000)),
-            info("b", ForwardState::Stopped, None),
-        ]);
-        assert_eq!(states.len(), 2);
-        assert_eq!(states[&ForwardId("a".into())].bound_port, Some(4000));
-        assert_eq!(states[&ForwardId("b".into())].state, ForwardState::Stopped);
-    }
-
-    #[test]
-    fn auto_prompt_only_for_user_started_new_prompts() {
-        use labonair_ssh::{ForwardState as S, PendingPrompt, PromptKind, PromptRequestId};
-        let prompt = |id: &str| {
-            S::AwaitingInput(PendingPrompt {
-                request_id: PromptRequestId::new(id),
-                kind: PromptKind::Password,
-                hop: None,
-            })
-        };
-        assert!(super::should_auto_prompt(
-            true,
-            Some(&S::Starting),
-            &prompt("a")
-        ));
-        assert!(super::should_auto_prompt(true, None, &prompt("a")));
-        assert!(super::should_auto_prompt(
-            true,
-            Some(&prompt("a")),
-            &prompt("b")
-        ));
-        assert!(!super::should_auto_prompt(
-            true,
-            Some(&prompt("a")),
-            &prompt("a")
-        ));
-        assert!(!super::should_auto_prompt(
-            false,
-            Some(&S::Starting),
-            &prompt("a")
-        ));
-        assert!(!super::should_auto_prompt(
-            true,
-            Some(&S::Starting),
-            &S::Active
-        ));
-    }
-
-    #[test]
-    fn hop_title_and_answers() {
-        use labonair_ssh::{HopInfo, PromptAnswer, PromptKind};
-        let hop = HopInfo {
-            index: 2,
-            total: 3,
-            label: "bastion".into(),
-        };
-        assert_eq!(
-            super::hop_title(Some(&hop), "Password required"),
-            "Hop 2/3: bastion: Password required"
-        );
-        assert_eq!(super::hop_title(None, "x"), "x");
-        let hk = PromptKind::HostKey {
-            host: "h".into(),
-            fingerprint: "f".into(),
-            sha256: None,
-            is_mismatch: false,
-        };
-        assert_eq!(
-            super::hop_answer(&hk, String::new(), true),
-            PromptAnswer::Trust(true)
-        );
-        assert_eq!(
-            super::hop_answer(&hk, String::new(), false),
-            PromptAnswer::Trust(false)
-        );
-        assert_eq!(
-            super::hop_answer(&PromptKind::Password, "pw".into(), true),
-            PromptAnswer::Secret(Some("pw".into()))
-        );
-        assert_eq!(
-            super::hop_answer(&PromptKind::Passphrase, "pw".into(), false),
-            PromptAnswer::Secret(None)
-        );
     }
 
     use super::{

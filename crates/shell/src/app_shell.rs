@@ -1,27 +1,26 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Snenjih
 
-//! [`AppShell`] — the app's root coordinator, reduced to pure composition in
-//! T17-006.
+//! [`AppShell`] — the app's root coordinator, reduced to pure composition.
 //!
 //! `render` composes a small fixed set of children, top to bottom:
 //!
 //! * the [`Titlebar`] entity (tab strip + `＋` new-tab menu + one right-hand
-//!   icon button; redesigned in T18-001), absent with the tabs in the sidebar
-//!   (ADR 0050);
+//!   icon button), absent with the tabs in the sidebar
+//!   (ADR 0002);
 //! * the [`Workspace`] entity — which now composes the three edge docks and the
 //!   split-pane [`PaneGroup`](labonair_workspace::pane_group) itself;
 //! * the [`StatusBar`] entity — renders purely from the workspace's
-//!   [`StatusItemRegistry`](labonair_panel::StatusItemRegistry) (T17-003);
+//!   [`StatusItemRegistry`](labonair_panel::StatusItemRegistry);
 //! * the notification owner's transient toast overlay and the modal layer.
 //!
-//! No feature logic lives in `render` anymore: there are no `drain_pending_*`
-//! calls, no per-frame `sync_live_bridge`, no `build_palette_data`. The wiring
-//! that used to sit in `AppShell::new` moved to [`crate::bootstrap`]; the menu /
-//! command-palette action handlers moved to [`crate::actions`]. The concrete
-//! panel + feature entities stay here (grouped in [`ShellPanels`]) because the
-//! `labonair-panel-* → labonair-workspace` dependency edges make relocating
-//! them into `Workspace` a crate cycle — see `docs/architecture.md` §2.
+//! Feature logic does not live in `render`: there are no `drain_pending_*`
+//! calls, no `build_palette_data`. The wiring
+//! is in [`crate::bootstrap`]; the menu / command-palette action handlers are in
+//! [`crate::actions`]. The concrete panel + feature entities stay here (grouped in
+//! [`ShellPanels`]) because the `labonair-panel-* → labonair-workspace` dependency
+//! edges make relocating them into `Workspace` a crate cycle — see `docs/architecture.md` §2.
+//!
 //!
 //! Window geometry is still persisted every render via
 //! [`Self::maybe_persist_geometry`] (throttled) — that is legitimate, not a
@@ -32,7 +31,7 @@ use std::time::{Duration, Instant};
 use gpui::prelude::FluentBuilder;
 use gpui::{
     div, App, Bounds, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement,
-    ParentElement, Pixels, Render, Styled, Task, Window, WindowBounds,
+    ParentElement, Pixels, Render, Styled, Window, WindowBounds,
 };
 use labonair_notifications::{notification_center, Notification, NotificationCenter};
 use labonair_settings::Settings as _;
@@ -40,12 +39,10 @@ use tokio::runtime::Handle as TokioHandle;
 
 use labonair_panel_scm::GitPanelView;
 use labonair_panel_snippets::SnippetsView;
-use labonair_workspace::live_bridge::WorkspaceLiveBridge;
 use labonair_workspace::modal_layer::ModalLayer;
 use labonair_workspace::status_bar::StatusBar;
 
 use crate::background::{BackgroundEvent, BackgroundStore, LayerScope};
-use crate::commands::CommandDispatcher;
 use crate::composition::AppComposition;
 use crate::modals::ShellPalette;
 use crate::theme::ThemeStore;
@@ -83,23 +80,29 @@ pub struct AppShell {
     pub(crate) notification_toasts: Entity<labonair_notifications::NotificationToastOverlay>,
     /// Keymap-owned chord continuation overlay.
     pub(crate) key_sequence_hints: Entity<labonair_keymap_ui::hints::KeySequenceHints>,
-    /// Every menu / keybind / palette command and its owner contributions.
-    /// Metadata comes from providers; executable owner handlers are assembled
-    /// during bootstrap (T17-007 / R07).
-    pub(crate) command_registry: CommandDispatcher,
-    /// The app's single modal-overlay slot (T17-005).
+    /// The app's single modal-overlay slot.
     pub(crate) modal_layer: Entity<ModalLayer>,
     /// First-run onboarding: its step registry and progress file.
     pub(crate) onboarding: crate::onboarding::Onboarding,
-    /// Real `LiveBridge` for the AI agent — snapshot refreshed event-driven
-    /// (T17-006), command queue drained by [`Self`]'s background task.
-    pub(crate) live_bridge: WorkspaceLiveBridge,
-    _live_drain: Task<()>,
     /// Sessions of the background host as of the last palette open (refreshed
     /// off the UI thread), for `See / Manage Terminals`.
     pub(crate) background_sessions: Vec<labonair_terminal::BackgroundSession>,
     focus_handle: FocusHandle,
     last_saved: Option<(Bounds<Pixels>, Instant)>,
+}
+
+/// Everything [`AppShell::from_parts`] assembles the shell from.
+pub(crate) struct ShellParts {
+    pub(crate) theme: Entity<ThemeStore>,
+    pub(crate) background: Entity<BackgroundStore>,
+    pub(crate) workspace: Entity<Workspace>,
+    pub(crate) titlebar: Entity<Titlebar>,
+    pub(crate) panels: ShellPanels,
+    pub(crate) status_bar: Entity<StatusBar>,
+    pub(crate) notification_toasts: Entity<labonair_notifications::NotificationToastOverlay>,
+    pub(crate) key_sequence_hints: Entity<labonair_keymap_ui::hints::KeySequenceHints>,
+    pub(crate) modal_layer: Entity<ModalLayer>,
+    pub(crate) onboarding: crate::onboarding::Onboarding,
 }
 
 impl AppShell {
@@ -152,23 +155,19 @@ impl AppShell {
 
     /// Assemble the shell from its already-built parts (called by
     /// [`crate::bootstrap`]).
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn from_parts(
-        theme: Entity<ThemeStore>,
-        background: Entity<BackgroundStore>,
-        workspace: Entity<Workspace>,
-        titlebar: Entity<Titlebar>,
-        panels: ShellPanels,
-        status_bar: Entity<StatusBar>,
-        notification_toasts: Entity<labonair_notifications::NotificationToastOverlay>,
-        key_sequence_hints: Entity<labonair_keymap_ui::hints::KeySequenceHints>,
-        command_registry: CommandDispatcher,
-        modal_layer: Entity<ModalLayer>,
-        live_bridge: WorkspaceLiveBridge,
-        live_drain: Task<()>,
-        onboarding: crate::onboarding::Onboarding,
-        cx: &mut Context<Self>,
-    ) -> Self {
+    pub(crate) fn from_parts(parts: ShellParts, cx: &mut Context<Self>) -> Self {
+        let ShellParts {
+            theme,
+            background,
+            workspace,
+            titlebar,
+            panels,
+            status_bar,
+            notification_toasts,
+            key_sequence_hints,
+            modal_layer,
+            onboarding,
+        } = parts;
         Self {
             theme,
             background,
@@ -178,11 +177,8 @@ impl AppShell {
             status_bar,
             notification_toasts,
             key_sequence_hints,
-            command_registry,
             modal_layer,
             onboarding,
-            live_bridge,
-            _live_drain: live_drain,
             background_sessions: Vec::new(),
             focus_handle: cx.focus_handle(),
             last_saved: None,
@@ -245,9 +241,8 @@ impl Render for AppShell {
         let can_split = self.workspace.read(cx).active_can_split(cx);
         let has_split = self.workspace.read(cx).active_has_split(cx);
 
-        // The shell root carries only the three genuine window actions; every
-        // other menu / keybind action is bridged to a `CommandId` and run
-        // through `self.command_registry` (T17-007).
+        // The shell root carries only the native window actions; command
+        // actions dispatch through the shared registry.
         let root = labonair_ui_kit::themed_root(self.theme.read(cx))
             .track_focus(&self.focus_handle)
             .key_context("AppShell")
@@ -255,7 +250,6 @@ impl Render for AppShell {
             .flex()
             .flex_col()
             .size_full()
-            .on_action(cx.listener(Self::act_toggle_fullscreen))
             .on_action(cx.listener(Self::act_minimize))
             .on_action(cx.listener(Self::act_zoom_window));
         let root = crate::commands::attach_action_handlers(root, can_split, has_split, cx);
@@ -310,8 +304,11 @@ fn bridge_background_to_theme(
             BackgroundEvent::Error(message) => {
                 notification_center(cx).update(cx, |center, cx| {
                     center.push(
-                        Notification::error("Background", "Background image problem")
-                            .details(message.clone()),
+                        Notification::problem(
+                            &crate::problems::BACKGROUND,
+                            "Background image problem",
+                        )
+                        .details(message.clone()),
                         cx,
                     );
                 });

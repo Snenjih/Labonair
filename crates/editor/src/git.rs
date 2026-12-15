@@ -397,15 +397,6 @@ impl GitGutterSnapshot {
         }
     }
 
-    pub fn hunk_at_line(&self, line: usize, revision: Revision) -> Option<&GitHunk> {
-        self.is_current(revision).then(|| {
-            self.decorations
-                .iter()
-                .find(|decoration| decoration.line == line)
-                .and_then(|decoration| self.hunks.iter().find(|hunk| hunk.id == decoration.hunk_id))
-        })?
-    }
-
     pub fn action(
         &self,
         hunk_id: &str,

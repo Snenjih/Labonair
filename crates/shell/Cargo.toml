@@ -9,7 +9,7 @@ name = "labonair_shell"
 path = "src/shell.rs"
 
 [features]
-# Forwards to the ui-kit component gallery (T20-004). The gallery is always
+# Forwards to the ui-kit component gallery. The gallery is always
 # compiled in debug builds; this only matters for release-build `cargo check
 # --features gallery`.
 gallery = ["labonair-ui-kit/gallery"]
@@ -25,8 +25,10 @@ objc2-app-kit = { version = "0.3", default-features = false, features = [
 ] }
 
 [dependencies]
+labonair-problems = { path = "../problems" }
 labonair-automation-core = { path = "../automation-core" }
 labonair-control = { path = "../control" }
+futures = "0.3"
 gpui = { workspace = true }
 gpui-component = { workspace = true }
 serde = { workspace = true }
@@ -38,13 +40,13 @@ labonair-theme = { path = "../theme" }
 labonair-theme-ui = { path = "../theme-ui" }
 labonair-background = { path = "../background" }
 labonair-ui-kit = { path = "../ui-kit" }
-labonair-gpui-ext = { path = "../gpui-ext" }
 labonair-activity-ui = { path = "../activity-ui" }
 labonair-notifications = { path = "../notifications" }
 labonair-command-palette = { path = "../command-palette" }
 labonair-command-palette-core = { path = "../command-palette-core" }
+labonair-commands = { path = "../commands" }
+labonair-commands-core = { path = "../commands-core" }
 labonair-cli = { path = "../cli" }
-labonair-command-palette-runtime = { path = "../command-palette-runtime" }
 labonair-keymap = { path = "../keymap" }
 labonair-keymap-ui = { path = "../keymap-ui" }
 labonair-panel = { path = "../panel" }
@@ -68,18 +70,17 @@ labonair-panel-scm = { path = "../panel-scm" }
 labonair-panel-git-graph = { path = "../panel-git-graph" }
 labonair-panel-snippets = { path = "../panel-snippets" }
 labonair-terminal = { path = "../terminal" }
-# Composition root of the detached session host proxies (ADR 0009).
+# Composition root of the detached session host proxies (ADR 0006).
 labonair-terminal-host = { path = "../terminal-host" }
 labonair-persistence = { path = "../persistence" }
 labonair-ssh = { path = "../ssh" }
 labonair-ssh-transport = { path = "../ssh-transport" }
 labonair-sftp = { path = "../sftp" }
-labonair-sftp-ssh = { path = "../sftp-ssh" }
 labonair-transfers = { path = "../transfers" }
 labonair-transfers-ssh = { path = "../transfers-ssh" }
 labonair-transfers-ui = { path = "../transfers-ui" }
 labonair-filesystem = { path = "../filesystem" }
-# T19-008: the shell owns the concrete `menu::` GPUI Actions, so it is the
+# The shell owns the concrete `menu::` GPUI Actions, so it is the
 # only crate that can actually turn a merged `keymap.json` into real
 # `gpui::KeyBinding`s / live fs-watch.
 labonair-settings = { path = "../settings" }
@@ -94,3 +95,9 @@ labonair-events = { path = "../events" }
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }
 labonair-errors = { path = "../errors" }
+labonair-commands = { path = "../commands", features = ["test-support"] }
+# Registry guard tests include the Scripting-owned static command descriptor.
+labonair-scripting = { path = "../scripting" }
+
+[lints]
+workspace = true

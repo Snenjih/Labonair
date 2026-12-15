@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Snenjih
 
-//! Which Settings rows apply right now (ADR 0051): one table of
+//! Which Settings rows apply right now: one table of
 //! "row is shown only while a controlling value passes a test". Visibility is
 //! presentation only; hidden values stay stored and are never rewritten.
 
@@ -13,7 +13,7 @@ pub(crate) enum Test {
     On,
     Off,
     Is(&'static str),
-    /// Neither this token nor `false` (the legacy bool spelling of "never").
+    /// Any value other than this token.
     Not(&'static str),
     /// An array containing this token.
     Has(&'static str),
@@ -25,7 +25,7 @@ impl Test {
             Self::On => value == &Value::Bool(true),
             Self::Off => value == &Value::Bool(false),
             Self::Is(token) => value.as_str() == Some(token),
-            Self::Not(token) => value.as_str() != Some(token) && value != &Value::Bool(false),
+            Self::Not(token) => value.as_str() != Some(token),
             Self::Has(token) => value
                 .as_array()
                 .is_some_and(|items| items.iter().any(|item| item.as_str() == Some(token))),
@@ -53,11 +53,16 @@ pub(crate) const RULES: &[Rule] = &[
         &["appearance.paneHighlight"],
         On,
     ),
-    // The tab strip options only exist for the horizontal tab bar.
+    // The tab fill option only exists for the horizontal tab bar.
     (
-        &["appearance.tabFillSpace", "appearance.tabBarBackground"],
+        &["appearance.tabFillSpace"],
         &["appearance.tabsLocation"],
         Not("sidebar"),
+    ),
+    (
+        &["appearance.sidebarStyle"],
+        &["appearance.tabsLocation"],
+        Is("sidebar"),
     ),
     (
         &["workspace.commandPaletteHistorySize"],
@@ -182,11 +187,6 @@ pub(crate) const RULES: &[Rule] = &[
         &["terminal.terminalCursorBlinkInterval"],
         &["terminal.terminalCursorBlink"],
         On,
-    ),
-    (
-        &["terminal.detachedScrollbackLines"],
-        &["terminal.sessionHost"],
-        Is("detached"),
     ),
     (
         &[
@@ -321,9 +321,9 @@ mod tests {
     }
 
     #[test]
-    fn tests_accept_legacy_and_list_values() {
-        assert!(!Not("never").passes(&json!(false)));
-        assert!(Not("never").passes(&json!(true)));
+    fn tests_accept_list_values() {
+        assert!(!Not("never").passes(&json!("never")));
+        assert!(Not("never").passes(&json!("always")));
         assert!(Has("modified").passes(&json!(["size", "modified"])));
         assert!(!Has("modified").passes(&json!(["size"])));
         assert_eq!(hidden_by("appearance.glassBlur", &|_| None), None);

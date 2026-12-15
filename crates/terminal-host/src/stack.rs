@@ -213,7 +213,7 @@ mod tests {
     }
 
     /// Regression: a connect snapshot lists the target before its jump host;
-    /// installing it used to fail with "FOREIGN KEY constraint failed".
+    /// installing it must not fail with "FOREIGN KEY constraint failed".
     #[test]
     fn installs_a_host_listed_before_its_jump_host() {
         let db = Database(Arc::new(Mutex::new(

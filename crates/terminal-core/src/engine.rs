@@ -1,16 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Snenjih
 
-//! Terminal emulation core (T03-001).
+//! Terminal emulation core.
 //!
 //! Wraps [`alacritty_terminal::Term`] + its VTE parser into a small, render-free
 //! unit. Bytes go in via [`TerminalEmulator::feed`]; a structured snapshot of the
 //! visible grid comes out via [`TerminalEmulator::render`]. No PTY, no threads,
-//! no GPUI here — that lives in [`crate::session`] and the renderer task
-//! (T03-002).
+//! no GPUI here — that lives in [`crate::session`] and the renderer task.
 //!
-//! Cell colors are resolved through the theme palette ([`TerminalColors`],
-//! T02-004): every [`alacritty_terminal::vte::ansi::Color`] on a cell becomes a
+//! Cell colors are resolved through the theme palette ([`TerminalColors`]):
+//! every [`alacritty_terminal::vte::ansi::Color`] on a cell becomes a
 //! concrete [`Rgb`] taken from the active theme, never an Alacritty default.
 
 use std::collections::HashMap;
@@ -18,7 +17,7 @@ use std::sync::mpsc::SyncSender;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use alacritty_terminal::event::{Event as AlacEvent, EventListener, WindowSize};
+use alacritty_terminal::event::{Event as AlacEvent, EventListener};
 use alacritty_terminal::grid::{Dimensions, Scroll};
 use alacritty_terminal::index::{Column, Direction, Line, Point, Side};
 use alacritty_terminal::selection::{Selection, SelectionType};
@@ -31,8 +30,7 @@ use crate::notification::{RateLimiter, TerminalNotification};
 use crate::resume_protocol::{parse_resume_report, ResumeParseResult, ResumeReport};
 use crate::TerminalColors;
 
-/// Default scrollback depth (lines kept above the viewport). Mirrors the
-/// reference app's xterm `scrollback` default.
+/// Default scrollback depth (lines kept above the viewport).
 pub const DEFAULT_SCROLLBACK_LINES: usize = 10_000;
 const SEARCH_REFRESH_INTERVAL: Duration = Duration::from_millis(100);
 
@@ -57,16 +55,6 @@ impl TermDimensions {
             screen_lines: screen_lines.max(1),
             cell_width: 8,
             cell_height: 16,
-        }
-    }
-
-    /// The `alacritty_terminal` window-size view of these dimensions.
-    pub fn window_size(&self) -> WindowSize {
-        WindowSize {
-            num_lines: self.screen_lines as u16,
-            num_cols: self.columns as u16,
-            cell_width: self.cell_width.max(1),
-            cell_height: self.cell_height.max(1),
         }
     }
 }
@@ -125,7 +113,7 @@ pub enum TerminalEvent {
     /// already-decoded text on the system clipboard.
     ClipboardStore(String),
     /// OSC 9 / OSC 777: a program asked to raise a notification (sanitised and
-    /// rate-limited, ADR 0031).
+    /// rate-limited).
     Notification(TerminalNotification),
     /// Authenticated OSC 7577 request or clear operation.
     ProgramResume(ResumeReport),
@@ -193,7 +181,7 @@ impl EventListener for EventProxy {
     }
 }
 
-/// One resolved cell ready for the GPUI renderer (T03-002).
+/// One resolved cell ready for the GPUI renderer.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RenderableCell {
     /// Viewport line (0 = top visible row).
@@ -289,7 +277,7 @@ pub enum PromptPhase {
 }
 
 /// Shell-integration metadata for a session, updated as OSC 7 / OSC 133 /
-/// OSC 0/2 sequences arrive in the output stream (T03-004). Read via
+/// OSC 0/2 sequences arrive in the output stream. Read via
 /// [`TerminalEmulator::metadata`] and surfaced to the UI (status bar / breadcrumb,
 /// inherited cwd for new tabs) and the AI live-context reader.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -326,7 +314,7 @@ pub struct RenderableScreen {
     /// selected or the selection lies entirely in hidden scrollback).
     pub selection: Vec<SelectionSpan>,
     /// Inactive search matches (the active one is in `selection`), split per
-    /// visible row. Drawn with a distinct "find" highlight (T18-002).
+    /// visible row. Drawn with a distinct "find" highlight.
     pub search: Vec<SelectionSpan>,
 }
 
@@ -442,7 +430,7 @@ enum OscUpdate {
 /// `alacritty_terminal` 0.24 ignores OSC 7 and 133 entirely, and we want the
 /// title in the metadata too. The parser still consumes every OSC sequence, so
 /// none of this ever appears in the visible grid; this sniffer is purely a
-/// read-only tap (T03-001 for OSC 7, T03-004 for OSC 133 + title).
+/// read-only tap.
 #[derive(Default)]
 struct OscSniffer {
     /// Buffered bytes once we've seen `ESC ]`, until the terminator.
@@ -450,8 +438,7 @@ struct OscSniffer {
     in_osc: bool,
     saw_esc: bool,
     /// `true` while a foreground command owns the tty (between OSC 133;C and
-    /// the next A/D) — untrusted OSC 7 from command output is then ignored,
-    /// matching the reference `registerCwdHandler`.
+    /// the next A/D); untrusted OSC 7 from command output is then ignored.
     in_command: bool,
     resume_token: Option<String>,
     resume_times: HashMap<u32, u64>,
@@ -590,8 +577,7 @@ fn unix_time_secs() -> u64 {
 }
 
 /// Parse an OSC 7 payload (`file://host/percent%20encoded/path`) into a plain,
-/// percent-decoded filesystem path. Mirrors the reference `parseOsc7`
-/// (`^file://[^/]*(/.*)$` + `decodeURIComponent`).
+/// percent-decoded filesystem path.
 fn parse_osc7(data: &str) -> Option<String> {
     let rest = data.strip_prefix("file://")?;
     let slash = rest.find('/')?;
@@ -648,7 +634,7 @@ pub struct TerminalEmulator {
     force_cursor_style: bool,
 }
 
-/// Literal (non-regex) scrollback search state (T18-002). `matches` hold
+/// Literal (non-regex) scrollback search state. `matches` hold
 /// absolute grid points; the active match is mirrored into `term.selection` so
 /// the renderer highlights it like a normal selection, while the rest are
 /// exposed as [`RenderableScreen::search`] spans.
@@ -681,7 +667,7 @@ fn to_regex_literal(q: &str, case_sensitive: bool) -> String {
     out
 }
 
-/// Tunable emulator parameters sourced from the app preferences (T13-003).
+/// Tunable emulator parameters sourced from the app preferences.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EmulatorConfig {
     /// Lines of scrollback history kept above the viewport.
@@ -880,8 +866,6 @@ impl TerminalEmulator {
         extra
     }
 
-    // ── Literal scrollback search (T18-002) ───────────────────────────────
-
     /// Start / update a literal search over the whole buffer (scrollback +
     /// screen). Selects the first match at or after the current viewport top
     /// and scrolls it into view. Returns `(current_1_based, total)` — `(0, n)`
@@ -1069,7 +1053,7 @@ impl TerminalEmulator {
 
     /// Set a simple (linewise-free) text selection between two grid points,
     /// given as `(line, column)` where `line` is relative to the visible top
-    /// (negative = scrollback). Used by the mouse mapping (T03-003); exposed
+    /// (negative = scrollback). Used by the mouse mapping; exposed
     /// here so the renderer can already draw selections.
     pub fn set_selection(&mut self, start: (i32, usize), end: (i32, usize)) {
         use alacritty_terminal::index::{Column, Line, Point as GridIndex, Side};
@@ -1303,7 +1287,7 @@ impl TerminalEmulator {
     /// Serialize the scrollback history plus the visible screen as plain text,
     /// one grid row per line, `\r\n`-joined, with trailing blanks trimmed and
     /// leading blank lines dropped. Feeds the session scrollback-persistence
-    /// layer (T14-002).
+    /// layer.
     ///
     /// `max_lines` caps how many of the most recent rows are kept (`None` or
     /// `Some(0)` = all). Returns an empty string while a full-screen app holds
@@ -1340,10 +1324,6 @@ impl TerminalEmulator {
         lines[start..].join("\r\n")
     }
 }
-
-/// A grid position, re-exported for renderer/tests without pulling the whole
-/// `alacritty_terminal::index` module.
-pub type GridPoint = Point<Line, Column>;
 
 #[cfg(test)]
 mod tests {
@@ -1735,9 +1715,6 @@ mod tests {
         term.scroll(Scroll::Top);
         let screen = term.render();
         assert!(screen.display_offset > 0);
-        // Every row of the viewport must still have cells, even far back in
-        // scrollback (regression: cells used to be dropped once
-        // `display_offset >= screen_lines`, leaving the whole grid blank).
         let rows_with_cells: std::collections::HashSet<usize> =
             screen.cells.iter().map(|c| c.line).collect();
         assert_eq!(

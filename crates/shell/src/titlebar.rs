@@ -1,29 +1,29 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Snenjih
 
-//! [`Titlebar`] — the app's top chrome, redesigned in T18-001.
+//! [`Titlebar`] — the app's top chrome.
 //!
 //! The titlebar now carries **only**:
 //!
 //! * **left** — the tab strip (`workspace.render_tab_bar`), which already owns
-//!   its trailing `＋` new-tab button + `NewTabDropdownItems` port (Terminal /
+//!   its trailing `＋` new-tab button + dropdown (Terminal /
 //!   Editor / Preview / Git Graph · SSH ▸ / SFTP ▸ recent hosts · All hosts…).
 //!   The `＋` button is part of the tab strip, so it does not count as a
 //!   "second button" against the layout contract (`docs/architecture.md` §7).
 //! * **right** — exactly one [`IconName::Ellipsis`] button that opens the
 //!   global menu (`Settings`, `Keymap`, `Themes`, `Icon Themes`, `Hosts`).
 //!
-//! Gone from the old header: the app title, the `⋯` app-menu, the inline search
-//! box (`⌘F` now opens the workspace's [`labonair_workspace::search_overlay::SearchOverlay`],
-//! T18-002), every bar item / badge (they are `StatusItem`s since T17-003) and
-//! the sidebar toggle (a status-bar control since T18-003).
+//! Not in the titlebar: the app title, the `⋯` app-menu, the inline search box
+//! (`⌘F` opens the workspace's [`labonair_workspace::search_overlay::SearchOverlay`]),
+//! every bar item / badge (these are `StatusItem`s), and the sidebar toggle (a
+//! status-bar control).
 //!
 //! Window chrome: the titlebar background is a drag region, and double-clicking
 //! it zooms the window. Interactive children handle their own clicks; only a
 //! bare press-and-drag on empty background moves the window.
 //!
 //!
-//! With `tabsLocation == "sidebar"` there is no titlebar (ADR 0050): this view
+//! With `tabsLocation == "sidebar"` there is no titlebar (ADR 0002): this view
 //! then renders only the global menu button, which the workspace places in the
 //! sidebar footer or the window-controls corner.
 
@@ -125,7 +125,7 @@ impl Titlebar {
         let anchor = self.menu_anchor;
         let view = cx.entity();
 
-        // T20-001: the dropdown is the shared `popover_menu` primitive (the
+        // the dropdown is the shared `popover_menu` primitive (the
         // anchored sibling of `context_menu`) instead of a hand-rolled
         // absolutely-positioned card with its own hover styling.
         let menu = open.then(|| {
@@ -158,7 +158,7 @@ impl Titlebar {
                     }),
                 MenuItem::separator(),
                 MenuItem::new("global-themes", "Themes\u{2026}")
-                    .icon(IconName::Sparkles)
+                    .icon(IconName::Sparkle)
                     .on_click({
                         let view = view.clone();
                         move |_, _w, cx| {

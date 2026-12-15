@@ -1,16 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Snenjih
 
-//! Bundled font assets and the installed-family catalog (ADR 0017).
+//! Bundled font assets and the installed-family catalog (ADR 0010).
 //!
 //! Inter (UI) ships as *static* Regular/Medium/SemiBold/Bold + italic
-//! instances: GPUI's macOS text system selects faces, not variable-font
-//! axes, so the former variable file rendered every weight as Regular.
-//! JetBrains Mono is the editor/terminal default. The former IBM Plex
-//! Sans/Lilex families stay bundled because GPUI's built-in fallback aliases
-//! (`.ZedSans`, `.ZedMono`) resolve to them. There is no webview here, so
-//! every family is embedded in the binary via [`include_bytes!`] and handed
-//! to GPUI's text system by [`init_fonts`] at startup.
+//! instances: GPUI's macOS text system selects faces, not variable-font axes,
+//! so a variable file renders every weight as Regular. JetBrains Mono is the
+//! editor/terminal default. IBM Plex Sans and Lilex are bundled because GPUI's
+//! built-in fallback aliases (`.ZedSans`, `.ZedMono`) resolve to them. Every
+//! family is embedded in the binary via [`include_bytes!`] and handed to GPUI's
+//! text system by [`init_fonts`] at startup.
 //!
 //! All bundled files are SIL OFL 1.1 licensed — see `assets/fonts/`.
 

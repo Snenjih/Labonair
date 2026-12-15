@@ -1,12 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Snenjih
 
-//! Native replacement for the reference in-app web-preview tab
-//! (`reference-src/src/modules/preview/`), delivered as part of the T15-006
-//! feature-parity gate.
+//! In-app preview tab.
 //!
-//! GPUI cannot embed a WebView, so the reference `<iframe>` preview is replaced
-//! with native rendering of the cases that do not need a browser engine:
+//! There is no embedded web view; the cases that do not need a browser engine
+//! are rendered natively:
 //!
 //! * **Images** (`png`, `jpg`, `jpeg`, `gif`, `webp`, `bmp`, `ico`) render
 //!   natively via GPUI's `img()`.
@@ -478,7 +476,7 @@ impl PreviewView {
     }
 
     /// Mark this view as embedded in an editor tab (hides the address).
-    pub fn embedded(mut self) -> Self {
+    pub(crate) fn embedded(mut self) -> Self {
         self.embedded = true;
         self
     }
@@ -488,7 +486,7 @@ impl PreviewView {
     }
 
     /// Point the pane at a new address and re-resolve its content.
-    pub fn set_url(&mut self, url: impl Into<String>, cx: &mut Context<Self>) {
+    pub(crate) fn set_url(&mut self, url: impl Into<String>, cx: &mut Context<Self>) {
         self.url = url.into();
         self.source_bound = false;
         self.pending_fragment = None;
@@ -526,7 +524,7 @@ impl PreviewView {
     /// Bind this preview tab to an immutable Markdown editor revision.
     /// Switching the source editor to another language leaves an explicit
     /// unavailable state instead of stale rendered content.
-    pub fn set_editor_source(
+    pub(crate) fn set_editor_source(
         &mut self,
         path: Option<PathBuf>,
         language: Language,
@@ -561,7 +559,7 @@ impl PreviewView {
 
     /// Render an immutable SVG editor revision in the background. This keeps
     /// following previews in sync with unsaved edits and never blocks GPUI.
-    pub fn set_editor_svg_source(
+    pub(crate) fn set_editor_svg_source(
         &mut self,
         path: Option<PathBuf>,
         snapshot: BufferSnapshot,
@@ -629,8 +627,8 @@ impl PreviewView {
                         let message: SharedString = format!("Could not render SVG: {error}").into();
                         notification_center(cx).update(cx, |center, cx| {
                             center.push(
-                                Notification::error(
-                                    "Preview unavailable",
+                                Notification::problem(
+                                    &crate::problems::PREVIEW_UNAVAILABLE,
                                     "Could not render the SVG preview.",
                                 )
                                 .source("preview")
@@ -650,7 +648,7 @@ impl PreviewView {
     }
 
     /// Parse an immutable table editor revision off the GPUI thread.
-    pub fn set_editor_tabular_source(
+    pub(crate) fn set_editor_tabular_source(
         &mut self,
         path: Option<PathBuf>,
         snapshot: BufferSnapshot,
@@ -712,8 +710,8 @@ impl PreviewView {
                         let message: SharedString = error.into();
                         notification_center(cx).update(cx, |center, cx| {
                             center.push(
-                                Notification::error(
-                                    "Preview unavailable",
+                                Notification::problem(
+                                    &crate::problems::PREVIEW_UNAVAILABLE,
                                     "Could not parse the table preview.",
                                 )
                                 .source("preview")
@@ -733,7 +731,7 @@ impl PreviewView {
     }
 
     /// Re-read the current address from disk.
-    pub fn reload(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn reload(&mut self, cx: &mut Context<Self>) {
         if self.source_bound {
             return;
         }
@@ -767,8 +765,8 @@ impl PreviewView {
                     let url = this.url.clone();
                     notification_center(cx).update(cx, |center, cx| {
                         center.push(
-                            Notification::error(
-                                "Preview unavailable",
+                            Notification::problem(
+                                &crate::problems::PREVIEW_UNAVAILABLE,
                                 "Could not load the preview.",
                             )
                             .source("preview")
@@ -1068,7 +1066,7 @@ impl PreviewView {
         cx.notify();
     }
 
-    pub fn perform_image_action(
+    pub(crate) fn perform_image_action(
         &mut self,
         action: PreviewImageAction,
         viewport_width: f32,
@@ -1789,7 +1787,7 @@ impl Render for PreviewView {
                             .child(metadata),
                     )
                     .child(
-                        icon_button_builder("preview-image-zoom-out", c, IconName::Minus)
+                        icon_button_builder("preview-image-zoom-out", c, IconName::Dash)
                             .size(ButtonSize::IconXs)
                             .render()
                             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
@@ -2007,7 +2005,7 @@ fn render_block(
             .text_color(muted)
             .child(render_inlines(spans, muted, render, cx))
             .into_any_element(),
-        // T20-001: shared `Divider` primitive.
+        // shared `Divider` primitive.
         MdBlock::Rule => divider(Axis::Horizontal, border).into_any_element(),
         MdBlock::Bullets(items) => div()
             .flex()
@@ -2206,10 +2204,7 @@ mod tests {
         let path = std::env::temp_dir().join(format!(
             "labonair-preview-table-{}-{}.csv",
             std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_nanos()
+            uuid::Uuid::new_v4()
         ));
         std::fs::write(&path, "name,score\nAda,10\n").expect("write fixture");
 
@@ -2241,10 +2236,7 @@ mod tests {
         let path = std::env::temp_dir().join(format!(
             "labonair-preview-svg-{}-{}.svg",
             std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_nanos()
+            uuid::Uuid::new_v4()
         ));
         std::fs::write(
             &path,
@@ -2346,10 +2338,7 @@ mod tests {
         let path = std::env::temp_dir().join(format!(
             "labonair-preview-image-{}-{}.png",
             std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_nanos()
+            uuid::Uuid::new_v4()
         ));
         std::fs::write(&path, encoded.into_inner()).unwrap();
 
@@ -2483,10 +2472,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!(
             "labonair-preview-async-{}-{}",
             std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_nanos()
+            uuid::Uuid::new_v4()
         ));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("async.md");
@@ -2644,10 +2630,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!(
             "labonair-preview-markdown-image-{}-{}",
             std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_nanos()
+            uuid::Uuid::new_v4()
         ));
         std::fs::create_dir_all(dir.join("images")).unwrap();
         let image_path = dir.join("images/diagram.png");

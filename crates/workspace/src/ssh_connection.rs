@@ -1,19 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Snenjih
 
-//! Per-session SSH connection status store (T16-015).
+//! Per-session SSH connection status store.
 //!
-//! Moved from `labonair-hosts-ui` to `labonair-workspace` in R08-012: nothing
-//! in the Hosts UI used it — the workspace creates it, drives its state
+//! Owned by `labonair-workspace`: nothing in the Hosts UI uses it — the workspace creates
+//! it, drives its state
 //! machine off the SSH event stream, and renders the `SshLoadingScreen`.
 //!
-//! Port of `reference-src/src/modules/hosts/store/connectionStatusStore.ts`: a
-//! single observable map, keyed by SSH session id, that the
-//! `SshLoadingScreen` full-pane view, the status bar and
-//! the command palette all read. It tracks, per session:
+//! A single observable map, keyed by SSH session id, that the
+//! `SshLoadingScreen` full-pane view, the status bar and the command palette
+//! all read. It tracks, per session:
 //!
-//! * the [`ConnectionState`] state-machine value (the reference `Status` union
-//!   plus `Connected`/`Idle`),
+//! * the [`ConnectionState`] state-machine value,
 //! * the last error message (structured error screen),
 //! * the jump-host name (jump-host badge),
 //! * the [`ConnectionKind`] (terminal vs. SFTP),
@@ -66,7 +64,7 @@ impl ConnStage {
     }
 
     /// Label; the last stage reads "Shell" for a terminal session and "SFTP"
-    /// for an SFTP session (`SSH_STAGES` / `SFTP_STAGES` in the reference).
+    /// for an SFTP session.
     pub fn label(self, kind: ConnectionKind) -> &'static str {
         match self {
             ConnStage::Tcp => "TCP Connect",
@@ -88,8 +86,8 @@ pub enum StageStatus {
     Done,
 }
 
-/// The connection state machine — `Status` from `SshLoadingScreen.tsx:30` plus
-/// the resting `Idle`/`Connected` values `connectionStatusStore` carries.
+/// The connection state machine, including the resting `Idle`/`Connected`
+/// values.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConnectionState {
     Idle,
@@ -356,7 +354,7 @@ impl ConnectionStatusStore {
     }
 
     /// Start (or restart) tracking a session in `Connecting`.
-    pub fn begin(
+    pub(crate) fn begin(
         &mut self,
         session_id: impl Into<String>,
         host_id: impl Into<String>,
@@ -390,7 +388,12 @@ impl ConnectionStatusStore {
         r
     }
 
-    pub fn set_state(&mut self, session_id: &str, state: ConnectionState, cx: &mut Context<Self>) {
+    pub(crate) fn set_state(
+        &mut self,
+        session_id: &str,
+        state: ConnectionState,
+        cx: &mut Context<Self>,
+    ) {
         self.with(session_id, cx, |e| {
             e.state = state;
             if state != ConnectionState::Error {
@@ -403,7 +406,7 @@ impl ConnectionStatusStore {
         });
     }
 
-    pub fn set_error(
+    pub(crate) fn set_error(
         &mut self,
         session_id: &str,
         message: impl Into<String>,
@@ -416,7 +419,7 @@ impl ConnectionStatusStore {
         });
     }
 
-    pub fn set_auth_prompt(
+    pub(crate) fn set_auth_prompt(
         &mut self,
         session_id: &str,
         message: String,
@@ -430,7 +433,7 @@ impl ConnectionStatusStore {
         });
     }
 
-    pub fn set_trust(
+    pub(crate) fn set_trust(
         &mut self,
         session_id: &str,
         fingerprint: String,
@@ -446,14 +449,14 @@ impl ConnectionStatusStore {
         });
     }
 
-    pub fn set_passphrase(&mut self, session_id: &str, cx: &mut Context<Self>) {
+    pub(crate) fn set_passphrase(&mut self, session_id: &str, cx: &mut Context<Self>) {
         self.with(session_id, cx, |e| {
             e.state = ConnectionState::WaitingPassphrase;
         });
     }
 
     /// Back to `Connecting` after the user answered a prompt / hit retry.
-    pub fn resume(&mut self, session_id: &str, cx: &mut Context<Self>) {
+    pub(crate) fn resume(&mut self, session_id: &str, cx: &mut Context<Self>) {
         self.with(session_id, cx, |e| {
             if e.state != ConnectionState::Connected {
                 e.state = ConnectionState::Connecting;
@@ -462,12 +465,17 @@ impl ConnectionStatusStore {
         });
     }
 
-    pub fn push_log(&mut self, session_id: &str, line: impl AsRef<str>, cx: &mut Context<Self>) {
+    pub(crate) fn push_log(
+        &mut self,
+        session_id: &str,
+        line: impl AsRef<str>,
+        cx: &mut Context<Self>,
+    ) {
         let line = line.as_ref();
         self.with(session_id, cx, |e| e.ingest_log(line));
     }
 
-    pub fn remove(&mut self, session_id: &str, cx: &mut Context<Self>) {
+    pub(crate) fn remove(&mut self, session_id: &str, cx: &mut Context<Self>) {
         if self.entries.remove(session_id).is_some() {
             self.changed(cx);
         }

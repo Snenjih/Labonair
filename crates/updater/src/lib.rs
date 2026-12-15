@@ -1,23 +1,20 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Snenjih
 
-//! Auto-update foundation (T15-004).
+//! Auto-update foundation.
 //!
-//! The reference app used the Tauri updater plugin: it polled a `latest.json`
-//! manifest on GitHub Releases, compared versions and, on a newer one, offered
-//! a signed download. Tauri is gone, so this module ports the *decision* layer
-//! natively:
+//! The *decision* layer: read the `latest.json` manifest on GitHub Releases,
+//! compare versions and, on a newer one, offer a signed download.
 //!
-//! * [`UpdateManifest`] — the same `latest.json` shape Tauri emits
-//!   (`version` / `notes` / `pub_date` / `platforms.<target>.{url,signature}`),
-//!   so existing release tooling keeps working.
-//! * [`SemVer`] — a dependency-free `major.minor.patch` comparison
-//!   (pre-release / build metadata are ignored, matching Tauri's default).
-//! * [`UpdateManifest::available_for`] — returns [`AvailableUpdate`] when the
-//!   manifest lists a strictly-newer version for the running platform.
+//! * [`UpdateManifest`]: the `latest.json` shape
+//!   (`version` / `notes` / `pub_date` / `platforms.<target>.{url,signature}`).
+//! * [`SemVer`]: a dependency-free `major.minor.patch` comparison (pre-release
+//!   and build metadata are ignored).
+//! * [`UpdateManifest::available_for`]: returns [`AvailableUpdate`] when the
+//!   manifest lists a strictly newer version for the running platform.
 //!
-//! Downloading, signature verification and applying the update is deliberately
-//! left to T15-005 (auto-updater); this is only the manifest + version-check
+//! Downloading, signature verification and applying the update live in the `install`
+//! module; this crate is only the manifest + version-check
 //! groundwork the packaging/release pipeline needs.
 
 use std::collections::BTreeMap;
@@ -26,22 +23,20 @@ use serde::{Deserialize, Serialize};
 
 mod install;
 pub use install::{
-    apply_macos_update, current_app_bundle, download_update, fetch_manifest, manifest_update,
-    record_check_now, relaunch, should_auto_check, verify_update, DownloadProgress, CHECK_INTERVAL,
+    apply_macos_update, current_app_bundle, download_update, fetch_manifest, record_check_now,
+    relaunch_after_exit, should_auto_check, verify_update, DownloadProgress, CHECK_INTERVAL,
     UPDATE_PUBLIC_KEY,
 };
 
 /// Where the release pipeline publishes the update manifest.
 ///
-/// Mirrors the reference `tauri.conf.json` updater endpoint, retargeted at this
-/// fork's repo.
+/// The release manifest endpoint.
 pub const DEFAULT_UPDATE_ENDPOINT: &str =
     "https://github.com/Snenjih/Labonair/releases/latest/download/latest.json";
 
 /// The manifest key for the platform this binary was built for.
 ///
-/// Uses the same `<os>-<arch>` scheme Tauri's updater uses so a single
-/// `latest.json` can serve every platform.
+/// `<os>-<arch>` keys, so a single `latest.json` can serve every platform.
 pub const UPDATE_TARGET: &str = current_target();
 
 const fn current_target() -> &'static str {

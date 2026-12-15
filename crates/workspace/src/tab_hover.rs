@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Snenjih
 
-//! Hover list of a pane-group tab (R10-002 "Hover-Liste der Panes").
+//! Hover list of a pane-group tab.
 //!
 //! Hovering a tab with two or more panes opens, after a short delay, a small
 //! popover that lists its panes (icon, title, active marker); a click focuses
@@ -128,8 +128,8 @@ impl Workspace {
             popover_open: self.spaces_menu.mounted().is_some()
                 || self.new_space_menu.mounted().is_some()
                 || self.rename_tab.is_some()
-                || self.confirm_close.is_some()
-                || self.ssh_prompt.is_some(),
+                || self.close_prompt().is_some()
+                || self.ssh_connect.read(cx).has_prompt(),
         }
     }
 
@@ -213,7 +213,7 @@ impl Workspace {
         }
         let closing = closing || !self.tab_hover.slot.is_open();
         let active = self.layouts.get(&target.tab).and_then(|l| l.active);
-        let entries = pane_list(&self.tab_pane_ids(target.tab), &self.pane_meta, active);
+        let entries = pane_list(&self.tab_pane_ids(target.tab), &self.panes, active);
         let c = Palette::from_theme(self.theme.read(cx));
         let rows: Vec<AnyElement> = entries
             .into_iter()
@@ -259,10 +259,10 @@ impl Workspace {
             return None;
         }
         let route_line = self
-            .ssh_tabs
-            .values()
+            .panes
+            .ssh_links()
             .find(|t| t.tab_id == target.tab)
-            .and_then(|t| self.ssh_connection.read(cx).get(&t.ssh_id))
+            .and_then(|t| self.ssh_store(cx).read(cx).get(&t.ssh_id))
             .and_then(|e| route_text(&e.route, &e.host_label));
         let content = div()
             .id("tab-hover-list")

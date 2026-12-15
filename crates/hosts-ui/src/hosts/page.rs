@@ -3,19 +3,22 @@
 
 //! The Hosts page of Settings.
 //!
-//! One view, two levels (ADR 0007): a list page (search, Hosts | Credentials
+//! One view, two levels (ADR 0003): a list page (search, Hosts | Credentials
 //! switch, filters) and a detail sub-page per host or credential. Everything is
 //! built from the same `settings_group` / `settings_row` cards as the other
 //! Settings pages, and every edit autosaves with a status badge in the header.
 
 use gpui::{AnyElement, Div, Stateful};
 
+mod confirm_dialog;
+use labonair_ssh::MAX_JUMP_HOPS;
+
 use super::*;
 use labonair_ui_kit::{
-    button, button_disabled, h_stack, icon_button_builder, modal_overlay, segmented_control,
-    select_popover, select_trigger, settings_group, settings_row, switch, text_area_surface,
-    v_stack, ButtonSize, ButtonVariant, IconButtonShape, MotionExt, SegmentSize, SegmentVariant,
-    SelectPopoverAnchor, SettingsRow,
+    button, button_disabled, h_stack, icon_button_builder, segmented_control, select_popover,
+    select_trigger, settings_group, settings_row, switch, text_area_surface, v_stack, ButtonSize,
+    ButtonVariant, IconButtonShape, MotionExt, SegmentSize, SegmentVariant, SelectPopoverAnchor,
+    SettingsRow,
 };
 
 const PAGE_PAD: f32 = 24.0;
@@ -27,6 +30,31 @@ enum InputKind {
     Single,
     Masked,
     Multi,
+}
+
+/// Which input a settings-row text control binds to and how it looks.
+struct FieldSpec {
+    key: FieldKey,
+    kind: InputKind,
+    placeholder: &'static str,
+}
+
+/// A select trigger: its label, the dropdown it opens and that dropdown's
+/// options and current selection.
+struct SelectSpec {
+    id: &'static str,
+    label: String,
+    kind: DropdownKind,
+    options: Vec<SelectOption>,
+    selected: String,
+}
+
+/// Title, description and state of a settings row with a switch.
+struct SwitchSpec {
+    id: &'static str,
+    title: &'static str,
+    description: &'static str,
+    on: bool,
 }
 
 /// A port is valid when it is a number in `1..=65535`.
@@ -55,9 +83,6 @@ fn jump_creates_cycle(hosts: &[Host], editing: &str, candidate: &str) -> bool {
     }
     false
 }
-
-// keep in sync with labonair-ssh-transport::client::MAX_JUMP_HOPS (ADR 0016)
-const MAX_JUMP_HOPS: usize = 8;
 
 /// Number of hops a host routed through `candidate` would have
 /// (`candidate` plus its own jump ancestors). Stops at a cycle.
@@ -232,7 +257,7 @@ impl Render for HostManagerView {
             .children(self.render_dropdown(&p, cx))
             .children(self.render_icon_picker(&p, cx))
             .children(self.render_more_menu(&p, cx))
-            .children(self.render_confirm(&p, cx))
+            .children(self.render_confirm(window, &p, cx))
             .children(
                 self.import
                     .is_some()
@@ -366,17 +391,19 @@ impl HostManagerView {
     }
 
     /// A framed single-line (or masked) field for a settings row.
-    #[allow(clippy::too_many_arguments)]
     fn text_control(
         &mut self,
-        key: FieldKey,
-        kind: InputKind,
-        placeholder: &'static str,
+        spec: FieldSpec,
         invalid: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
         p: &Palette,
     ) -> Stateful<Div> {
+        let FieldSpec {
+            key,
+            kind,
+            placeholder,
+        } = spec;
         let input = self.input_for(key, kind, placeholder, window, cx);
         let state = if invalid {
             TextFieldState::Invalid
@@ -400,17 +427,19 @@ impl HostManagerView {
     }
 
     /// A select trigger that opens the shared dropdown on click.
-    #[allow(clippy::too_many_arguments)]
     fn select_control(
         &self,
-        id: &'static str,
-        label: String,
-        kind: DropdownKind,
-        options: Vec<SelectOption>,
-        selected: String,
+        spec: SelectSpec,
         p: &Palette,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
+        let SelectSpec {
+            id,
+            label,
+            kind,
+            options,
+            selected,
+        } = spec;
         let open = self.dropdown.as_ref().is_some_and(|d| d.kind == kind);
         select_trigger(id, *p, label, open)
             .w(p.control_space(FIELD_WIDTH))
@@ -489,17 +518,19 @@ impl HostManagerView {
     }
 
     /// A settings row with a switch.
-    #[allow(clippy::too_many_arguments)]
     fn switch_row(
         &self,
-        id: &'static str,
-        title: &'static str,
-        description: &'static str,
-        on: bool,
+        spec: SwitchSpec,
         p: &Palette,
         cx: &mut Context<Self>,
         toggle: impl Fn(&mut Self, bool) + Clone + 'static,
     ) -> SettingsRow {
+        let SwitchSpec {
+            id,
+            title,
+            description,
+            on,
+        } = spec;
         let view = cx.entity();
         settings_row(id, *p, title)
             .description(description)
@@ -588,22 +619,20 @@ impl HostManagerView {
             )
             .into_any_element()
         });
-        let search = search_field(
-            "host-search",
-            *p,
-            search_focused,
-            search_input(
-                self.search_input
-                    .as_ref()
-                    .expect("search input initialized"),
+        // `ensure_search_input` runs at the top of `render`; no input means no field.
+        let search = self.search_input.as_ref().map(|input| {
+            search_field(
+                "host-search",
                 *p,
-            ),
-            clear_button,
-        )
-        .flex_1()
-        .min_w_0()
-        .key_context("HostSearch")
-        .on_key_down(cx.listener(Self::on_search_key));
+                search_focused,
+                search_input(input, *p),
+                clear_button,
+            )
+            .flex_1()
+            .min_w_0()
+            .key_context("HostSearch")
+            .on_key_down(cx.listener(Self::on_search_key))
+        });
 
         let mode = self.segmented(
             "hosts-mode",
@@ -755,7 +784,7 @@ impl HostManagerView {
                 h_stack()
                     .items_center()
                     .gap(p.space(8.0))
-                    .child(search)
+                    .children(search)
                     .child(mode)
                     .children(more)
                     .child(primary),
@@ -864,16 +893,14 @@ impl HostManagerView {
                     button("hd-sftp", *p, ButtonVariant::Outlined, ButtonSize::Xs)
                         .child("SFTP")
                         .on_click(cx.listener(move |_this, _: &ClickEvent, _w, cx| {
-                            cx.emit(HostManagerEvent::Open(HostOpenRequest::sftp(
-                                id_sftp.clone(),
-                            )));
+                            dispatch_host_open_command(id_sftp.clone(), true, cx);
                         })),
                 )
                 .child(
                     button("hd-connect", *p, ButtonVariant::Filled, ButtonSize::Xs)
                         .child("Connect")
                         .on_click(cx.listener(move |_this, _: &ClickEvent, _w, cx| {
-                            cx.emit(HostManagerEvent::Open(HostOpenRequest::ssh(id_ssh.clone())));
+                            dispatch_host_open_command(id_ssh.clone(), false, cx);
                         })),
                 )
                 .child(
@@ -967,7 +994,7 @@ impl HostManagerView {
                     settings_row("quick-connect", *p, "Quick connect")
                         .description(SharedString::from(label))
                         .control(
-                            icon_button_builder("quick-connect-go", *p, IconName::Zap)
+                            icon_button_builder("quick-connect-go", *p, IconName::BoltOutlined)
                                 .variant(ButtonVariant::Filled)
                                 .size(ButtonSize::Xs)
                                 .label("Connect")
@@ -995,7 +1022,11 @@ impl HostManagerView {
                         .child("Open")
                         .on_click(cx.listener(
                             |_this, _: &ClickEvent, _w, cx| {
-                                cx.emit(HostManagerEvent::ManageForwards { host_id: None })
+                                labonair_commands::dispatch_user(
+                                    cx,
+                                    labonair_commands_core::CommandId::new("forwards::Manage"),
+                                    serde_json::Value::Null,
+                                );
                             },
                         )),
                     ),
@@ -1141,10 +1172,12 @@ impl HostManagerView {
                     .child(indicator(IndicatorSize::Sm, dot))
                     .child(IconName::ChevronRight.svg(p.muted).size(px(14.0))),
             )
-            .on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
-                if let Some(host) = this.hosts.iter().find(|h| h.id == id_click).cloned() {
-                    this.select_host(&host, cx);
-                }
+            .on_click(cx.listener(move |_this, _: &ClickEvent, _w, cx| {
+                labonair_commands::dispatch_user(
+                    cx,
+                    labonair_hosts::command_ids::HOST_EDIT,
+                    serde_json::json!({"host": id_click.clone()}),
+                );
             }))
             .on_mouse_down(
                 MouseButton::Right,
@@ -1352,9 +1385,11 @@ impl HostManagerView {
                 settings_row("hf-name", *p, "Display name")
                     .description("The label shown in lists and tab titles.")
                     .control(self.text_control(
-                        FieldKey::Host(HostField::Name),
-                        InputKind::Single,
-                        "My server",
+                        FieldSpec {
+                            key: FieldKey::Host(HostField::Name),
+                            kind: InputKind::Single,
+                            placeholder: "My server",
+                        },
                         false,
                         window,
                         cx,
@@ -1365,9 +1400,11 @@ impl HostManagerView {
                 settings_row("hf-address", *p, "Host / IP address")
                     .description("The host name or address to connect to.")
                     .control(self.text_control(
-                        FieldKey::Host(HostField::Address),
-                        InputKind::Single,
-                        "example.com",
+                        FieldSpec {
+                            key: FieldKey::Host(HostField::Address),
+                            kind: InputKind::Single,
+                            placeholder: "example.com",
+                        },
                         false,
                         window,
                         cx,
@@ -1382,9 +1419,11 @@ impl HostManagerView {
                         "The SSH port of the host."
                     })
                     .control(self.text_control(
-                        FieldKey::Host(HostField::Port),
-                        InputKind::Single,
-                        "22",
+                        FieldSpec {
+                            key: FieldKey::Host(HostField::Port),
+                            kind: InputKind::Single,
+                            placeholder: "22",
+                        },
                         port_invalid,
                         window,
                         cx,
@@ -1411,20 +1450,24 @@ impl HostManagerView {
                 settings_row("hf-group", *p, "Group")
                     .description("Groups appear as filters above the host list.")
                     .control(self.select_control(
-                        "hf-group-select",
-                        group_label,
-                        DropdownKind::Group,
-                        group_options,
-                        form.group.clone().unwrap_or_default(),
+                        SelectSpec {
+                            id: "hf-group-select",
+                            label: group_label,
+                            kind: DropdownKind::Group,
+                            options: group_options,
+                            selected: form.group.clone().unwrap_or_default(),
+                        },
                         p,
                         cx,
                     )),
             )
             .row(self.switch_row(
-                "hf-pin",
-                "Pin to top",
-                "Always show this host first.",
-                form.pin_to_top,
+                SwitchSpec {
+                    id: "hf-pin",
+                    title: "Pin to top",
+                    description: "Always show this host first.",
+                    on: form.pin_to_top,
+                },
                 p,
                 cx,
                 |this, on| {
@@ -1461,9 +1504,11 @@ impl HostManagerView {
                 settings_row("hf-username", *p, "Username")
                     .description("The account to log in as.")
                     .control(self.text_control(
-                        FieldKey::Host(HostField::Username),
-                        InputKind::Single,
-                        "root",
+                        FieldSpec {
+                            key: FieldKey::Host(HostField::Username),
+                            kind: InputKind::Single,
+                            placeholder: "root",
+                        },
                         false,
                         window,
                         cx,
@@ -1480,9 +1525,11 @@ impl HostManagerView {
                 settings_row("hf-password", *p, "Password")
                     .description("Stored in the secret store, never in the database.")
                     .control(self.text_control(
-                        FieldKey::Host(HostField::Password),
-                        InputKind::Masked,
-                        "Password",
+                        FieldSpec {
+                            key: FieldKey::Host(HostField::Password),
+                            kind: InputKind::Masked,
+                            placeholder: "Password",
+                        },
                         false,
                         window,
                         cx,
@@ -1493,9 +1540,11 @@ impl HostManagerView {
                 settings_row("hf-key-path", *p, "Private key file")
                     .description("Path to the private key, for example ~/.ssh/id_ed25519.")
                     .control(self.text_control(
-                        FieldKey::Host(HostField::KeyPath),
-                        InputKind::Single,
-                        "~/.ssh/id_ed25519",
+                        FieldSpec {
+                            key: FieldKey::Host(HostField::KeyPath),
+                            kind: InputKind::Single,
+                            placeholder: "~/.ssh/id_ed25519",
+                        },
                         false,
                         window,
                         cx,
@@ -1541,11 +1590,13 @@ impl HostManagerView {
                             ),
                         )
                         .control(self.select_control(
-                            "hf-credential-select",
-                            label,
-                            DropdownKind::Credential,
-                            options,
-                            form.credential.clone().unwrap_or_default(),
+                            SelectSpec {
+                                id: "hf-credential-select",
+                                label,
+                                kind: DropdownKind::Credential,
+                                options,
+                                selected: form.credential.clone().unwrap_or_default(),
+                            },
                             p,
                             cx,
                         )),
@@ -1598,11 +1649,13 @@ impl HostManagerView {
                 settings_row("hf-jump-row", *p, "Via jump host")
                     .description("Connect through another host as a bastion / jump server.")
                     .control(self.select_control(
-                        "hf-jump-select",
-                        jump_label,
-                        DropdownKind::JumpHost,
-                        jump_options,
-                        form.jump_host.clone().unwrap_or_default(),
+                        SelectSpec {
+                            id: "hf-jump-select",
+                            label: jump_label,
+                            kind: DropdownKind::JumpHost,
+                            options: jump_options,
+                            selected: form.jump_host.clone().unwrap_or_default(),
+                        },
                         p,
                         cx,
                     )),
@@ -1656,9 +1709,11 @@ impl HostManagerView {
                 settings_row("hs-path", *p, "Default path")
                     .description("Runs `cd <path>` automatically after connecting.")
                     .control(self.text_control(
-                        FieldKey::Host(HostField::DefaultPath),
-                        InputKind::Single,
-                        "/home/user/projects",
+                        FieldSpec {
+                            key: FieldKey::Host(HostField::DefaultPath),
+                            kind: InputKind::Single,
+                            placeholder: "/home/user/projects",
+                        },
                         false,
                         window,
                         cx,
@@ -1669,9 +1724,11 @@ impl HostManagerView {
                 settings_row("hs-keepalive", *p, "Keep-alive interval (s)")
                     .description("Seconds between keep-alive packets. Empty uses the default.")
                     .control(self.text_control(
-                        FieldKey::Host(HostField::KeepAliveInterval),
-                        InputKind::Single,
-                        "25",
+                        FieldSpec {
+                            key: FieldKey::Host(HostField::KeepAliveInterval),
+                            kind: InputKind::Single,
+                            placeholder: "25",
+                        },
                         interval_invalid,
                         window,
                         cx,
@@ -1682,9 +1739,11 @@ impl HostManagerView {
                 settings_row("hs-tries", *p, "Max tries")
                     .description("Missed keep-alives before the connection is dropped.")
                     .control(self.text_control(
-                        FieldKey::Host(HostField::KeepAliveTries),
-                        InputKind::Single,
-                        "3",
+                        FieldSpec {
+                            key: FieldKey::Host(HostField::KeepAliveTries),
+                            kind: InputKind::Single,
+                            placeholder: "3",
+                        },
                         tries_invalid,
                         window,
                         cx,
@@ -1715,12 +1774,14 @@ impl HostManagerView {
             );
         }
         sudo_control = sudo_control.child(self.text_control(
-            FieldKey::Host(HostField::SudoPassword),
-            InputKind::Masked,
-            if sudo_set {
-                "\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022} (set)"
-            } else {
-                "Sudo password"
+            FieldSpec {
+                key: FieldKey::Host(HostField::SudoPassword),
+                kind: InputKind::Masked,
+                placeholder: if sudo_set {
+                    "\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022} (set)"
+                } else {
+                    "Sudo password"
+                },
             },
             false,
             window,
@@ -1736,19 +1797,11 @@ impl HostManagerView {
         );
 
         let agent = settings_group("hs-agent", *p).title("Agent access").row(
-            self.switch_row(
-                "hs-block-agent",
-                "Block AI agent access",
-                "Prevents this host's SSH tabs from ever being granted or used via the AI agent bridge, even if enabled elsewhere.",
-                form.block_agent_access,
-                p,
-                cx,
-                |this, on| {
-                    if let Some(form) = this.form.as_mut() {
-                        form.block_agent_access = on;
-                    }
-                },
-            ),
+            self.switch_row(SwitchSpec { id: "hs-block-agent", title: "Block AI agent access", description: "Prevents this host's SSH tabs from ever being granted or used via the AI agent bridge, even if enabled elsewhere.", on: form.block_agent_access }, p, cx, |this, on| {
+                if let Some(form) = this.form.as_mut() {
+                    form.block_agent_access = on;
+                }
+            }),
         );
 
         let mut snippet_options: Vec<SelectOption> = vec![("".into(), "None (disabled)".into())];
@@ -1770,11 +1823,13 @@ impl HostManagerView {
                 settings_row("hs-snippet", *p, "Snippet")
                     .description("Runs automatically when this host connects via SSH.")
                     .control(self.select_control(
-                        "hs-snippet-select",
-                        snippet_label,
-                        DropdownKind::Snippet,
-                        snippet_options,
-                        form.snippet_id.clone().unwrap_or_default(),
+                        SelectSpec {
+                            id: "hs-snippet-select",
+                            label: snippet_label,
+                            kind: DropdownKind::Snippet,
+                            options: snippet_options,
+                            selected: form.snippet_id.clone().unwrap_or_default(),
+                        },
                         p,
                         cx,
                     )),
@@ -1825,9 +1880,11 @@ impl HostManagerView {
                 settings_row("hp-path", *p, "Default path")
                     .description("Opens this directory in the SFTP file browser on connect.")
                     .control(self.text_control(
-                        FieldKey::Host(HostField::DefaultPathSftp),
-                        InputKind::Single,
-                        "/var/www",
+                        FieldSpec {
+                            key: FieldKey::Host(HostField::DefaultPathSftp),
+                            kind: InputKind::Single,
+                            placeholder: "/var/www",
+                        },
                         false,
                         window,
                         cx,
@@ -1880,10 +1937,11 @@ impl HostManagerView {
                 .render()
                 .w_full()
                 .on_click(cx.listener(move |_this, _: &ClickEvent, _w, cx| {
-                    cx.emit(HostManagerEvent::EditForward {
-                        host_id: add_host.clone(),
-                        edit: None,
-                    })
+                    labonair_commands::dispatch_user(
+                        cx,
+                        labonair_forwards::palette::OPEN_EDITOR_COMMAND,
+                        serde_json::json!({"host": add_host.clone()}),
+                    );
                 })),
         )
         .into_any_element()
@@ -1935,7 +1993,7 @@ impl HostManagerView {
         let view = cx.entity();
         let toggle_view = view.clone();
         let toggle_id = id.clone();
-        let (edit_host, edit_forward) = (host_id.to_string(), forward.clone());
+        let (edit_host, edit_forward) = (host_id.to_string(), forward.id.clone());
         let (act_host, act_id) = (host_id.to_string(), id.clone());
         let mut row = settings_row(SharedString::from(format!("fwd-{index}")), *p, title)
             .description(SharedString::from(description));
@@ -1993,10 +2051,14 @@ impl HostManagerView {
                     .render()
                     .on_click(cx.listener(
                         move |_this, _: &ClickEvent, _w, cx| {
-                            cx.emit(HostManagerEvent::EditForward {
-                                host_id: edit_host.clone(),
-                                edit: Some(edit_forward.clone()),
-                            })
+                            labonair_commands::dispatch_user(
+                                cx,
+                                labonair_forwards::palette::OPEN_EDITOR_COMMAND,
+                                serde_json::json!({
+                                    "host": edit_host.clone(),
+                                    "forward": edit_forward.clone(),
+                                }),
+                            );
                         },
                     )),
                 )
@@ -2021,15 +2083,22 @@ impl HostManagerView {
                     .render()
                     .on_click(cx.listener(
                         move |_this, _: &ClickEvent, _w, cx| {
-                            cx.emit(HostManagerEvent::ForwardAction {
-                                host_id: act_host.clone(),
-                                forward_id: act_id.clone(),
-                                action: if running {
-                                    ForwardAction::Stop
-                                } else {
-                                    ForwardAction::Start
-                                },
-                            })
+                            if running {
+                                labonair_commands::dispatch_user(
+                                    cx,
+                                    labonair_commands_core::CommandId::new("forwards::Stop"),
+                                    serde_json::json!({"forward": act_id}),
+                                );
+                            } else {
+                                labonair_commands::dispatch_user(
+                                    cx,
+                                    labonair_commands_core::CommandId::new("forwards::Start"),
+                                    serde_json::json!({
+                                        "host": act_host,
+                                        "forward": act_id,
+                                    }),
+                                );
+                            }
                         },
                     )),
                 )
@@ -2088,9 +2157,11 @@ impl HostManagerView {
                 settings_row("cf-name", *p, "Name")
                     .description("How this credential is listed when you pick it for a host.")
                     .control(self.text_control(
-                        FieldKey::Cred(CredField::Name),
-                        InputKind::Single,
-                        "Labonair network",
+                        FieldSpec {
+                            key: FieldKey::Cred(CredField::Name),
+                            kind: InputKind::Single,
+                            placeholder: "Labonair network",
+                        },
                         false,
                         window,
                         cx,
@@ -2130,12 +2201,14 @@ impl HostManagerView {
             "Password"
         };
         secret_control = secret_control.child(self.text_control(
-            FieldKey::Cred(CredField::Secret),
-            InputKind::Masked,
-            if secret_set {
-                "\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022} (set)"
-            } else {
-                secret_label
+            FieldSpec {
+                key: FieldKey::Cred(CredField::Secret),
+                kind: InputKind::Masked,
+                placeholder: if secret_set {
+                    "\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022} (set)"
+                } else {
+                    secret_label
+                },
             },
             false,
             window,
@@ -2162,15 +2235,7 @@ impl HostManagerView {
                 .row(
                     settings_row("cf-key-path", *p, "Private key file")
                         .description("An existing key file, or generate a new key pair below.")
-                        .control(self.text_control(
-                            FieldKey::Cred(CredField::KeyPath),
-                            InputKind::Single,
-                            "~/.ssh/id_ed25519",
-                            false,
-                            window,
-                            cx,
-                            p,
-                        )),
+                        .control(self.text_control(FieldSpec { key: FieldKey::Cred(CredField::KeyPath), kind: InputKind::Single, placeholder: "~/.ssh/id_ed25519" }, false, window, cx, p)),
                 )
                 .row(
                     settings_row("cf-generate-row", *p, "Generate key pair")
@@ -2275,11 +2340,11 @@ impl HostManagerView {
                         .child(IconName::ChevronRight.svg(p.muted).size(px(14.0)))
                         .on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
                             this.flush_open_form(cx);
-                            if let Some(host) = this.hosts.iter().find(|h| h.id == host_id).cloned()
-                            {
-                                this.mode = PageMode::Hosts;
-                                this.select_host(&host, cx);
-                            }
+                            labonair_commands::dispatch_user(
+                                cx,
+                                labonair_hosts::command_ids::HOST_EDIT,
+                                serde_json::json!({"host": host_id.clone()}),
+                            );
                         })),
                 );
             }
@@ -2299,10 +2364,12 @@ impl HostManagerView {
                             )
                             .child("Delete")
                             .on_click(cx.listener(
-                                move |this, _: &ClickEvent, _w, cx| {
-                                    this.confirm =
-                                        Some(Confirm::DeleteCredential(delete_id.clone()));
-                                    cx.notify();
+                                move |_this, _: &ClickEvent, _w, cx| {
+                                    labonair_commands::dispatch_user(
+                                        cx,
+                                        labonair_hosts::command_ids::HOST_DELETE_CREDENTIAL,
+                                        serde_json::json!({"id": delete_id.clone()}),
+                                    );
                                 },
                             )),
                         ),
@@ -2412,112 +2479,6 @@ impl HostManagerView {
                 }),
         ];
         Some(context_menu(at, *p, close, items))
-    }
-
-    /// Confirmation for the destructive actions (host / credential delete).
-    fn render_confirm(&mut self, p: &Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let confirm = self.confirm.clone()?;
-        let (title, body, action): (&str, String, Confirm) = match &confirm {
-            Confirm::DeleteHost(id) => {
-                let name = self
-                    .hosts
-                    .iter()
-                    .find(|h| h.id == *id)
-                    .map(|h| h.name.clone())
-                    .unwrap_or_default();
-                let mut body = format!("\u{201c}{name}\u{201d} and its stored passwords will be removed. This can't be undone.");
-                let users = dependents_of_jump(&self.hosts, id);
-                if !users.is_empty() {
-                    body.push_str(&format!(" Used as jump host by: {}.", users.join(", ")));
-                }
-                ("Delete host?", body, confirm.clone())
-            }
-            Confirm::DeleteCredential(id) => {
-                let used = self
-                    .hosts
-                    .iter()
-                    .filter(|h| h.credential_id.as_deref() == Some(id.as_str()))
-                    .count();
-                let generated = self
-                    .credentials
-                    .iter()
-                    .find(|c| c.id == *id)
-                    .and_then(|c| c.key_path.as_deref())
-                    .is_some_and(|path| {
-                        std::path::Path::new(path).starts_with(self.data_dir.join("keys"))
-                    });
-                let mut body =
-                    String::from("The credential and its stored secret will be removed.");
-                if used > 0 {
-                    body.push_str(&format!(
-                        " {used} host{} using it will fall back to password authentication.",
-                        if used == 1 { "" } else { "s" }
-                    ));
-                }
-                if generated {
-                    body.push_str(" The generated key file will be deleted too.");
-                }
-                ("Delete credential?", body, confirm.clone())
-            }
-        };
-        let cancel = cx.listener(|this, _: &ClickEvent, _w, cx| {
-            this.confirm = None;
-            cx.notify();
-        });
-        let accept = cx.listener(move |this, _: &ClickEvent, _w, cx| {
-            this.confirm = None;
-            match &action {
-                Confirm::DeleteHost(id) => this.delete_host(id.clone(), cx),
-                Confirm::DeleteCredential(id) => this.delete_credential(id.clone(), cx),
-            }
-            cx.notify();
-        });
-        Some(
-            modal_overlay("hosts-confirm")
-                .child(
-                    self.modal_shell(420.0, p)
-                        .child(
-                            div()
-                                .text_size(p.control_space(14.0))
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .text_color(p.fg)
-                                .child(title),
-                        )
-                        .child(
-                            div()
-                                .text_size(p.control_space(13.0))
-                                .text_color(p.muted)
-                                .child(SharedString::from(body)),
-                        )
-                        .child(
-                            h_stack()
-                                .justify_end()
-                                .gap(p.space(8.0))
-                                .pt(p.space(8.0))
-                                .child(
-                                    button(
-                                        "confirm-cancel",
-                                        *p,
-                                        ButtonVariant::Outlined,
-                                        ButtonSize::Xs,
-                                    )
-                                    .child("Cancel")
-                                    .on_click(cancel),
-                                )
-                                .child(
-                                    button(
-                                        "confirm-ok",
-                                        *p,
-                                        ButtonVariant::TintedError,
-                                        ButtonSize::Xs,
-                                    )
-                                    .child("Delete")
-                                    .on_click(accept),
-                                ),
-                        ),
-                )
-                .into_any_element(),
-        )
     }
 }
 

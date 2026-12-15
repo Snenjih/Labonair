@@ -3,10 +3,9 @@
 
 //! Provider-instance management + active model/provider persistence.
 //!
-//! Port of `reference-src/src/modules/ai/store/providersStore.ts` +
-//! `lib/modelRef.ts`. Instances (name / provider / base URL / local model id)
-//! and the active model ref persist to `~/.config/labonair/labonair-ai.json`.
-//! API keys are **not** part of this file — they stay in the keyring.
+//! Instances (name / provider / base URL / local model id) and the active model
+//! ref persist to `~/.config/labonair/labonair-ai.json`. API keys are **not**
+//! part of this file: they stay in the keyring.
 
 use serde::{Deserialize, Serialize};
 
@@ -63,7 +62,7 @@ pub fn auto_name(provider: ProviderId, existing: &[ProviderInstance]) -> String 
 }
 
 /// When 2+ instances of one provider exist, rename any still-default-named ones
-/// to `<provider><n>`. Mirrors `modelRef.ts::renameForDuplicates`.
+/// to `<provider><n>`.
 pub fn rename_for_duplicates(mut instances: Vec<ProviderInstance>) -> Vec<ProviderInstance> {
     let mut count = std::collections::HashMap::<ProviderId, usize>::new();
     for i in &instances {
@@ -182,9 +181,8 @@ impl InstanceStore {
 
     fn save(&self) -> Result<(), String> {
         let json = serde_json::to_string_pretty(&self.file).map_err(|e| e.to_string())?;
-        let tmp = self.path.with_extension("json.tmp");
-        std::fs::write(&tmp, json).map_err(|e| e.to_string())?;
-        std::fs::rename(&tmp, &self.path).map_err(|e| e.to_string())
+        labonair_util::fs::atomic_write(&self.path, json.as_bytes(), None)
+            .map_err(|e| e.to_string())
     }
 
     pub fn instances(&self) -> &[ProviderInstance] {

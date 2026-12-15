@@ -3,11 +3,11 @@
 
 //! Semantic UI-density tokens used by shared controls and feature views.
 //!
-//! [`Palette`] already carries a raw `density` multiplier (T20-007). This module
+//! [`Palette`] already carries a raw `density` multiplier. This module
 //! exposes named accessors for density-adjusted layout dimensions, so feature
 //! renderers can use them instead of hardcoded pixel values.
 //!
-//! Rule (§10.3): only *rows, gaps and hit targets* scale with density. Hairline
+//! Rule: only *rows, gaps and hit targets* scale with density. Hairline
 //! borders and focus indicators stay 1–2 logical pixels at every density.
 
 use gpui::{px, Pixels};
@@ -38,16 +38,6 @@ impl Density {
 
     // ── scaled: rows / gaps / hit targets ────────────────────────────────────
 
-    /// Outer padding of the status bar row.
-    pub fn status_bar_padding(&self) -> Pixels {
-        self.s(4.0)
-    }
-
-    /// Height of an interactive status-bar / toolbar control.
-    pub fn control_height(&self) -> Pixels {
-        self.s(28.0)
-    }
-
     /// Height of one flat tree row (Explorer entry, Git change row).
     pub fn tree_row_height(&self) -> Pixels {
         self.s(28.0)
@@ -63,11 +53,6 @@ impl Density {
         self.s(4.0)
     }
 
-    /// Height of a panel-owned tab bar / header strip.
-    pub fn panel_header_height(&self) -> Pixels {
-        self.s(40.0)
-    }
-
     /// Height of a pane bar (the header of a tiled pane).
     pub fn pane_bar_height(&self) -> Pixels {
         self.s(32.0)
@@ -80,18 +65,11 @@ impl Density {
         px(40.0)
     }
 
-    /// Height of the workspace statusbar (`--statusbar-height`).
-    pub fn statusbar_height(&self) -> Pixels {
-        self.s(28.0)
-    }
-
     /// Invisible drag hit target overlaid on a dock boundary. Scales so it
     /// stays comfortably grabbable at higher densities.
     pub fn dock_resize_hit_target(&self) -> Pixels {
         self.s(6.0)
     }
-
-    // ── fixed: hairlines / focus indicators (never scale, §10.3) ─────────────
 
     /// A structural hairline border.
     pub fn hairline(&self) -> Pixels {

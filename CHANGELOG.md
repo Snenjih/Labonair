@@ -20,8 +20,8 @@ versions follow [SemVer](https://semver.org/).
   glyph is kept — the hosts panel reuses it for the "pin to top" marker.
 
 ### Added
-- **Power-user platform.** Added a public automation event catalog, opt-in same-user Unix control protocol, headless `labonair` CLI with offline settings validation, and a confirmed palette action for linking the bundled executable into a user-owned PATH directory. Luau `init.lua` supports transactional settings/keymaps, palette actions, catalog events, cancellable timers, a safe-mode recovery command, `lab.invoke`, argv-only `lab.exec`, and bounded `lab.fs` helpers. Pane/tab handles and Space listing are available; UI prompts, function-valued bindings, dynamic status items, and layout construction are deferred by ADR 0048; see [CLI](docs/cli.md) and [scripting](docs/scripting.md).
-- **Agent and program resume support.** Added authenticated OSC 7577 reporting for local PTYs, private detached-host report records, trust evaluation, `labonair resume` inspection/reporting and `resume wrap`, plus managed Claude Code/Codex skill setup. Safe restore launch, app-host report lifecycle, full record management, and agent hooks remain deferred by ADR 0044; later power-user settings and Lua extensions are deferred by ADR 0046.
+- **Power-user platform.** Added a public automation event catalog, opt-in same-user Unix control protocol, headless `labonair` CLI with offline settings validation, and a confirmed palette action for linking the bundled executable into a user-owned PATH directory. Luau `init.lua` supports transactional settings/keymaps, palette actions, catalog events, cancellable timers, a safe-mode recovery command, `lab.invoke`, argv-only `lab.exec`, and bounded `lab.fs` helpers. Pane/tab handles and Space listing are available; UI prompts, function-valued bindings, dynamic status items, and layout construction are deferred by ADR 0012; see [CLI](docs/automation.md) and [scripting](docs/scripting.md).
+- **Agent and program resume support.** Added authenticated OSC 7577 reporting for local PTYs, private detached-host report records, trust evaluation, `labonair resume` inspection/reporting and `resume wrap`, plus managed Claude Code/Codex skill setup. Safe restore launch, app-host report lifecycle, full record management, and agent hooks remain deferred by ADR 0013; later power-user settings and Lua extensions are deferred by `docs/ideas/power-user-deferred.md`.
 - **DiffView rewrite.** The workspace diff is now one scrolling
   multi-file document instead of a one-file rail: per-file headers (fold,
   stage checkbox, file icon, name, directory, `+N −M`, open file), line-number
@@ -31,8 +31,7 @@ versions follow [SemVer](https://semver.org/).
   Unstage All, Commit, and a Unified / Split switch. Split pads aligned rows,
   falls back to unified below `editorMinimumSplitDiffWidth` columns, and the
   choice persists as `editorDiffViewStyle` (new settings, shown in Settings ›
-  Editor). The presentation model is `labonair_editor::diff_document`;
-  the behavior spec is `docs/parity/diff-view-spec.md`.
+  Editor). The presentation model is `labonair_editor::diff_document`.
 - **SFTP browser rework.**
   - Each pane now shows a `LOCAL` / `REMOTE · <host>` label with a live item
     count, a two-row toolbar (up · address · search · refresh · hidden ·
