@@ -37,52 +37,48 @@ impl Agent {
         }
     }
 
-    /// Like [`Agent::detect`], plus the node-wrapped case: an npm-installed
-    /// `claude` runs as `node`/`bun`, so the OS process name is the runtime and
-    /// only the OSC title (`✳ Claude Code`, spinner variants) identifies it.
+    /// Like [`Agent::detect`], plus node-wrapped Claude Code and interactive
+    /// agent shells identified by their OSC title.
     pub fn detect_process(process_name: &str, title: &str) -> Option<Self> {
-        Self::detect(process_name).or_else(|| {
-            matches!(
-                normalize_process_name(process_name).as_str(),
-                "node" | "bun" | "deno"
-            )
-            .then(|| Self::detect_screen(title, &[]))
-            .flatten()
-            .filter(|a| *a == Self::ClaudeCode)
+        let name = normalize_process_name(process_name);
+        Self::detect(&name).or_else(|| match name.as_str() {
+            "node" | "bun" | "deno" => Self::detect_title(title),
+            "zsh" | "bash" | "fish" | "sh" | "dash" | "nu" | "pwsh" | "elvish" | "xonsh"
+            | "tcsh" | "csh" | "ksh" => Self::detect_title(title),
+            _ => None,
         })
     }
 
-    /// Recognise an agent from the screen alone (OSC title + visible tail), for
-    /// SSH panes where no foreground process is available.
+    /// Identify an agent from a title when the foreground process is not useful.
+    pub fn detect_title(title: &str) -> Option<Self> {
+        detect_claude_title(title).or_else(|| {
+            let title = title
+                .trim_start_matches(|c: char| !c.is_alphanumeric())
+                .trim()
+                .to_ascii_lowercase();
+            [
+                ("opencode", Self::OpenCode),
+                ("openai codex", Self::Codex),
+                ("codex", Self::Codex),
+            ]
+            .into_iter()
+            .find_map(|(name, agent)| title_has_name_and_version(&title, name).then_some(agent))
+        })
+    }
+
+    /// Recognise an agent from the screen alone when no foreground process is
+    /// available. Local panes use their title; SSH panes may also use the tail.
     // ponytail: banner/title text match only; a stale banner left on screen
     // after the agent exited still matches. Upgrade: remote `ps` over a side
     // channel if that proves noisy.
     pub fn detect_screen(title: &str, tail: &[String]) -> Option<Self> {
-        let title = title
-            .trim_start_matches(|c: char| !c.is_alphanumeric())
-            .to_lowercase();
-        let from = |text: &str| {
-            if text.starts_with("claude code") || text.contains("welcome to claude code") {
-                Some(Self::ClaudeCode)
-            } else if text.starts_with("opencode") {
-                Some(Self::OpenCode)
-            } else if text.starts_with("codex") || text.contains("openai codex") {
-                Some(Self::Codex)
-            } else {
-                None
-            }
-        };
-        from(&title).or_else(|| {
+        let title_agent = Self::detect_title(title);
+        title_agent.or_else(|| {
             tail.iter()
                 .rev()
                 .filter(|l| !l.trim().is_empty())
                 .take(30)
-                .find_map(|l| {
-                    from(
-                        l.to_lowercase()
-                            .trim_start_matches(|c: char| !c.is_alphanumeric()),
-                    )
-                })
+                .find_map(|line| detect_screen_line(line))
         })
     }
 
@@ -104,6 +100,61 @@ impl Agent {
             Self::OpenCode => "OpenCode",
         }
     }
+}
+
+fn detect_screen_line(line: &str) -> Option<Agent> {
+    let line = line
+        .trim_start_matches(|c: char| !c.is_alphanumeric())
+        .trim()
+        .to_ascii_lowercase();
+    if line == "welcome to claude code" {
+        return Some(Agent::ClaudeCode);
+    }
+    Agent::detect_title(line.strip_prefix("welcome to ").unwrap_or(&line))
+}
+
+fn title_has_name_and_version(title: &str, name: &str) -> bool {
+    if title == name {
+        return true;
+    }
+    let Some(suffix) = title.strip_prefix(name) else {
+        return false;
+    };
+    let suffix = suffix
+        .strip_prefix(" v")
+        .or_else(|| suffix.strip_prefix(" (v").and_then(|v| v.strip_suffix(')')));
+    suffix.is_some_and(|version| {
+        !version.is_empty()
+            && version
+                .split('.')
+                .all(|part| !part.is_empty() && part.chars().all(|c| c.is_ascii_digit()))
+    })
+}
+
+fn detect_claude_title(title: &str) -> Option<Agent> {
+    let title = title.trim();
+    let mut chars = title.chars();
+    let first = chars.next()?;
+    let marked = matches!(first, '\u{2733}' | '*') || ('\u{2800}'..='\u{28ff}').contains(&first);
+    let display = if marked {
+        chars.as_str().trim_start()
+    } else {
+        title
+    }
+    .to_ascii_lowercase();
+    let version = |version: &str| {
+        !version.is_empty()
+            && version
+                .split('.')
+                .all(|part| !part.is_empty() && part.chars().all(|c| c.is_ascii_digit()))
+    };
+    (marked && display == "claude code"
+        || display.strip_prefix("claude code v").is_some_and(version)
+        || display
+            .strip_prefix("claude code (v")
+            .and_then(|v| v.strip_suffix(')'))
+            .is_some_and(version))
+    .then_some(Agent::ClaudeCode)
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -229,6 +280,11 @@ mod tests {
         assert_eq!(Agent::detect_process("node", "server.js"), None);
         assert_eq!(Agent::detect_process("vim", "Claude Code"), None);
         assert_eq!(
+            Agent::detect_process("zsh", "✳ Claude Code v2.1.345"),
+            Some(Agent::ClaudeCode)
+        );
+        assert_eq!(Agent::detect_process("zsh", "~/Claude Code project"), None);
+        assert_eq!(
             Agent::detect("/opt/bin/Claude-2.1.0"),
             Some(Agent::ClaudeCode)
         );
@@ -250,6 +306,19 @@ mod tests {
             Some(Agent::Codex)
         );
         assert_eq!(Agent::detect_screen("opencode", &[]), Some(Agent::OpenCode));
+        assert_eq!(
+            Agent::detect_screen("OpenAI Codex (v0.1)", &[]),
+            Some(Agent::Codex)
+        );
+        assert_eq!(Agent::detect_screen("~/Claude Code project", &[]), None);
+        assert_eq!(
+            Agent::detect_screen("", &tail(&["Welcome to Claude Code"])),
+            Some(Agent::ClaudeCode)
+        );
+        assert_eq!(
+            Agent::detect_screen("", &tail(&["~/Claude Code project %"])),
+            None
+        );
         assert_eq!(
             Agent::detect_screen("me@host: ~/claude-notes", &tail(&["$ ls"])),
             None

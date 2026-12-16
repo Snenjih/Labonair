@@ -6,9 +6,9 @@
 use std::rc::Rc;
 
 use gpui::{
-    div, prelude::FluentBuilder, px, AnyElement, App, Div, ElementId, FontWeight, Hsla,
-    InteractiveElement, IntoElement, ParentElement, SharedString, Stateful,
-    StatefulInteractiveElement, Styled, Window,
+    div, linear_color_stop, linear_gradient, prelude::FluentBuilder, px, AnyElement, App, Div,
+    ElementId, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, SharedString,
+    Stateful, StatefulInteractiveElement, Styled, Window,
 };
 
 use crate::animation::{state_fill, MotionExt};
@@ -82,15 +82,10 @@ impl TabShape {
     }
 }
 
-/// Unscaled (pre-`Palette::space`) metrics of a horizontal floating tab.
+/// Unscaled (pre-`Palette::space`) metrics of a floating tab.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TabMetrics {
     pub height: f32,
-    pub pad_x: f32,
-    /// Gap between a tab's own icon / title / badges.
-    pub inner_gap: f32,
-    /// Gap between tabs.
-    pub strip_gap: f32,
 }
 
 impl TabDensity {
@@ -98,16 +93,8 @@ impl TabDensity {
         match self {
             Self::Comfortable => TabMetrics {
                 height: FLOATING_PILL_HEIGHT,
-                pad_x: 10.0,
-                inner_gap: 6.0,
-                strip_gap: FLOATING_GAP_H,
             },
-            Self::Compact => TabMetrics {
-                height: 22.0,
-                pad_x: 6.0,
-                inner_gap: 4.0,
-                strip_gap: 0.0,
-            },
+            Self::Compact => TabMetrics { height: 22.0 },
         }
     }
 }
@@ -345,7 +332,10 @@ impl TabItemBuilder {
         // Horizontal floating tabs are compact rounded blocks.
         let pill = floating && horizontal;
         let m = density.metrics();
-        let pill_radius = px(shape.radius(m.height, palette.radius.md));
+        let pill_radius = px(shape.radius(
+            if pill { FLOATING_PILL_HEIGHT } else { m.height },
+            palette.radius.md,
+        ));
         let mut row = div()
             .id(id.clone())
             .group("tab_item")
@@ -355,12 +345,14 @@ impl TabItemBuilder {
             .gap(palette.space(if horizontal && !floating {
                 8.0
             } else if pill {
-                m.inner_gap
+                9.0
             } else {
                 6.0
             }))
             .h(palette.space(if horizontal && !floating {
                 40.0
+            } else if pill {
+                FLOATING_PILL_HEIGHT
             } else if horizontal || floating {
                 m.height
             } else {
@@ -368,8 +360,8 @@ impl TabItemBuilder {
             }))
             .px(palette.space(if horizontal && !floating {
                 12.0
-            } else if floating && horizontal {
-                m.pad_x
+            } else if pill {
+                0.0
             } else {
                 8.0
             }))
@@ -381,6 +373,12 @@ impl TabItemBuilder {
                 px(palette.radius.md)
             })
             .text_size(palette.control_space(if horizontal && !floating { 13.0 } else { 12.0 }))
+            .when(pill, |row| {
+                row.pl(palette.space(6.0))
+                    .pr(palette.space(10.0))
+                    .text_size(palette.control_space(13.5))
+                    .line_height(palette.control_space(18.0))
+            })
             .text_color(if selected { palette.fg } else { palette.muted })
             .when(layout == TabLayout::Vertical, |row| {
                 row.w_full().flex_shrink_0()
@@ -388,7 +386,14 @@ impl TabItemBuilder {
             // Ciel `EditorTabs variant="flat"`: borderless; the active tab is a
             // fill, never an underline or accent tint.
             .when(horizontal, |row| {
-                row.relative().flex_shrink_0().max_w(palette.space(240.0))
+                row.relative()
+                    .when(pill, |row| {
+                        row.flex_auto()
+                            .flex_basis(palette.space(120.0))
+                            .min_w(palette.space(64.0))
+                            .max_w(palette.space(214.0))
+                    })
+                    .when(!pill, |row| row.flex_shrink_0().max_w(palette.space(240.0)))
             })
             // Floating blocks keep a constant 1px border so focus never shifts
             // layout.
@@ -396,7 +401,10 @@ impl TabItemBuilder {
                 row.border_1().border_color(gpui::transparent_black())
             })
             .relative()
-            .when(selected, |row| row.font_weight(FontWeight::SEMIBOLD))
+            .when(selected && !pill, |row| {
+                row.font_weight(FontWeight::SEMIBOLD)
+            })
+            .when(pill, |row| row.font_weight(FontWeight::MEDIUM))
             // Hover stays under the selected layer so a click on a hovered tab
             // blends into the selection instead of dipping to the bar colour.
             .when(!disabled, |row| {
@@ -445,7 +453,7 @@ impl TabItemBuilder {
         };
 
         if !leading_icons.is_empty() {
-            row = row.child(tab_icon_stack(&leading_icons));
+            row = row.child(tab_icon_stack(&leading_icons, palette));
         } else if let Some(icon) = leading {
             row = row.child(
                 div().flex_shrink_0().child(
@@ -456,17 +464,40 @@ impl TabItemBuilder {
         }
 
         let title = label_content.unwrap_or_else(|| {
+            let surface = if selected {
+                palette.tab_active
+            } else {
+                palette.toolbar_bg
+            };
+            let fade = |color: Hsla| {
+                linear_gradient(
+                    90.0,
+                    linear_color_stop(Hsla { a: 0.0, ..color }, 0.0),
+                    linear_color_stop(color, 1.0),
+                )
+            };
             div()
+                .relative()
                 .flex_1()
                 .min_w_0()
                 .overflow_hidden()
                 .whitespace_nowrap()
-                .text_ellipsis()
+                .h(palette.control_space(18.0))
                 .when(layout == TabLayout::Horizontal, |title| {
-                    title.max_w(palette.space(180.0))
+                    title.max_w(palette.space(214.0))
                 })
                 .when(peek, |title| title.italic())
                 .child(label)
+                .child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .right_0()
+                        .bottom_0()
+                        .w(px(30.0))
+                        .bg(fade(surface))
+                        .group_hover("tab_item", |style| style.bg(fade(palette.hover))),
+                )
                 .into_any_element()
         });
         row = row.child(title);
@@ -501,9 +532,12 @@ impl TabItemBuilder {
             )
             .variant(ButtonVariant::Subtle)
             .size(ButtonSize::IconXs)
+            .icon_size(12.0)
             .shape(IconButtonShape::Square)
             .tooltip("Close tab")
             .render()
+            .w(px(18.0))
+            .h(px(18.0))
             // The tab hovers to `float.hover` and the X's own hover overlay
             // stacks on it, so it reads as its own target without a second
             // `.hover` (GPUI asserts a style is set once).
@@ -576,42 +610,40 @@ impl TabItemBuilder {
 
 /// Height of a horizontal floating pill (the tab block).
 const FLOATING_PILL_HEIGHT: f32 = 28.0;
+const FLOATING_STRIP_HEIGHT: f32 = 32.0;
+const FLOATING_STRIP_PADDING: f32 = 2.0;
+const FLOATING_STRIP_RADIUS: f32 = 16.0;
 /// Padding around the blocks of a vertical floating strip.
 const FLOATING_BAR_PADDING: f32 = 6.0;
 /// Gap between floating blocks: horizontal and vertical strips.
 const FLOATING_GAP_H: f32 = 2.0;
 const FLOATING_GAP_V: f32 = 2.0;
+const FLOATING_GROUP_GAP_V: f32 = 8.0;
 /// Extra space that replaces the pinned/unpinned divider of the classic strip.
-const FLOATING_GROUP_GAP: f32 = 8.0;
+const FLOATING_GROUP_GAP: f32 = 9.0;
 /// Thickness of the drop-insertion marker.
 const DROP_MARKER_THICKNESS: f32 = 2.0;
 
-/// The container for [`TabStyle::Floating`] blocks: a transparent horizontal
-/// row with 2px gaps, or a vertical column with 6px padding and 2px gaps.
+/// The container for [`TabStyle::Floating`] blocks: a 32px horizontal pill
+/// with 2px padding and gaps, or a vertical column with 6px padding and 2px gaps.
 /// The caller adds the tab blocks, and [`tab_group_gap`] between groups.
 pub fn floating_tab_strip(
     id: impl Into<ElementId>,
     c: Palette,
     layout: TabLayout,
 ) -> Stateful<Div> {
-    floating_tab_strip_styled(id, c, layout, TabDensity::default())
-}
-
-/// [`floating_tab_strip`] with an explicit density.
-pub fn floating_tab_strip_styled(
-    id: impl Into<ElementId>,
-    c: Palette,
-    layout: TabLayout,
-    density: TabDensity,
-) -> Stateful<Div> {
-    let m = density.metrics();
     let strip = div().id(id).flex().flex_shrink_0();
     match layout {
         TabLayout::Horizontal => strip
             .flex_row()
             .items_center()
-            .h(c.space(m.height))
-            .gap(c.space(m.strip_gap)),
+            .h(c.space(FLOATING_STRIP_HEIGHT))
+            .p(c.space(FLOATING_STRIP_PADDING))
+            .rounded(px(FLOATING_STRIP_RADIUS))
+            .border(px(0.5))
+            .border_color(c.line_subtle)
+            .bg(c.toolbar_bg)
+            .gap(c.space(FLOATING_GAP_H)),
         TabLayout::Vertical => strip
             .flex_col()
             .w_full()
@@ -620,13 +652,21 @@ pub fn floating_tab_strip_styled(
     }
 }
 
-/// A spacer that separates tab groups (for example pinned from unpinned) in a
-/// floating strip, in place of the classic 1px divider.
+/// A separator between tab groups (for example pinned from unpinned).
 pub fn tab_group_gap(c: Palette, layout: TabLayout) -> Div {
-    let gap = div().flex_shrink_0();
     match layout {
-        TabLayout::Horizontal => gap.w(c.space(FLOATING_GROUP_GAP)).h_full(),
-        TabLayout::Vertical => gap.h(c.space(FLOATING_GROUP_GAP)).w_full(),
+        TabLayout::Horizontal => div()
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .justify_center()
+            .w(c.space(FLOATING_GROUP_GAP))
+            .h_full()
+            .child(div().w(px(1.0)).h(px(16.0)).bg(c.line_subtle)),
+        TabLayout::Vertical => div()
+            .flex_shrink_0()
+            .h(c.space(FLOATING_GROUP_GAP_V))
+            .w_full(),
     }
 }
 
@@ -726,8 +766,8 @@ mod density_tests {
             TabDensity::Compact.metrics(),
             TabDensity::Comfortable.metrics(),
         );
-        assert!(c.height < d.height && c.pad_x < d.pad_x && c.strip_gap < d.strip_gap);
-        assert_eq!((d.height, d.pad_x, d.strip_gap), (28.0, 10.0, 2.0));
+        assert!(c.height < d.height);
+        assert_eq!(d.height, 28.0);
         assert_eq!(TabShape::Round.radius(28.0, 6.0), 14.0);
         assert_eq!(TabShape::Soft.radius(28.0, 6.0), 6.0);
     }

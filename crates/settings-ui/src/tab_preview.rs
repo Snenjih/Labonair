@@ -8,8 +8,7 @@
 use gpui::{div, px, App, IntoElement, ParentElement, SharedString, Styled};
 use labonair_settings::{Settings as _, ThemeSettings};
 use labonair_ui_kit::{
-    floating_tab_strip_styled, tab_item, Palette, TabDensity, TabIcon, TabLayout, TabShape,
-    TabStyle,
+    floating_tab_strip, tab_item, Palette, TabDensity, TabIcon, TabLayout, TabShape, TabStyle,
 };
 
 const SAMPLE_ICON: TabIcon = TabIcon("tabs/terminal.svg");
@@ -31,7 +30,7 @@ pub(crate) fn render(c: Palette, cx: &App) -> gpui::AnyElement {
             .leading_icons(vec![SAMPLE_ICON; count])
             .selected(selected)
     };
-    let strip = floating_tab_strip_styled("tab-preview-strip", c, TabLayout::Horizontal, density)
+    let strip = floating_tab_strip("tab-preview-strip", c, TabLayout::Horizontal)
         .w_full()
         .children([
             tab("tab-preview-a", "Feature work", true).render(),

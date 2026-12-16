@@ -20,7 +20,9 @@ use labonair_terminal::agent::Agent;
 use labonair_terminal::resume::normalize_process_name;
 use labonair_ui_kit::TabIcon;
 
+use crate::pane::PaneId;
 use crate::pane_kind::PaneKind;
+use crate::Workspace;
 
 /// Priority class of a rule, lowest first.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
@@ -52,6 +54,71 @@ pub struct TabIconQuery {
     pub ssh: Option<SshLink>,
     /// The local shell exited with a non-zero status.
     pub failed: bool,
+}
+
+fn pane_icon_order(active: Option<PaneId>, recency: &[PaneId], leaves: &[PaneId]) -> Vec<PaneId> {
+    let mut order = Vec::with_capacity(leaves.len());
+    if let Some(active) = active.filter(|pane| leaves.contains(pane)) {
+        order.push(active);
+    }
+    for pane in recency.iter().chain(leaves) {
+        if leaves.contains(pane) && !order.contains(pane) {
+            order.push(*pane);
+        }
+    }
+    order
+}
+
+fn open_pane_after(order: &mut Vec<PaneId>, active: PaneId, pane: PaneId) {
+    order.retain(|existing| *existing != pane);
+    let index = order
+        .iter()
+        .position(|existing| *existing == active)
+        .map_or(0, |index| index + 1);
+    order.insert(index, pane);
+}
+
+fn focus_pane(order: &mut Vec<PaneId>, pane: PaneId) {
+    order.retain(|existing| *existing != pane);
+    order.insert(0, pane);
+}
+
+impl Workspace {
+    pub(crate) fn tab_pane_icon_order(&self, tab: u64, panes: &[PaneId]) -> Vec<PaneId> {
+        let recency = self
+            .pane_icon_recency
+            .get(&tab)
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        pane_icon_order(Some(self.focused_pane(tab)), recency, panes)
+    }
+
+    pub(crate) fn record_pane_icon_focus(&mut self, tab: u64, pane: PaneId) {
+        let panes = self.tab_pane_ids(tab);
+        if !panes.contains(&pane) {
+            return;
+        }
+        let mut order = self.tab_pane_icon_order(tab, &panes);
+        focus_pane(&mut order, pane);
+        self.pane_icon_recency.insert(tab, order);
+    }
+
+    pub(crate) fn record_pane_icon_open(&mut self, tab: u64, pane: PaneId) {
+        let panes = self.tab_pane_ids(tab);
+        let active = self.focused_pane(tab);
+        let mut order = self.tab_pane_icon_order(tab, &panes);
+        if panes.contains(&pane) {
+            open_pane_after(&mut order, active, pane);
+            self.pane_icon_recency.insert(tab, order);
+        }
+    }
+
+    pub(crate) fn record_pane_icon_close(&mut self, tab: u64, pane: PaneId) {
+        let panes = self.tab_pane_ids(tab);
+        let mut order = self.tab_pane_icon_order(tab, &panes);
+        order.retain(|existing| *existing != pane);
+        self.pane_icon_recency.insert(tab, order);
+    }
 }
 
 impl TabIconQuery {
@@ -458,6 +525,20 @@ mod tests {
     }
 
     #[test]
+    fn every_supported_agent_has_its_own_icon() {
+        for (agent, expected) in [
+            (Agent::ClaudeCode, "tabs/agent-claude.svg"),
+            (Agent::Codex, "tabs/agent-codex.svg"),
+            (Agent::Pi, "tabs/agent-pi.svg"),
+            (Agent::OpenCode, "tabs/agent-opencode.svg"),
+        ] {
+            let mut query = TabIconQuery::new(PaneKind::Terminal);
+            query.agent = Some(agent);
+            assert_eq!(icon(&query), expected, "{agent:?}");
+        }
+    }
+
+    #[test]
     fn shells_are_no_activity_and_unknown_programs_are_stable() {
         let q = |p| TabIconQuery::new(PaneKind::Terminal).with_process(p);
         assert_eq!(icon(&q("-zsh")), "tabs/terminal.svg");
@@ -499,5 +580,31 @@ mod tests {
         );
         let q = TabIconQuery::new(PaneKind::Terminal).with_process("node");
         assert_eq!(registry.resolve(&q).path(), "tabs/vite.svg");
+    }
+
+    #[test]
+    fn pane_icon_order_uses_focus_then_mru_before_visual_order() {
+        assert_eq!(
+            pane_icon_order(Some(3), &[3, 1, 2], &[1, 2, 3, 4]),
+            [3, 1, 2, 4]
+        );
+    }
+
+    #[test]
+    fn opening_and_focusing_panes_updates_the_mru_order() {
+        let mut order = vec![1, 2];
+        open_pane_after(&mut order, 1, 3);
+        assert_eq!(order, [1, 3, 2]);
+
+        focus_pane(&mut order, 2);
+        assert_eq!(order, [2, 1, 3]);
+    }
+
+    #[test]
+    fn pane_icon_order_prunes_closed_panes_and_duplicates() {
+        assert_eq!(
+            pane_icon_order(Some(2), &[2, 1, 1, 8], &[1, 2, 3]),
+            [2, 1, 3]
+        );
     }
 }

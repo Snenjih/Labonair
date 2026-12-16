@@ -454,7 +454,7 @@ impl PaneBar {
                     .when(drag_handle.is_some(), |icon| {
                         icon.group_hover(handle_group.clone(), |style| style.opacity(0.0))
                     })
-                    .child(tab_icon(icon)),
+                    .child(tab_icon(icon, c)),
             )
             .when(drag_handle.is_some(), |glyph| {
                 glyph.child(

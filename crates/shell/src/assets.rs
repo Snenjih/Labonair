@@ -109,6 +109,18 @@ mod tests {
         }
     }
 
+    #[test]
+    fn every_tab_icon_uses_a_24px_view_box() {
+        for path in EmbeddedAssets::iter().filter(|path| path.starts_with("tabs/")) {
+            let data = Assets.load(path.as_ref()).unwrap().unwrap();
+            let svg = std::str::from_utf8(&data).expect("tab icon is UTF-8");
+            assert!(
+                svg.contains("viewBox=\"0 0 24 24\""),
+                "tab icon does not use a 24 px viewBox: {path}"
+            );
+        }
+    }
+
     /// No dangling UI SVG: every top-level `icons/*.svg` maps back to an
     /// `IconName` variant; nested icon-theme assets are excluded.
     #[test]

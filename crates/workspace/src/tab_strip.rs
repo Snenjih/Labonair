@@ -19,10 +19,10 @@ use gpui::{
 use labonair_commands_core::{CommandId, CommandTarget};
 use labonair_settings::{Settings as _, WorkspaceSettings};
 use labonair_ui_kit::{
-    context_menu_with_exit, divider, floating_tab_strip_styled, icon_button_builder,
-    tab_drop_marker, tab_group_gap, tab_item, Axis, ButtonSize, Density, IconButtonShape, IconName,
-    MenuItem, MotionExt, Palette, PaneLayoutStyle, SubmenuHoverSource, TabDensity, TabDropSide,
-    TabIcon, TabLayout, TabShape, TabStyle, Tooltip,
+    context_menu_with_exit, divider, floating_tab_strip, icon_button_builder, tab_drop_marker,
+    tab_group_gap, tab_item, Axis, ButtonSize, Density, IconButtonShape, IconName, MenuItem,
+    MotionExt, Palette, PaneLayoutStyle, SubmenuHoverSource, TabDensity, TabDropSide, TabIcon,
+    TabLayout, TabShape, TabStyle, Tooltip,
 };
 
 use crate::agent_access::GrantChange;
@@ -173,11 +173,7 @@ impl Workspace {
     pub(crate) fn pane_icon(&self, pane: PaneId, cx: &App) -> TabIcon {
         let mut query = TabIconQuery::new(self.pane_kind(pane, cx));
         if query.kind == PaneKind::Terminal {
-            query.agent = self
-                .panes
-                .record(pane)
-                .and_then(|r| r.agent.as_ref())
-                .map(|a| a.agent);
+            query.agent = self.panes.record(pane).and_then(|r| r.agent_icon);
             if let Some(process) = self
                 .panes
                 .record(pane)
@@ -214,20 +210,14 @@ impl Workspace {
         self.panes.ssh(pane).map(|t| t.host_id.clone())
     }
 
-    /// Icons of a tab: the focused pane in front, the rest behind in visual
-    /// order. A tab without panes falls back to its kind.
+    /// Icons of a tab: the focused pane in front, then the remaining panes by
+    /// recent focus and open order. A tab without panes falls back to its kind.
     pub(crate) fn tab_icons(&self, tab: &Tab, panes: &[PaneId], cx: &App) -> Vec<TabIcon> {
         if panes.is_empty() {
             return vec![unloaded_tab_icon(tab.kind, tab.data.host_id.is_some(), cx)];
         }
-        let front = self
-            .layouts
-            .get(&tab.id)
-            .and_then(|l| l.active)
-            .filter(|a| panes.contains(a))
-            .unwrap_or(panes[0]);
-        std::iter::once(front)
-            .chain(panes.iter().copied().filter(|p| *p != front))
+        self.tab_pane_icon_order(tab.id, panes)
+            .into_iter()
             .take(labonair_ui_kit::MAX_STACKED_ICONS)
             .map(|p| self.pane_icon(p, cx))
             .collect()
@@ -439,7 +429,10 @@ impl Workspace {
             // Basis 0 + equal grow = equal widths; the floor keeps a crowded
             // strip scrolling instead of crushing titles.
             .when(fill, |row| {
-                row.flex_1().flex_shrink().min_w(px(80.0)).max_w_full()
+                row.flex_1()
+                    .flex_shrink()
+                    .min_w(px(64.0))
+                    .max_w(c.space(214.0))
             })
             .when(!renaming && display.pane_count < 2, |row| {
                 let tooltip = display.tooltip.clone();
@@ -745,7 +738,6 @@ impl Workspace {
 
         let fill_tabs = labonair_settings::ThemeSettings::try_get(cx)
             .is_some_and(|settings| settings.tab_fill_space());
-        let (density, _) = tab_look(cx);
         div()
             .flex()
             .items_center()
@@ -766,7 +758,7 @@ impl Workspace {
             .when(show_nav_history_buttons, |bar| bar.child(history.h_full()))
             .when(show_tab_bar_buttons, |bar| bar.child(spaces_trigger))
             .child(
-                floating_tab_strip_styled("tab-strip", c, TabLayout::Horizontal, density)
+                floating_tab_strip("tab-strip", c, TabLayout::Horizontal)
                     // Shrinkable and scrollable, unlike the kit default.
                     .flex_shrink()
                     .min_w_0()
@@ -901,29 +893,24 @@ impl Workspace {
                 this.drop_pane_on_strip(dragged, window, cx);
             }))
             .child(
-                floating_tab_strip_styled(
-                    "sidebar-tab-list",
-                    c,
-                    TabLayout::Vertical,
-                    TabDensity::default(),
-                )
-                .when(compact_layout, |strip| strip.p(px(0.0)).gap(px(0.0)))
-                .flex_1()
-                .flex_shrink()
-                .min_h_0()
-                .overflow_y_scroll()
-                .track_scroll(&self.tab_strip.scroll_v)
-                .on_drag_move(
-                    cx.listener(|this, ev: &DragMoveEvent<DraggedTab>, _window, _cx| {
-                        this.auto_scroll_strip(true, ev.bounds, ev.event.position);
-                    }),
-                )
-                .on_drag_move(
-                    cx.listener(|this, ev: &DragMoveEvent<DraggedPane>, _window, _cx| {
-                        this.auto_scroll_strip(true, ev.bounds, ev.event.position);
-                    }),
-                )
-                .children(groups),
+                floating_tab_strip("sidebar-tab-list", c, TabLayout::Vertical)
+                    .when(compact_layout, |strip| strip.p(px(0.0)).gap(px(0.0)))
+                    .flex_1()
+                    .flex_shrink()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.tab_strip.scroll_v)
+                    .on_drag_move(cx.listener(
+                        |this, ev: &DragMoveEvent<DraggedTab>, _window, _cx| {
+                            this.auto_scroll_strip(true, ev.bounds, ev.event.position);
+                        },
+                    ))
+                    .on_drag_move(cx.listener(
+                        |this, ev: &DragMoveEvent<DraggedPane>, _window, _cx| {
+                            this.auto_scroll_strip(true, ev.bounds, ev.event.position);
+                        },
+                    ))
+                    .children(groups),
             )
             .child(self.render_sidebar_footer(cx))
             .into_any_element()

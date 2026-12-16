@@ -226,7 +226,7 @@ impl Workspace {
                     icon: self.pane_icon(pane, cx),
                 };
                 ListItem::new(("tab-hover-pane", pane), c)
-                    .leading(labonair_ui_kit::tab_icon(self.pane_icon(pane, cx)))
+                    .leading(labonair_ui_kit::tab_icon(self.pane_icon(pane, cx), c))
                     .selected(entry.active)
                     .child(
                         div()

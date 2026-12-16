@@ -70,6 +70,34 @@ pub(crate) struct AgentPane {
     tracker: Tracker,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct AgentRecognition {
+    icon: Option<Agent>,
+    status: Option<Agent>,
+}
+
+impl AgentRecognition {
+    fn new(agent: Option<Agent>, status_enabled: impl Fn(Agent) -> bool) -> Self {
+        Self {
+            icon: agent,
+            status: agent.filter(|agent| status_enabled(*agent)),
+        }
+    }
+}
+
+fn detect_agent(
+    process_name: Option<&str>,
+    title: &str,
+    is_ssh: bool,
+    screen_tail: &[String],
+) -> Option<Agent> {
+    match process_name {
+        Some(name) => Agent::detect_process(name, title),
+        None if is_ssh => Agent::detect_screen(title, screen_tail),
+        None => Agent::detect_title(title),
+    }
+}
+
 /// Status badge after the tab title: spinner / yellow "!" / blue dot.
 pub(crate) fn badge(status: AgentStatus, c: &Palette) -> AnyElement {
     match status {
@@ -151,15 +179,25 @@ impl Workspace {
                 std::mem::replace(&mut self.panes.record_mut(id).program_name, label) != label;
             // SSH panes have no foreground process: fall back to the screen.
             let is_ssh = self.panes.ssh_links().any(|t| t.pane_id == id);
-            let agent = match foreground {
-                Some(p) => Agent::detect_process(&p.name, &view.shell_title().unwrap_or_default()),
-                None if is_ssh => Agent::detect_screen(
-                    &view.shell_title().unwrap_or_default(),
-                    &view.recent_lines(30),
-                ),
-                None => None,
+            let shell_title = view.shell_title().unwrap_or_default();
+            let screen_tail = if is_ssh {
+                view.recent_lines(30)
+            } else {
+                Vec::new()
+            };
+            let detected_agent = detect_agent(
+                foreground.as_ref().map(|process| process.name.as_str()),
+                &shell_title,
+                is_ssh,
+                &screen_tail,
+            );
+            let recognition = AgentRecognition::new(detected_agent, enabled);
+            let record = self.panes.record_mut(id);
+            if record.agent_icon != recognition.icon {
+                record.agent_icon = recognition.icon;
+                changed = true;
             }
-            .filter(|a| enabled(*a));
+            let agent = recognition.status;
             let Some(agent) = agent else {
                 if let Some(previous) = self.panes.record_mut(id).agent.take() {
                     changed = true;
@@ -384,6 +422,35 @@ mod target_tests {
         assert_eq!(badge_status(all(), Some(&settings)), Some(Working));
         assert_eq!(
             badge_status([NeedsInput].into_iter(), Some(&settings)),
+            None
+        );
+    }
+
+    #[test]
+    fn disabled_status_tracking_keeps_the_agent_tab_icon() {
+        use crate::pane_kind::PaneKind;
+        use crate::tab_icons::{TabIconQuery, TabIconRegistry};
+
+        let recognition = AgentRecognition::new(Some(Agent::ClaudeCode), |_| false);
+        assert_eq!(recognition.status, None);
+
+        let mut query = TabIconQuery::new(PaneKind::Terminal);
+        query.agent = recognition.icon;
+        assert_eq!(
+            TabIconRegistry::builtin().resolve(&query).path(),
+            "tabs/agent-claude.svg"
+        );
+    }
+
+    #[test]
+    fn local_agent_title_is_recognized_without_a_foreground_process() {
+        assert_eq!(
+            detect_agent(None, "✳ Claude Code v2.1.345", false, &[]),
+            Some(Agent::ClaudeCode)
+        );
+        assert_eq!(detect_agent(Some("vim"), "Claude Code", false, &[]), None);
+        assert_eq!(
+            detect_agent(None, "~/Claude Code project", false, &[]),
             None
         );
     }

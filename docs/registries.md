@@ -74,7 +74,7 @@ Built-in themes ship with the app. The icon-theme catalog contains Labonair (`de
 
 ## Tab-icon registry
 
-`labonair-workspace` owns `TabIconRegistry`, the only mapping from a pane to its icon. Rule ids are `namespace.name` (`program.node`, `ssh.zap.lost`, `agent.codex`); duplicates and rules without artwork are errors. Tiers rank `Agent` > `Activity` > `Kind`; within a tier the last registration wins. Conditions are `IconMatch` values (`Kind`, `Agent`, `Process`, `AnyProcess`, `ShellFailed`, `Ssh`, or a `When` predicate over `TabIconQuery`). Built-ins are the default; owners add rules at startup with `TabIconRegistry::contribute`. No persistence or refresh. To add a built-in icon: a glyph entry in `scripts/gen-tab-icons.py`, re-run it, add the rule.
+`labonair-workspace` owns `TabIconRegistry`, the only mapping from a pane to its icon. Rule ids are `namespace.name` (`program.node`, `ssh.zap.lost`, `agent.codex`); duplicates and rules without artwork are errors. Tiers rank `Agent` > `Activity` > `Kind`; within a tier the last registration wins. Conditions are `IconMatch` values (`Kind`, `Agent`, `Process`, `AnyProcess`, `ShellFailed`, `Ssh`, or a `When` predicate over `TabIconQuery`). Built-ins are the default; owners add rules at startup with `TabIconRegistry::contribute`. No persistence or refresh. To add built-in artwork, add a glyph in `scripts/gen-tab-icons.py`, regenerate the assets, and add its rule. Agent marks come from the official SVGs in `scripts/tab-icon-sources/`; their sources are listed in that directory's README.
 
 ## Panel and status-item registries
 

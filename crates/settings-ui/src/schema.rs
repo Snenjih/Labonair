@@ -790,35 +790,35 @@ pub(crate) fn all_fields() -> Vec<AnyField> {
             "agentIntegrations",
             Switch,
             "Agent integrations",
-            "Detect coding agents (Claude Code, Codex, Pi, OpenCode) running in a terminal and show their icon and status on the tab."
+            "Track status and finished notifications for detected coding agents. Agent tab logos remain visible when this is off."
         ),
         field!(
             terminal.agent_integration_claude_code,
             "agentIntegrationClaudeCode",
             Switch,
             "Claude Code",
-            "Detect Claude Code in terminals."
+            "Track Claude Code status and notifications."
         ),
         field!(
             terminal.agent_integration_codex,
             "agentIntegrationCodex",
             Switch,
             "Codex",
-            "Detect Codex in terminals."
+            "Track Codex status and notifications."
         ),
         field!(
             terminal.agent_integration_pi,
             "agentIntegrationPi",
             Switch,
             "Pi",
-            "Detect Pi in terminals."
+            "Track Pi status and notifications."
         ),
         field!(
             terminal.agent_integration_open_code,
             "agentIntegrationOpenCode",
             Switch,
             "OpenCode",
-            "Detect OpenCode in terminals."
+            "Track OpenCode status and notifications."
         ),
         agent_alert_field!(
             needs_input,

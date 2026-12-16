@@ -146,11 +146,13 @@ pub use stack::{h_stack, v_stack};
 pub use state_notice::{log_excerpt, state_bar, state_screen, StateNotice};
 pub use switch::{switch, ToggleSwitch};
 pub use tab::{
-    floating_tab_strip, floating_tab_strip_styled, tab_drop_marker, tab_group_gap, tab_item,
-    TabDensity, TabDropSide, TabItemBuilder, TabLayout, TabMetrics, TabShape, TabStyle,
+    floating_tab_strip, tab_drop_marker, tab_group_gap, tab_item, TabDensity, TabDropSide,
+    TabItemBuilder, TabLayout, TabMetrics, TabShape, TabStyle,
 };
 pub use tab_icon::{
-    stack_width, tab_icon, tab_icon_stack, TabIcon, MAX_STACKED_ICONS, TAB_ICON_SIZE,
+    stack_height, stack_width, tab_icon, tab_icon_stack, TabIcon, MAX_STACKED_ICONS,
+    TAB_ICON_RIM_HEIGHT, TAB_ICON_RIM_WIDTH, TAB_ICON_STACK_HEIGHT, TAB_ICON_TILE_HEIGHT,
+    TAB_ICON_TILE_WIDTH, TAB_ICON_VIEWBOX,
 };
 pub use text_field::{
     caret, field_input, text_area_surface, text_field, text_field_surface,

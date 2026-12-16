@@ -254,6 +254,7 @@ impl Workspace {
             }
         }
         self.layouts.insert(tab, candidate);
+        self.record_pane_icon_open(tab, new_id);
         self.zoom.clear(tab);
         self.fresh_pane = Some(new_id);
         self.sync_tab_kind(tab, cx);
@@ -337,6 +338,7 @@ impl Workspace {
         if let Some(layout) = self.layouts.get_mut(&tab) {
             layout.set_active(pane);
         }
+        self.record_pane_icon_focus(tab, pane);
         // Focusing a pane other than the zoomed one (focus-move keys) ends the
         // zoom, so the active pane is always the visible one.
         if self.zoom.zoomed(tab).is_some_and(|z| z != pane) {
@@ -449,6 +451,7 @@ impl Workspace {
                 if let Some(layout) = self.layouts.get_mut(&tab) {
                     layout.set_active(preferred.unwrap_or(new_active));
                 }
+                self.record_pane_icon_close(tab, pane);
                 self.sync_tab_kind(tab, cx);
                 self.sync_tab_dirty(tab, cx);
                 let focus = self.focused_pane(tab);
@@ -514,6 +517,7 @@ impl Workspace {
         if let Some(layout) = self.layouts.get_mut(&tab) {
             layout.set_active(pane);
         }
+        self.record_pane_icon_focus(tab, pane);
         self.zoom.toggle(tab, pane);
         self.focus_pane(pane, window, cx);
         cx.notify();
@@ -570,6 +574,7 @@ impl Workspace {
                 if let Some(layout) = self.layouts.get_mut(&tab) {
                     layout.set_active(pane);
                 }
+                self.record_pane_icon_focus(tab, pane);
                 return Some(tab);
             }
         }

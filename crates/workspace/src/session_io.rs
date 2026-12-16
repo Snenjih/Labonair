@@ -283,6 +283,7 @@ impl Workspace {
                     .is_some_and(|layout| layout.set_active(*pane))
             });
         if let Some(pane) = focus {
+            self.record_pane_icon_focus(tab_id, pane);
             self.zoom.clear(tab_id);
             if Some(pane) == added_pane {
                 self.fresh_pane = Some(pane);
@@ -290,6 +291,8 @@ impl Workspace {
             if self.tabs.read(cx).active_id() == tab_id {
                 self.focus_pane(pane, window, cx);
             }
+        } else if let Some(pane) = added_pane {
+            self.record_pane_icon_open(tab_id, pane);
         }
 
         if tab.kind == PaneKind::Terminal || group.title.is_some() {

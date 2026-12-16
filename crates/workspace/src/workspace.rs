@@ -838,6 +838,8 @@ pub struct Workspace {
     /// Split-pane tree per `Workspace` tab id — survives tab switches so the
     /// layout is never lost.
     pub(crate) layouts: HashMap<u64, WorkspaceLayout>,
+    /// Window-local recency of panes for each tab's stacked icon display.
+    pub(crate) pane_icon_recency: HashMap<u64, Vec<PaneId>>,
     /// Everything each pane owns, by pane id (pane ids are process-unique).
     pub(crate) panes: Panes,
     pub(crate) agent_keep_awake: labonair_power::KeepAwakeController,
@@ -1291,6 +1293,7 @@ impl Workspace {
             theme,
             background,
             layouts: HashMap::new(),
+            pane_icon_recency: HashMap::new(),
             panes: Panes::default(),
             agent_keep_awake: labonair_power::KeepAwakeController::new(),
             agent_dock_badge: labonair_notifications::DockBadge::new(),
@@ -4446,6 +4449,7 @@ impl Workspace {
         self.zoom.clear(tab.id);
         self.pane_sync.remove(&tab.id);
         self.pane_motion.remove(&tab.id);
+        self.pane_icon_recency.remove(&tab.id);
         let panes = self
             .layouts
             .remove(&tab.id)

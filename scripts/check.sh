@@ -3,6 +3,7 @@
 # unused dependencies.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+python3 -I scripts/gen-tab-icons.py --check
 cargo fmt --check
 cargo check --workspace --all-targets
 cargo clippy --workspace --all-targets -- -D warnings

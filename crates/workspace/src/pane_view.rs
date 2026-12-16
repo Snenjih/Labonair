@@ -93,7 +93,7 @@ impl Render for PaneDragChip {
             .border_color(c.line_strong)
             .text_color(c.popover_fg)
             .text_size(labonair_ui_kit::ui_text(cx, 12.0))
-            .child(labonair_ui_kit::tab_icon(self.icon))
+            .child(labonair_ui_kit::tab_icon(self.icon, c))
             .child(self.label.clone())
     }
 }

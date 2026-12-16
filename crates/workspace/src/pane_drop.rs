@@ -719,7 +719,13 @@ impl Workspace {
                     ssh.tab_id = dst;
                 }
             }
+            if self.layouts.contains_key(&src) {
+                for pane in moved.iter().copied() {
+                    self.record_pane_icon_close(src, pane);
+                }
+            }
         }
+        self.record_pane_icon_focus(dst, focus);
         self.zoom.clear(src);
         self.zoom.clear(dst);
         self.resync_tab(dst, cx);
@@ -738,6 +744,7 @@ impl Workspace {
     fn remove_emptied_tab(&mut self, tab: u64, cx: &mut Context<Self>) {
         self.revoke_tab_grant(tab, cx);
         self.layouts.remove(&tab);
+        self.pane_icon_recency.remove(&tab);
         self.zoom.clear(tab);
         self.forget_pending_close(crate::close_commands::CloseTarget::Tab(tab));
         if self.rename_tab == Some(tab) {

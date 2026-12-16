@@ -201,8 +201,8 @@ pub struct TerminalContent {
     pub resume_rules: Option<Vec<ResumeTrustRuleContent>>,
     /// Scrollback rows the detached session host keeps per session.
     pub detached_scrollback_lines: Option<u32>,
-    /// Master switch for agent integrations: recognise a coding agent running
-    /// in a terminal (tab logo, status marker, finished notification).
+    /// Master switch for agent status tracking and finished notifications.
+    /// Recognized agent tab logos remain visible when this is off.
     pub agent_integrations: Option<bool>,
     /// Per-agent switches (only effective while `agentIntegrations` is on).
     pub agent_integration_claude_code: Option<bool>,

@@ -8,6 +8,8 @@
 
 use std::collections::BTreeMap;
 
+use labonair_terminal::agent::Agent;
+
 use gpui::Entity;
 
 use crate::agent_integration::AgentPane;
@@ -35,6 +37,8 @@ pub(crate) struct PaneRecord {
     /// Set on editor panes that are not the first pane of their document.
     pub alias: Option<EditorBinding>,
     /// Coding agent currently in the foreground.
+    pub agent_icon: Option<Agent>,
+    /// Status tracking for the detected coding agent, when enabled.
     pub agent: Option<AgentPane>,
     /// Clear name of the foreground program (pane header title).
     pub program_name: Option<&'static str>,

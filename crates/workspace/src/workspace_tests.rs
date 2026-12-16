@@ -96,6 +96,41 @@ fn closing_panes_and_tabs_releases_all_pane_state(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn stacked_tab_icons_follow_focus_recency(cx: &mut TestAppContext) {
+    let (fixture, cx) = Fixture::new(cx);
+    let tab = open_terminal(&fixture, cx);
+    let first = fixture
+        .workspace
+        .read_with(cx, |ws, _| ws.focused_pane(tab));
+
+    fixture.workspace.update_in(cx, |ws, window, cx| {
+        ws.split_focused(SplitDirection::Right, window, cx)
+    });
+    fixture.wait(cx, "the split pane", |ws, _| {
+        ws.tab_pane_ids(tab).len() == 2
+    });
+    let second = fixture
+        .workspace
+        .read_with(cx, |ws, _| ws.focused_pane(tab));
+    fixture.workspace.read_with(cx, |ws, _| {
+        assert_eq!(
+            ws.tab_pane_icon_order(tab, &ws.tab_pane_ids(tab)),
+            [second, first]
+        );
+    });
+
+    fixture
+        .workspace
+        .update_in(cx, |ws, window, cx| ws.activate_pane(first, window, cx));
+    fixture.workspace.read_with(cx, |ws, _| {
+        assert_eq!(
+            ws.tab_pane_icon_order(tab, &ws.tab_pane_ids(tab)),
+            [first, second]
+        );
+    });
+}
+
+#[gpui::test]
 fn dock_layout_saves_the_last_change_and_flushes_on_quit(cx: &mut TestAppContext) {
     let (fixture, cx) = Fixture::new(cx);
     let path = fixture.dirs.config.join(crate::layout::LAYOUT_FILE);

@@ -285,7 +285,7 @@ impl Workspace {
                     SharedString::from(format!("parked-tab-{space_id}-{idx}")),
                     c,
                 )
-                .leading(labonair_ui_kit::tab_icon(icon))
+                .leading(labonair_ui_kit::tab_icon(icon, c))
                 .child(
                     div()
                         .flex_1()
@@ -604,7 +604,7 @@ impl Workspace {
                 let display = crate::tab_strip::tab_display(tab, self, cx);
                 rows.push(
                     ListItem::new(("space-tab", tab_id), c)
-                        .leading(labonair_ui_kit::tab_icon_stack(&display.icons))
+                        .leading(labonair_ui_kit::tab_icon_stack(&display.icons, c))
                         .child(
                             div()
                                 .flex_1()

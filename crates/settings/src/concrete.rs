@@ -394,7 +394,7 @@ impl TerminalSettings {
         self.0.resume_rules.clone().unwrap_or_default()
     }
 
-    /// Whether agent integrations (tab logo/status/notification) are on.
+    /// Whether agent status tracking and notifications are on.
     pub fn agent_integrations(&self) -> bool {
         self.0.agent_integrations.unwrap_or_default()
     }

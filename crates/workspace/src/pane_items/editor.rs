@@ -155,6 +155,7 @@ impl Workspace {
             if let Some(layout) = self.layouts.get_mut(&tab) {
                 layout.set_active(pane);
             }
+            self.record_pane_icon_focus(tab, pane);
         }
         cx.notify();
     }
