@@ -45,4 +45,4 @@ pub(crate) fn set_dock_icon() {
 
 /// Non-macOS no-op — the icon comes from the platform's own packaging.
 #[cfg(not(target_os = "macos"))]
-pub fn set_dock_icon() {}
+pub(crate) fn set_dock_icon() {}

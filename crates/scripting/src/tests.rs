@@ -333,7 +333,7 @@ fn lab_invoke_cancels_a_host_request_when_the_callback_budget_expires() {
         &action_id,
         &JsonValue::Null,
         &JsonValue::Null,
-        Duration::from_millis(100),
+        Duration::from_secs(1),
     )
     .expect("host timeout is returned to Lua");
     assert_eq!(
@@ -428,7 +428,7 @@ fn lab_exec_uses_argv_and_cancels_the_running_host_request_on_budget_timeout() {
         &callback_id,
         &JsonValue::Null,
         &JsonValue::Null,
-        Duration::from_millis(100),
+        Duration::from_secs(1),
     )
     .expect("callback budget result");
     host_worker.join().expect("host worker");

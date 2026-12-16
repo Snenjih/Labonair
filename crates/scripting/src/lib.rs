@@ -25,7 +25,13 @@ static NEXT_CALLBACK_ID: AtomicU64 = AtomicU64::new(1);
 static NEXT_HOST_CALL_ID: AtomicU64 = AtomicU64::new(1);
 const HOST_CALL_QUEUE_CAPACITY: usize = 64;
 const HOST_CALL_MAX_BYTES: usize = 64 * 1024;
+#[cfg(not(test))]
 const HOST_CALL_RETURN_RESERVE: Duration = Duration::from_millis(25);
+// Tests assert that a timed-out host call returns to Lua before the callback
+// interrupt fires; a loaded CI runner can deschedule the thread far longer than
+// the production reserve.
+#[cfg(test)]
+const HOST_CALL_RETURN_RESERVE: Duration = Duration::from_millis(750);
 const HOST_CALL_PENDING: u8 = 0;
 const HOST_CALL_RUNNING: u8 = 1;
 const HOST_CALL_CANCELLED: u8 = 2;

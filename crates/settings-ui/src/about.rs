@@ -11,9 +11,9 @@ use crate::view::*;
 
 const WEBSITE: &str = "https://labonair.dev";
 const REPOSITORY: &str = "https://github.com/Snenjih/Labonair";
-const LICENSE_URL: &str = "https://github.com/Snenjih/Labonair/blob/master/LICENSE";
+const LICENSE_URL: &str = "https://github.com/Snenjih/Labonair/blob/main/LICENSE";
 const ADDITIONAL_TERMS_URL: &str =
-    "https://github.com/Snenjih/Labonair/blob/master/ADDITIONAL-TERMS.md";
+    "https://github.com/Snenjih/Labonair/blob/main/ADDITIONAL-TERMS.md";
 
 fn os_name() -> &'static str {
     match std::env::consts::OS {
@@ -207,5 +207,15 @@ impl SettingsView {
                     .child(links),
             )
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn source_links_point_at_the_default_branch() {
+        for url in [super::LICENSE_URL, super::ADDITIONAL_TERMS_URL] {
+            assert!(url.contains("/blob/main/"), "{url}");
+        }
     }
 }
