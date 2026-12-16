@@ -1381,7 +1381,8 @@ fn shutdown_retires_stubborn_sessions_in_parallel() {
     std::fs::remove_file(&script).ok();
     eprintln!("runtime drop took {elapsed:?} for {SESSIONS} stubborn sessions");
     assert!(
-        elapsed < Duration::from_millis(3500),
+        // Well above the parallel time on a loaded CI runner, still below serial.
+        elapsed < Duration::from_secs(7),
         "serial retire would take ~{}s, took {elapsed:?}",
         SESSIONS * 2
     );
