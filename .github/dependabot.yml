@@ -8,8 +8,6 @@ updates:
       day: "monday"
       time: "03:00"
     open-pull-requests-limit: 5
-    allow:
-      - dependency-type: "all"
     groups:
       production-dependencies:
         dependency-type: "production"
@@ -25,6 +23,9 @@ updates:
   # GitHub Actions
   - package-ecosystem: "github-actions"
     directory: "/"
+    ignore:
+      # Its tag is the Rust version, which is pinned by rust-toolchain.toml.
+      - dependency-name: "dtolnay/rust-toolchain"
     schedule:
       interval: "weekly"
       day: "monday"
