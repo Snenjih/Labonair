@@ -4,7 +4,11 @@ How Labonair is built into a distributable artifact. macOS is the only packaged 
 
 ## 1. Version
 
-Single source: `[workspace.package] version` in the root `Cargo.toml` (currently `1.0.0`); `crates/app` inherits it (`version.workspace = true`), and `scripts/package-macos.sh` reads it from the workspace manifest. The binary exposes it as `CARGO_PKG_VERSION`; the bundle gets `CFBundleShortVersionString` = version and `CFBundleVersion` = `git rev-list --count HEAD`. Release steps: bump the version, add a `CHANGELOG.md` section, tag `vX.Y.Z`.
+Single source: `[workspace.package] version` in the root `Cargo.toml` (currently `1.0.0`); `crates/app` inherits it (`version.workspace = true`), and `scripts/package-macos.sh` reads it from the workspace manifest. The binary exposes it as `CARGO_PKG_VERSION`; the bundle gets `CFBundleShortVersionString` = version and `CFBundleVersion` = `git rev-list --count HEAD`. Release steps:
+
+1. On a branch: bump the version, run `scripts/changelog.py prepare X.Y.Z` (collects the titles of PRs merged since the last `v*` tag), review the section, merge the PR.
+2. Tag that commit on `main` as `vX.Y.Z` and push the tag.
+3. The release workflow builds a draft release with the changelog section as its text. Download the dmg, try it, then publish the draft.
 
 ## 2. macOS build
 
@@ -18,8 +22,6 @@ scripts/package-macos.sh --target <triple>    # explicit cross-target (aarch64-/
 
 The script: builds `labonair`, `labonair-cli` (ADR 0011) and `labonair-host` (package `labonair-terminal-host`, the detached session host, ADR 0006) in release mode; creates `Labonair.app/Contents/{MacOS,Resources}`; copies the three binaries, links `Resources/bin/labonair` to the CLI, `AppIcon.icns`, `LICENSE`, `ADDITIONAL-TERMS.md`, asset/vendor license texts (`Resources/Licenses/{Fonts,GPUI,Icons}`) and a `cargo-about` generated `THIRD-PARTY-LICENSES.txt`; writes a version-substituted `Info.plist` and `PkgInfo` and lints the plist; then runs the optional steps below and always emits the update tarball and `latest.json`. Fonts and Tree-sitter grammars are compiled into the binary. `packaging/macos/Info.plist` registers the `labonair` URL scheme (Settings field links); keep it aligned with the open-URL handler in `crates/app` ([settings.md](settings.md)). Bundle identifier: `com.labonair.rust`.
 
-A universal binary is not scripted; run the two `--target` builds and `lipo -create` the binaries manually.
-
 Run the native app locally with `scripts/dev.sh` (it also builds the session server) or the absolute bundle path `target/release/bundle/macos/Labonair.app/Contents/MacOS/labonair`. Never `open -a Labonair`: the legacy Tauri app has the same display name. Visual-verification rules: [testing.md](testing.md).
 
 ## 3. Signing and notarization (conditional)
@@ -28,7 +30,7 @@ Both are optional and never block the build; without the env vars the bundle is 
 
 | Env var | Effect |
 |---|---|
-| `LABONAIR_SIGN_IDENTITY` | `codesign --force --deep --options runtime --timestamp` with `packaging/macos/Labonair.entitlements`, then verify; also signs the dmg. `"-"` = ad-hoc. |
+| `LABONAIR_SIGN_IDENTITY` | `codesign --force --deep --options runtime --timestamp` with `packaging/macos/Labonair.entitlements`, then verify; also signs the dmg. `"-"` = ad-hoc, without entitlements or hardened runtime. |
 | `LABONAIR_NOTARY_PROFILE` | With a signing identity: `xcrun notarytool submit --wait` + `stapler staple` on the dmg if `--dmg`, else on a zip of the `.app`. Profile is a keychain profile from `notarytool store-credentials`. |
 | `LABONAIR_UPDATER_KEY` / `LABONAIR_UPDATER_KEY_PASSWORD` | Path to a minisign secret key and its password; signs the update tarball (needs `minisign` on PATH). |
 
@@ -44,12 +46,11 @@ Custom minimal updater, not Sparkle; it reuses a Tauri-compatible `latest.json` 
 - Apply (`apply_macos_update`): unpack `<name>.app.tar.gz`, atomically swap the running `.app` (old bundle moved aside, rolled back on failure), `relaunch()` via `open`.
 - UI: `UpdaterView` dialog (available/downloading/ready), a "Check for Updates..." app-menu/palette entry, failures through the notification system.
 - Signing the artifact: keypair via `minisign -G`; public key goes into `UPDATE_PUBLIC_KEY`; the secret key and password are the CI secrets `LABONAIR_UPDATER_PRIVATE_KEY` / `LABONAIR_UPDATER_KEY_PASSWORD`. The script writes `latest.json` next to the artifacts with the signature inline, or an empty signature if `LABONAIR_UPDATER_KEY` is unset (the app then refuses that update). Key rotation requires shipping a build with the new public key.
-- Each script run emits a single-arch manifest (`darwin-aarch64` or `darwin-x86_64`); a manifest serving both architectures must be merged by hand before upload.
 
 ## 5. CI and release workflows
 
 - `.github/workflows/ci.yml`: macOS job runs `scripts/check.sh` (fmt, check, clippy `-D warnings`, test, `scripts/check-crate-deps.sh`); Linux job is `cargo check --workspace --all-targets`, informational.
-- `.github/workflows/release.yml`: on `v*` tags or manual dispatch, on `macos-latest`: installs `cargo-about` 0.9.3 and `minisign`, writes the updater key from secret `LABONAIR_UPDATER_PRIVATE_KEY` if present (otherwise the artifact stays unsigned), then runs `scripts/smoke-test.sh && scripts/package-macos.sh --dmg` with optional secrets `LABONAIR_SIGN_IDENTITY`, `LABONAIR_NOTARY_PROFILE`, `LABONAIR_UPDATER_KEY_PASSWORD`, and attaches `*.dmg`, `*.app.tar.gz`, `latest.json` to the release on tag pushes.
+- `.github/workflows/release.yml`: on `v*` tags, on an Apple Silicon runner: checks that the tag matches the workspace version and has a changelog section, builds with ad-hoc signing ([ADR 0020](adr/0020-release-distribution.md)), signs the update tarball with secret `LABONAIR_UPDATER_PRIVATE_KEY` (and `LABONAIR_UPDATER_KEY_PASSWORD` if the key has one), verifies that signature against `UPDATE_PUBLIC_KEY`, and attaches `*.dmg`, `*.app.tar.gz`, `latest.json` to a draft release. A manual run is a dry run that uploads the same files as a workflow artifact.
 
 ## 6. Verifying a release
 
@@ -65,7 +66,7 @@ Structure checks: bundle dir, executable, Info.plist (present, lints, version su
 | Platform | Artifact | Status |
 |---|---|---|
 | macOS Apple Silicon | `Labonair_<version>_arm64.dmg` | primary |
-| macOS Intel | `Labonair_<version>_x86_64.dmg` | via `--target` build |
+| macOS Intel | none | not supported |
 | macOS | `Labonair_<version>_<arch>.app.tar.gz`, `latest.json` | update payload and manifest |
 | Linux | none | builds from source (`cargo build --release -p labonair`; needs Vulkan loader, `libxkbcommon`, wayland/xcb, `fontconfig`, openssl dev libs); no packaging, no updater. Candidate formats AppImage/Flatpak behind a future `scripts/package-<os>.sh`. |
 | Windows | none | out of scope |
