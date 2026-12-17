@@ -104,29 +104,38 @@ pub(crate) fn created_ids() -> ResultSchema {
 }
 
 fn split_descriptor(id: CommandId) -> CommandDescriptor {
-    let (title, bindings): (&str, &[(&str, CommandContext)]) = match id {
-        command_ids::PANE_SPLIT_LEFT => {
-            ("Split Pane Left", &[("cmd-k left", CommandContext::Pane)])
-        }
+    let primary = if cfg!(target_os = "macos") {
+        "cmd-k"
+    } else {
+        "ctrl-k"
+    };
+    let (title, bindings): (&str, Vec<(String, CommandContext)>) = match id {
+        command_ids::PANE_SPLIT_LEFT => (
+            "Split Pane Left",
+            vec![(format!("{primary} h"), CommandContext::Pane)],
+        ),
         command_ids::PANE_SPLIT_RIGHT => (
             "Split Pane Right",
-            &[
-                ("cmd-\\", CommandContext::Pane),
-                ("cmd-d", CommandContext::Terminal),
+            vec![
+                (format!("{primary} l"), CommandContext::Pane),
+                ("cmd-d".to_string(), CommandContext::Terminal),
             ],
         ),
-        command_ids::PANE_SPLIT_UP => ("Split Pane Up", &[("cmd-k up", CommandContext::Pane)]),
+        command_ids::PANE_SPLIT_UP => (
+            "Split Pane Up",
+            vec![(format!("{primary} k"), CommandContext::Pane)],
+        ),
         _ => (
             "Split Pane Down",
-            &[
-                ("cmd-shift-\\", CommandContext::Pane),
-                ("cmd-shift-d", CommandContext::Terminal),
+            vec![
+                (format!("{primary} j"), CommandContext::Pane),
+                ("cmd-shift-d".to_string(), CommandContext::Terminal),
             ],
         ),
     };
     let mut descriptor = CommandDescriptor::new(id, title, "Layout").with_contexts(PANE_CONTEXTS);
     for (keystrokes, context) in bindings {
-        descriptor = descriptor.with_default_binding(*keystrokes, Some(*context));
+        descriptor = descriptor.with_default_binding(keystrokes, Some(context));
     }
     descriptor = match id {
         command_ids::PANE_SPLIT_RIGHT => descriptor.with_icon(CommandIcon::SplitRight),
@@ -146,10 +155,10 @@ fn split_descriptor(id: CommandId) -> CommandDescriptor {
 
 fn resize_descriptor(id: CommandId) -> CommandDescriptor {
     let (title, binding) = match id {
-        command_ids::PANE_RESIZE_LEFT => ("Move Divider Left", "cmd-ctrl-left"),
-        command_ids::PANE_RESIZE_RIGHT => ("Move Divider Right", "cmd-ctrl-right"),
-        command_ids::PANE_RESIZE_UP => ("Move Divider Up", "cmd-ctrl-up"),
-        _ => ("Move Divider Down", "cmd-ctrl-down"),
+        command_ids::PANE_RESIZE_LEFT => ("Move Divider Left", "ctrl-alt-shift-h"),
+        command_ids::PANE_RESIZE_RIGHT => ("Move Divider Right", "ctrl-alt-shift-l"),
+        command_ids::PANE_RESIZE_UP => ("Move Divider Up", "ctrl-alt-shift-k"),
+        _ => ("Move Divider Down", "ctrl-alt-shift-j"),
     };
     CommandDescriptor::new(id, title, "Layout")
         .with_contexts(PANE_CONTEXTS)
@@ -258,10 +267,10 @@ fn focus_cycle_descriptor(id: CommandId) -> CommandDescriptor {
 
 fn focus_direction_descriptor(id: CommandId) -> CommandDescriptor {
     let (title, binding) = match id {
-        command_ids::PANE_FOCUS_LEFT => ("Focus Pane Left", "cmd-alt-left"),
-        command_ids::PANE_FOCUS_RIGHT => ("Focus Pane Right", "cmd-alt-right"),
-        command_ids::PANE_FOCUS_UP => ("Focus Pane Up", "cmd-alt-up"),
-        _ => ("Focus Pane Down", "cmd-alt-down"),
+        command_ids::PANE_FOCUS_LEFT => ("Focus Pane Left", "alt-h"),
+        command_ids::PANE_FOCUS_RIGHT => ("Focus Pane Right", "alt-l"),
+        command_ids::PANE_FOCUS_UP => ("Focus Pane Up", "alt-k"),
+        _ => ("Focus Pane Down", "alt-j"),
     };
     CommandDescriptor::new(id, title, "Layout")
         .with_contexts(PANE_CONTEXTS)
@@ -273,10 +282,10 @@ fn focus_direction_descriptor(id: CommandId) -> CommandDescriptor {
 
 fn move_descriptor(id: CommandId) -> CommandDescriptor {
     let (title, binding) = match id {
-        command_ids::PANE_MOVE_LEFT => ("Move Pane Left", "cmd-alt-shift-left"),
-        command_ids::PANE_MOVE_RIGHT => ("Move Pane Right", "cmd-alt-shift-right"),
-        command_ids::PANE_MOVE_UP => ("Move Pane Up", "cmd-alt-shift-up"),
-        _ => ("Move Pane Down", "cmd-alt-shift-down"),
+        command_ids::PANE_MOVE_LEFT => ("Move Pane Left", "alt-shift-h"),
+        command_ids::PANE_MOVE_RIGHT => ("Move Pane Right", "alt-shift-l"),
+        command_ids::PANE_MOVE_UP => ("Move Pane Up", "alt-shift-k"),
+        _ => ("Move Pane Down", "alt-shift-j"),
     };
     CommandDescriptor::new(id, title, "Layout")
         .with_contexts(PANE_CONTEXTS)

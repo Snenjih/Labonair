@@ -1,10 +1,3 @@
-// Labonair's built-in default keymap (Linux) — mirrors default-macos.json
-// with Cmd swapped for Ctrl (the app has no Linux-specific accelerator
-// scheme yet; see crates/shell/src/menu.rs). Generated from the original
-// `ShortcutId` table (crates/command-palette/src/keybind.rs) crossed with
-// `CommandId::action_name()`. A handful of OS-reserved accelerators are
-// intentionally absent here — they are never user-customizable, so they
-// never go through keymap.json.
 [
   {
     "context": null,
@@ -73,23 +66,8 @@
     }
   },
   {
-    // `Pane` wraps every pane of a tab's pane group, whatever its kind
-    // (ADR 0002). Editor-context bindings (multi-cursor, indent,
-    // fold) are deeper and win inside editor panes.
     "context": "Pane",
     "bindings": {
-      "ctrl-\\": "pane::SplitRight",
-      "ctrl-shift-\\": "pane::SplitDown",
-      "ctrl-k left": "pane::SplitLeft",
-      "ctrl-k up": "pane::SplitUp",
-      "ctrl-alt-left": "pane::FocusLeft",
-      "ctrl-alt-right": "pane::FocusRight",
-      "ctrl-alt-up": "pane::FocusUp",
-      "ctrl-alt-down": "pane::FocusDown",
-      "ctrl-alt-shift-left": "pane::MoveLeft",
-      "ctrl-alt-shift-right": "pane::MoveRight",
-      "ctrl-alt-shift-up": "pane::MoveUp",
-      "ctrl-alt-shift-down": "pane::MoveDown",
       "ctrl-shift-enter": "pane::ToggleZoom",
       "ctrl-shift-w": "pane::Close"
     }

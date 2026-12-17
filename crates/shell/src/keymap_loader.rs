@@ -299,6 +299,66 @@ mod tests {
         }
     }
 
+    #[test]
+    fn effective_pane_direction_defaults_use_vim_keys() {
+        let descriptors = crate::commands::test_command_descriptors();
+        let effective =
+            labonair_keymap::adapter::load_descriptors(descriptors.iter()).effective_bindings;
+        use labonair_workspace::command_ids as pane;
+
+        let has_binding = |command: CommandId, keystrokes: &str| {
+            effective.iter().any(|binding| {
+                binding.action == command.action_name() && binding.keystrokes == keystrokes
+            })
+        };
+        for (command, keystrokes) in [
+            (pane::PANE_FOCUS_LEFT, "alt-h"),
+            (pane::PANE_FOCUS_DOWN, "alt-j"),
+            (pane::PANE_FOCUS_UP, "alt-k"),
+            (pane::PANE_FOCUS_RIGHT, "alt-l"),
+            (pane::PANE_MOVE_LEFT, "alt-shift-h"),
+            (pane::PANE_MOVE_DOWN, "alt-shift-j"),
+            (pane::PANE_MOVE_UP, "alt-shift-k"),
+            (pane::PANE_MOVE_RIGHT, "alt-shift-l"),
+            (pane::PANE_RESIZE_LEFT, "ctrl-alt-shift-h"),
+            (pane::PANE_RESIZE_DOWN, "ctrl-alt-shift-j"),
+            (pane::PANE_RESIZE_UP, "ctrl-alt-shift-k"),
+            (pane::PANE_RESIZE_RIGHT, "ctrl-alt-shift-l"),
+        ] {
+            assert!(has_binding(command, keystrokes), "missing {keystrokes}");
+        }
+        let primary = if cfg!(target_os = "macos") {
+            "cmd"
+        } else {
+            "ctrl"
+        };
+        let split_prefix = format!("{primary}-k");
+        for (command, keystrokes) in [
+            (pane::PANE_SPLIT_LEFT, format!("{split_prefix} h")),
+            (pane::PANE_SPLIT_DOWN, format!("{split_prefix} j")),
+            (pane::PANE_SPLIT_UP, format!("{split_prefix} k")),
+            (pane::PANE_SPLIT_RIGHT, format!("{split_prefix} l")),
+        ] {
+            assert!(has_binding(command, &keystrokes), "missing {keystrokes}");
+        }
+        for (command, keystrokes) in [
+            (pane::PANE_SPLIT_LEFT, format!("{split_prefix} left")),
+            (pane::PANE_SPLIT_UP, format!("{split_prefix} up")),
+            (pane::PANE_SPLIT_RIGHT, format!("{primary}-\\")),
+            (pane::PANE_SPLIT_DOWN, format!("{primary}-shift-\\")),
+            (pane::PANE_FOCUS_LEFT, format!("{primary}-alt-left")),
+            (pane::PANE_FOCUS_RIGHT, format!("{primary}-alt-right")),
+            (pane::PANE_FOCUS_UP, format!("{primary}-alt-up")),
+            (pane::PANE_FOCUS_DOWN, format!("{primary}-alt-down")),
+            (pane::PANE_MOVE_LEFT, format!("{primary}-alt-shift-left")),
+            (pane::PANE_MOVE_RIGHT, format!("{primary}-alt-shift-right")),
+            (pane::PANE_MOVE_UP, format!("{primary}-alt-shift-up")),
+            (pane::PANE_MOVE_DOWN, format!("{primary}-alt-shift-down")),
+        ] {
+            assert!(!has_binding(command, &keystrokes), "obsolete {keystrokes}");
+        }
+    }
+
     fn run_keymap_list(cx: &mut TestAppContext) -> Value {
         let (sender, receiver) = std::sync::mpsc::channel();
         cx.update(|cx| {

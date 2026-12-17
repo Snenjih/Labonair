@@ -1,9 +1,3 @@
-// Labonair's built-in default keymap (macOS). Generated from the original
-// `ShortcutId` table (crates/command-palette/src/keybind.rs) crossed with
-// `CommandId::action_name()`. `crates/shell/src/menu.rs` still hardcodes a
-// handful of OS-reserved accelerators (Cmd+, / Cmd+Shift+N / Cmd+Q / Cmd+M /
-// Cmd+H / Ctrl+Cmd+F / Cmd+S) that are intentionally absent here — they are
-// never user-customizable, so they never go through keymap.json.
 [
   {
     "context": null,
@@ -80,23 +74,8 @@
     }
   },
   {
-    // `Pane` wraps every pane of a tab's pane group, whatever its kind
-    // (ADR 0002). Editor-context bindings (multi-cursor, indent,
-    // fold) are deeper and win inside editor panes.
     "context": "Pane",
     "bindings": {
-      "cmd-\\": "pane::SplitRight",
-      "cmd-shift-\\": "pane::SplitDown",
-      "cmd-k left": "pane::SplitLeft",
-      "cmd-k up": "pane::SplitUp",
-      "cmd-alt-left": "pane::FocusLeft",
-      "cmd-alt-right": "pane::FocusRight",
-      "cmd-alt-up": "pane::FocusUp",
-      "cmd-alt-down": "pane::FocusDown",
-      "cmd-alt-shift-left": "pane::MoveLeft",
-      "cmd-alt-shift-right": "pane::MoveRight",
-      "cmd-alt-shift-up": "pane::MoveUp",
-      "cmd-alt-shift-down": "pane::MoveDown",
       "cmd-shift-enter": "pane::ToggleZoom",
       "cmd-shift-w": "pane::Close"
     }
