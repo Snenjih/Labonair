@@ -9,3 +9,4 @@
 //! `labonair-editor-ui`.
 
 pub mod terminal;
+pub(crate) mod terminal_activity;

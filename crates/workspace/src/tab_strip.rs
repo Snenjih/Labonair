@@ -370,6 +370,7 @@ impl Workspace {
                 let view = view.clone();
                 move |_window, app| {
                     view.update(app, |this, cx| {
+                        this.acknowledge_agent_badges(id, cx);
                         dispatch_tab_select(this, id, cx);
                     });
                 }
