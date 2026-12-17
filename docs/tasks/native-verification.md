@@ -6,6 +6,7 @@ Surfaces and design
 - [ ] Open every permanent surface in normal, narrow, focused, empty, loading, error, long-list and overlay states; no clipped or overlapping chrome. Includes Explorer, terminal/app background layers, and Source Control (compact tab strip, trailing staging controls, selected rows, push controls, commit composer). Owner: `labonair-shell`, `labonair-ui-kit`.
 - [ ] Pane header: drag by the title pill; with sidebar tabs drag the window by the free space of top bars and by both dock strips (double click zooms the window); editor, Git Graph and Diff header actions and their popups; a translucent background image behind a terminal pane. Owner: `labonair-workspace`.
 - [ ] Panes: all tab kinds tile, pane bar, zoom, drag tab <-> pane and reorder, group tab name/icon and hover list. Owner: `labonair-workspace`.
+- [ ] Pane navigation defaults: Alt+H/J/K/L focuses, Alt+Shift+H/J/K/L moves, Ctrl+Alt+Shift+H/J/K/L resizes, and Cmd+K then H/J/K/L splits on macOS (Ctrl+K on Linux); terminal text entry remains usable. Owner: `labonair-workspace`, `labonair-keymap`.
 - [ ] Spaces dropdown has no colour badges; floating tab blocks look right in horizontal and sidebar layout. Owner: `labonair-workspace`.
 - [ ] `appearance.animations` full/reduced: overlays fade in and out; reduced removes motion. Owner: `labonair-theme-ui`.
 - [ ] Settings: cards, tiles, Appearance, Themes (light+dark required), inline background are visible and aligned. Owner: `labonair-settings-ui`.

@@ -1238,41 +1238,46 @@ mod tests {
     #[test]
     fn workspace_split_commands_expose_all_four_directions() {
         let commands = crate::pane_commands::command_descriptors();
+        let primary = if cfg!(target_os = "macos") {
+            "cmd-k"
+        } else {
+            "ctrl-k"
+        };
         for (id, title, binding, context) in [
             (
                 command_ids::PANE_SPLIT_LEFT,
                 "Split Pane Left",
-                "cmd-k left",
+                format!("{primary} h"),
                 CommandContext::Pane,
             ),
             (
                 command_ids::PANE_SPLIT_RIGHT,
                 "Split Pane Right",
-                "cmd-\\",
+                format!("{primary} l"),
                 CommandContext::Pane,
             ),
             (
                 command_ids::PANE_SPLIT_RIGHT,
                 "Split Pane Right",
-                "cmd-d",
+                "cmd-d".to_string(),
                 CommandContext::Terminal,
             ),
             (
                 command_ids::PANE_SPLIT_UP,
                 "Split Pane Up",
-                "cmd-k up",
+                format!("{primary} k"),
                 CommandContext::Pane,
             ),
             (
                 command_ids::PANE_SPLIT_DOWN,
                 "Split Pane Down",
-                "cmd-shift-\\",
+                format!("{primary} j"),
                 CommandContext::Pane,
             ),
             (
                 command_ids::PANE_SPLIT_DOWN,
                 "Split Pane Down",
-                "cmd-shift-d",
+                "cmd-shift-d".to_string(),
                 CommandContext::Terminal,
             ),
         ] {

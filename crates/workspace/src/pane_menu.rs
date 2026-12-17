@@ -106,6 +106,13 @@ impl Workspace {
             move_to_tab = move_to_tab.detail(lone);
             close_others = close_others.detail(lone);
         }
+        let split_prefix = if cfg!(target_os = "macos") {
+            "cmd-k"
+        } else {
+            "ctrl-k"
+        };
+        let split_right_fallback = format!("{split_prefix} l");
+        let split_down_fallback = format!("{split_prefix} j");
 
         vec![
             split(
@@ -113,14 +120,14 @@ impl Workspace {
                 "Split Right",
                 IconName::SplitRight,
                 crate::command_ids::PANE_SPLIT_RIGHT,
-                "cmd-\\",
+                &split_right_fallback,
             ),
             split(
                 "pane-split-down",
                 "Split Down",
                 IconName::SplitDown,
                 crate::command_ids::PANE_SPLIT_DOWN,
-                "cmd-shift-\\",
+                &split_down_fallback,
             ),
             move_to_tab,
             close_others,

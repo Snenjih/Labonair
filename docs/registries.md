@@ -60,6 +60,7 @@ Every command-capable action may register a keybinding descriptor. The keymap mo
 - The adapter composes shipped platform bindings, defaults contributed on command descriptors, the user layer, and runtime script bindings. It resolves persisted command names against registered descriptors; the keymap runtime owns conflicts and effective bindings.
 - `labonair-keymap-ui` is the presentation sibling: it takes a `KeymapManagementSnapshot`, provides filtering, diagnostics, and an explicit raw-JSONC action; it does not read files on the GPUI thread, resolve commands, or keep a second shortcut registry. Settings embeds `KeymapManagementView`; the titlebar global menu and `keymap::OpenKeymap` command both open Settings on the Keymap page. Raw JSONC opens in an Editor tab.
 - Key modes: `keymap::EnterMode`/`ExitMode`/`ExitAllModes` are keymap actions, not palette commands. `labonair_keymap_ui::modes::install` takes the platform adapter's bindings (action, mode, label); `labonair_keymap_ui::status_item::registration` and `hints::KeySequenceHints` are the owner's status item and overlay, placed by the shell.
+- Workspace pane directions use Vim's `h/j/k/l`: Alt+H/J/K/L focuses a pane, Alt+Shift+H/J/K/L moves it, Ctrl+Alt+Shift+H/J/K/L resizes its divider, and Cmd+K then `h/j/k/l` splits on macOS (Ctrl+K on Linux). Terminal split aliases remain available.
 - Command ids are `namespace::PascalCase` ([ADR 0005](adr/0005-commands.md)). New actions use the command/keymap contracts.
 
 ## Theme registries
