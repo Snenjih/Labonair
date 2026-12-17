@@ -5,7 +5,7 @@
 <linearGradient id="gloss" x1="0" y1="2" x2="0" y2="18" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#fff" stop-opacity="0.18"/><stop offset="1" stop-color="#fff" stop-opacity="0.02"/></linearGradient>
 <filter id="shadow" x="-30%" y="-30%" width="160%" height="180%"><feGaussianBlur stdDeviation="0.45"/></filter>
 <filter id="depth" x="-30%" y="-30%" width="160%" height="170%"><feDropShadow dx="0" dy="0.35" stdDeviation="0.35" flood-color="#000" flood-opacity="0.34"/></filter>
-<linearGradient id="ink" x1="0" y1="5" x2="0" y2="16" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#2a2d33"/><stop offset="1" stop-color="#05060a"/></linearGradient>
+<linearGradient id="ink" x1="0" y1="5" x2="0" y2="16" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#ffffff"/><stop offset="1" stop-color="#e8eefc"/></linearGradient>
 </defs>
 <rect x="1" y="2" width="21" height="16" rx="4.5" fill="#000" opacity="0.25" filter="url(#shadow)"/>
 <rect x="1" y="2" width="21" height="16" rx="4.5" fill="url(#bg)"/>
