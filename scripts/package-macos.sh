@@ -122,9 +122,15 @@ echo "==> bundle assembled: $APP"
 # --- optional signing -------------------------------------------------------
 if [[ -n "${LABONAIR_SIGN_IDENTITY:-}" ]]; then
 	echo "==> codesign ($LABONAIR_SIGN_IDENTITY)"
-	codesign --force --deep --options runtime --timestamp \
-		--entitlements packaging/macos/Labonair.entitlements \
-		--sign "$LABONAIR_SIGN_IDENTITY" "$APP"
+	if [[ "$LABONAIR_SIGN_IDENTITY" == "-" ]]; then
+		# Ad-hoc: no team identity, so macOS would refuse to launch a bundle that
+		# claims keychain-access-groups, and there is nothing to timestamp.
+		codesign --force --deep --sign - "$APP"
+	else
+		codesign --force --deep --options runtime --timestamp \
+			--entitlements packaging/macos/Labonair.entitlements \
+			--sign "$LABONAIR_SIGN_IDENTITY" "$APP"
+	fi
 	codesign --verify --deep --strict --verbose=2 "$APP"
 else
 	echo "==> skipping codesign (LABONAIR_SIGN_IDENTITY unset)"
@@ -178,7 +184,7 @@ SIGNATURE=""
 if [[ -n "${LABONAIR_UPDATER_KEY:-}" ]]; then
 	if command -v minisign >/dev/null 2>&1; then
 		echo "==> minisign $TARBALL"
-		printf '%s' "${LABONAIR_UPDATER_KEY_PASSWORD:-}" | \
+		printf '%s\n' "${LABONAIR_UPDATER_KEY_PASSWORD:-}" | \
 			minisign -S -s "$LABONAIR_UPDATER_KEY" -m "$TARBALL" \
 			-t "Labonair $VERSION" -c "Labonair $VERSION update" >/dev/null
 		SIGNATURE="$(base64 < "$TARBALL.minisig" | tr -d '\n')"

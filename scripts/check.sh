@@ -11,5 +11,6 @@ cargo test --workspace
 # Install: cargo install cargo-machete --version 0.9.2 --locked
 cargo machete
 scripts/check-crate-deps.sh
+python3 -I scripts/changelog.py --self-test
 python3 -I scripts/lint-repo.py --self-test
 python3 -I scripts/lint-repo.py

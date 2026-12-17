@@ -1,8 +1,9 @@
 name: Release
 
-# Builds the macOS .app bundle + dmg on a version tag and attaches them to the
-# GitHub release. Code signing / notarization run only when the corresponding
-# secrets are configured (see docs/release.md) — they never block the build.
+# A v* tag builds the Apple Silicon bundle and creates a draft GitHub release.
+# Publishing the draft is a manual step, after the artifacts were tried.
+# A manual run is a dry run: it builds and signs, and uploads the result as a
+# workflow artifact without creating a release. See docs/release.md.
 
 on:
   push:
@@ -14,51 +15,78 @@ permissions:
 
 jobs:
   macos:
-    name: macOS bundle
-    runs-on: macos-latest
-    timeout-minutes: 60
+    name: macOS bundle (Apple Silicon)
+    runs-on: macos-15
+    timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
 
+      - name: Check architecture, version and changelog
+        id: meta
+        run: |
+          [[ "$(uname -m)" == "arm64" ]] || { echo "::error::runner is not Apple Silicon"; exit 1; }
+          version="$(awk -F'"' '/^\[workspace\.package\]$/{p=1; next} /^\[/{p=0} p && /^version/{print $2; exit}' Cargo.toml)"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
+            [[ "$GITHUB_REF_NAME" == "v$version" ]] || { echo "::error::tag $GITHUB_REF_NAME does not match Cargo.toml version $version"; exit 1; }
+            python3 scripts/changelog.py notes "$version" > "$RUNNER_TEMP/notes.md"
+          fi
+
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@79536f047a033aa558f358128a1e991ee36b3583 # 1.95.0
 
       - name: Cache cargo build
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
 
-      - name: Install license report generator
-        run: cargo install --locked --version 0.9.3 --features cli cargo-about
-
-      - name: Install minisign (auto-update signing)
-        run: brew install minisign
+      - name: Install packaging tools
+        run: |
+          cargo install --locked --version 0.9.3 --features cli cargo-about
+          brew install minisign
 
       - name: Write updater signing key
         env:
           LABONAIR_UPDATER_PRIVATE_KEY: ${{ secrets.LABONAIR_UPDATER_PRIVATE_KEY }}
         run: |
-          if [[ -n "$LABONAIR_UPDATER_PRIVATE_KEY" ]]; then
-            printf '%s' "$LABONAIR_UPDATER_PRIVATE_KEY" > "$RUNNER_TEMP/updater.key"
-            echo "LABONAIR_UPDATER_KEY=$RUNNER_TEMP/updater.key" >> "$GITHUB_ENV"
-          else
-            echo "No updater signing key configured; release artifact remains unsigned."
-          fi
+          [[ -n "$LABONAIR_UPDATER_PRIVATE_KEY" ]] || { echo "::error::secret LABONAIR_UPDATER_PRIVATE_KEY is not set"; exit 1; }
+          (umask 077; printf '%s\n' "$LABONAIR_UPDATER_PRIVATE_KEY" > "$RUNNER_TEMP/updater.key")
 
       - name: Build, verify and package
         env:
-          # Optional — set as repo secrets to enable signing/notarization.
-          LABONAIR_SIGN_IDENTITY: ${{ secrets.LABONAIR_SIGN_IDENTITY }}
-          LABONAIR_NOTARY_PROFILE: ${{ secrets.LABONAIR_NOTARY_PROFILE }}
+          LABONAIR_SIGN_IDENTITY: '-'
+          LABONAIR_UPDATER_KEY: ${{ runner.temp }}/updater.key
           LABONAIR_UPDATER_KEY_PASSWORD: ${{ secrets.LABONAIR_UPDATER_KEY_PASSWORD }}
         run: scripts/smoke-test.sh && scripts/package-macos.sh --dmg
 
-      - name: Upload artifacts to the release
-        if: startsWith(github.ref, 'refs/tags/')
-        uses: softprops/action-gh-release@v2
+      - name: Verify the update signature against the key compiled into the app
+        run: |
+          pubkey="$(sed -n 's/^pub const UPDATE_PUBLIC_KEY: &str = "\(.*\)";$/\1/p' crates/updater/src/install.rs)"
+          for tarball in target/release/bundle/macos/*.app.tar.gz; do
+            minisign -V -P "$pubkey" -m "$tarball"
+          done
+
+      - name: Remove signing key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/updater.key"
+
+      - name: Upload dry-run artifacts
+        if: github.ref_type != 'tag'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          # The .dmg is the human download; the .app.tar.gz + latest.json are
-          # consumed by the in-app auto-updater.
+          name: labonair-dry-run
+          path: |
+            target/release/bundle/macos/*.dmg
+            target/release/bundle/macos/*.app.tar.gz
+            target/release/bundle/macos/latest.json
+
+      - name: Create draft release
+        if: github.ref_type == 'tag'
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
+        with:
+          draft: true
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          body_path: ${{ runner.temp }}/notes.md
           files: |
             target/release/bundle/macos/*.dmg
             target/release/bundle/macos/*.app.tar.gz
