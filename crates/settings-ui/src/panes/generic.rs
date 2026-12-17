@@ -312,6 +312,7 @@ impl SettingsView {
         let mut control_below = false;
         // Slider read-outs carry their own unit.
         let mut unit_in_control = false;
+        let mut description = field.meta.description;
         let control = match field.control {
             FieldControl::Switch => {
                 let on = value.as_ref().and_then(|v| v.as_bool()).unwrap_or(false);
@@ -697,6 +698,34 @@ impl SettingsView {
                     field.meta.control_layout == crate::schema::FieldControlLayout::Automatic;
                 self.tile_group_control(field, value.clone(), field_disabled, c, cx)
             }
+            FieldControl::Positions(rows) => {
+                let current = value.as_ref().and_then(Value::as_str).unwrap_or_default();
+                if let Some(option) = rows
+                    .iter()
+                    .flat_map(|cells| cells.iter().flatten())
+                    .find(|option| option.token == current)
+                {
+                    description = option.description;
+                }
+                let view = cx.entity();
+                let mut picker = labonair_ui_kit::position_picker(
+                    SharedString::from(format!("positions-{json_path}")),
+                    *c,
+                    current.to_owned(),
+                )
+                .disabled(field_disabled);
+                for cells in rows {
+                    picker = picker.row(cells.iter().map(|cell| {
+                        cell.map(|o| labonair_ui_kit::position_slot(o.token, o.label))
+                    }));
+                }
+                picker
+                    .on_select(move |token, _window, app| {
+                        let next = Value::String(token.to_string());
+                        view.update(app, |this, cx| this.set_field_value(json_path, next, cx));
+                    })
+                    .into_any_element()
+            }
         };
         let control = if let (Some(unit), false) = (field.meta.unit, unit_in_control) {
             div()
@@ -834,7 +863,7 @@ impl SettingsView {
             *c,
             SharedString::from(field.meta.title),
         )
-        .description(SharedString::from(field.meta.description))
+        .description(SharedString::from(description))
         .extra(notes)
         .reset(actions);
         let content = if control_below {
@@ -886,9 +915,6 @@ impl SettingsView {
             current,
         )
         .disabled(field_disabled);
-        if json_path == "workspace.notifications.toastPosition" {
-            group = group.columns(3);
-        }
         if field.meta.control_layout == crate::schema::FieldControlLayout::Trailing {
             group = group.row();
         }

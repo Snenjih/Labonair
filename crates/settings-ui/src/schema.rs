@@ -24,7 +24,7 @@
 use labonair_settings_content::SettingsContent;
 use labonair_ui_kit::{
     ColorSchemeChoice, InterfaceStyleChoice, NotificationDeliveryChoice, PaneLayoutStyle,
-    PreviewKind, ServerLifetimeChoice, TabsLocationChoice, ToastPositionChoice,
+    PreviewKind, ServerLifetimeChoice, TabsLocationChoice,
 };
 use serde_json::Value;
 
@@ -86,6 +86,9 @@ pub(crate) enum FieldControl {
     },
     /// A closed choice shown as radio-style preview tiles (Apple-style).
     Tiles(&'static [TileOption]),
+    /// A closed spatial choice: rows of sub-buttons in one position tile.
+    /// `None` leaves a cell empty.
+    Positions(&'static [&'static [Option<PositionOption>]]),
     /// A colour stored as a hex string, edited with a colour picker.
     Color,
     /// An ordered list of font family names (a JSON array of strings). Entries
@@ -102,6 +105,15 @@ pub(crate) struct TileOption {
     pub token: &'static str,
     pub label: &'static str,
     pub preview: PreviewKind,
+}
+
+/// One sub-button of a [`FieldControl::Positions`] field. `description`
+/// replaces the row description while this position is selected.
+#[derive(Clone, Copy)]
+pub(crate) struct PositionOption {
+    pub token: &'static str,
+    pub label: &'static str,
+    pub description: &'static str,
 }
 
 /// The tile token a stored value selects. Strings select their own token; the
@@ -195,37 +207,29 @@ const TAB_LOCATION_TILES: &[TileOption] = &[
     },
 ];
 
-const TOAST_POSITION_TILES: &[TileOption] = &[
-    TileOption {
-        token: "topLeft",
-        label: "Top left",
-        preview: PreviewKind::ToastPosition(ToastPositionChoice::TopLeft),
-    },
-    TileOption {
-        token: "topCenter",
-        label: "Top center",
-        preview: PreviewKind::ToastPosition(ToastPositionChoice::TopCenter),
-    },
-    TileOption {
-        token: "topRight",
-        label: "Top right",
-        preview: PreviewKind::ToastPosition(ToastPositionChoice::TopRight),
-    },
-    TileOption {
-        token: "bottomLeft",
-        label: "Bottom left",
-        preview: PreviewKind::ToastPosition(ToastPositionChoice::BottomLeft),
-    },
-    TileOption {
-        token: "bottomCenter",
-        label: "Bottom center",
-        preview: PreviewKind::ToastPosition(ToastPositionChoice::BottomCenter),
-    },
-    TileOption {
-        token: "bottomRight",
-        label: "Bottom right",
-        preview: PreviewKind::ToastPosition(ToastPositionChoice::BottomRight),
-    },
+const fn position(
+    token: &'static str,
+    label: &'static str,
+    description: &'static str,
+) -> Option<PositionOption> {
+    Some(PositionOption {
+        token,
+        label,
+        description,
+    })
+}
+
+const TOAST_POSITIONS: &[&[Option<PositionOption>]] = &[
+    &[
+        position("topLeft", "Top left", "Displayed top left"),
+        position("topCenter", "Top center", "Displayed top center"),
+        position("topRight", "Top right", "Displayed top right"),
+    ],
+    &[
+        position("bottomLeft", "Bottom left", "Displayed bottom left"),
+        position("bottomCenter", "Bottom center", "Displayed bottom center"),
+        position("bottomRight", "Bottom right", "Displayed bottom right"),
+    ],
 ];
 
 const NOTIFICATION_DELIVERY_TILES: &[TileOption] = &[
@@ -552,8 +556,8 @@ mod appearance_fields;
 /// (`pages.rs`) decides on-screen placement, not this list.
 pub(crate) fn all_fields() -> Vec<AnyField> {
     use FieldControl::{
-        Color, Float, FontFamilyList, Int, Segmented, Select, SftpColumns, Slider, Switch, Text,
-        Tiles,
+        Color, Float, FontFamilyList, Int, Positions, Segmented, Select, SftpColumns, Slider,
+        Switch, Text, Tiles,
     };
     let mut fields = vec![
         // ── general ─────────────────────────────────────────────────────
@@ -1911,7 +1915,7 @@ pub(crate) fn all_fields() -> Vec<AnyField> {
         workspace_notification_field!(
             toast_position,
             "toastPosition",
-            Tiles(TOAST_POSITION_TILES),
+            Positions(TOAST_POSITIONS),
             "Notification position",
             "Window anchor for in-app notification toasts."
         ),

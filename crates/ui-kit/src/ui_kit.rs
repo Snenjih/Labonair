@@ -63,6 +63,7 @@ mod pane_header;
 pub use pane_header::{HeaderAction, HeaderContribution, HeaderItem};
 mod popover;
 mod popup_presence;
+mod position_picker;
 mod presence;
 mod preview_tile;
 mod search_field;
@@ -126,11 +127,12 @@ pub use pane_bar::{
 };
 pub use popover::{popover, popover_with_exit};
 pub use popup_presence::take_popup_on_screen;
+pub use position_picker::{position_picker, position_slot, PositionPicker, PositionSlot};
 pub use presence::{exit_duration, exit_fade, Presence, PresenceSlot, PresenceStep};
 pub use preview_tile::{
     preview_tile, preview_tile_group, selected_index, step_selection, ColorSchemeChoice,
     InterfaceStyleChoice, NotificationDeliveryChoice, PreviewKind, PreviewTile, PreviewTileGroup,
-    ServerLifetimeChoice, TabsLocationChoice, TileMock, ToastPositionChoice,
+    ServerLifetimeChoice, TabsLocationChoice, TileMock,
 };
 pub use search_field::{search_clear_button, search_field, search_input};
 pub use segmented::{segmented_control, SegmentSize, SegmentVariant, SegmentedControl};

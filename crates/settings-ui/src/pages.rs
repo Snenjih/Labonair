@@ -479,7 +479,7 @@ const GENERAL_AGENT_INTEGRATIONS: &[Group] = &[
 
 const GENERAL_NOTIFICATIONS_ACTIVITY: &[Group] = &[
     (
-        "Notification position",
+        "In-App Notifications",
         paths!("workspace": "notifications.toastPosition"),
     ),
     ("Delivery", paths!("workspace": "notifications.delivery")),

@@ -81,17 +81,6 @@ pub enum ServerLifetimeChoice {
     Detached,
 }
 
-/// A toast anchor represented by a [`PreviewKind::ToastPosition`] tile.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ToastPositionChoice {
-    TopLeft,
-    TopCenter,
-    TopRight,
-    BottomLeft,
-    BottomCenter,
-    BottomRight,
-}
-
 /// Transient delivery mode represented by a [`PreviewKind::NotificationDelivery`] tile.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NotificationDeliveryChoice {
@@ -107,7 +96,6 @@ pub enum PreviewKind {
     PaneLayout(PaneLayoutStyle),
     TabsLocation(TabsLocationChoice),
     ServerLifetime(ServerLifetimeChoice),
-    ToastPosition(ToastPositionChoice),
     NotificationDelivery(NotificationDeliveryChoice),
     /// A theme family: left half its light variant, right half its dark one.
     /// Supply both with [`PreviewTile::colors`].
@@ -208,7 +196,6 @@ pub struct PreviewTileGroup {
     on_select: Option<SelectHandler>,
     on_context_menu: Option<ContextHandler>,
     row: bool,
-    columns: Option<usize>,
 }
 
 /// Start a tile group whose selected tile is `selected` (a tile key).
@@ -226,7 +213,6 @@ pub fn preview_tile_group(
         on_select: None,
         on_context_menu: None,
         row: false,
-        columns: None,
     }
 }
 
@@ -245,12 +231,6 @@ impl PreviewTileGroup {
     /// scrolling container supplied by the caller.
     pub fn row(mut self) -> Self {
         self.row = true;
-        self
-    }
-
-    /// Wrap tiles into a stable number of columns.
-    pub fn columns(mut self, columns: usize) -> Self {
-        self.columns = (columns > 0).then_some(columns);
         self
     }
 
@@ -311,7 +291,6 @@ impl IntoElement for PreviewTileGroup {
             on_select,
             on_context_menu,
             row,
-            columns,
         } = self;
         let keys: Vec<SharedString> = tiles
             .iter()
@@ -361,18 +340,12 @@ impl IntoElement for PreviewTileGroup {
                     .flex()
                     .flex_col()
                     .items_center()
-                    .when(!row && columns.is_none(), |tile| {
+                    .when(!row, |tile| {
                         tile.flex_grow()
                             .flex_shrink()
                             .flex_basis(c.space(MOCK_MIN_WIDTH))
                             .min_w_0()
                             .max_w(c.space(MOCK_MAX_WIDTH))
-                    })
-                    .when_some(columns, |tile, columns| {
-                        tile.flex_basis(relative(0.9 / columns as f32))
-                            .flex_grow()
-                            .flex_shrink()
-                            .min_w_0()
                     })
                     .when(row, |tile| tile.flex_none().w(c.space(MOCK_MAX_WIDTH)))
                     .when(tile_disabled, |tile| tile.opacity(DISABLED_OPACITY))
@@ -452,7 +425,6 @@ fn tile_colors(tile: &PreviewTile, c: &Palette) -> (TileMock, TileMock) {
         | PreviewKind::PaneLayout(_)
         | PreviewKind::TabsLocation(_)
         | PreviewKind::ServerLifetime(_)
-        | PreviewKind::ToastPosition(_)
         | PreviewKind::NotificationDelivery(_) => {
             let current = TileMock::from_palette(c);
             (current, current)
@@ -492,54 +464,10 @@ fn mock(c: &Palette, kind: PreviewKind, light: TileMock, dark: TileMock) -> Div 
             frame.child(window_mock(c, height, light, None, None, Some(tabs)))
         }
         PreviewKind::ServerLifetime(choice) => frame.child(server_mock(c, light, choice)),
-        PreviewKind::ToastPosition(position) => {
-            frame.child(toast_position_mock(c, light, position))
-        }
         PreviewKind::NotificationDelivery(delivery) => {
             frame.child(notification_delivery_mock(c, light, delivery))
         }
     }
-}
-
-fn toast_position_mock(c: &Palette, colors: TileMock, position: ToastPositionChoice) -> Div {
-    let height = c.space(MOCK_HEIGHT);
-    let toast = mini_toast(c, colors);
-    let mut anchor = div()
-        .absolute()
-        .left(px(4.0))
-        .right(px(4.0))
-        .flex()
-        .when(
-            matches!(
-                position,
-                ToastPositionChoice::TopLeft
-                    | ToastPositionChoice::TopCenter
-                    | ToastPositionChoice::TopRight
-            ),
-            |anchor| anchor.top(px(4.0)),
-        )
-        .when(
-            matches!(
-                position,
-                ToastPositionChoice::BottomLeft
-                    | ToastPositionChoice::BottomCenter
-                    | ToastPositionChoice::BottomRight
-            ),
-            |anchor| anchor.bottom(px(4.0)),
-        );
-    anchor = match position {
-        ToastPositionChoice::TopLeft | ToastPositionChoice::BottomLeft => anchor.justify_start(),
-        ToastPositionChoice::TopCenter | ToastPositionChoice::BottomCenter => {
-            anchor.justify_center()
-        }
-        ToastPositionChoice::TopRight | ToastPositionChoice::BottomRight => anchor.justify_end(),
-    };
-    div()
-        .relative()
-        .w_full()
-        .h(height)
-        .child(window_mock(c, height, colors, None, None, None))
-        .child(anchor.child(toast))
 }
 
 fn notification_delivery_mock(
