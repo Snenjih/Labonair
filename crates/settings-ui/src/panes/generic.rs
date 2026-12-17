@@ -53,8 +53,8 @@ fn font_list_values(value: Option<&Value>) -> Vec<String> {
 /// Agent alert channels that only have a macOS adapter.
 fn unsupported_on_this_platform(json_path: &str) -> bool {
     !cfg!(target_os = "macos")
-        && (json_path == "terminal.agentAlertVolume"
-            || (json_path.starts_with("terminal.agentStatusAlerts.")
+        && (json_path == "workspace.notifications.agentAlertVolume"
+            || (json_path.starts_with("workspace.notifications.agentActivity.")
                 && (json_path.ends_with(".dockBadge") || json_path.ends_with(".sound"))))
 }
 
@@ -312,6 +312,7 @@ impl SettingsView {
         let mut control_below = false;
         // Slider read-outs carry their own unit.
         let mut unit_in_control = false;
+        let mut description = field.meta.description;
         let control = match field.control {
             FieldControl::Switch => {
                 let on = value.as_ref().and_then(|v| v.as_bool()).unwrap_or(false);
@@ -697,6 +698,34 @@ impl SettingsView {
                     field.meta.control_layout == crate::schema::FieldControlLayout::Automatic;
                 self.tile_group_control(field, value.clone(), field_disabled, c, cx)
             }
+            FieldControl::Positions(rows) => {
+                let current = value.as_ref().and_then(Value::as_str).unwrap_or_default();
+                if let Some(option) = rows
+                    .iter()
+                    .flat_map(|cells| cells.iter().flatten())
+                    .find(|option| option.token == current)
+                {
+                    description = option.description;
+                }
+                let view = cx.entity();
+                let mut picker = labonair_ui_kit::position_picker(
+                    SharedString::from(format!("positions-{json_path}")),
+                    *c,
+                    current.to_owned(),
+                )
+                .disabled(field_disabled);
+                for cells in rows {
+                    picker = picker.row(cells.iter().map(|cell| {
+                        cell.map(|o| labonair_ui_kit::position_slot(o.token, o.label))
+                    }));
+                }
+                picker
+                    .on_select(move |token, _window, app| {
+                        let next = Value::String(token.to_string());
+                        view.update(app, |this, cx| this.set_field_value(json_path, next, cx));
+                    })
+                    .into_any_element()
+            }
         };
         let control = if let (Some(unit), false) = (field.meta.unit, unit_in_control) {
             div()
@@ -834,7 +863,7 @@ impl SettingsView {
             *c,
             SharedString::from(field.meta.title),
         )
-        .description(SharedString::from(field.meta.description))
+        .description(SharedString::from(description))
         .extra(notes)
         .reset(actions);
         let content = if control_below {
@@ -890,7 +919,16 @@ impl SettingsView {
             group = group.row();
         }
         for option in options {
-            group = group.tile(preview_tile(option.token, option.label, option.preview));
+            let tile = preview_tile(option.token, option.label, option.preview);
+            let tile = if !cfg!(target_os = "macos")
+                && json_path == "workspace.notifications.delivery"
+                && option.token == "system"
+            {
+                tile.disabled_with_reason("Available on macOS only")
+            } else {
+                tile
+            };
+            group = group.tile(tile);
         }
         group
             .on_select(move |token, _window, app| {
@@ -1514,6 +1552,16 @@ impl SettingsView {
                 icons.items.insert(0, SectionItem::TabPreview);
             }
         }
+        if self.active_subpage.is_some_and(|i| {
+            self.pages[self.active_area].sub_pages[i].slug == "notifications-activity"
+        }) {
+            if let Some(activity) = blocks
+                .iter_mut()
+                .find(|block| block.title == Some("Agent activity"))
+            {
+                activity.items.insert(0, SectionItem::TabPreview);
+            }
+        }
         if self.pages[self.active_area].key == "terminal" && self.active_subpage.is_none() {
             if let Some(font) = blocks.iter_mut().find(|b| b.title == Some("Font")) {
                 font.items.insert(0, SectionItem::TerminalPreview);
@@ -2025,102 +2073,5 @@ fn slider_readout(value: f64, int: bool, unit: Option<&str>) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn sections_become_cards_and_empty_sections_are_dropped() {
-        let fields = crate::schema::all_fields();
-        let items = [
-            SettingsPageItem::SectionHeader("Empty"),
-            SettingsPageItem::SectionHeader("Startup"),
-            SettingsPageItem::Item("general.restoreWindowState"),
-            SettingsPageItem::OwnerSurface(SettingsSurfaceId::new("surface")),
-            SettingsPageItem::Item("general.missing"),
-        ];
-        let leftover = [fields[0]];
-        let blocks = section_blocks(&items, &fields, &leftover, &HashSet::new());
-        assert_eq!(blocks.len(), 2);
-        assert_eq!(blocks[0].title, Some("Startup"));
-        assert_eq!(blocks[0].items.len(), 2);
-        assert_eq!(blocks[1].title, Some("Other"));
-    }
-
-    #[test]
-    fn inapplicable_rows_and_emptied_sections_disappear() {
-        let fields = crate::schema::all_fields();
-        let items = [
-            SettingsPageItem::SectionHeader("Vim"),
-            SettingsPageItem::Item("editor.vimHlsearch"),
-            SettingsPageItem::SectionHeader("Hints"),
-            SettingsPageItem::Item("editor.editorInlayHints"),
-            SettingsPageItem::SubPageLink("inline-hints"),
-        ];
-        let hidden = HashSet::from(["editor.vimHlsearch", ">inline-hints"]);
-        let blocks = section_blocks(&items, &fields, &[], &hidden);
-        assert_eq!(blocks.len(), 1);
-        assert_eq!(blocks[0].title, Some("Hints"));
-        assert_eq!(blocks[0].items.len(), 1);
-    }
-
-    #[test]
-    fn slider_readouts_format_by_kind() {
-        assert_eq!(slider_readout(13.0, true, Some("pt")), "13 pt");
-        assert_eq!(slider_readout(1.5, false, None), "1.50");
-    }
-
-    #[test]
-    fn sftp_column_values_are_filtered_and_deduplicated_in_order() {
-        let value = Value::Array(
-            ["modified", "unknown", "size", "modified", "permissions"]
-                .into_iter()
-                .map(|token| Value::String(token.to_owned()))
-                .collect(),
-        );
-        assert_eq!(
-            sftp_visible_columns(Some(&value)),
-            [
-                SftpColumn::Modified,
-                SftpColumn::Size,
-                SftpColumn::Permissions
-            ]
-        );
-    }
-
-    #[test]
-    fn invalid_or_missing_sftp_column_values_use_the_default() {
-        let expected = default_sftp_columns();
-        assert_eq!(sftp_visible_columns(None), expected);
-        assert_eq!(
-            sftp_visible_columns(Some(&Value::String("invalid".to_owned()))),
-            expected
-        );
-    }
-
-    #[test]
-    fn font_fallback_values_keep_only_normalized_family_names() {
-        let value = serde_json::json!(["  Menlo ", "", 3, "Menlo", "Symbols Nerd Font"]);
-        assert_eq!(
-            font_list_values(Some(&value)),
-            ["Menlo", "Symbols Nerd Font"]
-        );
-        assert!(font_list_values(None).is_empty());
-        assert!(font_list_values(Some(&Value::String("Menlo".to_owned()))).is_empty());
-    }
-
-    #[test]
-    fn project_scope_disables_only_fields_outside_the_project_whitelist() {
-        assert!(!field_disabled_in_scope(
-            SettingsScope::User,
-            "appearance.appFontSize"
-        ));
-        assert!(!field_disabled_in_scope(
-            SettingsScope::Project,
-            "general.restoreWindowState"
-        ));
-        assert!(field_disabled_in_scope(
-            SettingsScope::Project,
-            "appearance.appFontSize"
-        ));
-    }
-}
+#[path = "generic_tests.rs"]
+mod tests;

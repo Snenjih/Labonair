@@ -40,6 +40,63 @@ fn open_terminal(fixture: &Fixture, cx: &mut gpui::VisualTestContext) -> u64 {
 }
 
 #[gpui::test]
+fn completed_agent_badge_clears_when_its_tab_is_activated(cx: &mut TestAppContext) {
+    let (fixture, cx) = Fixture::new(cx);
+    let completed_tab = open_terminal(&fixture, cx);
+    let completed_pane = fixture
+        .workspace
+        .read_with(cx, |workspace, _| workspace.focused_pane(completed_tab));
+    fixture.workspace.update_in(cx, |workspace, window, cx| {
+        workspace.new_terminal_tab(window, cx)
+    });
+    fixture.wait(cx, "the second terminal tab", |workspace, cx| {
+        workspace.tabs.read(cx).tabs().len() == 2
+            && workspace.tabs.read(cx).active_id() != completed_tab
+    });
+    fixture.workspace.update(cx, |workspace, _| {
+        workspace
+            .panes
+            .record_mut(completed_pane)
+            .agent_done_pending = true;
+    });
+    fixture.workspace.read_with(cx, |workspace, cx| {
+        assert_eq!(
+            workspace.tab_agent_badge(completed_tab, cx),
+            Some(labonair_terminal::agent::AgentStatus::Done)
+        );
+    });
+
+    fixture.workspace.update(cx, |workspace, cx| {
+        workspace.acknowledge_agent_badges(completed_tab, cx);
+    });
+    fixture.workspace.read_with(cx, |workspace, _| {
+        assert!(workspace
+            .panes
+            .record(completed_pane)
+            .is_some_and(|record| record.agent_done_pending));
+    });
+
+    fixture.workspace.update(cx, |workspace, cx| {
+        workspace
+            .tabs
+            .update(cx, |tabs, cx| tabs.set_active(completed_tab, cx));
+    });
+    fixture.wait(
+        cx,
+        "the completion badge acknowledgement",
+        |workspace, _| {
+            workspace
+                .panes
+                .record(completed_pane)
+                .is_some_and(|record| !record.agent_done_pending)
+        },
+    );
+    fixture.workspace.read_with(cx, |workspace, cx| {
+        assert_eq!(workspace.tab_agent_badge(completed_tab, cx), None);
+    });
+}
+
+#[gpui::test]
 fn selecting_for_compare_without_an_editor_clears_the_previous_selection(cx: &mut TestAppContext) {
     let (fixture, cx) = Fixture::new(cx);
     install(&fixture, cx, &[], &[]);

@@ -71,6 +71,7 @@ use labonair_terminal::{
     TerminalColorsExt, TerminalEvent, TerminalNotification, WheelAction, WheelInput,
 };
 
+use super::terminal_activity::TerminalActivity;
 use crate::host_sessions::HostedAction;
 use crate::theme::ThemeStore;
 use labonair_background_host::{BackgroundHost, LayerScope};
@@ -117,6 +118,7 @@ pub struct TerminalView {
     focus_handle: FocusHandle,
     /// Handle to this tab's session in the registry.
     handle: SessionHandle,
+    activity: TerminalActivity,
     /// Grid size last pushed to the engine, to avoid redundant resizes.
     grid: (usize, usize),
     /// A grid change waiting out [`RESIZE_DEBOUNCE`]: target size + when it
@@ -220,6 +222,7 @@ impl TerminalView {
         cx.observe(background.pulse(), |_, _, cx| cx.notify())
             .detach();
 
+        let activity = TerminalActivity::new(&handle);
         let event_handle = handle.clone();
         let poll = cx.spawn(async move |view, cx| loop {
             event_handle.wait_for_events().await;
@@ -235,6 +238,7 @@ impl TerminalView {
                 if events.is_empty() {
                     return true;
                 }
+                this.activity.observe(&events);
                 for event in &events {
                     let duration_ms = match event {
                         TerminalEvent::CommandStart(_) => {
@@ -324,6 +328,7 @@ impl TerminalView {
             automation_identity,
             focus_handle,
             handle,
+            activity,
             grid: (80, 24),
             resize_pending: None,
             resized: false,
@@ -699,8 +704,11 @@ impl TerminalView {
 
     /// The process/window title set via OSC 0/2, if any.
     pub fn shell_title(&self) -> Option<String> {
-        self.handle
-            .with(|s| s.metadata().ok().and_then(|m| m.title))
+        self.activity.shell_title()
+    }
+
+    pub(crate) fn screen_revision(&self) -> u64 {
+        self.activity.screen_revision()
     }
 
     /// Read the two shell-integration fields needed by Workspace in one
@@ -955,6 +963,7 @@ impl Render for TerminalView {
                 self.resized = true;
                 self.resize_pending = None;
                 self.grid = (cols, rows);
+                self.activity.screen_changed();
                 let _ = self.handle.resize(TermDimensions {
                     columns: cols,
                     screen_lines: rows,

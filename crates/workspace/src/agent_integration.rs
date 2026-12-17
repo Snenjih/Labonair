@@ -1,20 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Snenjih
 
-//! Agent integrations: per-pane agent state polled from `sync_meta`, the tab
-//! badge, and the "agent finished" notification. Recognition/heuristics are
-//! the pure `labonair_terminal::agent` module.
+//! Agent integrations: per-pane CLI recognition, status polling, tab badges
+//! and completion notifications. Heuristics live in `labonair_terminal::agent`.
 
 use std::time::{Duration, Instant};
 
-use gpui::{
-    percentage, Animation, AnimationExt, AnyElement, Context, IntoElement, Styled, Transformation,
-};
-use labonair_notifications::AlertSound;
-use labonair_terminal::agent::{classify, Agent, AgentStatus, Tracker};
-use labonair_ui_kit::{indicator, IconName, IndicatorSize, Palette};
+use gpui::{AnyElement, Context};
+use labonair_notifications::{AlertSound, SystemNotificationTarget};
+use labonair_terminal::agent::{classify, Agent, AgentStatus, Raw, Tracker};
+use labonair_ui_kit::{activity_marker, ActivityMarker, Palette};
 
-use labonair_settings::{AgentAlertStatus, Settings as _, TerminalSettings};
+use labonair_settings::{
+    AgentActivityChannels, AgentActivityStatus, Settings as _, WorkspaceSettings,
+};
 
 use crate::Workspace;
 
@@ -29,36 +28,80 @@ pub(crate) fn decode_pane_target(target: &str) -> Option<crate::pane::PaneId> {
     target.strip_prefix(PANE_TARGET_PREFIX)?.parse().ok()
 }
 
-pub(crate) const OPEN_RESULT_ACTION: &str = "agent.open-result";
+pub(crate) const SHOW_AGENT_ACTION: &str = "agent.show";
 
 /// The configurable alert status behind a displayed status. Working only has
 /// the always-on spinner badge.
-fn alert_status(status: AgentStatus) -> Option<AgentAlertStatus> {
+fn activity_status(status: AgentStatus) -> AgentActivityStatus {
     match status {
-        AgentStatus::Working => None,
-        AgentStatus::NeedsInput => Some(AgentAlertStatus::NeedsInput),
-        AgentStatus::Done => Some(AgentAlertStatus::Done),
+        AgentStatus::Working => AgentActivityStatus::Working,
+        AgentStatus::Blocked => AgentActivityStatus::Blocked,
+        AgentStatus::Error => AgentActivityStatus::Error,
+        AgentStatus::Done => AgentActivityStatus::Done,
+    }
+}
+
+fn status_event_value(status: AgentStatus) -> &'static str {
+    match status {
+        AgentStatus::Working => "working",
+        AgentStatus::Blocked => "blocked",
+        AgentStatus::Error => "error",
+        AgentStatus::Done => "done",
+    }
+}
+
+fn default_activity_channels(status: AgentActivityStatus) -> AgentActivityChannels {
+    AgentActivityChannels {
+        show_in_tabs: true,
+        notification: matches!(
+            status,
+            AgentActivityStatus::Error | AgentActivityStatus::Done
+        ),
+        dock_badge: false,
+        sound: false,
     }
 }
 
 fn urgency(status: AgentStatus) -> u8 {
     match status {
-        AgentStatus::NeedsInput => 3,
+        AgentStatus::Error => 4,
+        AgentStatus::Blocked => 3,
         AgentStatus::Working => 2,
         AgentStatus::Done => 1,
     }
 }
 
+fn pane_badge_status(agent: Option<&AgentPane>, done_pending: bool) -> Option<AgentStatus> {
+    agent
+        .and_then(|agent| agent.status)
+        .filter(|status| *status != AgentStatus::Done)
+        .or_else(|| done_pending.then_some(AgentStatus::Done))
+}
+
+fn done_badge_pending(tab: Option<u64>, active_tab: Option<u64>) -> bool {
+    tab.is_some() && tab != active_tab
+}
+
+fn screen_refresh_required(
+    is_ssh: bool,
+    screen_changed: bool,
+    tracking_candidate: Option<Agent>,
+    same_tracker: bool,
+) -> bool {
+    (is_ssh && screen_changed)
+        || (tracking_candidate.is_some() && (screen_changed || !same_tracker))
+}
+
 /// The most urgent status that may show a tab badge.
 fn badge_status(
     statuses: impl Iterator<Item = AgentStatus>,
-    settings: Option<&TerminalSettings>,
+    settings: Option<&WorkspaceSettings>,
 ) -> Option<AgentStatus> {
     statuses
         .filter(|status| {
-            alert_status(*status)
+            Some(activity_status(*status))
                 .zip(settings)
-                .is_none_or(|(status, s)| s.agent_alerts(status).tab_badge)
+                .is_none_or(|(status, s)| s.agent_activity(status).show_in_tabs)
         })
         .max_by_key(|status| urgency(*status))
 }
@@ -67,6 +110,7 @@ fn badge_status(
 pub(crate) struct AgentPane {
     pub agent: Agent,
     pub status: Option<AgentStatus>,
+    raw: Raw,
     tracker: Tracker,
 }
 
@@ -98,42 +142,51 @@ fn detect_agent(
     }
 }
 
-/// Status badge after the tab title: spinner / yellow "!" / blue dot.
+/// Status badge after the tab title.
 pub(crate) fn badge(status: AgentStatus, c: &Palette) -> AnyElement {
-    match status {
-        AgentStatus::Working => IconName::LoadCircle
-            .svg(c.muted)
-            .size(gpui::px(12.0))
-            .with_animation(
-                "agent-spinner",
-                Animation::new(Duration::from_secs(2)).repeat(),
-                |svg, delta| svg.with_transformation(Transformation::rotate(percentage(delta))),
-            )
-            .into_any_element(),
-        AgentStatus::NeedsInput => IconName::Warning
-            .svg(c.warning)
-            .size(gpui::px(13.0))
-            .into_any_element(),
-        AgentStatus::Done => indicator(IndicatorSize::Xs, c.info).into_any_element(),
-    }
+    let marker = match status {
+        AgentStatus::Working => ActivityMarker::Progress,
+        AgentStatus::Blocked => ActivityMarker::Warning,
+        AgentStatus::Error => ActivityMarker::Error,
+        AgentStatus::Done => ActivityMarker::Success,
+    };
+    activity_marker(marker, c)
 }
 
 impl Workspace {
-    /// The status badge of a tab, honouring `agentStatusAlerts.*.tabBadge`.
+    /// The status badge of a tab, honouring workspace activity settings.
     pub(crate) fn tab_agent_badge(&self, tab_id: u64, cx: &gpui::App) -> Option<AgentStatus> {
-        let statuses = self
-            .layouts
-            .get(&tab_id)?
-            .leaves()
-            .into_iter()
-            .filter_map(|p| self.panes.record(p)?.agent.as_ref()?.status);
-        badge_status(statuses, TerminalSettings::try_get(cx))
+        let panes = self.layouts.get(&tab_id)?.leaves();
+        let statuses = panes
+            .iter()
+            .filter_map(|pane| self.panes.record(*pane))
+            .filter_map(|record| {
+                pane_badge_status(record.agent.as_ref(), record.agent_done_pending)
+            });
+        badge_status(statuses, WorkspaceSettings::try_get(cx))
     }
 
-    /// Poll every terminal pane's foreground process / title / tail. Called
-    /// from the 400 ms meta sync; cheap for panes without an agent.
+    pub(crate) fn acknowledge_agent_badges(&mut self, tab_id: u64, cx: &mut Context<Self>) {
+        if self.active_pane(cx).map(|(active_tab, _)| active_tab) != Some(tab_id) {
+            return;
+        }
+        let mut changed = false;
+        if let Some(layout) = self.layouts.get(&tab_id) {
+            for pane in layout.leaves() {
+                if let Some(record) = self.panes.existing_mut(pane) {
+                    changed |= std::mem::replace(&mut record.agent_done_pending, false);
+                }
+            }
+        }
+        if changed {
+            cx.notify();
+        }
+    }
+
+    /// Poll foreground process identity every 200 ms. Screen classification is
+    /// refreshed only when terminal output or its title changes.
     pub(crate) fn sync_agents(&mut self, cx: &mut Context<Self>) {
-        let settings = labonair_settings::TerminalSettings::try_get(cx).cloned();
+        let settings = WorkspaceSettings::try_get(cx).cloned();
         let enabled = |a: Agent| {
             settings
                 .as_ref()
@@ -169,30 +222,51 @@ impl Workspace {
                     identity,
                 );
             }
-            let label = foreground.as_ref().and_then(|p| {
-                crate::program_label::program_label(
-                    &p.name,
-                    &view.shell_title().unwrap_or_default(),
-                )
-            });
+            let shell_title = view.shell_title().unwrap_or_default();
+            let label = foreground
+                .as_ref()
+                .and_then(|p| crate::program_label::program_label(&p.name, &shell_title));
             changed |=
                 std::mem::replace(&mut self.panes.record_mut(id).program_name, label) != label;
             // SSH panes have no foreground process: fall back to the screen.
-            let is_ssh = self.panes.ssh_links().any(|t| t.pane_id == id);
-            let shell_title = view.shell_title().unwrap_or_default();
-            let screen_tail = if is_ssh {
-                view.recent_lines(30)
+            let is_ssh = self
+                .panes
+                .record(id)
+                .is_some_and(|record| record.ssh.is_some());
+            let screen_revision = view.screen_revision();
+            let screen_changed = self
+                .panes
+                .record(id)
+                .is_none_or(|record| record.agent_screen_revision != Some(screen_revision));
+            let process_name = foreground.as_ref().map(|process| process.name.as_str());
+            let title_agent = detect_agent(process_name, &shell_title, false, &[]);
+            let previous_icon = self.panes.record(id).and_then(|record| record.agent_icon);
+            let status_candidate = title_agent.or_else(|| {
+                (is_ssh && process_name.is_none())
+                    .then_some(previous_icon)
+                    .flatten()
+            });
+            let tracking_candidate = status_candidate.filter(|agent| enabled(*agent));
+            let existing_agent = self
+                .panes
+                .record(id)
+                .and_then(|record| record.agent.as_ref());
+            let same_tracker = tracking_candidate
+                .is_some_and(|agent| existing_agent.is_some_and(|entry| entry.agent == agent));
+            let read_screen =
+                screen_refresh_required(is_ssh, screen_changed, tracking_candidate, same_tracker);
+            let screen_tail = read_screen.then(|| view.recent_lines(30));
+            let detected_agent = if is_ssh && process_name.is_none() {
+                screen_tail.as_deref().map_or_else(
+                    || title_agent.or(previous_icon),
+                    |tail| detect_agent(None, &shell_title, true, tail),
+                )
             } else {
-                Vec::new()
+                title_agent
             };
-            let detected_agent = detect_agent(
-                foreground.as_ref().map(|process| process.name.as_str()),
-                &shell_title,
-                is_ssh,
-                &screen_tail,
-            );
             let recognition = AgentRecognition::new(detected_agent, enabled);
             let record = self.panes.record_mut(id);
+            record.agent_screen_revision = Some(screen_revision);
             if record.agent_icon != recognition.icon {
                 record.agent_icon = recognition.icon;
                 changed = true;
@@ -218,33 +292,59 @@ impl Workspace {
                         );
                     }
                 }
+                if recognition.icon.is_some() {
+                    changed |=
+                        std::mem::replace(&mut self.panes.record_mut(id).agent_done_pending, false);
+                }
                 continue;
             };
-            let raw = classify(
-                &view.shell_title().unwrap_or_default(),
-                &view.recent_lines(30),
+            let raw = screen_tail.as_deref().map_or_else(
+                || {
+                    self.panes
+                        .record(id)
+                        .and_then(|record| record.agent.as_ref())
+                        .filter(|entry| entry.agent == agent)
+                        .map_or_else(|| classify(&shell_title, &[]), |entry| entry.raw)
+                },
+                |tail| classify(&shell_title, tail),
             );
-            let entry = self.panes.record_mut(id).agent.get_or_insert_with(|| {
-                changed = true;
-                AgentPane {
-                    agent,
-                    status: None,
-                    tracker: Tracker::default(),
+            let (status, done, previous_status) = {
+                let entry = self.panes.record_mut(id).agent.get_or_insert_with(|| {
+                    changed = true;
+                    AgentPane {
+                        agent,
+                        status: None,
+                        raw,
+                        tracker: Tracker::default(),
+                    }
+                });
+                if entry.agent != agent {
+                    *entry = AgentPane {
+                        agent,
+                        status: None,
+                        raw,
+                        tracker: Tracker::default(),
+                    };
+                    changed = true;
                 }
-            });
-            if entry.agent != agent {
-                *entry = AgentPane {
-                    agent,
-                    status: None,
-                    tracker: Tracker::default(),
-                };
-                changed = true;
+                entry.raw = raw;
+                let previous_status = entry.status;
+                let (status, done) = entry.tracker.update(raw);
+                changed |= previous_status != status;
+                entry.status = status;
+                (status, done, previous_status)
+            };
+            if status == Some(AgentStatus::Done) && done {
+                let active_tab = self.active_pane(cx).map(|(tab, _)| tab);
+                let tab = self.tab_of_pane(id);
+                let pending = done_badge_pending(tab, active_tab);
+                changed |=
+                    std::mem::replace(&mut self.panes.record_mut(id).agent_done_pending, pending)
+                        != pending;
+            } else if status.is_some_and(|status| status != AgentStatus::Done) {
+                changed |=
+                    std::mem::replace(&mut self.panes.record_mut(id).agent_done_pending, false);
             }
-            let (status, done) = entry.tracker.update(raw);
-            let previous_status = entry.status;
-            let asks = status == Some(AgentStatus::NeedsInput) && entry.status != status;
-            changed |= entry.status != status;
-            entry.status = status;
             let status_change = (previous_status != status)
                 .then_some(status)
                 .flatten()
@@ -257,54 +357,49 @@ impl Workspace {
                         pane: Some(self.public_pane_id(id)),
                         ..Default::default()
                     });
-                let status = match status {
-                    AgentStatus::Working => "working",
-                    AgentStatus::NeedsInput => "needs_input",
-                    AgentStatus::Done => "done",
-                };
                 self.automation_events.publish(
                     labonair_automation_core::EventKind::AgentStatusChanged {
                         agent: agent.key().to_owned(),
-                        status: status.to_owned(),
+                        status: status_event_value(status).to_owned(),
                     },
                     identity,
                 );
-            }
-            if asks {
-                alerts.push((id, agent, AgentAlertStatus::NeedsInput));
-            }
-            if done {
-                alerts.push((id, agent, AgentAlertStatus::Done));
+                alerts.push((id, agent, activity_status(status)));
             }
         }
         self.sync_agent_keep_awake(settings.as_ref());
         for (pane_id, agent, status) in alerts {
-            if let Some(settings) = settings.as_ref() {
-                let channels = settings.agent_alerts(status);
-                if channels.sound {
-                    let sound = match status {
-                        AgentAlertStatus::NeedsInput => AlertSound::NeedsInput,
-                        AgentAlertStatus::Done => AlertSound::Done,
-                    };
-                    labonair_notifications::play_alert_sound(sound, settings.agent_alert_volume());
-                }
-                if !channels.notification {
-                    continue;
-                }
-            } else if status != AgentAlertStatus::Done {
-                continue;
+            let channels = settings.as_ref().map_or_else(
+                || default_activity_channels(status),
+                |s| s.agent_activity(status),
+            );
+            if channels.sound {
+                let sound = match status {
+                    AgentActivityStatus::Working
+                    | AgentActivityStatus::Blocked
+                    | AgentActivityStatus::Error => AlertSound::Attention,
+                    AgentActivityStatus::Done => AlertSound::Success,
+                };
+                labonair_notifications::play_alert_sound(
+                    sound,
+                    settings
+                        .as_ref()
+                        .map_or(0.5, WorkspaceSettings::agent_alert_volume),
+                );
             }
-            self.publish_agent_notification(pane_id, agent, status, cx);
+            if channels.notification {
+                self.publish_agent_notification(pane_id, agent, status, cx);
+            }
         }
         let badged = self
             .panes
             .records()
             .filter_map(|(_, r)| r.agent.as_ref())
-            .filter_map(|a| alert_status(a.status?))
+            .filter_map(|a| a.status.map(activity_status))
             .filter(|status| {
                 settings
                     .as_ref()
-                    .is_some_and(|s| s.agent_alerts(*status).dock_badge)
+                    .is_some_and(|s| s.agent_activity(*status).dock_badge)
             })
             .count();
         self.agent_dock_badge.set(badged);
@@ -317,51 +412,53 @@ impl Workspace {
         &mut self,
         pane_id: crate::pane::PaneId,
         agent: Agent,
-        status: AgentAlertStatus,
+        status: AgentActivityStatus,
         cx: &mut Context<Self>,
     ) {
         use labonair_notifications::Notification;
         let title = agent.label();
-        let (notification, body, key, action) = match status {
-            AgentAlertStatus::NeedsInput => {
-                let body = "Needs your input";
+        let (notification, key, action) = match status {
+            AgentActivityStatus::Working => {
+                let body = "Working";
+                (Notification::info(title, body), "working", "Show agent")
+            }
+            AgentActivityStatus::Blocked => {
+                let body = "Waiting for your input";
                 (
                     Notification::problem_titled(&crate::problems::OPERATION_WARNING, title, body),
-                    body,
-                    "needs-input",
+                    "blocked",
                     "Show agent",
                 )
             }
-            AgentAlertStatus::Done => {
-                let body = "Finished its work";
+            AgentActivityStatus::Error => {
+                let body = "Reported an error";
                 (
-                    Notification::success(title, body),
-                    body,
-                    "finished",
-                    "Open result",
+                    Notification::problem_titled(&crate::problems::AGENT_ERROR, title, body),
+                    "error",
+                    "Show agent",
                 )
             }
+            AgentActivityStatus::Done => {
+                let body = "Finished its work";
+                (Notification::success(title, body), "done", "Show agent")
+            }
         };
-        if cx.active_window().is_none() {
-            labonair_notifications::notify_os_with_target(
-                title,
-                body,
-                Some(&encode_pane_target(pane_id)),
-            );
-        }
-        self.publish_pane_notification(
-            pane_id,
-            notification
-                .source("agent")
-                .dedupe_key(format!("agent:{key}:{pane_id:?}"))
-                .action(OPEN_RESULT_ACTION, action)
-                .toast_for(Duration::from_secs(8)),
-            cx,
-        );
+        let notification = notification
+            .source("agent")
+            .dedupe_key(format!("agent:{key}:{pane_id:?}"))
+            .action(SHOW_AGENT_ACTION, action)
+            .toast_for(Duration::from_secs(8));
+        let notification =
+            if let Some(target) = SystemNotificationTarget::new(encode_pane_target(pane_id)) {
+                notification.system_target(target)
+            } else {
+                notification
+            };
+        self.publish_pane_notification(pane_id, notification, cx);
     }
 
-    fn sync_agent_keep_awake(&mut self, settings: Option<&labonair_settings::TerminalSettings>) {
-        let enabled = settings.is_some_and(|settings| settings.agent_integration_keep_awake());
+    fn sync_agent_keep_awake(&mut self, settings: Option<&WorkspaceSettings>) {
+        let enabled = settings.is_some_and(|settings| settings.agent_keep_awake());
         if !enabled {
             self.agent_keep_awake.set_active(false);
             self.agent_keep_awake_until = None;
@@ -386,9 +483,7 @@ impl Workspace {
         }
         let cooldown = settings
             .map(|settings| {
-                Duration::from_secs(
-                    u64::from(settings.agent_integration_keep_awake_cooldown_minutes()) * 60,
-                )
+                Duration::from_secs(u64::from(settings.agent_keep_awake_cooldown_minutes()) * 60)
             })
             .unwrap_or_default();
         let deadline = *self
@@ -408,22 +503,53 @@ mod target_tests {
 
     #[test]
     fn tab_badge_skips_disabled_statuses() {
-        use AgentStatus::{Done, NeedsInput, Working};
+        use AgentStatus::{Blocked, Done, Error, Working};
         let content = SettingsContent {
-            terminal: serde_json::from_str(
-                r#"{"agentStatusAlerts":{"needsInput":{"tabBadge":false}}}"#,
+            workspace: serde_json::from_str(
+                r#"{"notifications":{"agentActivity":{"blocked":{"showInTabs":false},"error":{"showInTabs":false}}}}"#,
             )
             .unwrap(),
             ..Default::default()
         };
-        let settings = TerminalSettings::from_settings(&content);
-        let all = || [Done, NeedsInput, Working].into_iter();
-        assert_eq!(badge_status(all(), None), Some(NeedsInput));
+        let settings = WorkspaceSettings::from_settings(&content);
+        let all = || [Done, Blocked, Error, Working].into_iter();
+        assert_eq!(badge_status(all(), None), Some(Error));
         assert_eq!(badge_status(all(), Some(&settings)), Some(Working));
+        assert_eq!(badge_status([Blocked].into_iter(), Some(&settings)), None);
+    }
+
+    #[test]
+    fn completion_badge_requires_a_pending_background_completion() {
+        let finished = AgentPane {
+            agent: Agent::ClaudeCode,
+            status: Some(AgentStatus::Done),
+            raw: Raw::Idle,
+            tracker: Tracker::default(),
+        };
+        assert_eq!(pane_badge_status(Some(&finished), false), None);
         assert_eq!(
-            badge_status([NeedsInput].into_iter(), Some(&settings)),
-            None
+            pane_badge_status(Some(&finished), true),
+            Some(AgentStatus::Done)
         );
+        assert!(!done_badge_pending(Some(7), Some(7)));
+        assert!(done_badge_pending(Some(7), Some(8)));
+        assert!(!done_badge_pending(None, Some(8)));
+    }
+
+    #[test]
+    fn a_newly_enabled_screen_detected_agent_refreshes_its_status_lines() {
+        assert!(screen_refresh_required(
+            true,
+            false,
+            Some(Agent::ClaudeCode),
+            false
+        ));
+        assert!(!screen_refresh_required(
+            true,
+            false,
+            Some(Agent::ClaudeCode),
+            true
+        ));
     }
 
     #[test]
@@ -434,6 +560,23 @@ mod target_tests {
         let recognition = AgentRecognition::new(Some(Agent::ClaudeCode), |_| false);
         assert_eq!(recognition.status, None);
 
+        let mut query = TabIconQuery::new(PaneKind::Terminal);
+        query.agent = recognition.icon;
+        assert_eq!(
+            TabIconRegistry::builtin().resolve(&query).path(),
+            "tabs/agent-claude.svg"
+        );
+    }
+
+    #[test]
+    fn versioned_claude_process_identity_gets_the_claude_tab_icon() {
+        use crate::pane_kind::PaneKind;
+        use crate::tab_icons::{TabIconQuery, TabIconRegistry};
+
+        let agent = detect_agent(Some("2.1.345"), "✳ Claude Code", false, &[]);
+        assert_eq!(agent, Some(Agent::ClaudeCode));
+
+        let recognition = AgentRecognition::new(agent, |_| false);
         let mut query = TabIconQuery::new(PaneKind::Terminal);
         query.agent = recognition.icon;
         assert_eq!(

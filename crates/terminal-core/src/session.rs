@@ -111,6 +111,15 @@ pub struct TerminalContext {
     pub lines: Vec<String>,
 }
 
+fn terminal_context(emulator: &TerminalEmulator, max_lines: usize) -> TerminalContext {
+    let metadata = emulator.metadata();
+    TerminalContext {
+        cwd: metadata.cwd.clone(),
+        title: metadata.title.clone(),
+        lines: emulator.text_tail(max_lines),
+    }
+}
+
 /// The job currently in the foreground of a local session's tty.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ForegroundProcess {
@@ -122,9 +131,8 @@ pub struct ForegroundProcess {
 /// Name of process `pid`, or `None` if it vanished or the lookup is unsupported.
 #[cfg(target_os = "macos")]
 fn process_name(pid: u32) -> Option<String> {
-    // `proc_name` returns the name the process was exec'd under (a symlink such
-    // as `claude`), whereas `proc_pidpath` resolves to the real file, which for
-    // versioned installs is e.g. `.../versions/2.1.45`. Prefer the former.
+    // `proc_name` returns the executable name, while `proc_pidpath` resolves
+    // symlinks to the real file. Prefer the former when it is available.
     let mut buf = [0u8; 256];
     let n = unsafe {
         libc::proc_name(
@@ -578,16 +586,7 @@ impl TerminalSession {
     /// process title, and the last `max_lines` non-empty-trimmed visible rows.
     pub fn ai_context(&self, max_lines: usize) -> Result<TerminalContext, String> {
         let guard = self.emulator.lock().map_err(|_| "emulator poisoned")?;
-        let meta = guard.metadata().clone();
-        let text = guard.render().to_text();
-        drop(guard);
-        let all: Vec<String> = text.lines().map(str::to_string).collect();
-        let start = all.len().saturating_sub(max_lines);
-        Ok(TerminalContext {
-            cwd: meta.cwd,
-            title: meta.title,
-            lines: all[start..].to_vec(),
-        })
+        Ok(terminal_context(&guard, max_lines))
     }
 
     /// Take an immutable snapshot of the visible grid for rendering.
@@ -982,16 +981,7 @@ impl SessionAccess for RemoteSession {
     }
     fn ai_context(&self, max_lines: usize) -> Result<TerminalContext, String> {
         let guard = self.emulator.lock().map_err(|_| "emulator poisoned")?;
-        let meta = guard.metadata().clone();
-        let text = guard.render().to_text();
-        drop(guard);
-        let all: Vec<String> = text.lines().map(str::to_string).collect();
-        let start = all.len().saturating_sub(max_lines);
-        Ok(TerminalContext {
-            cwd: meta.cwd,
-            title: meta.title,
-            lines: all[start..].to_vec(),
-        })
+        Ok(terminal_context(&guard, max_lines))
     }
     fn search_set(&self, query: &str, case_sensitive: bool) -> Result<(usize, usize), String> {
         self.with_emulator(|e| e.search_set(query, case_sensitive))

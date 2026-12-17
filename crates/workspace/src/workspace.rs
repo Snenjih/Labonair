@@ -566,6 +566,7 @@ fn ssh_route_title(host_label: &str, route: &[String]) -> String {
 
 /// Interval for syncing terminal cwd/title into their tab labels.
 const META_SYNC_INTERVAL: Duration = Duration::from_millis(400);
+const AGENT_SYNC_INTERVAL: Duration = Duration::from_millis(200);
 
 /// The new-tab dropdown's two host submenus.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -955,6 +956,7 @@ pub struct Workspace {
     /// most once per metadata refresh rather than twice per statusbar pass.
     pub(crate) preview_url_cache: Option<Option<String>>,
     pub(crate) _meta_sync: Task<()>,
+    pub(crate) _agent_sync: Task<()>,
     /// Panes whose lost session is resumed on the next render (needs a window).
     pub(crate) pending_resume: Vec<PaneId>,
     /// A server reconnect was requested for the pending resumes.
@@ -1149,6 +1151,7 @@ impl Workspace {
             .detach();
         }
         cx.subscribe(&tabs, |this, _, ev: &crate::tabs::ActiveTabChanged, cx| {
+            this.acknowledge_agent_badges(ev.0, cx);
             if let Some(editor) = this.editors.get(&this.editor_slot_for_tab(ev.0)).cloned() {
                 editor.update(cx, |e, cx| e.check_external(cx));
             }
@@ -1174,6 +1177,12 @@ impl Workspace {
         let meta_sync = cx.spawn(async move |this, cx| loop {
             cx.background_executor().timer(META_SYNC_INTERVAL).await;
             if this.update(cx, |this, cx| this.sync_meta(cx)).is_err() {
+                break;
+            }
+        });
+        let agent_sync = cx.spawn(async move |this, cx| loop {
+            cx.background_executor().timer(AGENT_SYNC_INTERVAL).await;
+            if this.update(cx, |this, cx| this.sync_agents(cx)).is_err() {
                 break;
             }
         });
@@ -1349,6 +1358,7 @@ impl Workspace {
             focus_handle: cx.focus_handle(),
             preview_url_cache: None,
             _meta_sync: meta_sync,
+            _agent_sync: agent_sync,
             pending_resume: Vec::new(),
             resume_waits_for_server: false,
             git,
@@ -1473,7 +1483,7 @@ impl Workspace {
                     cx.emit(WorkspaceEvent::OpenForwardPrompt(labonair_ssh::ForwardId(
                         id.to_string(),
                     )));
-                } else if event.action_id == agent_integration::OPEN_RESULT_ACTION
+                } else if event.action_id == agent_integration::SHOW_AGENT_ACTION
                     || event.action_id == program_notifications::SHOW_PANE_ACTION
                 {
                     this.open_agent_result(event.notification_id, window, cx);
@@ -5294,7 +5304,6 @@ impl Workspace {
             }
         });
         self.sync_pane_meta(cx);
-        self.sync_agents(cx);
         if preview_changed {
             cx.notify();
         }

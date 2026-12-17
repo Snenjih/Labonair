@@ -7,6 +7,7 @@ use gpui::{
     div, px, App, AppContext, Context, Entity, IntoElement, ParentElement, Render, SharedString,
     StatefulInteractiveElement, Styled,
 };
+use labonair_settings::{Settings as _, ToastPosition, WorkspaceSettings};
 use labonair_theme::store::ThemeStore;
 use labonair_ui_kit::{icon_button_builder, ButtonSize, ButtonVariant, IconName, Palette};
 
@@ -130,26 +131,39 @@ impl Render for NotificationToastOverlay {
             return div().into_any_element();
         }
         let palette = Palette::from_theme(self.theme.read(cx));
-        div()
-            .absolute()
-            .bottom(palette.space(36.0))
-            .left_0()
-            .right_0()
+        let position = WorkspaceSettings::try_get(cx).map_or(
+            ToastPosition::BottomRight,
+            WorkspaceSettings::toast_position,
+        );
+        let mut overlay = div().absolute().left_0().right_0().flex().px(px(16.0));
+        overlay = match position {
+            ToastPosition::TopLeft => overlay.top(px(16.0)).justify_start(),
+            ToastPosition::TopCenter => overlay.top(px(16.0)).justify_center(),
+            ToastPosition::TopRight => overlay.top(px(16.0)).justify_end(),
+            ToastPosition::BottomLeft => overlay.bottom(palette.space(36.0)).justify_start(),
+            ToastPosition::BottomCenter => overlay.bottom(palette.space(36.0)).justify_center(),
+            ToastPosition::BottomRight => overlay.bottom(palette.space(36.0)).justify_end(),
+        };
+        let stack = div()
             .flex()
-            .justify_center()
-            .px(palette.space(16.0))
+            .gap(palette.space(8.0))
+            .w_full()
+            .max_w(px(480.0));
+        let stack = if matches!(
+            position,
+            ToastPosition::TopLeft | ToastPosition::TopCenter | ToastPosition::TopRight
+        ) {
+            stack.flex_col()
+        } else {
+            stack.flex_col_reverse()
+        };
+        overlay
             .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(palette.space(8.0))
-                    .w_full()
-                    .max_w(px(480.0))
-                    .children(
-                        notifications
-                            .into_iter()
-                            .map(|snapshot| toast_card(snapshot, self.center.clone(), palette)),
-                    ),
+                stack.children(
+                    notifications
+                        .into_iter()
+                        .map(|snapshot| toast_card(snapshot, self.center.clone(), palette)),
+                ),
             )
             .into_any_element()
     }

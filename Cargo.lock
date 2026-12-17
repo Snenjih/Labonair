@@ -4611,6 +4611,7 @@ dependencies = [
  "labonair-notifications-core",
  "labonair-panel",
  "labonair-problems",
+ "labonair-settings",
  "labonair-theme",
  "labonair-ui-kit",
  "objc2",

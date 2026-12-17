@@ -106,8 +106,6 @@
     // "none" | "alt" | "ctrl" | "shift" — held, multiplies the scroll step by 5.
     "terminalFastScrollModifier": "alt",
     "terminalBell": false,
-    // Let programs, also remote ones, raise notifications (OSC 9 / OSC 777).
-    "terminalNotifications": true,
     // Ask before closing a terminal tab whose shell is still running.
     "confirmCloseTerminalTab": false,
     // Whole-pane background opacity in percent; 100 = fully opaque.
@@ -127,22 +125,6 @@
     "resumeRules": [],
     // Scrollback rows the detached session host keeps per session.
     "detachedScrollbackLines": 5000,
-    // Agent integrations: tab logo + status marker + finished notification for
-    // coding agents running in a terminal (Resume settings above belong here too).
-    "agentIntegrations": true,
-    "agentIntegrationClaudeCode": true,
-    "agentIntegrationCodex": true,
-    "agentIntegrationPi": true,
-    "agentIntegrationOpenCode": true,
-    // Alert channels per agent status. dockBadge and sound work on macOS only.
-    "agentStatusAlerts": {
-      "needsInput": { "tabBadge": true, "notification": false, "dockBadge": false, "sound": false },
-      "done": { "tabBadge": true, "notification": true, "dockBadge": false, "sound": false },
-    },
-    // Loudness of agent alert sounds, 0.0 to 1.0.
-    "agentAlertVolume": 0.5,
-    "agentIntegrationKeepAwake": false,
-    "agentIntegrationKeepAwakeCooldownMinutes": 10,
   },
 
   "editor": {
@@ -291,6 +273,27 @@
   },
 
   "workspace": {
+    "agentIntegrations": {
+      "enabled": true,
+      "claudeCode": true,
+      "codex": true,
+      "pi": true,
+      "openCode": true,
+      "keepAwake": false,
+      "keepAwakeCooldownMinutes": 10
+    },
+    "notifications": {
+      "delivery": "inApp",
+      "toastPosition": "bottomRight",
+      "terminalPrograms": true,
+      "agentActivity": {
+        "working": { "showInTabs": true, "notification": false, "dockBadge": false, "sound": false },
+        "blocked": { "showInTabs": true, "notification": false, "dockBadge": false, "sound": false },
+        "error": { "showInTabs": true, "notification": true, "dockBadge": false, "sound": false },
+        "done": { "showInTabs": true, "notification": true, "dockBadge": false, "sound": false }
+      },
+      "agentAlertVolume": 0.5
+    },
     "commandPaletteSearchMode": "smart",
     "commandPalettePersonalizeSearch": true,
     "commandPaletteShowRecent": true,

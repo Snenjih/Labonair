@@ -40,6 +40,10 @@ pub(crate) struct PaneRecord {
     pub agent_icon: Option<Agent>,
     /// Status tracking for the detected coding agent, when enabled.
     pub agent: Option<AgentPane>,
+    /// Screen revision used for the last agent status classification.
+    pub agent_screen_revision: Option<u64>,
+    /// Unacknowledged completion badge, independent of the agent process.
+    pub agent_done_pending: bool,
     /// Clear name of the foreground program (pane header title).
     pub program_name: Option<&'static str>,
     pub foreground_name: Option<String>,
@@ -99,7 +103,13 @@ impl Panes {
     }
 
     pub(crate) fn set_terminal(&mut self, pane: PaneId, entry: PaneEntry) {
-        self.record_mut(pane).terminal = Some(entry);
+        let record = self.record_mut(pane);
+        record.terminal = Some(entry);
+        record.agent_icon = None;
+        record.agent = None;
+        record.agent_screen_revision = None;
+        record.foreground_name = None;
+        record.program_name = None;
     }
 
     pub(crate) fn ssh(&self, pane: PaneId) -> Option<&SshTab> {

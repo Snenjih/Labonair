@@ -49,7 +49,7 @@ Each rule exists because the problem happened once. When a fix introduces a new 
 
 | Guard | Prevents |
 |---|---|
-| Tab icon registry and asset tests in `crates/workspace/src/tab_icons.rs`, `crates/workspace/src/agent_integration.rs`, `crates/ui-kit/src/tab_icon.rs`, and `crates/shell/src/assets.rs` | Supported agents resolving to their own marks independently of status tracking, and tab tile assets/stacks preserving measured geometry |
+| Process identity, tab icon registry and asset tests in `crates/terminal/src/agent.rs`, `crates/workspace/src/tab_icons.rs`, `crates/workspace/src/agent_integration.rs`, `crates/ui-kit/src/tab_icon.rs`, and `crates/shell/src/assets.rs` | Version-named Claude CLI processes with a Claude OSC title resolving to Claude marks independently of status tracking, and tab tile assets/stacks preserving measured geometry |
 | `python3 -I scripts/gen-tab-icons.py --check` in `scripts/check.sh` | Generated tab icon SVGs drifting from their source marks, palettes, or current asset set |
 | `dispatch_tests::automation_to_a_blocked_host_is_denied`, `host_id_argument_of_a_blocked_host_is_denied` and `host_ids_argument_with_one_blocked_host_is_denied` in `crates/commands/src/dispatch_tests.rs` | Automation reaching a blocked SSH host through a command target or typed host argument |
 | `settings-ui` field-placement, lifetime-row and host-card ordering tests | Background-host scrollback returning to the Session host group, lifetime choices separating from their explanation, or live sessions appearing above the lifetime setting |

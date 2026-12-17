@@ -1284,6 +1284,44 @@ impl TerminalEmulator {
         }
     }
 
+    pub(crate) fn text_tail(&self, max_lines: usize) -> Vec<String> {
+        let screen_lines = self.dimensions.screen_lines;
+        let display_offset = self.term.grid().display_offset() as i32;
+        let mut rows = vec![String::new(); screen_lines];
+        let mut columns = vec![0; screen_lines];
+        for item in self.term.grid().display_iter() {
+            let line = item.point.line.0 + display_offset;
+            if line < 0 || line as usize >= screen_lines {
+                continue;
+            }
+            if item
+                .cell
+                .flags
+                .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
+            {
+                continue;
+            }
+            let row = &mut rows[line as usize];
+            let column = &mut columns[line as usize];
+            while *column < item.point.column.0 {
+                row.push(' ');
+                *column += 1;
+            }
+            if *column == item.point.column.0 {
+                row.push(item.cell.c);
+                *column += 1;
+            }
+        }
+        let line_count =
+            rows.len() - usize::from(rows.last().is_some_and(|row| row.trim_end().is_empty()));
+        let start = line_count.saturating_sub(max_lines);
+        rows.into_iter()
+            .take(line_count)
+            .skip(start)
+            .map(|row| row.trim_end().to_owned())
+            .collect()
+    }
+
     /// Serialize the scrollback history plus the visible screen as plain text,
     /// one grid row per line, `\r\n`-joined, with trailing blanks trimmed and
     /// leading blank lines dropped. Feeds the session scrollback-persistence
@@ -1885,5 +1923,21 @@ mod tests {
         term.search_set("foo", false);
         assert_eq!(term.search_set("", false), (0, 0));
         assert!(term.render().selection.is_empty());
+    }
+
+    #[test]
+    fn text_tail_matches_the_rendered_screen_tail() {
+        let (mut term, _rx) = emulator(12, 5);
+        term.feed(b"alpha \r\nwide: \xe4\xbd\xa0\r\nlast\r\n\r\n");
+        let rendered = term
+            .render()
+            .to_text()
+            .lines()
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        for max_lines in [0, 1, 3, 5, 30] {
+            let start = rendered.len().saturating_sub(max_lines);
+            assert_eq!(term.text_tail(max_lines), rendered[start..]);
+        }
     }
 }

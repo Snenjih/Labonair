@@ -101,38 +101,6 @@ pub struct ResumeTrustRuleContent {
     pub allow_privilege_bypass: bool,
 }
 
-/// Alert channels of one agent status (`terminal.agentStatusAlerts.*`).
-#[derive(
-    Clone, Debug, Default, PartialEq, Serialize, Deserialize, schemars::JsonSchema, MergeFrom,
-)]
-#[serde(default, rename_all = "camelCase")]
-pub struct AgentStatusAlertContent {
-    /// Status marker on the tab.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub tab_badge: Option<bool>,
-    /// In-app notification, plus a native one while the app is inactive.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub notification: Option<bool>,
-    /// Count the pane in the Dock icon badge (macOS).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub dock_badge: Option<bool>,
-    /// Play a sound (macOS).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub sound: Option<bool>,
-}
-
-/// `terminal.agentStatusAlerts`: one entry per detectable status that can alert.
-#[derive(
-    Clone, Debug, Default, PartialEq, Serialize, Deserialize, schemars::JsonSchema, MergeFrom,
-)]
-#[serde(default, rename_all = "camelCase")]
-pub struct AgentStatusAlertsContent {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub needs_input: Option<AgentStatusAlertContent>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub done: Option<AgentStatusAlertContent>,
-}
-
 #[derive(
     Clone, Debug, Default, PartialEq, Serialize, Deserialize, schemars::JsonSchema, MergeFrom,
 )]
@@ -180,7 +148,6 @@ pub struct TerminalContent {
     /// Modifier that multiplies the scroll step by 5 while held.
     pub terminal_fast_scroll_modifier: Option<FastScrollModifier>,
     pub terminal_bell: Option<bool>,
-    pub terminal_notifications: Option<bool>,
     /// Ask for confirmation before closing a terminal tab with a running shell.
     pub confirm_close_terminal_tab: Option<bool>,
     /// Terminal background opacity in percent (100 = fully opaque).
@@ -201,22 +168,6 @@ pub struct TerminalContent {
     pub resume_rules: Option<Vec<ResumeTrustRuleContent>>,
     /// Scrollback rows the detached session host keeps per session.
     pub detached_scrollback_lines: Option<u32>,
-    /// Master switch for agent status tracking and finished notifications.
-    /// Recognized agent tab logos remain visible when this is off.
-    pub agent_integrations: Option<bool>,
-    /// Per-agent switches (only effective while `agentIntegrations` is on).
-    pub agent_integration_claude_code: Option<bool>,
-    pub agent_integration_codex: Option<bool>,
-    pub agent_integration_pi: Option<bool>,
-    pub agent_integration_open_code: Option<bool>,
-    /// Alert channels per agent status.
-    pub agent_status_alerts: Option<AgentStatusAlertsContent>,
-    /// Loudness of agent alert sounds, 0.0..=1.0.
-    pub agent_alert_volume: Option<f32>,
-    /// Prevent idle system sleep while an agent is unfinished.
-    pub agent_integration_keep_awake: Option<bool>,
-    /// Minutes to keep the system awake after the last agent finishes.
-    pub agent_integration_keep_awake_cooldown_minutes: Option<u32>,
 }
 
 /// Parse [`TerminalContent::terminal_environment_variables`]'s `KEY=value,
@@ -285,7 +236,6 @@ impl TerminalContent {
             terminal_scroll_sensitivity: Some(1),
             terminal_fast_scroll_modifier: Some(FastScrollModifier::Alt),
             terminal_bell: Some(false),
-            terminal_notifications: Some(true),
             confirm_close_terminal_tab: Some(false),
             terminal_opacity: Some(100),
             terminal_environment_variables: Some(String::new()),
@@ -293,28 +243,6 @@ impl TerminalContent {
             resume_commands: Some(BTreeMap::new()),
             resume_rules: Some(Vec::new()),
             detached_scrollback_lines: Some(5_000),
-            agent_integrations: Some(true),
-            agent_integration_claude_code: Some(true),
-            agent_integration_codex: Some(true),
-            agent_integration_pi: Some(true),
-            agent_integration_open_code: Some(true),
-            agent_status_alerts: Some(AgentStatusAlertsContent {
-                needs_input: Some(AgentStatusAlertContent {
-                    tab_badge: Some(true),
-                    notification: Some(false),
-                    dock_badge: Some(false),
-                    sound: Some(false),
-                }),
-                done: Some(AgentStatusAlertContent {
-                    tab_badge: Some(true),
-                    notification: Some(true),
-                    dock_badge: Some(false),
-                    sound: Some(false),
-                }),
-            }),
-            agent_alert_volume: Some(0.5),
-            agent_integration_keep_awake: Some(false),
-            agent_integration_keep_awake_cooldown_minutes: Some(10),
         }
     }
 }
@@ -337,7 +265,6 @@ mod tests {
     fn cursor_force_style_and_font_fallbacks_default_and_parse() {
         let d = TerminalContent::defaults();
         assert_eq!(d.terminal_cursor_force_style, Some(false));
-        assert_eq!(d.terminal_notifications, Some(true));
         assert_eq!(d.terminal_font_fallbacks, Some(Vec::new()));
 
         let parsed: TerminalContent = serde_json::from_str(
@@ -359,6 +286,28 @@ mod tests {
         assert!(
             serde_json::from_str::<TerminalContent>(r#"{"terminalFontFallbacks":[1]}"#).is_err()
         );
+    }
+
+    #[test]
+    fn terminal_defaults_no_longer_contain_agent_or_program_notification_values() {
+        let defaults = serde_json::to_value(TerminalContent::defaults()).expect("defaults");
+        for path in [
+            "terminalNotifications",
+            "agentIntegrations",
+            "agentIntegrationClaudeCode",
+            "agentIntegrationCodex",
+            "agentIntegrationPi",
+            "agentIntegrationOpenCode",
+            "agentStatusAlerts",
+            "agentAlertVolume",
+            "agentIntegrationKeepAwake",
+            "agentIntegrationKeepAwakeCooldownMinutes",
+        ] {
+            assert!(
+                defaults.get(path).is_none(),
+                "unexpected terminal key {path}"
+            );
+        }
     }
 
     #[test]

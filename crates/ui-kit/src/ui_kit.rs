@@ -38,6 +38,7 @@
 //! is the hard part and colours are incidental: [`InputState`]/[`field_input`]
 //! (caret, selection, IME, undo), [`Badge`], [`Switch`], [`Tooltip`].
 
+mod activity_marker;
 mod animation;
 mod banner;
 mod button;
@@ -62,6 +63,7 @@ mod pane_header;
 pub use pane_header::{HeaderAction, HeaderContribution, HeaderItem};
 mod popover;
 mod popup_presence;
+mod position_picker;
 mod presence;
 mod preview_tile;
 mod search_field;
@@ -80,6 +82,7 @@ mod text_field;
 pub mod theme;
 mod tree_row;
 
+pub use activity_marker::{activity_marker, ActivityMarker};
 pub use animation::{
     fade_in, level_for, reveal_extent, slide_offset, state_fade_ambient, state_opacity, MotionExt,
     MotionLevel, MotionPrefs, StateTransition, MOTION_FLOOR,
@@ -124,11 +127,12 @@ pub use pane_bar::{
 };
 pub use popover::{popover, popover_with_exit};
 pub use popup_presence::take_popup_on_screen;
+pub use position_picker::{position_picker, position_slot, PositionPicker, PositionSlot};
 pub use presence::{exit_duration, exit_fade, Presence, PresenceSlot, PresenceStep};
 pub use preview_tile::{
     preview_tile, preview_tile_group, selected_index, step_selection, ColorSchemeChoice,
-    InterfaceStyleChoice, PreviewKind, PreviewTile, PreviewTileGroup, ServerLifetimeChoice,
-    TabsLocationChoice, TileMock,
+    InterfaceStyleChoice, NotificationDeliveryChoice, PreviewKind, PreviewTile, PreviewTileGroup,
+    ServerLifetimeChoice, TabsLocationChoice, TileMock,
 };
 pub use search_field::{search_clear_button, search_field, search_input};
 pub use segmented::{segmented_control, SegmentSize, SegmentVariant, SegmentedControl};

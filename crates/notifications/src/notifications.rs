@@ -15,8 +15,11 @@ use std::time::{Duration, Instant};
 
 use gpui::{App, AppContext, Context, Entity, Global, SharedString};
 pub use labonair_notifications_core::TOAST_DURATION;
-pub use labonair_notifications_core::{NotificationAction, NotificationActionTarget};
+pub use labonair_notifications_core::{
+    NotificationAction, NotificationActionTarget, SystemNotificationTarget,
+};
 use labonair_notifications_core::{NotificationDraft, NotificationKind, NotificationRegistry};
+use labonair_settings::{NotificationDelivery, Settings as _, WorkspaceSettings};
 
 mod attention;
 pub mod command_provider;
@@ -25,7 +28,8 @@ mod status_item;
 mod toast_overlay;
 
 pub use attention::{play_alert_sound, AlertSound, DockBadge};
-pub use os_notify::{notify_os_with_target, route_click, set_os_click_handler, ClickRoute};
+use os_notify::notify_os_with_target;
+pub use os_notify::{route_click, set_os_click_handler, ClickRoute};
 pub use status_item::{registration, NotificationsStatusItem};
 pub use toast_overlay::{registration as toast_overlay_registration, NotificationToastOverlay};
 
@@ -64,6 +68,7 @@ pub struct Notification {
     pub dedupe_key: Option<SharedString>,
     pub actions: Vec<NotificationAction>,
     pub toast_duration: Option<Duration>,
+    pub system_target: Option<SystemNotificationTarget>,
 }
 
 impl Notification {
@@ -81,6 +86,7 @@ impl Notification {
             dedupe_key: None,
             actions: Vec::new(),
             toast_duration: None,
+            system_target: None,
         }
     }
 
@@ -162,6 +168,12 @@ impl Notification {
         self
     }
 
+    /// Set opaque navigation data for a native notification click.
+    pub fn system_target(mut self, target: SystemNotificationTarget) -> Self {
+        self.system_target = Some(target);
+        self
+    }
+
     /// Offer an action that opens an external URL in the user's browser.
     pub fn action_open_url(
         mut self,
@@ -220,16 +232,32 @@ impl NotificationCenter {
     /// The retained record remains in the dropdown when that lifetime ends.
     pub fn push(&mut self, notif: Notification, cx: &mut Context<Self>) -> Option<u64> {
         let toast_duration = notif.toast_duration;
-        let id = self.insert(notif, Instant::now(), cx)?;
+        let delivery = WorkspaceSettings::try_get(cx).map_or(
+            NotificationDelivery::InApp,
+            WorkspaceSettings::notification_delivery,
+        );
+        let title = notif.title.to_string();
+        let body = notif.body.to_string();
+        let target = notif.system_target.clone();
+        let id = self.insert_for_delivery(notif, Instant::now(), cx, delivery)?;
         if toast_duration.is_some() {
-            let center = cx.entity();
-            cx.spawn(async move |_, cx| {
-                cx.background_executor().timer(TOAST_DURATION).await;
-                let _ = center.update(cx, |center, cx| {
-                    center.expire_toasts(Instant::now(), cx);
-                });
-            })
-            .detach();
+            match delivery {
+                NotificationDelivery::InApp => {
+                    let center = cx.entity();
+                    cx.spawn(async move |_, cx| {
+                        cx.background_executor().timer(TOAST_DURATION).await;
+                        let _ = center.update(cx, |center, cx| {
+                            center.expire_toasts(Instant::now(), cx);
+                        });
+                    })
+                    .detach();
+                }
+                NotificationDelivery::System => notify_os_with_target(
+                    &title,
+                    &body,
+                    target.as_ref().map(SystemNotificationTarget::as_str),
+                ),
+            }
         }
         Some(id)
     }
@@ -240,6 +268,16 @@ impl NotificationCenter {
         notif: Notification,
         now: Instant,
         cx: &mut Context<Self>,
+    ) -> Option<u64> {
+        self.insert_for_delivery(notif, now, cx, NotificationDelivery::InApp)
+    }
+
+    fn insert_for_delivery(
+        &mut self,
+        notif: Notification,
+        now: Instant,
+        cx: &mut Context<Self>,
+        delivery: NotificationDelivery,
     ) -> Option<u64> {
         let toast_duration = notif.toast_duration;
         let default_key = format!(
@@ -275,7 +313,12 @@ impl NotificationCenter {
             draft = draft.action(action);
         }
         if let Some(duration) = toast_duration {
-            draft = draft.toast_for(duration);
+            if delivery == NotificationDelivery::InApp {
+                draft = draft.toast_for(duration);
+            }
+        }
+        if let Some(target) = notif.system_target {
+            draft = draft.system_target(target);
         }
         let id = self.registry.insert(draft, now)?;
         cx.notify();
@@ -461,6 +504,26 @@ mod tests {
                         cx,
                     )
                     .is_some());
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn system_delivery_retains_without_starting_an_in_app_toast(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let center = cx.new(|_| NotificationCenter::new());
+            center.update(cx, |center, cx| {
+                let id = center
+                    .insert_for_delivery(
+                        Notification::info("System", "Delivered")
+                            .toast_for(std::time::Duration::from_secs(8)),
+                        Instant::now(),
+                        cx,
+                        NotificationDelivery::System,
+                    )
+                    .expect("new notification");
+                assert_eq!(center.snapshots()[0].id, id);
+                assert!(center.toast_snapshots().is_empty());
             });
         });
     }

@@ -347,6 +347,7 @@ impl Workspace {
         if self.tabs.read(cx).active_id() != tab {
             self.tabs.update(cx, |s, cx| s.set_active(tab, cx));
         }
+        self.acknowledge_agent_badges(tab, cx);
         self.focus_pane(pane, window, cx);
         cx.notify();
     }

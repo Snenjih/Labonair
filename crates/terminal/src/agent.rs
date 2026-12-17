@@ -6,8 +6,10 @@
 //! foreground process, OSC title and visible tail and feeds them in here.
 //!
 //! Status heuristics (best effort, agents change their UI between releases):
-//! * `NeedsInput`: the tail's last lines hold an approval / permission /
+//! * `Blocked`: the tail's last lines hold an approval / permission /
 //!   question prompt (`Do you want to proceed?`, `[y/n]`, `Allow once`, ...).
+//! * `Error`: a visible line starts with `error:`, `fatal:`, `failed:`, or
+//!   `exception:`.
 //! * `Working`: the OSC title starts with a braille spinner glyph (Claude Code
 //!   animates its title while busy) or the tail shows an interrupt hint
 //!   (`esc to interrupt`, `esc interrupt`, `Working (`).
@@ -37,14 +39,15 @@ impl Agent {
         }
     }
 
-    /// Like [`Agent::detect`], plus node-wrapped Claude Code and interactive
-    /// agent shells identified by their OSC title.
+    /// Like [`Agent::detect`], plus node-wrapped agents, version-named Claude
+    /// CLI executables, and interactive agent shells identified by OSC title.
     pub fn detect_process(process_name: &str, title: &str) -> Option<Self> {
         let name = normalize_process_name(process_name);
         Self::detect(&name).or_else(|| match name.as_str() {
             "node" | "bun" | "deno" => Self::detect_title(title),
             "zsh" | "bash" | "fish" | "sh" | "dash" | "nu" | "pwsh" | "elvish" | "xonsh"
             | "tcsh" | "csh" | "ksh" => Self::detect_title(title),
+            _ if is_release_version_name(&name) => detect_claude_title(title),
             _ => None,
         })
     }
@@ -131,6 +134,13 @@ fn title_has_name_and_version(title: &str, name: &str) -> bool {
     })
 }
 
+fn is_release_version_name(name: &str) -> bool {
+    name.split('.').count() >= 3
+        && name
+            .split('.')
+            .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
+}
+
 fn detect_claude_title(title: &str) -> Option<Agent> {
     let title = title.trim();
     let mut chars = title.chars();
@@ -160,15 +170,17 @@ fn detect_claude_title(title: &str) -> Option<Agent> {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AgentStatus {
     Working,
-    NeedsInput,
+    Blocked,
+    Error,
     Done,
 }
 
-/// Raw reading of one poll: busy, blocked on the user, or idle.
+/// Raw reading of one poll before debounce.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Raw {
     Working,
-    NeedsInput,
+    Blocked,
+    Error,
     Idle,
 }
 
@@ -194,6 +206,8 @@ const WORK_HINTS: &[&str] = &[
     "working (",
 ];
 
+const ERROR_PREFIXES: &[&str] = &["error:", "fatal:", "failed:", "exception:"];
+
 /// Classify one poll from the OSC title and the visible tail (any length; only
 /// the last 12 non-empty lines are looked at).
 pub fn classify(title: &str, tail: &[String]) -> Raw {
@@ -205,8 +219,14 @@ pub fn classify(title: &str, tail: &[String]) -> Raw {
         .map(|l| l.to_lowercase())
         .collect();
     let any = |hints: &[&str]| lines.iter().any(|l| hints.iter().any(|h| l.contains(h)));
+    if lines.iter().any(|line| {
+        let line = line.trim_start();
+        ERROR_PREFIXES.iter().any(|prefix| line.starts_with(prefix))
+    }) {
+        return Raw::Error;
+    }
     if any(INPUT_HINTS) {
-        return Raw::NeedsInput;
+        return Raw::Blocked;
     }
     let spinner = title
         .trim_start()
@@ -238,18 +258,25 @@ impl Tracker {
     pub fn update(&mut self, raw: Raw) -> (Option<AgentStatus>, bool) {
         let mut finished = false;
         match raw {
-            Raw::Working | Raw::NeedsInput => {
+            Raw::Working => {
                 self.seen_work = true;
                 self.idle_polls = 0;
-                self.status = Some(if raw == Raw::Working {
-                    AgentStatus::Working
-                } else {
-                    AgentStatus::NeedsInput
-                });
+                self.status = Some(AgentStatus::Working);
+            }
+            Raw::Blocked => {
+                self.seen_work = true;
+                self.idle_polls = 0;
+                self.status = Some(AgentStatus::Blocked);
+            }
+            Raw::Error => {
+                self.seen_work = true;
+                self.idle_polls = 0;
+                self.status = Some(AgentStatus::Error);
             }
             Raw::Idle => {
                 self.idle_polls = self.idle_polls.saturating_add(1);
                 if self.seen_work
+                    && self.status != Some(AgentStatus::Error)
                     && self.idle_polls >= IDLE_POLLS_TO_FINISH
                     && self.status != Some(AgentStatus::Done)
                 {
@@ -273,6 +300,16 @@ mod tests {
     #[test]
     fn detects_agents_by_process_name() {
         assert_eq!(Agent::detect("claude"), Some(Agent::ClaudeCode));
+        assert_eq!(Agent::detect_process("claude", ""), Some(Agent::ClaudeCode));
+        assert_eq!(
+            Agent::detect_process("2.1.345", "✳ Claude Code"),
+            Some(Agent::ClaudeCode)
+        );
+        assert_eq!(
+            Agent::detect_process("2.1.345", "Claude Code v2.1.345"),
+            Some(Agent::ClaudeCode)
+        );
+        assert_eq!(Agent::detect_process("2.1.345", "server v2.1.345"), None);
         assert_eq!(
             Agent::detect_process("node", "\u{2733} Claude Code"),
             Some(Agent::ClaudeCode)
@@ -335,32 +372,77 @@ mod tests {
         );
         assert_eq!(
             classify("", &tail(&["Do you want to proceed?", "> 1. Yes", "", ""])),
-            Raw::NeedsInput
+            Raw::Blocked
         );
-        // A prompt wins over a stale spinner title.
         assert_eq!(
             classify("\u{2802} x", &tail(&["Allow once?"])),
-            Raw::NeedsInput
+            Raw::Blocked
         );
         assert_eq!(classify("", &tail(&["> ", ""])), Raw::Idle);
     }
 
     #[test]
-    fn tracker_shows_nothing_until_work_then_done_after_debounce() {
+    fn error_marker_only_matches_complete_line_prefix() {
+        for line in [
+            "error: request failed",
+            "FATAL: could not start",
+            "  Failed: exit code 1",
+            "EXCEPTION: invalid response",
+        ] {
+            assert_eq!(classify("", &tail(&[line])), Raw::Error, "{line}");
+        }
+        for line in [
+            "the error: was descriptive text",
+            "Error occurred while parsing",
+            "✕ error: decorative prefix",
+            "let exception: Error = err;",
+        ] {
+            assert_eq!(classify("", &tail(&[line])), Raw::Idle, "{line}");
+        }
+    }
+
+    #[test]
+    fn blocked_prompts_use_blocked_raw_state() {
+        let raw = classify("", &tail(&["Do you want to proceed?", "[y/n]"]));
+        assert_eq!(raw, Raw::Blocked);
+        assert_eq!(
+            Tracker::default().update(raw),
+            (Some(AgentStatus::Blocked), false)
+        );
+    }
+
+    #[test]
+    fn tracker_emits_done_after_two_idle_polls() {
         let mut t = Tracker::default();
         assert_eq!(t.update(Raw::Idle), (None, false));
         assert_eq!(t.update(Raw::Idle), (None, false));
         assert_eq!(t.update(Raw::Working), (Some(AgentStatus::Working), false));
-        // One idle poll is flicker, not done.
         assert_eq!(t.update(Raw::Idle), (Some(AgentStatus::Working), false));
-        assert_eq!(
-            t.update(Raw::NeedsInput),
-            (Some(AgentStatus::NeedsInput), false)
-        );
-        assert_eq!(t.update(Raw::Idle), (Some(AgentStatus::NeedsInput), false));
+        assert_eq!(t.update(Raw::Blocked), (Some(AgentStatus::Blocked), false));
+        assert_eq!(t.update(Raw::Idle), (Some(AgentStatus::Blocked), false));
         assert_eq!(t.update(Raw::Idle), (Some(AgentStatus::Done), true));
-        // Finishing notifies once.
         assert_eq!(t.update(Raw::Idle), (Some(AgentStatus::Done), false));
         assert_eq!(t.update(Raw::Working), (Some(AgentStatus::Working), false));
+    }
+
+    #[test]
+    fn tracker_retains_error_until_agent_resumes() {
+        let mut tracker = Tracker::default();
+        assert_eq!(
+            tracker.update(Raw::Error),
+            (Some(AgentStatus::Error), false)
+        );
+        assert_eq!(tracker.update(Raw::Idle), (Some(AgentStatus::Error), false));
+        assert_eq!(tracker.update(Raw::Idle), (Some(AgentStatus::Error), false));
+        assert_eq!(tracker.update(Raw::Idle), (Some(AgentStatus::Error), false));
+        assert_eq!(
+            tracker.update(Raw::Working),
+            (Some(AgentStatus::Working), false)
+        );
+        assert_eq!(
+            tracker.update(Raw::Idle),
+            (Some(AgentStatus::Working), false)
+        );
+        assert_eq!(tracker.update(Raw::Idle), (Some(AgentStatus::Done), true));
     }
 }
