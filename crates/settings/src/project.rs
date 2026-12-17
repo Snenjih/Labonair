@@ -244,6 +244,31 @@ mod tests {
     }
 
     #[test]
+    fn project_settings_reject_nested_agent_and_notification_values() {
+        let (content, rejected) = filter_and_parse(
+            r#"{"workspace":{"commandPaletteSearchMode":"fuzzy","agentIntegrations":{"enabled":false},"notifications":{"delivery":"system","terminalPrograms":false}}}"#,
+        );
+        assert_eq!(
+            content.workspace.command_palette_search_mode,
+            Some(labonair_settings_content::workspace::PaletteSearchMode::Fuzzy)
+        );
+        assert!(content.workspace.agent_integrations.is_none());
+        assert!(content.workspace.notifications.is_none());
+        assert_eq!(
+            rejected,
+            vec![
+                "workspace.agentIntegrations".to_string(),
+                "workspace.notifications".to_string()
+            ]
+        );
+        assert!(!is_project_setting_allowed("workspace.agentIntegrations"));
+        assert!(!is_project_setting_allowed("workspace.notifications"));
+        assert!(!is_project_setting_allowed(
+            "workspace.notifications.delivery"
+        ));
+    }
+
+    #[test]
     fn filter_and_parse_keeps_every_whitelisted_leaf() {
         let (content, rejected) = filter_and_parse(
             r#"{"editor":{"editorTabSize":4,"editorWordWrap":true,"editorGitWordDiff":false,"editorLspDocumentColors":"inline","editorAutoCloseBrackets":false,"editorAutoSurround":false,"editorDragAndDropSelection":false,"editorMouseWheelZoom":true,"editorScrollSensitivity":1.5,"editorFastScrollSensitivity":6.0,"editorVerticalScrollMargin":5}}"#,

@@ -38,7 +38,7 @@ See [automation.md](automation.md) for tool behavior and limits. The current sou
 
 ## Program notifications
 
-Any program in a terminal, including one on a remote SSH server or text merely printed by `cat`, can raise a notification through OSC 9 or OSC 777. Treat the text as untrusted. Control and bidirectional-formatting characters are removed, length and rate (3 per session in 10 s) are bounded, titles are prefixed as terminal messages, the only action focuses the originating pane, and the text is not logged. `terminal.terminalNotifications = false` turns presentation off; the key is user scope, so a project cannot re-enable it. Rate limits are per session, so many sessions can still add up (the registry retains at most 100 entries).
+Any program in a terminal, including one on a remote SSH server or text merely printed by `cat`, can raise a notification through OSC 9 or OSC 777. Treat the text as untrusted. Control and bidirectional-formatting characters are removed, length and rate (3 per session in 10 s) are bounded, titles are prefixed as terminal messages, the only action focuses the originating pane, and the text is not logged. `workspace.notifications.terminalPrograms = false` turns presentation off; the key is user scope, so a project cannot re-enable it. Rate limits are per session, so many sessions can still add up (the registry retains at most 100 entries).
 
 ## Automation event consumers
 

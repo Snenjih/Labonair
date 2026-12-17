@@ -124,6 +124,13 @@ transient!(
     "Warning",
     ""
 );
+transient!(
+    AGENT_ERROR,
+    "workspace.agent_error",
+    Error,
+    "Agent reported an error",
+    ""
+);
 
 // Blocking problems: the surface shows the problem screen (ADR 0004).
 use labonair_problems::{ActionSpec, Disposition, ProblemSpec, Severity};

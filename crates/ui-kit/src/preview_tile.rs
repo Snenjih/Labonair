@@ -26,7 +26,7 @@
 use std::rc::Rc;
 
 use gpui::{
-    div, prelude::FluentBuilder, px, relative, App, ClickEvent, Div, FontWeight, Hsla,
+    div, img, prelude::FluentBuilder, px, relative, App, ClickEvent, Div, FontWeight, Hsla,
     InteractiveElement, IntoElement, ParentElement, Pixels, SharedString,
     StatefulInteractiveElement, Styled, Window,
 };
@@ -81,6 +81,24 @@ pub enum ServerLifetimeChoice {
     Detached,
 }
 
+/// A toast anchor represented by a [`PreviewKind::ToastPosition`] tile.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ToastPositionChoice {
+    TopLeft,
+    TopCenter,
+    TopRight,
+    BottomLeft,
+    BottomCenter,
+    BottomRight,
+}
+
+/// Transient delivery mode represented by a [`PreviewKind::NotificationDelivery`] tile.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NotificationDeliveryChoice {
+    InApp,
+    System,
+}
+
 /// What a tile's mini-window depicts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PreviewKind {
@@ -89,6 +107,8 @@ pub enum PreviewKind {
     PaneLayout(PaneLayoutStyle),
     TabsLocation(TabsLocationChoice),
     ServerLifetime(ServerLifetimeChoice),
+    ToastPosition(ToastPositionChoice),
+    NotificationDelivery(NotificationDeliveryChoice),
     /// A theme family: left half its light variant, right half its dark one.
     /// Supply both with [`PreviewTile::colors`].
     Theme,
@@ -141,6 +161,7 @@ pub struct PreviewTile {
     label: SharedString,
     kind: PreviewKind,
     colors: Option<(TileMock, TileMock)>,
+    disabled_reason: Option<&'static str>,
 }
 
 /// Describe a tile. It is rendered by a [`PreviewTileGroup`].
@@ -154,6 +175,7 @@ pub fn preview_tile(
         label: label.into(),
         kind,
         colors: None,
+        disabled_reason: None,
     }
 }
 
@@ -163,6 +185,12 @@ impl PreviewTile {
     /// Other kinds draw from the active palette.
     pub fn colors(mut self, light: TileMock, dark: TileMock) -> Self {
         self.colors = Some((light, dark));
+        self
+    }
+
+    /// Make this tile inert and display a short availability explanation.
+    pub fn disabled_with_reason(mut self, reason: &'static str) -> Self {
+        self.disabled_reason = Some(reason);
         self
     }
 }
@@ -180,6 +208,7 @@ pub struct PreviewTileGroup {
     on_select: Option<SelectHandler>,
     on_context_menu: Option<ContextHandler>,
     row: bool,
+    columns: Option<usize>,
 }
 
 /// Start a tile group whose selected tile is `selected` (a tile key).
@@ -197,6 +226,7 @@ pub fn preview_tile_group(
         on_select: None,
         on_context_menu: None,
         row: false,
+        columns: None,
     }
 }
 
@@ -215,6 +245,12 @@ impl PreviewTileGroup {
     /// scrolling container supplied by the caller.
     pub fn row(mut self) -> Self {
         self.row = true;
+        self
+    }
+
+    /// Wrap tiles into a stable number of columns.
+    pub fn columns(mut self, columns: usize) -> Self {
+        self.columns = (columns > 0).then_some(columns);
         self
     }
 
@@ -275,8 +311,13 @@ impl IntoElement for PreviewTileGroup {
             on_select,
             on_context_menu,
             row,
+            columns,
         } = self;
-        let keys: Vec<SharedString> = tiles.iter().map(|tile| tile.key.clone()).collect();
+        let keys: Vec<SharedString> = tiles
+            .iter()
+            .filter(|tile| !disabled && tile.disabled_reason.is_none())
+            .map(|tile| tile.key.clone())
+            .collect();
         div()
             .flex()
             .flex_row()
@@ -284,30 +325,57 @@ impl IntoElement for PreviewTileGroup {
             .when(row, |group| group.flex_nowrap().flex_none())
             .gap(c.space(12.0))
             .when(disabled, |group| group.opacity(DISABLED_OPACITY))
-            .children(tiles.into_iter().enumerate().map(|(index, tile)| {
+            .children(tiles.into_iter().map(|tile| {
                 let on = tile.key == selected;
+                let tile_disabled = disabled || tile.disabled_reason.is_some();
+                let disabled_reason = tile.disabled_reason;
                 let click = on_select.clone();
                 let keyed = on_select.clone();
                 let click_key = tile.key.clone();
+                let key_for_nav = tile.key.clone();
                 let context_key = tile.key.clone();
                 let context = on_context_menu.clone();
                 let keys = keys.clone();
                 let (light, dark) = tile_colors(&tile, &c);
                 let focus_ring = c.ring;
+                let label = div()
+                    .max_w_full()
+                    .text_center()
+                    .text_size(c.control_space(12.0))
+                    .text_color(if on { c.fg } else { c.muted })
+                    .when(on, |label| label.font_weight(FontWeight::BOLD))
+                    .child(tile.label);
+                let label = if let Some(reason) = disabled_reason {
+                    label.child(
+                        div()
+                            .text_size(c.control_space(10.0))
+                            .text_color(c.muted)
+                            .child(reason),
+                    )
+                } else {
+                    label
+                };
                 div()
                     .id(SharedString::from(format!("{id}-{}", tile.key)))
                     .rounded(px(c.radius.lg))
                     .flex()
                     .flex_col()
                     .items_center()
-                    .when(!row, |tile| {
+                    .when(!row && columns.is_none(), |tile| {
                         tile.flex_grow()
                             .flex_shrink()
                             .flex_basis(c.space(MOCK_MIN_WIDTH))
                             .min_w_0()
                             .max_w(c.space(MOCK_MAX_WIDTH))
                     })
+                    .when_some(columns, |tile, columns| {
+                        tile.flex_basis(relative(0.9 / columns as f32))
+                            .flex_grow()
+                            .flex_shrink()
+                            .min_w_0()
+                    })
                     .when(row, |tile| tile.flex_none().w(c.space(MOCK_MAX_WIDTH)))
+                    .when(tile_disabled, |tile| tile.opacity(DISABLED_OPACITY))
                     .gap(c.space(6.0))
                     .child(
                         div()
@@ -322,21 +390,13 @@ impl IntoElement for PreviewTileGroup {
                             })
                             .child(mock(&c, tile.kind, light, dark)),
                     )
-                    .child(
-                        div()
-                            .max_w_full()
-                            .text_center()
-                            .text_size(c.control_space(12.0))
-                            .text_color(if on { c.fg } else { c.muted })
-                            .when(on, |label| label.font_weight(FontWeight::BOLD))
-                            .child(tile.label),
-                    )
+                    .child(label)
                     .when_some(context, move |tile, handler| {
                         tile.on_mouse_down(gpui::MouseButton::Right, move |event, window, cx| {
                             handler(&context_key, event.position, window, cx)
                         })
                     })
-                    .when(!disabled, move |tile| {
+                    .when(!tile_disabled, move |tile| {
                         tile.cursor_pointer()
                             .tab_index(0)
                             .when(!on, |tile| {
@@ -351,11 +411,15 @@ impl IntoElement for PreviewTileGroup {
                                 let key = event.keystroke.key.as_str();
                                 if matches!(key, "enter" | "space") {
                                     if let Some(handler) = &keyed {
-                                        handler(&keys[index], window, cx);
+                                        handler(&key_for_nav, window, cx);
                                     }
                                     cx.stop_propagation();
                                     return;
                                 }
+                                let Some(index) = keys.iter().position(|key| key == &key_for_nav)
+                                else {
+                                    return;
+                                };
                                 let Some(next) = step_selection(index, keys.len(), key) else {
                                     return;
                                 };
@@ -387,7 +451,9 @@ fn tile_colors(tile: &PreviewTile, c: &Palette) -> (TileMock, TileMock) {
         PreviewKind::InterfaceStyle(_)
         | PreviewKind::PaneLayout(_)
         | PreviewKind::TabsLocation(_)
-        | PreviewKind::ServerLifetime(_) => {
+        | PreviewKind::ServerLifetime(_)
+        | PreviewKind::ToastPosition(_)
+        | PreviewKind::NotificationDelivery(_) => {
             let current = TileMock::from_palette(c);
             (current, current)
         }
@@ -426,7 +492,162 @@ fn mock(c: &Palette, kind: PreviewKind, light: TileMock, dark: TileMock) -> Div 
             frame.child(window_mock(c, height, light, None, None, Some(tabs)))
         }
         PreviewKind::ServerLifetime(choice) => frame.child(server_mock(c, light, choice)),
+        PreviewKind::ToastPosition(position) => {
+            frame.child(toast_position_mock(c, light, position))
+        }
+        PreviewKind::NotificationDelivery(delivery) => {
+            frame.child(notification_delivery_mock(c, light, delivery))
+        }
     }
+}
+
+fn toast_position_mock(c: &Palette, colors: TileMock, position: ToastPositionChoice) -> Div {
+    let height = c.space(MOCK_HEIGHT);
+    let toast = mini_toast(c, colors);
+    let mut anchor = div()
+        .absolute()
+        .left(px(4.0))
+        .right(px(4.0))
+        .flex()
+        .when(
+            matches!(
+                position,
+                ToastPositionChoice::TopLeft
+                    | ToastPositionChoice::TopCenter
+                    | ToastPositionChoice::TopRight
+            ),
+            |anchor| anchor.top(px(4.0)),
+        )
+        .when(
+            matches!(
+                position,
+                ToastPositionChoice::BottomLeft
+                    | ToastPositionChoice::BottomCenter
+                    | ToastPositionChoice::BottomRight
+            ),
+            |anchor| anchor.bottom(px(4.0)),
+        );
+    anchor = match position {
+        ToastPositionChoice::TopLeft | ToastPositionChoice::BottomLeft => anchor.justify_start(),
+        ToastPositionChoice::TopCenter | ToastPositionChoice::BottomCenter => {
+            anchor.justify_center()
+        }
+        ToastPositionChoice::TopRight | ToastPositionChoice::BottomRight => anchor.justify_end(),
+    };
+    div()
+        .relative()
+        .w_full()
+        .h(height)
+        .child(window_mock(c, height, colors, None, None, None))
+        .child(anchor.child(toast))
+}
+
+fn notification_delivery_mock(
+    c: &Palette,
+    colors: TileMock,
+    delivery: NotificationDeliveryChoice,
+) -> Div {
+    let height = c.space(MOCK_HEIGHT);
+    let frame = div()
+        .relative()
+        .w_full()
+        .h(height)
+        .overflow_hidden()
+        .bg(colors.chrome);
+    match delivery {
+        NotificationDeliveryChoice::InApp => frame
+            .child(window_mock(c, height, colors, None, None, None))
+            .child(
+                div()
+                    .absolute()
+                    .right(px(4.0))
+                    .bottom(px(4.0))
+                    .w(relative(0.58))
+                    .child(mini_toast(c, colors)),
+            ),
+        NotificationDeliveryChoice::System => frame.child(
+            div()
+                .absolute()
+                .top(px(5.0))
+                .right(px(5.0))
+                .w(relative(0.82))
+                .flex()
+                .items_center()
+                .gap(c.space(4.0))
+                .p(c.space(5.0))
+                .rounded(px(c.radius.sm))
+                .border_1()
+                .border_color(colors.line)
+                .bg(colors.bg)
+                .child(
+                    div()
+                        .size(c.space(10.0))
+                        .rounded(px(c.radius.sm))
+                        .overflow_hidden()
+                        .child(img("brand/labonair.png").size_full()),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(c.space(2.0))
+                        .child(
+                            div()
+                                .text_size(c.space(7.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(colors.fg)
+                                .child("Labonair"),
+                        )
+                        .child(
+                            div()
+                                .text_size(c.space(6.0))
+                                .text_color(colors.muted)
+                                .child("Notification preview"),
+                        ),
+                ),
+        ),
+    }
+}
+
+fn mini_toast(c: &Palette, colors: TileMock) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(c.space(4.0))
+        .w_full()
+        .h(c.space(24.0))
+        .px(c.space(4.0))
+        .rounded(px(c.radius.sm))
+        .border_1()
+        .border_color(colors.line)
+        .bg(colors.bg)
+        .child(
+            div()
+                .size(c.space(7.0))
+                .rounded(px(c.radius.sm))
+                .overflow_hidden()
+                .child(img("brand/labonair.png").size_full()),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .gap(c.space(1.0))
+                .child(
+                    div()
+                        .text_size(c.space(5.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(colors.fg)
+                        .child("Labonair"),
+                )
+                .child(
+                    div()
+                        .text_size(c.space(4.0))
+                        .text_color(colors.muted)
+                        .child("Agent update"),
+                ),
+        )
 }
 
 /// An app window and the session server: inside the window when the server

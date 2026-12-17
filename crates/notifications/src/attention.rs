@@ -16,8 +16,8 @@ use std::{
 /// Which alert sound to play.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AlertSound {
-    NeedsInput,
-    Done,
+    Attention,
+    Success,
 }
 
 /// Play a system alert sound at `volume` (0.0..=1.0).
@@ -80,8 +80,8 @@ mod platform {
 
     pub(super) fn play(sound: AlertSound, volume: f32) {
         let name = NSString::from_str(match sound {
-            AlertSound::NeedsInput => "Ping",
-            AlertSound::Done => "Glass",
+            AlertSound::Attention => "Ping",
+            AlertSound::Success => "Glass",
         });
         let Some(sound) = NSSound::soundNamed(&name) else {
             tracing::warn!(%name, "agent alert sound is not available");

@@ -72,7 +72,7 @@ The authoritative index of product capabilities: one owner, one canonical crate,
 | Automation control | New | `labonair-control`, `labonair-cli` | `labonair-control` (transport/protocol), `labonair-cli` (arguments/output) | typed owner handlers; app dispatch | User-only local CLI and opt-in same-user socket | Off by default ([`automation.md`](automation.md)). |
 | Agent skill setup | New | `labonair-cli` | `labonair-cli` | Claude Code / Codex skill directories | CLI commands and confirmed palette action | Preserves foreign content ([`automation.md`](automation.md)). |
 | Scripting | New | `labonair-scripting` | None | settings/keymap and product-owner adapters | User config `init.lua` and palette commands | See [`scripting.md`](scripting.md). |
-| Notifications | Redesign | `labonair-notifications-core` | `labonair-notifications` | none; retained in registry | Statusbar dropdown plus opt-in toast overlay | One registry for retained entries and toasts ([ADR 0004](adr/0004-notifications-and-problems.md)). |
+| Notifications | Redesign | `labonair-notifications-core` | `labonair-notifications` | typed Workspace presentation preferences | Statusbar dropdown plus opt-in toast or macOS system delivery | One registry for retained entries; the Notifications owner selects transient delivery and toast position ([ADR 0004](adr/0004-notifications-and-problems.md)). |
 | Themes (color and icon) | Redesign | `labonair-theme`, `labonair-theme-ui` | `labonair-theme` (runtime + catalogs); `labonair-theme-ui` (settings→store policy, Settings link, palette handler) | none | Titlebar global menu → Themes / Icon Themes → palette submenu | No remote distribution. |
 | Updates | Keep / isolate | `labonair-updater` | `labonair-updater-ui` | release manifest, signed artifact verification, macOS installation | Settings/global menu update action | macOS install only. |
 | Onboarding | Redesign | `labonair-onboarding` | `labonair-onboarding` | per-installation progress file in the data dir; consumes `labonair-ssh` `SshConfigService` | First launch (workspace tab), then palette `Onboarding: Open` | See capability notes. |
@@ -88,7 +88,9 @@ Foundation crates that own no capability (`labonair-util`, [ADR 0001](adr/0001-m
 
 **Onboarding.** A singleton workspace tab, never a modal; the workspace only hosts the view the shell supplies. Steps are registry contributions (`OnboardingStep`, namespaced ids, duplicates are errors) and write through existing owners. Progress is per installation in `<data_dir>/onboarding.json`, not a setting. The page opens while an applicable step is incomplete. The host import step never carries identity paths or credentials and masks address, port and user by default.
 
-**Agent keep-awake.** `terminal.agentIntegrationKeepAwake` (default off) and `...CooldownMinutes` (default 10). Workspace counts `Working` and `NeedsInput` agents; `labonair-power` holds the OS request (`caffeinate -i`, macOS only).
+**Agent activity.** Workspace reads `workspace.agentIntegrations` and `workspace.notifications.agentActivity`. It recognizes `Working`, `Blocked`, `Error`, and `Done`, publishes status events and configured alerts, and owns tab markers and pane navigation. `labonair-notifications` chooses in-app or system delivery for transient notification records.
+
+**Agent keep-awake.** `workspace.agentIntegrations.keepAwake` (default off) and `keepAwakeCooldownMinutes` (default 10). Workspace holds an OS request while an agent is unfinished or in Error, then uses the configured cooldown after all agents finish; `labonair-power` adapts `caffeinate -i` on macOS.
 
 ### Explicit product dispositions
 

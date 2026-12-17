@@ -1483,7 +1483,7 @@ impl Workspace {
                     cx.emit(WorkspaceEvent::OpenForwardPrompt(labonair_ssh::ForwardId(
                         id.to_string(),
                     )));
-                } else if event.action_id == agent_integration::OPEN_RESULT_ACTION
+                } else if event.action_id == agent_integration::SHOW_AGENT_ACTION
                     || event.action_id == program_notifications::SHOW_PANE_ACTION
                 {
                     this.open_agent_result(event.notification_id, window, cx);

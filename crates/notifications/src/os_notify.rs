@@ -53,7 +53,7 @@ fn dispatch_click(target: Option<&str>) {
 
 /// Fire-and-forget native notification. `target` is an opaque owner string
 /// handed back to the click handler.
-pub fn notify_os_with_target(title: &str, body: &str, target: Option<&str>) {
+pub(super) fn notify_os_with_target(title: &str, body: &str, target: Option<&str>) {
     #[cfg(target_os = "macos")]
     mac::deliver(title, body, target);
     // ponytail: Linux/Windows native notifications not implemented.

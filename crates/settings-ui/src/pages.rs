@@ -84,12 +84,26 @@ pub(crate) fn pages(surfaces: &[SettingsSurface]) -> Vec<SettingsPage> {
             "General",
             &["general", "workspace"],
             GENERAL_GROUPS,
-            vec![sub_page(
-                "Command Palette",
-                "command-palette",
-                "Position, size, opacity, history and search mode of the command palette.",
-                GENERAL_PALETTE,
-            )],
+            vec![
+                sub_page(
+                    "Agent Integrations",
+                    "agent-integrations",
+                    "Supported agent tracking and keep-awake settings.",
+                    GENERAL_AGENT_INTEGRATIONS,
+                ),
+                sub_page(
+                    "Notifications & Activity",
+                    "notifications-activity",
+                    "Transient delivery, toast placement and agent activity alerts.",
+                    GENERAL_NOTIFICATIONS_ACTIVITY,
+                ),
+                sub_page(
+                    "Command Palette",
+                    "command-palette",
+                    "Position, size, opacity, history and search mode of the command palette.",
+                    GENERAL_PALETTE,
+                ),
+            ],
         ),
         page(
             "appearance",
@@ -142,20 +156,12 @@ pub(crate) fn pages(surfaces: &[SettingsSurface]) -> Vec<SettingsPage> {
             slug: "terminal",
             fallback_areas: &["terminal", "connections"],
             body: PageBody::Generated(items_from_groups(TERMINAL_MAIN)),
-            sub_pages: vec![
-                SubPage {
-                    title: "Agent Integrations",
-                    slug: "agents",
-                    description: "Per-agent detection (Claude Code, Codex, Pi, OpenCode) and finish notifications.",
-                    body: PageBody::Generated(items_from_groups(TERMINAL_AGENTS)),
-                },
-                SubPage {
-                    title: "Advanced",
-                    slug: "advanced",
-                    description: "Input behaviour, tab confirmation and environment variables.",
-                    body: PageBody::Generated(items_from_groups(TERMINAL_ADVANCED)),
-                },
-            ],
+            sub_pages: vec![sub_page(
+                "Advanced",
+                "advanced",
+                "Input behaviour, tab confirmation and environment variables.",
+                TERMINAL_ADVANCED,
+            )],
         },
         page(
             "languages-tools",
@@ -441,9 +447,73 @@ const GENERAL_GROUPS: &[Group] = &[
     ),
     (
         "Workspace",
-        &["workspace.showKeySequenceHints", ">command-palette"],
+        &[
+            "workspace.showKeySequenceHints",
+            ">agent-integrations",
+            ">notifications-activity",
+            ">command-palette",
+        ],
     ),
     ("Updates", paths!("general": "checkForUpdates")),
+];
+
+const GENERAL_AGENT_INTEGRATIONS: &[Group] = &[
+    (
+        "Agent integrations",
+        paths!("workspace":
+            "agentIntegrations.enabled",
+            "agentIntegrations.claudeCode",
+            "agentIntegrations.codex",
+            "agentIntegrations.pi",
+            "agentIntegrations.openCode"
+        ),
+    ),
+    (
+        "Keep awake",
+        paths!("workspace":
+            "agentIntegrations.keepAwake",
+            "agentIntegrations.keepAwakeCooldownMinutes"
+        ),
+    ),
+];
+
+const GENERAL_NOTIFICATIONS_ACTIVITY: &[Group] = &[
+    (
+        "Notification position",
+        paths!("workspace": "notifications.toastPosition"),
+    ),
+    ("Delivery", paths!("workspace": "notifications.delivery")),
+    (
+        "Agent activity",
+        paths!("workspace":
+            "notifications.agentActivity.working.showInTabs",
+            "notifications.agentActivity.blocked.showInTabs",
+            "notifications.agentActivity.error.showInTabs",
+            "notifications.agentActivity.done.showInTabs"
+        ),
+    ),
+    (
+        "Agent alerts",
+        paths!("workspace":
+            "notifications.agentActivity.working.notification",
+            "notifications.agentActivity.working.dockBadge",
+            "notifications.agentActivity.working.sound",
+            "notifications.agentActivity.blocked.notification",
+            "notifications.agentActivity.blocked.dockBadge",
+            "notifications.agentActivity.blocked.sound",
+            "notifications.agentActivity.error.notification",
+            "notifications.agentActivity.error.dockBadge",
+            "notifications.agentActivity.error.sound",
+            "notifications.agentActivity.done.notification",
+            "notifications.agentActivity.done.dockBadge",
+            "notifications.agentActivity.done.sound",
+            "notifications.agentAlertVolume"
+        ),
+    ),
+    (
+        "Other sources",
+        paths!("workspace": "notifications.terminalPrograms"),
+    ),
 ];
 
 const GENERAL_PALETTE: &[Group] = &[
@@ -734,44 +804,12 @@ const TERMINAL_MAIN: &[Group] = &[
         "Scrolling",
         paths!("terminal": "terminalScrollback", "terminalScrollSensitivity", "terminalFastScrollModifier", "scrollbackMaxSizeMb", "scrollbackRetentionDays"),
     ),
-    (
-        "Notifications",
-        paths!("terminal": "terminalBell", "terminalNotifications"),
-    ),
-    ("Agents", &["terminal.agentIntegrations", ">agents"]),
+    ("Sound", paths!("terminal": "terminalBell")),
     (
         "Connections",
         paths!("connections": "sshConnectTimeoutSecs", "sshKeepaliveIntervalSecs", "sshKeepaliveMaxFailures", "forwardsDefaultListenHost", "forwardsAutoReconnect", "forwardsConfirmPublicBind"),
     ),
     ("Advanced", &[">advanced"]),
-];
-
-const TERMINAL_AGENTS: &[Group] = &[
-    (
-        "Agents",
-        paths!("terminal":
-            "agentIntegrationClaudeCode",
-            "agentIntegrationCodex",
-            "agentIntegrationPi",
-            "agentIntegrationOpenCode",
-            "agentIntegrationKeepAwake",
-            "agentIntegrationKeepAwakeCooldownMinutes"
-        ),
-    ),
-    (
-        "Agent alerts",
-        paths!("terminal":
-            "agentStatusAlerts.needsInput.tabBadge",
-            "agentStatusAlerts.needsInput.notification",
-            "agentStatusAlerts.needsInput.dockBadge",
-            "agentStatusAlerts.needsInput.sound",
-            "agentStatusAlerts.done.tabBadge",
-            "agentStatusAlerts.done.notification",
-            "agentStatusAlerts.done.dockBadge",
-            "agentStatusAlerts.done.sound",
-            "agentAlertVolume"
-        ),
-    ),
 ];
 
 const TERMINAL_ADVANCED: &[Group] = &[
@@ -990,7 +1028,14 @@ mod tests {
             section_of_link("editor", "minimap-scrollbar"),
             Some("Display")
         );
-        assert_eq!(section_of_link("terminal", "agents"), Some("Agents"));
+        assert_eq!(
+            section_of_link("general", "agent-integrations"),
+            Some("Workspace")
+        );
+        assert_eq!(
+            section_of_link("general", "notifications-activity"),
+            Some("Workspace")
+        );
         assert_eq!(section_of_link("search-files", "sftp"), Some("Browsing"));
     }
 
@@ -1290,7 +1335,7 @@ mod tests {
         );
         assert_eq!(
             resolve_slug(&pages, "terminal/advanced"),
-            Some((terminal, Some(1)))
+            Some((terminal, Some(0)))
         );
     }
 }

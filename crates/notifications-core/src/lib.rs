@@ -38,6 +38,22 @@ pub enum NotificationActionTarget {
     OpenUrl(String),
 }
 
+/// Opaque navigation data copied into a native notification request. It is
+/// never retained with the notification record.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SystemNotificationTarget(String);
+
+impl SystemNotificationTarget {
+    pub fn new(value: impl Into<String>) -> Option<Self> {
+        let value = value.into();
+        (!value.is_empty()).then_some(Self(value))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
 impl NotificationAction {
     pub fn new(id: impl Into<String>, label: impl Into<String>) -> Self {
         Self {
@@ -72,6 +88,8 @@ pub struct NotificationDraft {
     /// Optional transient presentation lifetime. The record remains retained
     /// after this duration expires.
     pub toast_duration: Option<Duration>,
+    /// Optional opaque target for the system-notification click handler.
+    pub system_target: Option<SystemNotificationTarget>,
     /// Optional stable key used to suppress repeated equivalent events.
     pub dedupe_key: Option<String>,
 }
@@ -90,6 +108,7 @@ impl NotificationDraft {
             source: None,
             actions: Vec::new(),
             toast_duration: None,
+            system_target: None,
             dedupe_key: None,
         }
     }
@@ -111,6 +130,11 @@ impl NotificationDraft {
 
     pub fn toast_for(mut self, duration: Duration) -> Self {
         self.toast_duration = Some(duration);
+        self
+    }
+
+    pub fn system_target(mut self, target: SystemNotificationTarget) -> Self {
+        self.system_target = Some(target);
         self
     }
 
@@ -283,6 +307,19 @@ mod tests {
         NotificationDraft::new(NotificationKind::Info, "Title", summary)
             .source("tests")
             .dedupe_key(format!("tests:Title:{summary}"))
+    }
+
+    #[test]
+    fn system_targets_are_non_empty_and_only_present_on_drafts() {
+        assert_eq!(SystemNotificationTarget::new(""), None);
+        let target = SystemNotificationTarget::new("pane:42").expect("non-empty target");
+        assert_eq!(target.as_str(), "pane:42");
+        let mut registry = NotificationRegistry::new();
+        let id = registry
+            .insert(draft("one").system_target(target), Instant::now())
+            .expect("new notification");
+        assert_eq!(registry.list()[0].id, id);
+        assert_eq!(registry.list()[0].summary, "one");
     }
 
     #[test]

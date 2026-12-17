@@ -17,6 +17,7 @@ gpui = { workspace = true }
 labonair-notifications-core = { path = "../notifications-core" }
 labonair-panel = { path = "../panel" }
 labonair-problems = { path = "../problems" }
+labonair-settings = { path = "../settings" }
 labonair-theme = { path = "../theme" }
 labonair-ui-kit = { path = "../ui-kit" }
 

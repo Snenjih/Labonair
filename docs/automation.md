@@ -136,7 +136,7 @@ Identity fields are omitted when that source cannot identify the corresponding o
 | `terminal.exited` | Optional `exit_code` |
 | `terminal.process_changed` | Optional `name` |
 | `terminal.notification` | `title`, `body` |
-| `agent.status_changed` | `agent`, `status` |
+| `agent.status_changed` | `agent`, `status` (`working`, `blocked`, `error`, `done`; `stopped` only when the recognized identity ends) |
 | `agent.session_reported` | `agent` |
 | `ssh.connected`, `ssh.disconnected` | `host_id` |
 | `transfer.finished` | `job_id`, `ok` |

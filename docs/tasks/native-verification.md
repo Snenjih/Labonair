@@ -1,6 +1,6 @@
 # Native verification checklist
 
-Checks that only a real macOS window can answer. Code is gate-tested; none of these were performed. Run the app with `scripts/dev.sh` or `cargo run -p labonair` (never `open -a Labonair`; the legacy Tauri app has that name). If capture is unavailable (Screen Recording denied), say so instead of claiming a pass. Delete a line once checked.
+Checks that only a real macOS window can answer. On 2026-12-17, `scripts/dev.sh` launched the Rust app and General › Workspace › Notifications & Activity was inspected at desktop size: all six 3×2 position tiles rendered with bottom-right selected, and both In-App and System preview tiles were visible. Real-toast routing and position, the four status switches and alert rows, the complete dual-tab preview, Appearance › Customize Tabs, and the 640 px breakpoint remain unverified. Run the app with `scripts/dev.sh` or `cargo run -p labonair` (never `open -a Labonair`; the legacy Tauri app has that name). If capture is unavailable (Screen Recording denied), say so instead of claiming a pass. Delete a line once checked.
 
 Surfaces and design
 - [ ] Open every permanent surface in normal, narrow, focused, empty, loading, error, long-list and overlay states; no clipped or overlapping chrome. Includes Explorer, terminal/app background layers, and Source Control (compact tab strip, trailing staging controls, selected rows, push controls, commit composer). Owner: `labonair-shell`, `labonair-ui-kit`.
@@ -16,6 +16,7 @@ Project trust
 
 Notifications
 - [ ] Notifications dropdown shows actions and groups Problems apart from Activity; Source Control Publish shows the actionable PR toast, its action opens GitHub `/pull/new/<branch>`. Owner: `labonair-notifications-core`, `labonair-panel-scm`.
+- [ ] General › Workspace › Notifications & Activity: verify real toasts at all six selected corners and exactly one transient delivery route; check the four status switches and alert rows, the full shared live dual-tab preview here and under Appearance › Customize Tabs, and the 640 px side-by-side/stacked breakpoint. Owner: `labonair-settings-ui`, `labonair-notifications`, `labonair-workspace`.
 
 Hosts and routes
 - [ ] Chain A -> B -> C connects against a real or containerised 2-hop route; hop prompts (host key, password) appear once each and tab title, hover, loading screen and hosts list show the route. Owner: `labonair-ssh`, `labonair-hosts-ui`.

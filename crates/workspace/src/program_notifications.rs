@@ -7,7 +7,7 @@
 use std::{collections::HashSet, time::Duration};
 
 use gpui::Context;
-use labonair_notifications::Notification;
+use labonair_notifications::{Notification, SystemNotificationTarget};
 use labonair_settings::Settings as _;
 use labonair_terminal::TerminalNotification;
 
@@ -35,29 +35,25 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         // Read per event, so the switch applies live.
-        let enabled = labonair_settings::TerminalSettings::try_get(cx)
-            .is_none_or(|settings| settings.notifications());
+        let enabled = labonair_settings::WorkspaceSettings::try_get(cx)
+            .is_none_or(|settings| settings.terminal_program_notifications());
         if !enabled {
             return;
         }
         let (title, body) = presentation(notification);
-        if cx.active_window().is_none() {
-            labonair_notifications::notify_os_with_target(
-                &title,
-                &body,
-                Some(&encode_pane_target(pane_id)),
-            );
-        }
         let key = format!("terminal:program:{pane_id:?}:{title}:{body}");
-        self.publish_pane_notification(
-            pane_id,
-            Notification::info(title, body)
-                .source("terminal")
-                .dedupe_key(key)
-                .action(SHOW_PANE_ACTION, "Show terminal")
-                .toast_for(Duration::from_secs(8)),
-            cx,
-        );
+        let notification = Notification::info(title, body)
+            .source("terminal")
+            .dedupe_key(key)
+            .action(SHOW_PANE_ACTION, "Show terminal")
+            .toast_for(Duration::from_secs(8));
+        let notification =
+            if let Some(target) = SystemNotificationTarget::new(encode_pane_target(pane_id)) {
+                notification.system_target(target)
+            } else {
+                notification
+            };
+        self.publish_pane_notification(pane_id, notification, cx);
     }
 
     /// Push a notification whose action focuses `pane_id`.
