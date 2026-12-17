@@ -26,6 +26,7 @@ pub mod schema;
 mod settings_trait;
 mod store;
 pub mod surfaces;
+mod tab_chrome;
 mod watch;
 
 pub use concrete::{
@@ -48,6 +49,7 @@ pub use surfaces::{
     InlineSurfaceBuilder, SettingsSurface, SettingsSurfaceContribution, SettingsSurfaceId,
     SettingsSurfaceMode, SettingsSurfacePage, SettingsSurfaceRegistry, FIRST_OWNER_PAGE_INDEX,
 };
+pub use tab_chrome::TabsChromeLayout;
 pub use watch::{watch_dir, watch_file, watch_tree};
 
 // Re-exported so `#[derive(RegisterSetting)]`'s generated code can address

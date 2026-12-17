@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Snenjih
 
-//! Window move from the custom titlebar.
+//! Window move from app chrome drag regions.
 //!
 //! GPUI 0.2.2's macOS `start_window_move` is a no-op, so the window is opened
 //! with `is_movable: false` (no native titlebar drag that grabs the whole
-//! window through a dragged tab) and a drag on the empty titlebar background
-//! starts the move explicitly via `performWindowDragWithEvent:`.
+//! window through a dragged tab) and registered chrome drag regions start the
+//! move explicitly via `performWindowDragWithEvent:`.
 
 use std::{cell::Cell, rc::Rc};
 
@@ -15,7 +15,7 @@ use gpui::{
     WindowControlArea,
 };
 
-/// Make `element` act like a titlebar background: a press-and-drag moves the
+/// Make `element` act like a chrome drag region: a press-and-drag moves the
 /// window, a double click zooms it. `latch` must outlive the frame.
 pub fn region(element: Stateful<Div>, latch: Rc<Cell<bool>>) -> Stateful<Div> {
     let (down, up) = (latch.clone(), latch.clone());

@@ -1,31 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Snenjih
 
-//! [`Titlebar`] — the app's top chrome.
+//! Horizontal tab chrome and the global menu for the app window.
 //!
-//! The titlebar now carries **only**:
-//!
-//! * **left** — the tab strip (`workspace.render_tab_bar`), which already owns
-//!   its trailing `＋` new-tab button + dropdown (Terminal /
-//!   Editor / Preview / Git Graph · SSH ▸ / SFTP ▸ recent hosts · All hosts…).
-//!   The `＋` button is part of the tab strip, so it does not count as a
-//!   "second button" against the layout contract (`docs/architecture.md` §7).
-//! * **right** — exactly one [`IconName::Ellipsis`] button that opens the
-//!   global menu (`Settings`, `Keymap`, `Themes`, `Icon Themes`, `Hosts`).
-//!
-//! Not in the titlebar: the app title, the `⋯` app-menu, the inline search box
-//! (`⌘F` opens the workspace's [`labonair_workspace::search_overlay::SearchOverlay`]),
-//! every bar item / badge (these are `StatusItem`s), and the sidebar toggle (a
-//! status-bar control).
-//!
-//! Window chrome: the titlebar background is a drag region, and double-clicking
-//! it zooms the window. Interactive children handle their own clicks; only a
-//! bare press-and-drag on empty background moves the window.
-//!
-//!
-//! With `tabsLocation == "sidebar"` there is no titlebar (ADR 0002): this view
-//! then renders only the global menu button, which the workspace places in the
-//! sidebar footer or the window-controls corner.
+//! The top layout places the tab strip and global menu in the draggable titlebar.
+//! Bottom mode omits that row and places tabs plus menu above the statusbar; this
+//! row stays interactive and never moves the window. Sidebar mode renders only
+//! the global menu for the workspace to place in the sidebar footer or controls
+//! corner (ADR 0002).
 
 use std::{cell::Cell, rc::Rc};
 
@@ -35,7 +17,7 @@ use gpui::{
     ParentElement, Pixels, Point, Render, Styled, Window,
 };
 use labonair_command_palette::CommandSubmenu;
-use labonair_settings::{Settings as _, SettingsStore, ThemeSettings};
+use labonair_settings::{Settings as _, SettingsStore, TabsChromeLayout, ThemeSettings};
 use labonair_ui_kit::{icon_button_builder, popover_menu, ButtonSize, IconName, MenuItem, Palette};
 
 use crate::theme::ThemeStore;
@@ -43,7 +25,7 @@ use crate::workspace::Workspace;
 
 const HEADER_H: f32 = 40.0;
 
-/// Navigation requested by the titlebar's single global menu. The titlebar
+/// Navigation requested by the global menu. The titlebar
 /// emits intent only; the shell composition root connects it to the owning
 /// Settings, Workspace, and Command Palette surfaces.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -54,17 +36,15 @@ pub(crate) enum TitlebarEvent {
     Palette(CommandSubmenu),
 }
 
-/// Window-space anchor for the global menu: the bottom-left of the `⋯`
-/// trigger's rendered bounds when known (measured by a `canvas` probe on the
-/// last paint), so any click inside the trigger produces the same stable
-/// anchor. Falls back to the click x + titlebar bottom before the first paint.
+/// Window-space anchor for the global menu: the trigger bounds when known,
+/// otherwise the click position before the first paint.
 fn global_menu_anchor(
     trigger_bounds: Option<Bounds<Pixels>>,
     click: Point<Pixels>,
 ) -> Point<Pixels> {
     match trigger_bounds {
         Some(b) => b.bottom_left(),
-        None => point(click.x, px(HEADER_H)),
+        None => click,
     }
 }
 /// Left inset reserved for the macOS traffic-light buttons, plus extra
@@ -245,19 +225,8 @@ fn emit_titlebar_event(view: &Entity<Titlebar>, event: TitlebarEvent, cx: &mut A
     });
 }
 
-impl Render for Titlebar {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let _span =
-            tracing::trace_span!(target: "labonair::perf", "render", view = "titlebar").entered();
-        let tabs_in_sidebar =
-            ThemeSettings::try_get(cx).is_some_and(|s| s.tabs_location() == "sidebar");
-        if tabs_in_sidebar {
-            return self.render_account_menu(cx).into_any_element();
-        }
-
-        // Floating layer (comfortable pane layout): the titlebar has no fill
-        // and no divider, so the window canvas shows through and the tab
-        // track floats on it. Compact keeps the flat toolbar.
+impl Titlebar {
+    fn render_horizontal_bar(&mut self, at_top: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let (toolbar, border, floating) = {
             let theme = self.theme.read(cx);
             (
@@ -266,13 +235,11 @@ impl Render for Titlebar {
                 theme.metrics().pane_layout == labonair_theme::PaneLayout::Comfortable,
             )
         };
-
-        let tabs = self
-            .workspace
-            .update(cx, |w, cx| w.render_tab_bar(cx).into_any_element());
-
+        let tabs = self.workspace.update(cx, |workspace, cx| {
+            workspace.render_tab_bar(cx).into_any_element()
+        });
         let bar = div()
-            .id("titlebar")
+            .id(if at_top { "titlebar" } else { "bottom-tabbar" })
             .relative()
             .flex()
             .items_center()
@@ -280,14 +247,33 @@ impl Render for Titlebar {
             .h(px(HEADER_H))
             .w_full()
             .flex_shrink_0()
-            .pl(px(TRAFFIC_LIGHT_INSET))
+            .pl(px(if at_top { TRAFFIC_LIGHT_INSET } else { 8.0 }))
             .pr_2()
             .when(!floating, |bar| {
                 bar.bg(toolbar).border_b_1().border_color(border)
             })
             .child(div().flex_1().min_w_0().child(tabs))
             .child(self.render_account_menu(cx));
-        crate::window_drag::region(bar, self.drag_latch.clone()).into_any_element()
+        if at_top {
+            crate::window_drag::region(bar, self.drag_latch.clone())
+        } else {
+            bar
+        }
+    }
+}
+
+impl Render for Titlebar {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let _span =
+            tracing::trace_span!(target: "labonair::perf", "render", view = "titlebar").entered();
+        match ThemeSettings::try_get(cx)
+            .map(|settings| settings.tabs_chrome_layout())
+            .unwrap_or(TabsChromeLayout::Top)
+        {
+            TabsChromeLayout::Sidebar => self.render_account_menu(cx).into_any_element(),
+            TabsChromeLayout::Top => self.render_horizontal_bar(true, cx).into_any_element(),
+            TabsChromeLayout::Bottom => self.render_horizontal_bar(false, cx).into_any_element(),
+        }
     }
 }
 
@@ -314,9 +300,8 @@ mod tests {
     }
 
     #[test]
-    fn global_menu_anchor_falls_back_to_click_before_first_paint() {
+    fn global_menu_anchor_falls_back_to_the_click_before_first_paint() {
         let anchor = global_menu_anchor(None, point(px(712.0), px(19.0)));
-        assert_eq!(anchor.x, px(712.0));
-        assert_eq!(anchor.y, px(HEADER_H));
+        assert_eq!(anchor, point(px(712.0), px(19.0)));
     }
 }

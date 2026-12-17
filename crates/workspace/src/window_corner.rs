@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Snenjih
 
-//! Window chrome without a titlebar (`tabsLocation == "sidebar"`, ADR 0002).
+//! Window chrome without a top tabbar (`tabsLocation == "sidebar"` or
+//! `tabBarPosition == "bottom"`, ADR 0002).
 //!
 //! The OS window controls float over one top corner. Exactly one surface owns
 //! that corner (the side dock on that edge, else the pane area) and insets
-//! itself; the inset doubles as a window drag region. While the Tabs panel is
-//! not on screen, it also carries the "show tabs" and global menu buttons, so
-//! neither depends on the statusbar.
+//! itself; the inset doubles as a window drag region. In sidebar mode, while
+//! the Tabs panel is not on screen, it also carries "Show Tabs Sidebar" and the
+//! global menu, so those actions do not depend on the statusbar.
 
 use std::rc::Rc;
 
@@ -18,6 +19,7 @@ use gpui::{
 };
 use labonair_panel::DockPosition;
 use labonair_settings::Settings as _;
+use labonair_settings::TabsChromeLayout;
 use labonair_ui_kit::{icon_button_builder, ButtonSize, Density, IconName, Palette};
 
 use crate::pane::{PaneId, SplitAxis};
@@ -143,7 +145,12 @@ impl Workspace {
 
     pub(crate) fn tabs_in_sidebar(cx: &gpui::App) -> bool {
         labonair_settings::ThemeSettings::try_get(cx)
-            .is_some_and(|settings| settings.tabs_location() == "sidebar")
+            .is_some_and(|settings| settings.tabs_chrome_layout() == TabsChromeLayout::Sidebar)
+    }
+
+    pub(crate) fn no_titlebar(cx: &gpui::App) -> bool {
+        labonair_settings::ThemeSettings::try_get(cx)
+            .is_some_and(|settings| settings.tabs_chrome_layout() != TabsChromeLayout::Top)
     }
 
     /// Whether the Tabs panel (and with it the sidebar footer) is on screen.
@@ -156,7 +163,7 @@ impl Workspace {
 
     /// Recompute [`Workspace::corner`] for this frame.
     pub(crate) fn update_corner(&mut self, window: &Window, cx: &gpui::App) {
-        self.corner = Self::tabs_in_sidebar(cx)
+        self.corner = Self::no_titlebar(cx)
             .then(|| {
                 let platform = Platform::current();
                 let open = |position| {
@@ -172,7 +179,7 @@ impl Workspace {
                     side,
                     owner,
                     controls: controls_width(platform, window.is_fullscreen()),
-                    rescue: !self.tabs_panel_visible(),
+                    rescue: Self::tabs_in_sidebar(cx) && !self.tabs_panel_visible(),
                 }
             })
             .filter(|corner| corner.controls > 0.0 || corner.rescue);
@@ -251,7 +258,7 @@ impl Workspace {
     pub(crate) fn window_drag_region(&self, cx: &gpui::App) -> Option<DragRegion> {
         self.window_chrome
             .as_ref()
-            .filter(|_| Self::tabs_in_sidebar(cx))
+            .filter(|_| Self::no_titlebar(cx))
             .map(|chrome| chrome.drag_region.clone())
     }
 

@@ -248,7 +248,7 @@ impl Workspace {
         let inner = self.with_pane_dnd(inner, tab_id, cx);
         // Comfortable panes float: the whole area keeps a gap margin so the
         // outer frames do not touch the dock or titlebar.
-        Self::pane_area(style, metrics.gap, Self::tabs_in_sidebar(cx))
+        Self::pane_area(style, metrics.gap, Self::no_titlebar(cx))
             .child(inner)
             .into_any_element()
     }
@@ -313,7 +313,7 @@ impl Workspace {
             });
         }
         let inner = self.with_pane_dnd(inner, tab_id, cx);
-        Self::pane_area(style, gap, Self::tabs_in_sidebar(cx))
+        Self::pane_area(style, gap, Self::no_titlebar(cx))
             .child(inner)
             .into_any_element()
     }

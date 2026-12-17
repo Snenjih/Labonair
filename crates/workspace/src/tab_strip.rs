@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Snenjih
 
-//! Tab strip rendering: the titlebar strip, the vertical sidebar list and the
+//! Tab strip rendering: the horizontal strip, the vertical sidebar list and the
 //! per-tab block.
 //!
 //! Tabs render as `TabStyle::Floating` blocks. Everything a block shows (label,
@@ -17,7 +17,7 @@ use gpui::{
     SharedString, StatefulInteractiveElement, Styled, Window,
 };
 use labonair_commands_core::{CommandId, CommandTarget};
-use labonair_settings::{Settings as _, WorkspaceSettings};
+use labonair_settings::{Settings as _, TabsChromeLayout, ThemeSettings, WorkspaceSettings};
 use labonair_ui_kit::{
     context_menu_with_exit, divider, floating_tab_strip, icon_button_builder, tab_drop_marker,
     tab_group_gap, tab_item, Axis, ButtonSize, Density, IconButtonShape, IconName, MenuItem,
@@ -235,7 +235,7 @@ pub(crate) fn unloaded_tab_icon(kind: PaneKind, ssh: bool, cx: &App) -> TabIcon 
 /// Strip-local view state: scroll handles and the drag-over marker.
 #[derive(Default)]
 pub(crate) struct TabStripState {
-    /// Horizontal titlebar strip.
+    /// Horizontal tab strip.
     pub scroll_h: ScrollHandle,
     /// Vertical sidebar list.
     pub scroll_v: ScrollHandle,
@@ -281,15 +281,27 @@ fn tab_drop_command_args(
 }
 
 impl Workspace {
-    /// Height of `AppShell`'s titlebar (density scaled). The tab strip lives
-    /// inside it, so strip-opened menus drop from the bar's bottom edge.
-    fn titlebar_offset(c: &Palette) -> gpui::Pixels {
+    /// Height of the horizontal tab strip, scaled with UI density.
+    fn tab_bar_height(c: &Palette) -> gpui::Pixels {
         Density::from_palette(c).titlebar_height()
+    }
+
+    fn tab_bar_popup_anchor(
+        click: gpui::Point<gpui::Pixels>,
+        bar_height: gpui::Pixels,
+        layout: TabsChromeLayout,
+    ) -> gpui::Point<gpui::Pixels> {
+        let anchor_y = match layout {
+            TabsChromeLayout::Bottom => click.y - px(f32::from(bar_height) / 2.0),
+            TabsChromeLayout::Top => bar_height,
+            TabsChromeLayout::Sidebar => click.y,
+        };
+        point(click.x, anchor_y)
     }
 
     /// Render one tab block. `sidebar == true` lays it out for the vertical
     /// Tabs sidebar panel (full width, click-anchored menus, top-edge drop
-    /// marker); `false` is the horizontal titlebar strip.
+    /// marker); `false` is the horizontal tab strip.
     pub(crate) fn render_tab(
         &self,
         tab: &Tab,
@@ -298,7 +310,10 @@ impl Workspace {
     ) -> impl IntoElement {
         let theme = self.theme.read(cx);
         let c = Palette::from_theme(theme);
-        let titlebar_offset = Self::titlebar_offset(&c);
+        let tab_bar_height = Self::tab_bar_height(&c);
+        let tabs_chrome_layout = ThemeSettings::try_get(cx)
+            .map(|settings| settings.tabs_chrome_layout())
+            .unwrap_or(TabsChromeLayout::Top);
         let id = tab.id;
         let active = self.tabs.read(cx).active_id() == id;
         let display = tab_display(tab, self, cx);
@@ -448,7 +463,9 @@ impl Workspace {
                 let anchor = if sidebar {
                     point(pos.x, pos.y + px(14.0))
                 } else {
-                    point(pos.x - px(12.0), titlebar_offset)
+                    let anchor =
+                        Self::tab_bar_popup_anchor(pos, tab_bar_height, tabs_chrome_layout);
+                    point(anchor.x - px(12.0), anchor.y)
                 };
                 this.tab_hover_changed(id, *hovered, anchor, cx);
             }))
@@ -458,7 +475,8 @@ impl Workspace {
                     let y = if sidebar {
                         ev.position.y
                     } else {
-                        titlebar_offset
+                        Self::tab_bar_popup_anchor(ev.position, tab_bar_height, tabs_chrome_layout)
+                            .y
                     };
                     this.open_tab_menu(id, point(ev.position.x, y), cx);
                 }),
@@ -471,8 +489,8 @@ impl Workspace {
                     }
                 }),
             )
-            // The titlebar arms a window move on any bubbled left press; a tab
-            // press must start a tab drag, not drag the whole window.
+            // The top titlebar arms a window move on a bubbled left press; a
+            // tab press must start a tab drag, not drag the whole window.
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_drag(
                 DraggedTab {
@@ -663,14 +681,13 @@ impl Workspace {
             .child(next)
     }
 
-    /// The tab strip, rendered inside `AppShell`'s single overlay titlebar
-    /// between the left/right bar-item buckets.
+    /// The horizontal tab strip, rendered above the workspace or statusbar.
     pub fn render_tab_bar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme.read(cx);
         let c = Palette::from_theme(theme);
-        let titlebar_offset = Self::titlebar_offset(&c);
+        let tab_bar_height = Self::tab_bar_height(&c);
         let active_space_id = self.spaces.read(cx).active_id();
-        // Only the active Space's tabs show in the titlebar strip — every
+        // Only the active Space's tabs show in the horizontal strip — every
         // other Space's tabs stay alive but out of sight until
         // switched to. The sidebar's `render_tab_list_vertical` intentionally
         // shows every Space's tabs at once, grouped into sections instead.
@@ -707,6 +724,9 @@ impl Workspace {
 
         let active_space = self.spaces.read(cx).active().cloned();
         let (show_nav_history_buttons, show_tab_bar_buttons) = tab_bar_button_settings(cx);
+        let layout = ThemeSettings::try_get(cx)
+            .map(|settings| settings.tabs_chrome_layout())
+            .unwrap_or(TabsChromeLayout::Top);
         let history = self.tab_history_buttons(tabs.len() > 1, cx);
         let new_tab = icon_button_builder("tab-new", c, IconName::PlusBold)
             .size(ButtonSize::Icon)
@@ -716,7 +736,10 @@ impl Workspace {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, ev: &MouseDownEvent, _window, cx| {
-                    this.open_new_tab_menu(point(ev.position.x, titlebar_offset), cx);
+                    this.open_new_tab_menu(
+                        Self::tab_bar_popup_anchor(ev.position, tab_bar_height, layout),
+                        cx,
+                    );
                 }),
             );
 
@@ -732,7 +755,10 @@ impl Workspace {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, ev: &MouseDownEvent, _window, cx| {
-                    this.open_spaces_menu(point(ev.position.x, titlebar_offset), cx);
+                    this.open_spaces_menu(
+                        Self::tab_bar_popup_anchor(ev.position, tab_bar_height, layout),
+                        cx,
+                    );
                 }),
             )
         };
@@ -743,7 +769,7 @@ impl Workspace {
             .flex()
             .items_center()
             .gap_1()
-            .h(titlebar_offset)
+            .h(tab_bar_height)
             .w_full()
             .flex_shrink_0()
             .on_drag_move(
@@ -874,7 +900,7 @@ impl Workspace {
             }
         }
         // Recent Projects lives in the "New Space" dropdown (`sidebar-new-space`)
-        // here, not inline — the titlebar Spaces popover still shows it inline
+        // here, not inline — the horizontal Spaces popover still shows it inline
         // since it has no equivalent creation dropdown of its own.
 
         div()
@@ -1630,6 +1656,34 @@ mod tests {
         assert_eq!(drop_side(&TABS, 3, 4), Some(TabDropSide::After));
         assert_eq!(drop_side(&TABS, 4, 3), Some(TabDropSide::Before));
         assert_eq!(drop_side(&TABS, 1, 2), Some(TabDropSide::After));
+    }
+
+    #[test]
+    fn tab_bar_popup_anchor_tracks_each_layout() {
+        assert_eq!(
+            Workspace::tab_bar_popup_anchor(
+                point(px(700.0), px(780.0)),
+                px(40.0),
+                TabsChromeLayout::Bottom,
+            ),
+            point(px(700.0), px(760.0))
+        );
+        assert_eq!(
+            Workspace::tab_bar_popup_anchor(
+                point(px(700.0), px(20.0)),
+                px(40.0),
+                TabsChromeLayout::Top,
+            ),
+            point(px(700.0), px(40.0))
+        );
+        assert_eq!(
+            Workspace::tab_bar_popup_anchor(
+                point(px(700.0), px(580.0)),
+                px(40.0),
+                TabsChromeLayout::Sidebar,
+            ),
+            point(px(700.0), px(580.0))
+        );
     }
 
     #[test]

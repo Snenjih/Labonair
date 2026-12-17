@@ -65,6 +65,11 @@ pub(crate) const RULES: &[Rule] = &[
         Is("sidebar"),
     ),
     (
+        &["appearance.tabBarPosition"],
+        &["appearance.tabsLocation"],
+        Not("sidebar"),
+    ),
+    (
         &["workspace.commandPaletteHistorySize"],
         &["workspace.commandPaletteShowRecent"],
         On,
@@ -304,6 +309,7 @@ mod tests {
         }
         for shown in [
             "appearance.tabFillSpace",
+            "appearance.tabBarPosition",
             "editor.editorRelativeLineNumbers",
             "terminal.terminalCursorBlinkInterval",
             "file_manager.sftpRelativeTimes",
@@ -314,6 +320,13 @@ mod tests {
         }
 
         content.appearance.translucent_surfaces = Some(true);
+        content.appearance.tabs_location = Some("sidebar".to_string());
+        let sidebar = lookup(content.clone());
+        assert!(hidden_by("appearance.tabBarPosition", &sidebar).is_some());
+        assert_eq!(
+            reveal("appearance.tabBarPosition", &sidebar),
+            "appearance.tabsLocation"
+        );
         content.editor.editor_error_lens = Some(true);
         let on = lookup(content.clone());
         assert_eq!(hidden_by("appearance.glassBlur", &on), None);
