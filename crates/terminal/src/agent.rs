@@ -37,14 +37,15 @@ impl Agent {
         }
     }
 
-    /// Like [`Agent::detect`], plus node-wrapped Claude Code and interactive
-    /// agent shells identified by their OSC title.
+    /// Like [`Agent::detect`], plus node-wrapped agents, version-named Claude
+    /// CLI executables, and interactive agent shells identified by OSC title.
     pub fn detect_process(process_name: &str, title: &str) -> Option<Self> {
         let name = normalize_process_name(process_name);
         Self::detect(&name).or_else(|| match name.as_str() {
             "node" | "bun" | "deno" => Self::detect_title(title),
             "zsh" | "bash" | "fish" | "sh" | "dash" | "nu" | "pwsh" | "elvish" | "xonsh"
             | "tcsh" | "csh" | "ksh" => Self::detect_title(title),
+            _ if is_release_version_name(&name) => detect_claude_title(title),
             _ => None,
         })
     }
@@ -129,6 +130,13 @@ fn title_has_name_and_version(title: &str, name: &str) -> bool {
                 .split('.')
                 .all(|part| !part.is_empty() && part.chars().all(|c| c.is_ascii_digit()))
     })
+}
+
+fn is_release_version_name(name: &str) -> bool {
+    name.split('.').count() >= 3
+        && name
+            .split('.')
+            .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
 }
 
 fn detect_claude_title(title: &str) -> Option<Agent> {
@@ -273,6 +281,16 @@ mod tests {
     #[test]
     fn detects_agents_by_process_name() {
         assert_eq!(Agent::detect("claude"), Some(Agent::ClaudeCode));
+        assert_eq!(Agent::detect_process("claude", ""), Some(Agent::ClaudeCode));
+        assert_eq!(
+            Agent::detect_process("2.1.345", "✳ Claude Code"),
+            Some(Agent::ClaudeCode)
+        );
+        assert_eq!(
+            Agent::detect_process("2.1.345", "Claude Code v2.1.345"),
+            Some(Agent::ClaudeCode)
+        );
+        assert_eq!(Agent::detect_process("2.1.345", "server v2.1.345"), None);
         assert_eq!(
             Agent::detect_process("node", "\u{2733} Claude Code"),
             Some(Agent::ClaudeCode)

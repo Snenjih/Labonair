@@ -164,7 +164,7 @@ ICONS_TABLE = {
     # Terminal activity
     "terminal-failed": (RED, WHITE, PROMPT),
     # Coding agents
-    "agent-claude": (WHITE, BLACK_INK, None),
+    "agent-claude": (("#D97757", "#D97757"), BLACK_INK, None),
     "agent-codex": (WHITE, BLACK_INK, None),
     "agent-pi": (WHITE, BLACK_INK, None),
     "agent-opencode": (DARK, WHITE, None),

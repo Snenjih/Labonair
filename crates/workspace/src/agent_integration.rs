@@ -443,6 +443,23 @@ mod target_tests {
     }
 
     #[test]
+    fn versioned_claude_process_identity_gets_the_claude_tab_icon() {
+        use crate::pane_kind::PaneKind;
+        use crate::tab_icons::{TabIconQuery, TabIconRegistry};
+
+        let agent = detect_agent(Some("2.1.345"), "✳ Claude Code", false, &[]);
+        assert_eq!(agent, Some(Agent::ClaudeCode));
+
+        let recognition = AgentRecognition::new(agent, |_| false);
+        let mut query = TabIconQuery::new(PaneKind::Terminal);
+        query.agent = recognition.icon;
+        assert_eq!(
+            TabIconRegistry::builtin().resolve(&query).path(),
+            "tabs/agent-claude.svg"
+        );
+    }
+
+    #[test]
     fn local_agent_title_is_recognized_without_a_foreground_process() {
         assert_eq!(
             detect_agent(None, "✳ Claude Code v2.1.345", false, &[]),

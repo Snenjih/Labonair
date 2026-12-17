@@ -122,9 +122,8 @@ pub struct ForegroundProcess {
 /// Name of process `pid`, or `None` if it vanished or the lookup is unsupported.
 #[cfg(target_os = "macos")]
 fn process_name(pid: u32) -> Option<String> {
-    // `proc_name` returns the name the process was exec'd under (a symlink such
-    // as `claude`), whereas `proc_pidpath` resolves to the real file, which for
-    // versioned installs is e.g. `.../versions/2.1.45`. Prefer the former.
+    // `proc_name` returns the executable name, while `proc_pidpath` resolves
+    // symlinks to the real file. Prefer the former when it is available.
     let mut buf = [0u8; 256];
     let n = unsafe {
         libc::proc_name(
