@@ -481,6 +481,9 @@ fn notification_delivery_mock(
         .w_full()
         .h(height)
         .overflow_hidden()
+        .rounded(px(c.radius.md))
+        .border_1()
+        .border_color(colors.line)
         .bg(colors.chrome);
     match delivery {
         NotificationDeliveryChoice::InApp => frame
