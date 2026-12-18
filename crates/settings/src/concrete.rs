@@ -10,7 +10,7 @@
 //! These slices are the *single* settings surface every feature reads from.
 
 use labonair_settings_content::{
-    appearance::{Animations, AppearanceContent, PaneLayout},
+    appearance::{Animations, AppearanceContent, PaneLayout, TabBarPosition},
     connections::ConnectionsContent,
     editor::{
         EditorContent, EditorCursorStyle, EditorDiagnosticMaxSeverity, EditorDocumentColorMode,
@@ -31,6 +31,7 @@ use labonair_settings_content::{
 
 use crate::settings_trait::Settings;
 use crate::RegisterSetting;
+use crate::TabsChromeLayout;
 
 fn bounded_finite_float(value: Option<f32>, default: Option<f32>, min: f32, max: f32) -> f32 {
     value
@@ -166,6 +167,18 @@ impl ThemeSettings {
     /// Where the tab strip is drawn (`"titlebar"` | `"sidebar"` | …).
     pub fn tabs_location(&self) -> &str {
         self.0.tabs_location.as_deref().unwrap_or_default()
+    }
+
+    /// Resolve sidebar and horizontal-tab settings into one shell layout.
+    pub fn tabs_chrome_layout(&self) -> TabsChromeLayout {
+        if self.tabs_location() == "sidebar" {
+            TabsChromeLayout::Sidebar
+        } else {
+            match self.0.tab_bar_position.unwrap_or_default() {
+                TabBarPosition::Top => TabsChromeLayout::Top,
+                TabBarPosition::Bottom => TabsChromeLayout::Bottom,
+            }
+        }
     }
 
     /// Tabs split the whole strip equally.

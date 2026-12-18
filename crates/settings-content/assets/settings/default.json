@@ -59,6 +59,8 @@
     // "titlebar" or "sidebar".
     "tabsLocation": "titlebar",
     "sidebarStyle": "floating",
+    // "top" or "bottom" for horizontal tabs.
+    "tabBarPosition": "top",
     "tabIconCount": 3,
     "tabFillSpace": false,
     "tabShape": "round",

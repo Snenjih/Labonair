@@ -4,9 +4,9 @@
 //! Outer insets of the framed (Comfortable) layout as pure functions.
 //!
 //! Comfortable cards keep a gap to their *horizontal* neighbours, but never
-//! inset vertically from the titlebar / statusbar. Without a titlebar
-//! (sidebar tabs, ADR 0002) the top edge is the window edge and gets the same
-//! gap as the sides.
+//! inset vertically from the tabbar / statusbar. Without a top titlebar
+//! (sidebar tabs or bottom-positioned tabs, ADR 0002) the top edge is the window
+//! edge and gets the same gap as the sides.
 
 /// Per-edge insets in pixels.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]

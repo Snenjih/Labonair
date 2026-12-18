@@ -5,11 +5,11 @@
 //!
 //! `render` composes a small fixed set of children, top to bottom:
 //!
-//! * the [`Titlebar`] entity (tab strip + `＋` new-tab menu + one right-hand
-//!   icon button), absent with the tabs in the sidebar
-//!   (ADR 0002);
-//! * the [`Workspace`] entity — which now composes the three edge docks and the
+//! * the [`Titlebar`] entity (top tab strip + `＋` new-tab menu + global menu),
+//!   absent when tabs are in the sidebar or bottom;
+//! * the [`Workspace`] entity — which composes the three edge docks and the
 //!   split-pane [`PaneGroup`](labonair_workspace::pane_group) itself;
+//! * the same tab entity as the bottom tab strip when configured below the workspace;
 //! * the [`StatusBar`] entity — renders purely from the workspace's
 //!   [`StatusItemRegistry`](labonair_panel::StatusItemRegistry);
 //! * the notification owner's transient toast overlay and the modal layer.
@@ -34,7 +34,7 @@ use gpui::{
     ParentElement, Pixels, Render, Styled, Window, WindowBounds,
 };
 use labonair_notifications::{notification_center, Notification, NotificationCenter};
-use labonair_settings::Settings as _;
+use labonair_settings::{Settings as _, TabsChromeLayout, ThemeSettings};
 use tokio::runtime::Handle as TokioHandle;
 
 use labonair_panel_scm::GitPanelView;
@@ -119,7 +119,7 @@ impl AppShell {
         // `bootstrap` (or self-managed by the child entities).
         cx.observe(&theme, |_, _, cx| cx.notify()).detach();
         if cx.has_global::<labonair_settings::SettingsStore>() {
-            // `tabsLocation` adds or removes the titlebar.
+            // Tab chrome settings change which root edge owns the strip.
             cx.observe_global::<labonair_settings::SettingsStore>(|_, cx| cx.notify())
                 .detach();
         }
@@ -224,7 +224,7 @@ impl Render for AppShell {
 
         let background_layer = self.background.read(cx).layer(LayerScope::App);
         // The floating layer: in the comfortable pane layout the window has a
-        // gradient canvas that the titlebar, the cards and the statusbar sit
+        // gradient canvas that the tab chrome, cards and statusbar sit
         // on. Compact keeps the flat, opaque chrome.
         let canvas = {
             let theme = self.theme.read(cx);
@@ -235,9 +235,12 @@ impl Render for AppShell {
         let show_statusbar = labonair_settings::ThemeSettings::try_get(cx)
             .map(|s| s.zen_mode_show_statusbar())
             .unwrap_or(true);
-        let titlebar = labonair_settings::ThemeSettings::try_get(cx)
-            .is_none_or(|s| s.tabs_location() != "sidebar")
-            .then(|| self.titlebar.clone());
+        let tabs_chrome_layout = ThemeSettings::try_get(cx)
+            .map(|settings| settings.tabs_chrome_layout())
+            .unwrap_or(TabsChromeLayout::Top);
+        let titlebar = (tabs_chrome_layout == TabsChromeLayout::Top).then(|| self.titlebar.clone());
+        let bottom_tabbar =
+            (tabs_chrome_layout == TabsChromeLayout::Bottom).then(|| self.titlebar.clone());
         let can_split = self.workspace.read(cx).active_can_split(cx);
         let has_split = self.workspace.read(cx).active_has_split(cx);
 
@@ -264,6 +267,7 @@ impl Render for AppShell {
                     .min_w_0()
                     .child(self.workspace.clone()),
             )
+            .children(bottom_tabbar)
             .when(show_statusbar, |d| d.child(self.status_bar.clone()))
             .child(self.notification_toasts.clone())
             .child(self.key_sequence_hints.clone())

@@ -30,6 +30,23 @@ impl MergeFrom for PaneLayout {
     }
 }
 
+/// Position of the horizontal tab strip when `tabsLocation` is `"titlebar"`.
+#[derive(
+    Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum TabBarPosition {
+    #[default]
+    Top,
+    Bottom,
+}
+
+impl MergeFrom for TabBarPosition {
+    fn merge_from(&mut self, other: &Self) {
+        *self = *other;
+    }
+}
+
 /// UI motion level (`appearance.animations`).
 #[derive(
     Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema,
@@ -110,6 +127,8 @@ pub struct AppearanceContent {
     /// `"floating"` | `"integrated"` — how the sidebar tab list sits on the
     /// window (only with `tabsLocation = "sidebar"`).
     pub sidebar_style: Option<String>,
+    /// Horizontal tab strip position (`"top"` | `"bottom"`; ignored with `tabsLocation = "sidebar"`).
+    pub tab_bar_position: Option<TabBarPosition>,
     /// Most icons a tab shows, 0–3: one per pane up to this count; 0 hides
     /// the icon. Applies to every tab kind.
     pub tab_icon_count: Option<u32>,
@@ -154,6 +173,7 @@ impl AppearanceContent {
             glass_blur: Some(40),
             tabs_location: Some("titlebar".to_string()),
             sidebar_style: Some("floating".to_string()),
+            tab_bar_position: Some(TabBarPosition::Top),
             tab_icon_count: Some(3),
             tab_fill_space: Some(false),
             tab_shape: Some("round".to_string()),
@@ -168,6 +188,19 @@ impl AppearanceContent {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tab_bar_position_defaults_to_top_and_round_trips_bottom() {
+        let defaults = AppearanceContent::defaults();
+        assert_eq!(defaults.tab_bar_position, Some(TabBarPosition::Top));
+
+        let parsed: AppearanceContent = serde_json::from_str(r#"{"tabBarPosition":"bottom"}"#)
+            .expect("bottom tab bar position parses");
+        assert_eq!(parsed.tab_bar_position, Some(TabBarPosition::Bottom));
+        let serialized = serde_json::to_value(parsed).expect("tab bar position serializes");
+        assert_eq!(serialized["tabBarPosition"], "bottom");
+        assert!(serde_json::from_str::<AppearanceContent>(r#"{"tabBarPosition":"left"}"#).is_err());
+    }
 
     #[test]
     fn pane_padding_defaults_to_automatic_and_is_whole_pixels() {

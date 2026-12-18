@@ -271,6 +271,11 @@ mod tests {
             );
         };
         expect("tab bar location", "appearance.tabsLocation", "Appearance");
+        expect(
+            "tab bar position",
+            "appearance.tabBarPosition",
+            "Appearance",
+        );
         expect("zen", "appearance.zenModeShowStatusbar", "Appearance");
         // Fields now shown as tiles, segmented controls and sliders.
         expect("color scheme", "general.theme", "Appearance");

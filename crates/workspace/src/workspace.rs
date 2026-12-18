@@ -5,9 +5,8 @@
 //!
 //! [`Workspace`] owns the [`TabStore`], the shared [`TerminalRegistry`], the
 //! per-workspace-tab [`WorkspaceLayout`] (its split-pane tree) and the content
-//! view for every open pane. It renders the tab bar over the active tab's
-//! split-pane tree; the window chrome around it (header, sidebar, status bar,
-//! native titlebar) is composed by `AppShell` (in `labonair-ui`),
+//! view for every open pane. The shell composes the horizontal tab strip
+//! and window chrome (top titlebar or bottom tabbar, sidebars, statusbar).
 //! which queries this view for the data it surfaces (active cwd, tab label,
 //! pane count) and forwards the header's inline search here.
 //!
@@ -910,8 +909,8 @@ pub struct Workspace {
     /// can add it back to a dock at runtime when `tabsLocation` flips to
     /// `"sidebar"`. Set once by [`Workspace::init_docks`].
     pub(crate) tabs_panel: Option<labonair_panel::AnyPanelHandle>,
-    /// Titlebar duties lent by the composition root, used while the tabs live
-    /// in the sidebar (ADR 0002).
+    /// Global menu and window-drag behavior lent by the composition root for
+    /// no-titlebar layouts (ADR 0002).
     pub(crate) window_chrome: Option<crate::window_corner::WindowChrome>,
     pub(crate) pane_registry: crate::pane_registry::PaneRegistry,
     /// This frame's window-controls inset; `None` while the titlebar is shown.
@@ -5717,7 +5716,7 @@ impl Workspace {
                 labonair_panel::DockPosition::Right => crate::frame_insets::DockEdge::Right,
                 labonair_panel::DockPosition::Bottom => crate::frame_insets::DockEdge::Bottom,
             },
-            Self::tabs_in_sidebar(cx),
+            Self::no_titlebar(cx),
         );
         let card = Palette::from_theme(self.theme.read(cx));
         let is_bottom = pos == DockPosition::Bottom;

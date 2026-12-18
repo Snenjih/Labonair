@@ -720,7 +720,7 @@ pub(crate) fn all_fields() -> Vec<AnyField> {
             "tabsLocation",
             Tiles(TAB_LOCATION_TILES),
             "Tab bar location",
-            "Where the tab strip lives: in the titlebar above the content, or in the sidebar."
+            "Choose a horizontal tab bar or the vertical Tabs sidebar."
         ),
         field!(
             appearance.tab_fill_space,
@@ -2156,7 +2156,7 @@ pub(crate) fn all_fields() -> Vec<AnyField> {
             "showTabBarButtons",
             Switch,
             "Show tab bar buttons",
-            "Show the Spaces and new-tab controls in the titlebar."
+            "Show the Spaces and new-tab controls in the tab bar."
         ),
         field!(
             workspace.show_editor_tab_git_status,

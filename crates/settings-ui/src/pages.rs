@@ -553,6 +553,7 @@ const APPEARANCE_GROUPS: &[Group] = &[
             "appearance.tabsLocation",
             "appearance.sidebarStyle",
             "workspace.showNavHistoryButtons",
+            "appearance.tabBarPosition",
             ">customize-tabs",
             ">customize-panes",
         ],
@@ -1153,6 +1154,10 @@ mod tests {
         );
         assert_eq!(
             place("appearance.tabsLocation"),
+            Some(("appearance", Some("Panes & Tabs")))
+        );
+        assert_eq!(
+            place("appearance.tabBarPosition"),
             Some(("appearance", Some("Panes & Tabs")))
         );
         assert_eq!(
