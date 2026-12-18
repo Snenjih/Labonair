@@ -291,7 +291,11 @@ fn a_failed_space_lookup_keeps_hosted_sessions(cx: &mut TestAppContext) {
         cx.run_until_parked();
         std::thread::sleep(Duration::from_millis(20));
     }
-    assert!(fixture.sessions().contains(&orphan));
+    let states = fixture.session_states();
+    assert!(
+        states.iter().any(|(id, _)| *id == orphan),
+        "orphan {orphan} vanished; hosted (id, status): {states:?}"
+    );
 }
 
 #[gpui::test]
