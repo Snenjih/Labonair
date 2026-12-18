@@ -29,7 +29,6 @@ scripts/check.sh and git diff --check (plus focused tests)
 | [R15-001](R15-001-preview-registry.md) | open | Whole task: preview registry, then audio/video on macOS (nothing implemented) |
 | [UC-40](UC-40-filter-events-by-host-policy.md) | open | Filter `events.subscribe` deliveries by the current SSH host block policy |
 | [UC-41](UC-41-scripting-exec-ssh-trust-boundary.md) | open | Document the trust boundary for `lab.exec`, SSH, and command-dispatched scripting actions |
-| [UC-42](UC-42-mcp-command-dispatch.md) | open | Route MCP command calls through the shared dispatcher and Automation host policy |
 | [UC-43](UC-43-await-user-command-results.md) | open | Return completed results from `user::` command actions to their callers |
 | [server-workspace-remaining](server-workspace-remaining.md) | in-progress | Remaining direct mutations to intents (delete `plan_changes`), latency, unsaved-buffer loss |
 | [W2](W2-update-signature-version.md) | open | Bind the version to the update signature; postponed, needs a release signing change |

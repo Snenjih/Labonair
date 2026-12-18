@@ -196,8 +196,6 @@ async fn proxy_connects_through_the_trust_prompt_streams_output_and_disconnects(
         .await
         .unwrap();
     eventually_text(&sink, "abc").await;
-    let tap_session = daemon.agent_tap("tab-1");
-    assert!(tap_session.is_some());
 
     daemon.disconnect(SshSessionId::new("tab-1")).await.unwrap();
     assert!(fake
@@ -739,7 +737,6 @@ async fn without_a_host_only_new_work_tries_to_start_one() {
     routed.detach_host("h".into()).await.unwrap();
     assert!(routed.list().is_empty());
     assert!(!routed.is_hosted("t"));
-    assert!(routed.agent_tap("t").is_none());
     assert!(starts.lock().unwrap().is_empty());
 
     let attach = routed.attach_host("h".into()).await.unwrap_err();

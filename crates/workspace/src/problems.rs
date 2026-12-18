@@ -6,13 +6,6 @@
 use labonair_problems::transient;
 
 transient!(
-    AI_AGENT_BRIDGE_FAILED_TO_START,
-    "workspace.ai_agent_bridge_failed_to_start",
-    Error,
-    "AI Agent Bridge failed to start",
-    ""
-);
-transient!(
     BACKGROUND_HOST,
     "workspace.background_host",
     Error,

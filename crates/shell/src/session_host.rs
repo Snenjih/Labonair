@@ -35,7 +35,7 @@ fn transfer_config(settings: &TransferSettings) -> TransferConfig {
 }
 
 /// The SSH / SFTP / transfer services of the app, over the host server. Also
-/// installs the hosted-session access remote git, snippets and the MCP bridge
+/// installs the hosted-session access remote git and snippets
 /// consult, and rejoins a background host that is already running.
 pub(crate) fn daemon_services(composition: &AppComposition, cx: &mut App) -> DaemonServices {
     let events = composition.events().clone();

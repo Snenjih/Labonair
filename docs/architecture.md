@@ -89,7 +89,7 @@ The workspace has the crates below (verify with `ls crates/` and `scripts/crate-
 | `labonair-filesystem` | Local filesystem abstractions and watchers; the only provider of `paths::data_dir()` (`<data_local_dir>/Labonair`) and `paths::config_dir()` ([ADR 0001](adr/0001-modular-product-architecture.md)). |
 | `labonair-power` | Platform sleep-prevention request handle; currently implemented on macOS. |
 | `labonair-errors` | Structured, UI-free domain error contract and recovery metadata. |
-| `labonair-events` | UI-free in-process transport primitives for adapter-level events. Owns no product event vocabulary or state; SSH, MCP, and Transfers translate raw events into their own typed contracts. No feature semantics or second global event registry may be added. |
+| `labonair-events` | UI-free in-process transport primitives for adapter-level events. Owns no product event vocabulary or state; SSH and Transfers translate raw events into their own typed contracts. No feature semantics or second global event registry may be added. |
 | `labonair-automation-core` | UI-free public automation event catalog and bounded subscriber contract ([ADR 0011](adr/0011-automation-control.md)); feature owners adapt their typed events into this vocabulary. It does not depend on feature modules or replace `labonair-events` transport primitives. |
 | `labonair-control` | Same-user Unix control protocol and framed client/server transport ([ADR 0011](adr/0011-automation-control.md)); dispatches only through typed owner handlers. Per-process socket naming is defined by [ADR 0011](adr/0011-automation-control.md). |
 | `labonair-cli` | Headless-capable CLI parser, presentation, and confirmed PATH-link operation and the separate `labonair-cli` executable bundled next to the app ([ADR 0011](adr/0011-automation-control.md)); it starts the app when run without arguments. Per-instance discovery is defined by [ADR 0011](adr/0011-automation-control.md). |
@@ -98,7 +98,6 @@ The workspace has the crates below (verify with `ls crates/` and `scripts/crate-
 | `labonair-secrets` | Keychain and secret references. |
 | `labonair-persistence` | Shared SQLite connection and schema lifecycle; feature modules own their stores and queries. |
 | `labonair-panel` | GPUI panel, dock, and status-item contracts (traits and registries, no feature views) for workspace-owned surfaces. |
-| `labonair-mcp-core` | UI-free MCP session/grant, tab-operation, and bridge-preference contracts shared by the agent-access host and `labonair-mcp-server`. |
 | `labonair-terminal-integration` | UI-free OSC 7/133 shell-integration payloads shared by local PTY and remote SSH adapters. |
 | `labonair-activity` | UI-free registry of running work shown in the statusbar. |
 | `labonair-*-host` (`background-host`, `explorer-host`, `hosts-host`, `snippets-host`) | Narrow injected contracts so a consumer does not depend on the providing capability (e.g. `RemoteExplorerService`, `SnippetExecutionHost`, `BackgroundHost`, `HostView`). |
@@ -112,7 +111,7 @@ Transport and integration splits are contract-first:
 - `labonair-ssh` and `labonair-sftp` own UI-free contracts; `labonair-ssh-transport` and `labonair-sftp-ssh` own concrete implementations and receive SSH state and the raw event transport explicitly. The composition root wires them; no broad backend package owns transport code.
 - Explorer consumes remote listings through `RemoteExplorerService`; the shell adapts `labonair-sftp`/`labonair-ssh` services into it.
 - Transfers are separate from the SFTP browser contract. The shell and SFTP only connect services and submit typed transfer requests; the statusbar owns the trigger/anchor, not transfer state.
-- SSH lifecycle and MCP bridge events follow the same rule: `labonair-ssh`/`labonair-mcp-core` expose typed event sources; shell composition supplies adapters; Workspace owns only the GPUI bridges and feature reaction and never subscribes to a transport adapter directly.
+- SSH lifecycle events follow the same rule: `labonair-ssh` exposes typed event sources; shell composition supplies adapters; Workspace owns only the GPUI bridges and feature reaction and never subscribes to a transport adapter directly.
 
 ## 4. Composition root
 
@@ -120,7 +119,7 @@ Only `labonair` and `labonair-shell` may know all concrete feature modules. They
 
 - initialize platform services; construct the GPUI application, window shell, and workspace entities;
 - load settings, themes, keymap, persistence, secrets;
-- construct integration adapters (SSH, SFTP, Git, transfers, MCP) and inject them into owner-defined contracts;
+- construct integration adapters (SSH, SFTP, Git, transfers) and inject them into owner-defined contracts;
 - call owners' registration functions (panels, commands, status items, notifications, palette providers, Settings surfaces) and connect typed events;
 - select the initial workspace and recoverable startup state.
 

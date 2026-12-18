@@ -211,8 +211,6 @@ fn resolve<'a>(node: &'a Value, defs: &'a Map<String, Value>) -> &'a Value {
 /// Settings. They are owned (and read) by those capabilities, so they are not
 /// Settings warnings. Everything else unknown warns.
 const CAPABILITY_OWNED_TOP_LEVEL_KEYS: &[&str] = &[
-    // MCP bridge preferences (`labonair-mcp-core`).
-    "mcp",
     // Status-bar and panel-toggle state (`labonair-workspace::status_placements`).
     "statusBarItemPlacements",
     "panelToggleVisibility",
@@ -411,7 +409,6 @@ mod tests {
     #[test]
     fn capability_owned_top_level_keys_are_quiet() {
         let instance = json!({
-            "mcp": {"bridgeEnabled": true},
             "statusBarItemPlacements": {"cwd": {"side": "left"}},
             "panelToggleVisibility": {"explorer": true},
             "backgroundImage": "wallpaper.png",

@@ -318,7 +318,7 @@ pub trait SshExecService: Send + Sync {
 
 /// Access to SSH sessions that live outside this process (the detached session
 /// host), for consumers that otherwise read the in-process session map:
-/// remote git, snippet runs and the MCP bridge. A consumer asks this first and
+/// remote git and snippet runs. A consumer asks this first and
 /// falls back to its in-process path when [`Self::is_hosted`] is `false`, so
 /// app-bound sessions behave exactly as before.
 pub trait SshHostedAccess: Send + Sync {
@@ -331,16 +331,6 @@ pub trait SshHostedAccess: Send + Sync {
         command: String,
         stdin: Option<Vec<u8>>,
     ) -> BoxFuture<'a, Result<SshExecOutput, String>>;
-
-    /// Type `data` into the interactive PTY of a hosted session (the MCP bridge).
-    fn write_pty<'a>(
-        &'a self,
-        session_id: SshSessionId,
-        data: String,
-    ) -> BoxFuture<'a, Result<(), String>>;
-
-    /// Live PTY output of a hosted session (the MCP `agent_tap`).
-    fn agent_tap(&self, session_id: &str) -> Option<tokio::sync::broadcast::Receiver<String>>;
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

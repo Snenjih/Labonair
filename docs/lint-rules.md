@@ -39,7 +39,6 @@ Each rule exists because the problem happened once. When a fix introduces a new 
 | R19 | Large files growing further (limit 2000 lines; baselined files may only shrink) |
 | R20 | `process::exit` outside a binary's `main.rs`, skipping the quit confirmation and `on_app_quit` |
 | R21 | Views phrasing the same relative time differently |
-| R22 | MCP agent input (commands, keystrokes) reaching the logs |
 | R23 | Hand-built dialogs with a destructive button instead of `labonair_ui_kit::confirm_dialog` ([ADR 0016](adr/0016-confirmation-dialog.md)) |
 | R24 | Wire types changing without a reviewed `API_REVISION` (`crates/terminal-host/api-revision.lock`; updating it needs a raised revision or `--no-wire-change`, [ADR 0006](adr/0006-session-host.md)) |
 
@@ -58,7 +57,7 @@ Each rule exists because the problem happened once. When a fix introduces a new 
 | `scripts/check-crate-deps.sh` | Dependency-graph violations (`scripts/crate-graph.toml`) |
 | `crates/shell/tests/typography_guard.rs` | Hard-coded text sizes and font families outside ui-kit |
 | `crates/shell/tests/no_pictograph_icons.rs` | Emoji/pictograph icons in any crate |
-| commented-config tests in `background`, `workspace` status placements and `mcp-core` preferences | A `config.json` writer dropping comments or other settings |
+| commented-config tests in `background`, and `workspace` status placements | A `config.json` writer dropping comments or other settings |
 | `crates/transfers-ssh/src/tests.rs` | Transfers truncating a target before success, unknown resolutions overwriting, failed creates reported as conflicts |
 | `crates/ssh-transport/src/remote_files.rs` tests | Remote edits overwriting a changed server copy; losing the old file when the final rename fails |
 | `crates/ssh-transport/src/client.rs` known_hosts tests | A changed host key shown as an unknown host; an unreadable `known_hosts` trusted as empty; replacing a port-specific key deleting the port-22 entry |

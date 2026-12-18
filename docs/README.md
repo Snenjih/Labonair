@@ -14,7 +14,7 @@ Authority order when sources disagree: the user's current decision → these doc
 | [host-protocol.md](host-protocol.md) | Session host wire protocol: framing, versions, messages, compatibility |
 | [security.md](security.md) | Threat model, trust boundaries, secrets, AI guards, remote access, session host |
 | [scripting.md](scripting.md) | User `init.lua` scripting contract and current runtime status |
-| [automation.md](automation.md) | CLI, control socket, event catalog, MCP bridge |
+| [automation.md](automation.md) | CLI, control socket, event catalog |
 | [performance.md](performance.md) | Budgets and baselines |
 | [testing.md](testing.md) | Visual verification and native capture runbook |
 | [release.md](release.md) | Versioning, packaging, signing (conditional), updater, CI/release workflows, rollback, platforms |

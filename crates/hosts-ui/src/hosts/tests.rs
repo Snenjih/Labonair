@@ -79,7 +79,6 @@ fn make(cx: &mut TestAppContext) -> (tokio::runtime::Runtime, Entity<HostManager
                     database,
                     secrets,
                     data_dir: dir.clone(),
-                    host_event_handler: None,
                     ssh_tester: ssh_service.clone(),
                     ssh_config: ssh_service,
                 },

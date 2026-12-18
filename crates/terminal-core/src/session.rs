@@ -184,7 +184,6 @@ pub struct TerminalSession {
     dimensions: TermDimensions,
     shell_pid: Option<u32>,
     reader_thread: Option<JoinHandle<()>>,
-    agent_tap: tokio::sync::broadcast::Sender<Vec<u8>>,
     event_notify: Arc<Notify>,
 }
 
@@ -302,8 +301,6 @@ impl TerminalSession {
             }
         }
 
-        let (agent_tap, _) = tokio::sync::broadcast::channel(256);
-        let reader_agent_tap = agent_tap.clone();
         let reader_event_notify = Arc::clone(&event_notify);
         let reader_thread = {
             let emulator = Arc::clone(&emulator);
@@ -317,13 +314,6 @@ impl TerminalSession {
                         match reader.read(&mut buf) {
                             Ok(0) => break,
                             Ok(n) => {
-                                // The normal terminal renderer does not need a
-                                // second copy of the PTY bytes. Only allocate
-                                // when an agent/MCP observer is actually
-                                // subscribed.
-                                if reader_agent_tap.receiver_count() > 0 {
-                                    let _ = reader_agent_tap.send(buf[..n].to_vec());
-                                }
                                 let mut guard = match emulator.lock() {
                                     Ok(g) => g,
                                     Err(_) => break,
@@ -379,7 +369,6 @@ impl TerminalSession {
             dimensions,
             shell_pid,
             reader_thread: Some(reader_thread),
-            agent_tap,
             event_notify,
         })
     }
@@ -490,12 +479,6 @@ impl TerminalSession {
         let mut writer = self.writer.lock().map_err(|_| "pty writer poisoned")?;
         writer.write_all(bytes).map_err(|e| e.to_string())?;
         writer.flush().map_err(|e| e.to_string())
-    }
-
-    /// Subscribe to raw output without consuming the stream used by the
-    /// visible terminal renderer. This is an agent/MCP observation path only.
-    pub fn subscribe_agent_output(&self) -> tokio::sync::broadcast::Receiver<Vec<u8>> {
-        self.agent_tap.subscribe()
     }
 
     /// Resize both the emulator grid and the underlying PTY.
@@ -722,7 +705,6 @@ pub struct RemoteSession {
     dimensions: TermDimensions,
     writer: RemoteWriter,
     resizer: RemoteResizer,
-    agent_tap: tokio::sync::broadcast::Sender<Vec<u8>>,
 }
 
 /// Cheap, `Clone`able handle the transport reader uses to push remote output
@@ -734,8 +716,6 @@ pub struct RemoteFeed {
     events: SyncSender<TerminalEvent>,
     writer: RemoteWriter,
     event_notify: Arc<Notify>,
-    /// Live hosted output for agent terminal tools (never snapshot bytes).
-    agent_tap: tokio::sync::broadcast::Sender<Vec<u8>>,
 }
 
 impl RemoteFeed {
@@ -779,11 +759,6 @@ impl RemoteFeed {
         let extra = guard.feed(bytes);
         let _ = guard.take_pty_output();
         drop(guard);
-        // A snapshot or resync is history, not new output: keep it out of the
-        // agent tap.
-        if !replay && self.agent_tap.receiver_count() > 0 {
-            let _ = self.agent_tap.send(bytes.to_vec());
-        }
         for ev in extra {
             if matches!(ev, TerminalEvent::Notification(_)) {
                 continue;
@@ -881,13 +856,11 @@ impl RemoteSession {
             tx.clone(),
             config,
         )));
-        let (agent_tap, _) = tokio::sync::broadcast::channel(256);
         let feed = RemoteFeed {
             emulator: Arc::clone(&emulator),
             events: tx,
             writer: Arc::clone(&writer),
             event_notify,
-            agent_tap: agent_tap.clone(),
         };
         (
             Self {
@@ -896,15 +869,9 @@ impl RemoteSession {
                 dimensions,
                 writer,
                 resizer,
-                agent_tap,
             },
             feed,
         )
-    }
-
-    /// Live output of a hosted session, for agent terminal tools.
-    pub fn subscribe_agent_output(&self) -> tokio::sync::broadcast::Receiver<Vec<u8>> {
-        self.agent_tap.subscribe()
     }
 
     pub fn dimensions(&self) -> TermDimensions {
@@ -1016,30 +983,6 @@ mod tests {
 
     fn dark_colors() -> TerminalColors {
         TerminalColors::xterm_default()
-    }
-
-    #[test]
-    fn hosted_agent_tap_gets_live_output_but_not_snapshots() {
-        let (remote, feed) = RemoteSession::new_with_config(
-            dark_colors(),
-            TermDimensions::new(80, 24),
-            Arc::new(|_| {}),
-            Arc::new(|_, _| {}),
-            Arc::new(Notify::new()),
-            SessionOptions {
-                scrollback: Some(7),
-                ..Default::default()
-            }
-            .emulator_config(),
-        );
-        let mut tap = remote.subscribe_agent_output();
-        feed.feed_hosted(b"history\r\n", true);
-        assert!(tap.try_recv().is_err(), "snapshot bytes are not output");
-        feed.feed_hosted(b"live", false);
-        assert_eq!(tap.try_recv().unwrap(), b"live".to_vec());
-        // The emulator still saw both.
-        let text = remote.serialize_scrollback(None).unwrap();
-        assert!(text.contains("history") && text.contains("live"));
     }
 
     /// Pump events until `pred` sees the rendered screen text, or we time out.

@@ -1796,13 +1796,24 @@ impl HostManagerView {
                 .control(sudo_control),
         );
 
-        let agent = settings_group("hs-agent", *p).title("Agent access").row(
-            self.switch_row(SwitchSpec { id: "hs-block-agent", title: "Block AI agent access", description: "Prevents this host's SSH tabs from ever being granted or used via the AI agent bridge, even if enabled elsewhere.", on: form.block_agent_access }, p, cx, |this, on| {
+        let agent = settings_group("hs-agent", *p)
+            .title("Automation access")
+            .row(self.switch_row(
+            SwitchSpec {
+                id: "hs-block-agent",
+                title: "Block automation access",
+                description:
+                    "Denies automation (control socket, CLI, Lua) access to this host's sessions.",
+                on: form.block_agent_access,
+            },
+            p,
+            cx,
+            |this, on| {
                 if let Some(form) = this.form.as_mut() {
                     form.block_agent_access = on;
                 }
-            }),
-        );
+            },
+        ));
 
         let mut snippet_options: Vec<SelectOption> = vec![("".into(), "None (disabled)".into())];
         snippet_options.extend(self.snippets.iter().map(|(id, name)| {

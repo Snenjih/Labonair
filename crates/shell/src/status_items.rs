@@ -13,7 +13,6 @@ use gpui::{App, Entity};
 use labonair_forwards_ui::ForwardsView;
 use labonair_panel::DockPosition;
 use labonair_transfers_ui::TransfersView;
-use labonair_workspace::agent_access::AgentAccessStore;
 
 use crate::theme::ThemeStore;
 use crate::updater::UpdaterView;
@@ -26,7 +25,6 @@ use crate::workspace::Workspace;
 pub struct StatusItemViews {
     pub notifications: Entity<labonair_notifications::NotificationCenter>,
     pub updater: Entity<UpdaterView>,
-    pub agent_access: Entity<AgentAccessStore>,
     pub transfers_view: Entity<TransfersView>,
     pub forwards_view: Entity<ForwardsView>,
 }
@@ -45,7 +43,6 @@ pub fn register_builtin_status_items(
     let StatusItemViews {
         notifications,
         updater,
-        agent_access,
         transfers_view,
         forwards_view,
     } = views;
@@ -76,16 +73,10 @@ pub fn register_builtin_status_items(
     let key_mode = labonair_keymap_ui::status_item::registration(theme, cx);
     let transfers = labonair_transfers_ui::status_item_registration(transfers_view, theme, cx);
     let forwards = labonair_forwards_ui::status_item_registration(forwards_view, theme, cx);
-    let agent = labonair_workspace::status_items::status_item_registration(
-        agent_access,
-        workspace,
-        theme,
-        cx,
-    );
     // Default right-cluster order, each item's `order()`:
     //   cwd(10)/editor(11)/preview(12)  — group 0, active-tab-derived text,
     //     widest first so it can collapse before anything else has to move.
-    //   transfers(20)/agent(30)/host-status(35)/updater(40) —
+    //   transfers(20)/host-status(35)/updater(40) —
     //     group 1, the "action" items.
     //   notifications(100) — group 2, always visible, pinned rightmost.
     // `StatusBar::cluster` draws a divider between groups, never within one.
@@ -103,7 +94,6 @@ pub fn register_builtin_status_items(
         updater_item,
         transfers,
         forwards,
-        agent,
         host_status,
     ]
     .into_iter()

@@ -76,10 +76,6 @@ impl HostedSession {
     fn access(&self) -> &dyn SessionAccess {
         &self.remote
     }
-
-    fn subscribe_agent_output(&self) -> tokio::sync::broadcast::Receiver<Vec<u8>> {
-        self.remote.subscribe_agent_output()
-    }
 }
 
 /// Opaque, process-unique identifier for a local terminal session. Starts at 1
@@ -120,12 +116,6 @@ impl SessionHandle {
     /// Write user input bytes to the shell.
     pub fn write(&self, bytes: &[u8]) -> Result<(), String> {
         lock(&self.slot.session).write(bytes)
-    }
-
-    /// Subscribe to raw output from this session without disturbing the
-    /// terminal renderer.
-    pub fn subscribe_agent_output(&self) -> tokio::sync::broadcast::Receiver<Vec<u8>> {
-        lock(&self.slot.session).subscribe_agent_output()
     }
 
     /// Resize the emulator grid and the underlying PTY.

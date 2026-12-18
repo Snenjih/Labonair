@@ -264,17 +264,6 @@ def ago_formatters():
             if re.search(r'"[^"]*\{[^"]*\bago"', line):
                 yield f"{rel(f)}:{n}: {line.strip()[:100]}"
 
-@rule("R22", "MCP agent input (commands, keystrokes) must not be logged")
-def mcp_input_logs():
-    for f in files(".rs"):
-        text = f.read_text(encoding="utf8")
-        if not (rel(f).startswith("crates/mcp-") or "McpEvent::Activity" in text):
-            continue
-        for m in re.finditer(r"\b(?:tracing|log)::\w+!\((.*?)\);", text, re.S):
-            if re.search(r"\bdetail\b|params\.(data|command)", m.group(1)):
-                n = text.count("\n", 0, m.start()) + 1
-                yield f"{rel(f)}:{n}: {m.group(0).splitlines()[0][:100]}"
-
 @rule("R23", "destructive confirmations use `labonair_ui_kit::confirm_dialog`, not hand-built dialogs")
 def confirm_dialogs():
     surface = re.compile(r"\b(modal_overlay|modal_overlay_with_exit|dialog_surface)\(")
@@ -403,7 +392,6 @@ def samples():
         "R20": code("std::process::exit(1);", "process::abort();"),
         "R21": code('format!("{n}m ago")'),
         "R23": [("crates/x/src/a.rs", "modal_overlay(\"d\");\nButtonVariant::TintedError\n")],
-        "R22": [("crates/mcp-x/src/a.rs", 'tracing::info!("{}", detail);\n'), ("crates/mcp-x/src/a.rs", 'log::debug!(\n    "{}",\n    params.command\n);\n')],
     }
 
 

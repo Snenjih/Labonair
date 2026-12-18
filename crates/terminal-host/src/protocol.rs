@@ -1277,7 +1277,7 @@ pub enum RpcCall {
     },
 
     /// One-shot command on an existing session (`SshExecService`): what remote
-    /// git, snippet runs and the MCP bridge need from the session map the app
+    /// git and snippet runs need from the session map the app
     /// cannot see. `stdin` is base64; written first, then EOF.
     SshExec {
         session_id: String,

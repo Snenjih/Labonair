@@ -25,7 +25,6 @@ use labonair_ui_kit::{
     TabLayout, TabShape, TabStyle, Tooltip,
 };
 
-use crate::agent_access::GrantChange;
 use crate::pane::PaneId;
 use crate::pane_dnd::Payload;
 use crate::pane_drop::tab_join_highlight;
@@ -1197,8 +1196,6 @@ impl Workspace {
         let is_peek = tab.as_ref().map(|t| t.peek).unwrap_or(false);
         let is_pinned = tab.as_ref().is_some_and(|tab| tab.pinned);
         let plural = kind.map(|k| k.plural_label().to_string());
-        let grant_target = self.mcp_grant_target(id, cx);
-        let is_granted = self.agent_access.read(cx).is_granted(id);
         let space_id = tab
             .as_ref()
             .map(|tab| tab.space_id)
@@ -1582,38 +1579,6 @@ impl Workspace {
                     }
                 }));
             }
-        }
-        if let Some((session_id, label, gkind, host_id)) = grant_target {
-            items.push(MenuItem::separator());
-            items.push(
-                MenuItem::new("mcp-grant", "Grant AI Agent Access")
-                    .icon(IconName::Shield)
-                    .checked(is_granted)
-                    .on_click({
-                        let v = view.clone();
-                        move |_, _w, cx| {
-                            let (session_id, label, host_id) =
-                                (session_id.clone(), label.clone(), host_id.clone());
-                            v.update(cx, |this, cx| {
-                                this.close_tab_menu(cx);
-                                this.agent_access.update(cx, |s, cx| {
-                                    s.set_grant(
-                                        id,
-                                        GrantChange {
-                                            session_id,
-                                            granted: !is_granted,
-                                            label,
-                                            kind: gkind,
-                                            host_id,
-                                        },
-                                        cx,
-                                    );
-                                });
-                                cx.notify();
-                            })
-                        }
-                    }),
-            );
         }
 
         let dismiss = {

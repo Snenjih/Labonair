@@ -5,13 +5,12 @@
 //!
 //! [`bootstrap`] builds every child entity (workspace, panels, palette,
 //! updater, docks, status bar, modal layer, titlebar), runs the
-//! ordered startup sequence (MCP-prefs hydrate → session snapshot → theme
+//! ordered startup sequence (session snapshot → theme
 //! preference → `apply_prefs_to_theme` → keybinds → settings deps → updater
 //! check) and wires the reactive edges between the child entities.
 //!
-//! Ordering is load-bearing: MCP port before MCP
-//! enable, theme preference before the first render, session snapshot before
-//! the default tabs.
+//! Ordering is load-bearing: theme preference before the first render,
+//! session snapshot before the default tabs.
 
 use std::{
     rc::Rc,
@@ -26,13 +25,6 @@ use gpui::{
     App, AppContext, AsyncApp, Context, Entity, PathPromptOptions, Task, Window, WindowBounds,
 };
 use labonair_hosts_ui::{HostManagerEvent, HostManagerServices, HostManagerView};
-use labonair_mcp_core::{
-    preferences::McpPreferences, McpEventSource, McpSessionAccessService, McpTabOperationService,
-};
-use labonair_mcp_server::contract::{McpEventSourceAdapter, McpSessionAccessAdapter};
-use labonair_mcp_server::{
-    mcp_set_auto_revoke_minutes, mcp_set_enabled, mcp_set_max_command_timeout_secs, mcp_set_port,
-};
 use labonair_notifications::{notification_center, Notification, NotificationCenter};
 use labonair_sftp::{SftpBrowserService, SftpSessionService};
 use labonair_ssh::{
@@ -55,14 +47,12 @@ use labonair_settings::{
     flush_user_settings_writes, GeneralSettings, Settings as _, WorkspaceSettings,
 };
 use labonair_settings_ui::set_settings_deps;
-use labonair_workspace::agent_access::AgentAccessStore;
 use labonair_workspace::modal_layer::ModalLayer;
 use labonair_workspace::status_bar::StatusBar;
 
 use crate::app_shell::{AppShell, ShellPanels, ShellParts};
 use crate::composition::AppComposition;
 use crate::control_loop::{ControlAction, ControlCommandRequest};
-use crate::local_terminal_access::TerminalRegistryAccess;
 use crate::settings_services::settings_services;
 use crate::status_items::{register_builtin_status_items, StatusItemViews};
 use crate::theme::ThemeStore;
@@ -376,43 +366,6 @@ pub(crate) fn bootstrap(
     cx.observe(&background, |_, _, cx| cx.notify()).detach();
 
     let registry = Arc::new(TerminalRegistry::new());
-    let local_terminal_access = Arc::new(TerminalRegistryAccess::new(registry.clone()));
-    let mcp_access = Arc::new(McpSessionAccessAdapter::new(
-        composition.mcp().clone(),
-        composition.db().clone(),
-    ));
-    let agent_access_service: Arc<dyn McpSessionAccessService> = mcp_access.clone();
-    let mcp_tab_operations: Arc<dyn McpTabOperationService> = mcp_access;
-    let mcp_server_access = labonair_mcp_server::McpServerAccess::new(
-        composition.ssh().clone(),
-        local_terminal_access,
-        composition.db().clone(),
-        composition.secrets().clone(),
-        composition.events().clone(),
-    );
-    let agent_access =
-        cx.new(|_| AgentAccessStore::new(agent_access_service.clone(), tokio.clone()));
-
-    // The Rust `McpState` boots with no persistence of its own — mirror the
-    // saved preferences into it once at startup. Port/timeout/auto-revoke first
-    // so the listener, if enabled, comes up on the right port.
-    {
-        let prefs = McpPreferences::load_from(&labonair_filesystem::paths::config_dir());
-        agent_access.update(cx, |s, cx| {
-            s.hydrate(prefs.bridge_enabled, prefs.notify_on_activity, cx)
-        });
-        let mcp_server_access = mcp_server_access.clone();
-        let mcp_state = composition.mcp().clone();
-        tokio.spawn(async move {
-            let _ = mcp_set_port(prefs.bridge_port, mcp_server_access.clone(), &mcp_state).await;
-            let _ =
-                mcp_set_max_command_timeout_secs(prefs.max_command_timeout_secs, &mcp_state).await;
-            let _ = mcp_set_auto_revoke_minutes(prefs.auto_revoke_minutes, &mcp_state).await;
-            if prefs.bridge_enabled {
-                let _ = mcp_set_enabled(true, mcp_server_access, &mcp_state).await;
-            }
-        });
-    }
 
     // Workspace startup state is loaded and claimed by the Workspace owner on
     // a background executor. The empty snapshot prevents the
@@ -442,25 +395,13 @@ pub(crate) fn bootstrap(
     let ssh_event_source: Arc<dyn SshEventSource> = Arc::new(
         labonair_ssh_transport::contract::SshEventSourceAdapter::new(composition.events().clone()),
     );
-    let mcp_event_source: Arc<dyn McpEventSource> =
-        Arc::new(McpEventSourceAdapter::new(composition.events().clone()));
     let host_manager = {
-        let mcp_state_for_host_events = composition.mcp().clone();
-        let events_for_host_events = composition.events().clone();
-        let host_event_handler = Arc::new(move |event| {
-            labonair_mcp_server::revoke_agent_access(
-                &mcp_state_for_host_events,
-                &events_for_host_events,
-                event,
-            )
-        });
         cx.new(|cx| {
             HostManagerView::new(
                 HostManagerServices {
                     database: composition.db().clone(),
                     secrets: composition.secrets().clone(),
                     data_dir: labonair_filesystem::paths::data_dir(),
-                    host_event_handler: Some(host_event_handler),
                     ssh_tester,
                     ssh_config: ssh_config.clone(),
                 },
@@ -521,14 +462,10 @@ pub(crate) fn bootstrap(
                 git: git_service.clone(),
                 git_graph_service: git_graph_service.clone(),
                 ssh_event_source,
-                mcp_event_source,
-                mcp_access: agent_access_service,
-                mcp_tab_operations,
                 transfer_service,
             },
             WorkspaceShared {
                 theme: theme.clone(),
-                agent_access: agent_access.clone(),
                 host_view: {
                     // Workspace's continuous host-data needs (picker rows, tunnel
                     // status) still go through this narrow `HostView` contract;
@@ -1103,7 +1040,6 @@ pub(crate) fn bootstrap(
         &StatusItemViews {
             notifications: notifications.clone(),
             updater: updater.clone(),
-            agent_access: agent_access.clone(),
             transfers_view: transfers.clone(),
             forwards_view: forwards_view.clone(),
         },

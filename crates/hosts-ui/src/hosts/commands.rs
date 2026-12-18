@@ -153,7 +153,6 @@ impl HostManagerView {
                     icon: None,
                     block_agent_access: None,
                 },
-                None,
             )
             .await
         });

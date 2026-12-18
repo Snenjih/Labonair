@@ -12,8 +12,6 @@ members = [
     "crates/activity-ui",
     "crates/forwards",
     "crates/forwards-ui",
-    "crates/mcp-core",
-    "crates/mcp-server",
     "crates/command-palette",
     "crates/command-palette-core",
     "crates/commands",

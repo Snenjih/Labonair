@@ -5,8 +5,7 @@
 //!
 //! Connection lifecycle belongs to `labonair-persistence`; this module owns
 //! host-specific reads, writes, ordering, and group mutations. Secret-bearing
-//! values use the injected secret store, while external side effects are
-//! reported through the narrow [`HostEventHandler`] contract.
+//! values use the injected secret store.
 
 use crate::{Group, Host, ReorderItem};
 use labonair_errors::LabonairError;
@@ -125,15 +124,6 @@ pub struct HostUpdateRequest {
     pub icon: Option<String>,
     pub block_agent_access: Option<bool>,
 }
-
-/// Side effects requested by the host store but owned by the integrating
-/// capability. The store does not know how MCP grants are represented.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum HostEvent {
-    AgentAccessBlocked { host_id: String },
-}
-
-pub type HostEventHandler<'a> = dyn Fn(HostEvent) -> Result<(), LabonairError> + Send + Sync + 'a;
 
 const SELECT_HOSTS: &str = "SELECT id, name, host_address, port, username, auth_method, \
     private_key_path, group_id, tags, created_at, last_connected_at, \
@@ -472,13 +462,11 @@ pub async fn hosts_create(
     )?)
 }
 
-/// Update a host, optionally emitting a typed request for capability-owned
-/// side effects such as revoking MCP grants.
+/// Update the supplied fields of a host.
 pub async fn hosts_update(
     database: &Database,
     secrets: &SecretsState,
     request: HostUpdateRequest,
-    event_handler: Option<&HostEventHandler<'_>>,
 ) -> Result<Host, LabonairError> {
     let id = request.id.clone();
     {
@@ -624,13 +612,6 @@ pub async fn hosts_update(
         }
     }
 
-    if request.block_agent_access == Some(true) {
-        if let Some(handler) = event_handler {
-            handler(HostEvent::AgentAccessBlocked {
-                host_id: id.clone(),
-            })?;
-        }
-    }
     if let Some(password) = request.password {
         if password.is_empty() {
             let _ = delete_password(secrets, labonair_secrets::HOST_SERVICE, &id);

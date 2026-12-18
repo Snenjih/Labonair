@@ -38,8 +38,6 @@ ai:
   - changed-files:
     - any-glob-to-any-file:
       - "crates/ai/**"
-      - "crates/mcp-core/**"
-      - "crates/mcp-server/**"
 
 ssh/sftp:
   - changed-files:
