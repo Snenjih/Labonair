@@ -16,7 +16,6 @@ use std::thread::{self, JoinHandle};
 
 use alacritty_terminal::grid::Scroll;
 use portable_pty::{native_pty_system, Child, ChildKiller, CommandBuilder, MasterPty, PtySize};
-use rand::RngCore;
 use tokio::sync::Notify;
 
 use crate::engine::{
@@ -27,16 +26,16 @@ use crate::TerminalColors;
 
 const READ_BUF: usize = 16 * 1024;
 
-fn new_resume_token() -> String {
+fn new_resume_token() -> Result<String, String> {
     let mut random = [0u8; 32];
-    rand::rngs::OsRng.fill_bytes(&mut random);
+    getrandom::fill(&mut random).map_err(|e| format!("could not read OS randomness: {e}"))?;
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut token = String::with_capacity(64);
     for byte in random {
         token.push(HEX[usize::from(byte >> 4)] as char);
         token.push(HEX[usize::from(byte & 0x0f)] as char);
     }
-    token
+    Ok(token)
 }
 
 /// Options for spawning a local shell session.
@@ -231,7 +230,7 @@ impl TerminalSession {
         let shell = options.shell.clone().unwrap_or_else(default_shell);
         // Each PTY gets a fresh token. It is never inherited from the host
         // environment or serialized across the detached-host protocol.
-        let resume_token = new_resume_token();
+        let resume_token = new_resume_token()?;
         let mut cmd = CommandBuilder::new(&shell);
         if options.clear_env {
             cmd.env_clear();

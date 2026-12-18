@@ -315,7 +315,7 @@ fn send_ssh_output(channel: &EventChannel<SshPtyEvent>, data: String) -> bool {
     match channel.send(SshPtyEvent::Data { data }) {
         Ok(()) => true,
         Err(e) => {
-            log::debug!("ssh pty channel closed, ending reader thread: {e}");
+            tracing::debug!("ssh pty channel closed, ending reader thread: {e}");
             false
         }
     }

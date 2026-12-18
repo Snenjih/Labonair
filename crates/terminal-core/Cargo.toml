@@ -14,7 +14,7 @@ alacritty_terminal = { workspace = true }
 base64 = "0.22"
 flate2 = "1"
 portable-pty = { workspace = true }
-rand = { version = "0.8", features = ["getrandom"] }
+getrandom = { workspace = true }
 serde = { workspace = true }
 sha2 = "0.10"
 tokio = { workspace = true }

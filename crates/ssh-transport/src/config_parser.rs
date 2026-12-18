@@ -357,7 +357,9 @@ fn set_jump_if_free(conn: &rusqlite::Connection, host_id: &str, jump_id: &str) {
         .unwrap_or(None);
     match current {
         Some(c) if c != jump_id => {
-            log::warn!("ssh-config import: host {host_id} already has jump host {c}; keeping it");
+            tracing::warn!(
+                "ssh-config import: host {host_id} already has jump host {c}; keeping it"
+            );
         }
         Some(_) => {}
         None => {

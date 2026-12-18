@@ -49,7 +49,7 @@ pub async fn fs_read_file(path: String, max_bytes: Option<u64>) -> Result<ReadRe
     tokio::task::spawn_blocking(move || {
         let p = super::paths::expand_home(&path)?;
         let meta = std::fs::metadata(&p).map_err(|e| {
-            log::debug!("fs_read_file stat({}) failed: {e}", p.display());
+            tracing::debug!("fs_read_file stat({}) failed: {e}", p.display());
             e.to_string()
         })?;
 
@@ -59,7 +59,7 @@ pub async fn fs_read_file(path: String, max_bytes: Option<u64>) -> Result<ReadRe
         }
 
         let bytes = std::fs::read(&p).map_err(|e| {
-            log::debug!("fs_read_file read({}) failed: {e}", p.display());
+            tracing::debug!("fs_read_file read({}) failed: {e}", p.display());
             e.to_string()
         })?;
 
@@ -90,7 +90,7 @@ pub async fn fs_write_file(path: String, content: String) -> Result<(), String> 
     tokio::task::spawn_blocking(move || {
         let target = super::paths::expand_home(&path)?;
         labonair_util::fs::atomic_write(&target, content.as_bytes(), None).map_err(|e| {
-            log::warn!("fs_write_file({}) failed: {e}", target.display());
+            tracing::warn!("fs_write_file({}) failed: {e}", target.display());
             e.to_string()
         })?;
 

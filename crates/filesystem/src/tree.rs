@@ -41,7 +41,7 @@ pub struct DirReadPage {
 pub fn list_dir_entries_sync(path: &str, show_hidden: bool) -> Result<Vec<DirEntry>, String> {
     let root = super::paths::expand_home(path)?;
     let read = std::fs::read_dir(&root).map_err(|e| {
-        log::debug!("fs_read_dir({}) failed: {e}", root.display());
+        tracing::debug!("fs_read_dir({}) failed: {e}", root.display());
         e.to_string()
     })?;
 
@@ -185,7 +185,7 @@ pub async fn list_subdirs(path: String) -> Result<Vec<String>, String> {
     tokio::task::spawn_blocking(move || {
         let root = PathBuf::from(&path);
         let read = std::fs::read_dir(&root).map_err(|e| {
-            log::debug!("list_subdirs({}) read_dir failed: {e}", root.display());
+            tracing::debug!("list_subdirs({}) read_dir failed: {e}", root.display());
             e.to_string()
         })?;
 

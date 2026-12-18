@@ -33,7 +33,7 @@ fn compute_local_md5(path: &std::path::Path, chunk_size: usize) -> Result<String
         }
         ctx.consume(&buf[..n]);
     }
-    Ok(format!("{:x}", ctx.compute()))
+    Ok(format!("{:x}", ctx.finalize()))
 }
 
 /// Runs the (blocking, local-disk-only) MD5 hash on a dedicated blocking
@@ -364,7 +364,7 @@ fn finish_job(
             // here. Every realistic SFTP failure mode already returns a
             // `Result` through the path above; a panic indicates a bug worth
             // surfacing loudly rather than a transfer outcome to handle.
-            log::error!("[sftp] worker task panicked: {join_err}");
+            tracing::error!("[sftp] worker task panicked: {join_err}");
         }
     }
 }
@@ -419,7 +419,7 @@ async fn process_job(
     cancel_token: &CancellationToken,
     settings: &TransferSettings,
 ) -> Result<(), String> {
-    log::info!(
+    tracing::info!(
         "[sftp] starting {:?} | id={} tab={} src={} dest={}",
         job.direction,
         job.id,
@@ -447,11 +447,11 @@ async fn process_job(
     };
     match &result {
         Ok(()) => {
-            log::info!("[sftp] completed id={}", job.id);
+            tracing::info!("[sftp] completed id={}", job.id);
             emit_step(events, &job.id, "Transfer completed successfully");
         }
         Err(e) => {
-            log::error!(
+            tracing::error!(
                 "[sftp] failed id={} tab={} src={} dest={} — {}",
                 job.id,
                 job.session_id,
@@ -595,7 +595,7 @@ async fn walk_remote_tree<R: RemoteFiles>(
                         .await
                         .unwrap_or_else(|_| full_path.clone());
                     if !visited_symlink_targets.insert(canonical) {
-                        log::warn!("[sftp/download] skipping symlink cycle at {full_path} (target already visited)");
+                        tracing::warn!("[sftp/download] skipping symlink cycle at {full_path} (target already visited)");
                         continue;
                     }
                 }
@@ -843,7 +843,7 @@ async fn download_to<R: RemoteFiles>(
     .await;
     if result.is_err() {
         if let Err(e) = tokio::fs::remove_file(&part).await {
-            log::warn!("[sftp/download] could not remove partial file {part}: {e}");
+            tracing::warn!("[sftp/download] could not remove partial file {part}: {e}");
         }
     }
     result

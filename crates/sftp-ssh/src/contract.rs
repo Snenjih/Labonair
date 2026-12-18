@@ -58,11 +58,11 @@ impl SftpBrowserService for SftpTransportService {
         let events = self.events.clone();
         Box::pin(async move {
             let session_id = session.as_str().to_string();
-            log::debug!("[SFTP] read_dir: tab={} path={}", session_id, path);
+            tracing::debug!("[SFTP] read_dir: tab={} path={}", session_id, path);
             async {
                 let sftp = get_sftp_session_arc(&state, &session_id)?;
                 let files = list_dir_entries(&sftp, &path).await?;
-                log::debug!("[SFTP] readdir complete — {} entries.", files.len());
+                tracing::debug!("[SFTP] readdir complete — {} entries.", files.len());
                 Ok(files)
             }
             .await
@@ -254,7 +254,7 @@ async fn list_dir_entries(
     for entry in entries {
         let name = entry.file_name();
         if !labonair_util::fs::is_safe_component(&name) {
-            log::warn!("ignoring unsafe file name from server in {path}: {name:?}");
+            tracing::warn!("ignoring unsafe file name from server in {path}: {name:?}");
             continue;
         }
         let full_path = entry.path();

@@ -12,6 +12,7 @@ path = "src/lib.rs"
 test-support = []
 
 [dependencies]
+tracing = { workspace = true }
 labonair-errors = { path = "../errors" }
 labonair-events = { path = "../events" }
 labonair-filesystem = { path = "../filesystem" }
@@ -28,9 +29,8 @@ tokio = { workspace = true }
 tokio-util = "0.7"
 serde = { workspace = true }
 serde_json = { workspace = true }
-log = "0.4"
-md5 = "0.7"
-socket2 = "0.5"
+md5 = "0.8"
+socket2 = "0.6"
 uuid = { workspace = true }
 dirs = { workspace = true }
 

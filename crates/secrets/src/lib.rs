@@ -12,10 +12,9 @@
 //! required from the user.
 
 use aes_gcm::{
-    aead::{Aead, KeyInit, OsRng},
+    aead::{rand_core::RngCore, Aead, KeyInit, OsRng},
     Aes256Gcm, Key, Nonce,
 };
-use rand::RngCore;
 use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
