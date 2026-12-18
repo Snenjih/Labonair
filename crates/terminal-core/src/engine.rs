@@ -17,7 +17,6 @@ use std::sync::mpsc::SyncSender;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use alacritty_terminal::event::{Event as AlacEvent, EventListener};
 use alacritty_terminal::grid::{Dimensions, Scroll};
 use alacritty_terminal::index::{Column, Direction, Line, Point, Side};
 use alacritty_terminal::selection::{Selection, SelectionType};
@@ -34,7 +33,10 @@ use crate::TerminalColors;
 pub const DEFAULT_SCROLLBACK_LINES: usize = 10_000;
 const SEARCH_REFRESH_INTERVAL: Duration = Duration::from_millis(100);
 
+mod event_proxy;
 mod snapshot;
+use event_proxy::ColorRequest;
+pub use event_proxy::EventProxy;
 pub use snapshot::{resize_wiggle_sizes, SnapshotOptions};
 
 /// Terminal grid dimensions in cells, plus the pixel size of the text area
@@ -132,72 +134,6 @@ pub(crate) fn send_event(tx: &SyncSender<TerminalEvent>, event: TerminalEvent) {
         let _ = tx.try_send(event);
     } else {
         let _ = tx.send(event);
-    }
-}
-
-/// [`EventListener`] that forwards [`alacritty_terminal`] events onto an
-/// [`mpsc`](std::sync::mpsc) channel as [`TerminalEvent`]s. Cloneable and
-/// `Send` so it can live inside a `Term` that moves between threads.
-#[derive(Clone)]
-pub struct EventProxy {
-    tx: SyncSender<TerminalEvent>,
-    /// Bytes the emulator wants written back to the PTY (DA/DSR replies). The
-    /// session's I/O thread drains this via [`TerminalEmulator::take_pty_output`].
-    pty_out: Arc<Mutex<Vec<u8>>>,
-    /// OSC 4/10/11/12 color queries awaiting an answer; the emulator resolves
-    /// them against its palette after each parser pass.
-    color_requests: Arc<Mutex<Vec<ColorRequest>>>,
-}
-
-/// A palette index (0–255, 256 foreground, 257 background, 258 cursor) and the
-/// formatter that turns its color into the reply escape sequence.
-type ColorRequest = (usize, Arc<dyn Fn(Rgb) -> String + Sync + Send + 'static>);
-
-impl EventProxy {
-    fn new(
-        tx: SyncSender<TerminalEvent>,
-        pty_out: Arc<Mutex<Vec<u8>>>,
-        color_requests: Arc<Mutex<Vec<ColorRequest>>>,
-    ) -> Self {
-        Self {
-            tx,
-            pty_out,
-            color_requests,
-        }
-    }
-}
-
-impl EventListener for EventProxy {
-    fn send_event(&self, event: AlacEvent) {
-        let mapped = match event {
-            AlacEvent::Wakeup => TerminalEvent::Wakeup,
-            AlacEvent::Title(t) => TerminalEvent::Title(t),
-            AlacEvent::ResetTitle => TerminalEvent::ResetTitle,
-            AlacEvent::Bell => TerminalEvent::Bell,
-            AlacEvent::Exit => TerminalEvent::Exit,
-            AlacEvent::ChildExit(code) => TerminalEvent::ChildExit(code),
-            AlacEvent::PtyWrite(text) => {
-                if let Ok(mut buf) = self.pty_out.lock() {
-                    buf.extend_from_slice(text.as_bytes());
-                }
-                send_event(&self.tx, TerminalEvent::Wakeup);
-                return;
-            }
-            AlacEvent::MouseCursorDirty => TerminalEvent::MouseCursorDirty,
-            // macOS has a single clipboard, so the primary selection ('p'/'s') maps to it too.
-            AlacEvent::ClipboardStore(_, text) => TerminalEvent::ClipboardStore(text),
-            AlacEvent::ColorRequest(index, format) => {
-                if let Ok(mut queue) = self.color_requests.lock() {
-                    queue.push((index, format));
-                }
-                return;
-            }
-            // Not needed by the current renderer / backend logic.
-            AlacEvent::CursorBlinkingChange
-            | AlacEvent::ClipboardLoad(..)
-            | AlacEvent::TextAreaSizeRequest(_) => return,
-        };
-        send_event(&self.tx, mapped);
     }
 }
 
