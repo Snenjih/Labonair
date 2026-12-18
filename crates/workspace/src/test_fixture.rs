@@ -858,6 +858,14 @@ impl Fixture {
 
     /// Ids of the sessions the server currently holds.
     pub(crate) fn sessions(&self) -> Vec<u64> {
+        self.session_states()
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect()
+    }
+
+    /// Every hosted session as `(id, status)`.
+    pub(crate) fn session_states(&self) -> Vec<(u64, String)> {
         let client = labonair_terminal_host::client::HostClient::new(
             self.dirs.data.clone(),
             labonair_terminal_host::protocol::Hello::current("test", None),
@@ -867,7 +875,7 @@ impl Fixture {
             .list_sessions()
             .unwrap()
             .iter()
-            .map(|s| s.id)
+            .map(|s| (s.id, format!("{:?}", s.status)))
             .collect();
         client.disconnect();
         ids

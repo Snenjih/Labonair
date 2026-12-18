@@ -18,7 +18,10 @@ pub(crate) use serde_json::Value;
 pub(crate) use tokio::runtime::Handle as TokioHandle;
 
 pub(crate) use labonair_notifications::{notification_center, Notification};
-pub(crate) use labonair_settings::{enqueue_user_settings_write, SettingsStore, UserSettingsWrite};
+pub(crate) use labonair_settings::{
+    enqueue_user_settings_write, Settings as _, SettingsStore, ThemeSettings, UserSettingsWrite,
+};
+pub(crate) use labonair_settings_content::appearance::PaneLayout;
 pub(crate) use labonair_theme::ThemeStore;
 pub(crate) use labonair_ui_kit::{
     button, checkbox, h_stack, icon_button_builder, keybinding_hint, number_field,
@@ -1756,6 +1759,8 @@ impl Render for SettingsView {
         self.ensure_text_inputs(window, cx);
         self.sync_text_inputs(window, cx);
         let mut c = Palette::from_theme(self.theme.read(cx));
+        let floating_sidebar = ThemeSettings::try_get(cx)
+            .is_none_or(|settings| settings.pane_layout() == PaneLayout::Comfortable);
         // Responsive content: spacing and control sizes grow with the window.
         let scale = content_scale(f32::from(window.viewport_size().width));
         c.density *= scale;
@@ -1843,8 +1848,11 @@ impl Render for SettingsView {
             // `docs/settings.md`: the nav rail sits on its own
             // `--sidebar` surface, distinct from the `--card` content area.
             .bg(c.sidebar)
-            .border_r_1()
             .border_color(c.sidebar_border)
+            .when(floating_sidebar, |sidebar| {
+                sidebar.m(c.space(8.0)).border_1().rounded(px(c.radius.lg))
+            })
+            .when(!floating_sidebar, |sidebar| sidebar.border_r_1())
             .child(search_box)
             .child(sidebar_body)
             .child(
