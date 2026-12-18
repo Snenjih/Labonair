@@ -1171,12 +1171,13 @@ impl Render for EditorView {
         self.ensure_workspace_symbol_input(window, cx);
         self.ensure_emmet_input(window, cx);
         let theme = self.theme.read(cx);
-        let bg = theme.background();
-        let fg = theme.foreground();
+        let colors = theme.theme().editor_surface();
+        let bg = theme.editor_background();
+        let fg = colors.foreground;
         let muted = theme.muted_foreground();
         let accent = theme.accent();
         let selection_bg = theme.theme().interaction.selection;
-        let gutter_bg = theme.card();
+        let gutter_bg = colors.gutter_background;
         let font = theme.buffer_font();
         let font_px = self.effective_font_size(cx) as f32;
         let line_h = theme.line_height_px(FontRole::Editor, font_px);
@@ -1343,7 +1344,11 @@ impl Render for EditorView {
                 .pr(px(8.0))
                 .text_size(px(font_px))
                 .font(font.clone())
-                .text_color(if on_cursor { fg } else { muted })
+                .text_color(if on_cursor {
+                    colors.active_line_number
+                } else {
+                    colors.line_number
+                })
                 .child(SharedString::from(
                     if matches!(display_row.kind, DisplayRowKind::FoldPlaceholder { .. }) {
                         format!("› {label}")
@@ -1501,7 +1506,7 @@ impl Render for EditorView {
                             .top_0()
                             .w(px(1.0))
                             .h(px(line_h))
-                            .bg(muted.opacity(0.25)),
+                            .bg(colors.indent_guide),
                     );
                 }
                 for matched in &selection_highlights {
@@ -1539,7 +1544,7 @@ impl Render for EditorView {
                                         .max(2.0),
                                 ))
                                 .h(px(line_h))
-                                .bg(accent.opacity(0.12)),
+                                .bg(colors.selection_match),
                         );
                     }
                 }
@@ -1599,7 +1604,11 @@ impl Render for EditorView {
                                     .top_0()
                                     .w(px(((display_end.saturating_sub(display_start)) as f32 * char_w).max(2.0)))
                                     .h(px(line_h))
-                                    .bg(accent.opacity(if search.active_match_is(*matched) { 0.45 } else { 0.18 })),
+                                    .bg(if search.active_match_is(*matched) {
+                                        colors.search_match_active
+                                    } else {
+                                        colors.search_match
+                                    }),
                             );
                         }
                     }
@@ -1619,7 +1628,7 @@ impl Render for EditorView {
                             .left(px(display_column as f32 * char_w + 2.0))
                             .top(px(line_h * 0.25))
                             .text_size(px((font_px * 0.55).max(5.0)))
-                            .text_color(muted.opacity(0.7))
+                            .text_color(colors.invisible)
                             .child(SharedString::from(token.marker.to_string())),
                     );
                 }
@@ -1644,7 +1653,7 @@ impl Render for EditorView {
                     highlights.push((
                         range,
                         HighlightStyle {
-                            background_color: Some(accent.opacity(0.28)),
+                            background_color: Some(colors.bracket_match),
                             ..Default::default()
                         },
                     ));
@@ -1993,13 +2002,15 @@ impl Render for EditorView {
                     EditorCursorStyle::Hollow
                 };
                 let (top, width, height, bg_color) = match cursor_style {
-                    EditorCursorStyle::Bar => (0.0, 2.0, line_h, accent),
+                    EditorCursorStyle::Bar => (0.0, 2.0, line_h, colors.caret),
                     EditorCursorStyle::Underline => {
-                        ((line_h - 2.0).max(0.0), char_w.max(2.0), 2.0, accent)
+                        ((line_h - 2.0).max(0.0), char_w.max(2.0), 2.0, colors.caret)
                     }
-                    EditorCursorStyle::Block => (0.0, char_w.max(2.0), line_h, accent.opacity(0.6)),
+                    EditorCursorStyle::Block => {
+                        (0.0, char_w.max(2.0), line_h, colors.caret.opacity(0.6))
+                    }
                     EditorCursorStyle::Hollow => {
-                        (0.0, char_w.max(2.0), line_h, accent.opacity(0.0))
+                        (0.0, char_w.max(2.0), line_h, colors.caret.opacity(0.0))
                     }
                 };
                 let caret = div()
@@ -2012,7 +2023,7 @@ impl Render for EditorView {
                     .w(px(width))
                     .h(px(height));
                 if cursor_style == EditorCursorStyle::Hollow {
-                    caret.border_1().border_color(accent)
+                    caret.border_1().border_color(colors.caret)
                 } else {
                     caret.bg(bg_color)
                 }
@@ -2029,7 +2040,7 @@ impl Render for EditorView {
                         .left(px(0.0))
                         .right(px(0.0))
                         .h(px(line_h))
-                        .bg(fg.opacity(0.04))
+                        .bg(colors.active_line)
                 })
             })
             .flatten();

@@ -63,11 +63,18 @@ impl Appearance {
         matches!(self, Appearance::Dark)
     }
 
+    /// The built-in default a variant inherits from. Its optional color groups
+    /// are cleared so that other themes derive them from their own UI colors.
     fn base_theme(self) -> Theme {
-        match self {
+        let mut theme = match self {
             Appearance::Light => Theme::light(),
             Appearance::Dark => Theme::dark(),
-        }
+        };
+        theme.syntax = Default::default();
+        theme.editor = Default::default();
+        theme.scrollbar = Default::default();
+        theme.diff = Default::default();
+        theme
     }
 }
 

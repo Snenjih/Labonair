@@ -35,7 +35,7 @@ All colors, spacing, radii, typography, shadows, focus states, and semantic stat
 | canvas gradient, cards, tab track, hover/pressed | `float.*` (`FloatColors`) |
 | `--shadow-*` | `Shadows` tiers `row/pane/pane_focused/popover/modal` |
 
-Built-in themes are `Theme::light()` and `Theme::dark()`; the embedded `labonair.json` is regenerated from them (`REGEN_BUILTIN_THEME=1 cargo test -p labonair-theme builtin_json`). Default colors: light foreground `#1d1d1f`, muted `#636366`, primary `#007cf7`; dark foreground `#f2f2f7`, muted `#aeaeb2`, paper `#1e1e22`. Light canvas `#f6e7f6 → #efe1e6 → #eee0d3 → #ece1bd`, dark canvas `#2c2131 → #231e27 → #221f22 → #2a2619`. Borders are alpha overlays (light black 5-12 %, dark white 4-12 %). The terminal uses soft ink on paper (`#2a2d31` on `#fbfbfb`, `#e6e6ea` on `#1e1e22`) with a softened 16-color palette.
+Built-in themes are `Theme::light()` and `Theme::dark()`; the embedded `labonair.json` is regenerated from them (`REGEN_BUILTIN_THEME=1 cargo test -p labonair-theme builtin_json`). The default palette: flat canvas (`#181818` dark, `#f5f5f5` light), gold `#e6b450` as `primary` and focus ring, and explicit `syntax.*`, `editor.*` and `scrollbar.*` tokens. A theme that omits those three groups derives them from its own UI colors.
 
 ### Typography
 
