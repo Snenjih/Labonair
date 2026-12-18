@@ -17,7 +17,6 @@ use std::sync::mpsc::SyncSender;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use alacritty_terminal::event::{Event as AlacEvent, EventListener};
 use alacritty_terminal::grid::{Dimensions, Scroll};
 use alacritty_terminal::index::{Column, Direction, Line, Point, Side};
 use alacritty_terminal::selection::{Selection, SelectionType};
@@ -34,7 +33,10 @@ use crate::TerminalColors;
 pub const DEFAULT_SCROLLBACK_LINES: usize = 10_000;
 const SEARCH_REFRESH_INTERVAL: Duration = Duration::from_millis(100);
 
+mod event_proxy;
 mod snapshot;
+use event_proxy::ColorRequest;
+pub use event_proxy::EventProxy;
 pub use snapshot::{resize_wiggle_sizes, SnapshotOptions};
 
 /// Terminal grid dimensions in cells, plus the pixel size of the text area
@@ -132,52 +134,6 @@ pub(crate) fn send_event(tx: &SyncSender<TerminalEvent>, event: TerminalEvent) {
         let _ = tx.try_send(event);
     } else {
         let _ = tx.send(event);
-    }
-}
-
-/// [`EventListener`] that forwards [`alacritty_terminal`] events onto an
-/// [`mpsc`](std::sync::mpsc) channel as [`TerminalEvent`]s. Cloneable and
-/// `Send` so it can live inside a `Term` that moves between threads.
-#[derive(Clone)]
-pub struct EventProxy {
-    tx: SyncSender<TerminalEvent>,
-    /// Bytes the emulator wants written back to the PTY (DA/DSR replies). The
-    /// session's I/O thread drains this via [`TerminalEmulator::take_pty_output`].
-    pty_out: Arc<Mutex<Vec<u8>>>,
-}
-
-impl EventProxy {
-    fn new(tx: SyncSender<TerminalEvent>, pty_out: Arc<Mutex<Vec<u8>>>) -> Self {
-        Self { tx, pty_out }
-    }
-}
-
-impl EventListener for EventProxy {
-    fn send_event(&self, event: AlacEvent) {
-        let mapped = match event {
-            AlacEvent::Wakeup => TerminalEvent::Wakeup,
-            AlacEvent::Title(t) => TerminalEvent::Title(t),
-            AlacEvent::ResetTitle => TerminalEvent::ResetTitle,
-            AlacEvent::Bell => TerminalEvent::Bell,
-            AlacEvent::Exit => TerminalEvent::Exit,
-            AlacEvent::ChildExit(code) => TerminalEvent::ChildExit(code),
-            AlacEvent::PtyWrite(text) => {
-                if let Ok(mut buf) = self.pty_out.lock() {
-                    buf.extend_from_slice(text.as_bytes());
-                }
-                send_event(&self.tx, TerminalEvent::Wakeup);
-                return;
-            }
-            AlacEvent::MouseCursorDirty => TerminalEvent::MouseCursorDirty,
-            // macOS has a single clipboard, so the primary selection ('p'/'s') maps to it too.
-            AlacEvent::ClipboardStore(_, text) => TerminalEvent::ClipboardStore(text),
-            // Not needed by the current renderer / backend logic.
-            AlacEvent::CursorBlinkingChange
-            | AlacEvent::ClipboardLoad(..)
-            | AlacEvent::ColorRequest(..)
-            | AlacEvent::TextAreaSizeRequest(_) => return,
-        };
-        send_event(&self.tx, mapped);
     }
 }
 
@@ -622,6 +578,7 @@ pub struct TerminalEmulator {
     sniffer: OscSniffer,
     notification_rate: RateLimiter,
     pty_out: Arc<Mutex<Vec<u8>>>,
+    color_requests: Arc<Mutex<Vec<ColorRequest>>>,
     metadata: SessionMetadata,
     search: SearchState,
     /// Shadow state `alacritty_terminal` keeps private (scroll region, tab
@@ -751,7 +708,8 @@ impl TerminalEmulator {
     ) -> Self {
         let config = cfg.to_alac_config();
         let pty_out = Arc::new(Mutex::new(Vec::new()));
-        let proxy = EventProxy::new(event_tx, Arc::clone(&pty_out));
+        let color_requests = Arc::new(Mutex::new(Vec::new()));
+        let proxy = EventProxy::new(event_tx, Arc::clone(&pty_out), Arc::clone(&color_requests));
         let default_cursor_style = config.default_cursor_style;
         let force_cursor_style = cfg.force_cursor_style;
         let term = Term::new(config, &dimensions, proxy);
@@ -763,6 +721,7 @@ impl TerminalEmulator {
             sniffer: OscSniffer::with_resume_token(resume_token),
             notification_rate: RateLimiter::default(),
             pty_out,
+            color_requests,
             metadata: SessionMetadata::default(),
             search: SearchState::default(),
             tracker: snapshot::StateTracker::new(dimensions.columns, dimensions.screen_lines),
@@ -859,11 +818,34 @@ impl TerminalEmulator {
             }
             self.parser.advance(&mut self.term, byte);
         }
+        self.answer_color_requests();
         if !self.search.query.is_empty() {
             self.search.dirty = true;
         }
         extra.push(TerminalEvent::Wakeup);
         extra
+    }
+
+    /// Reply to queued OSC 4/10/11/12 queries with the theme palette so TUIs
+    /// (Codex, neovim, ...) can derive their color scheme from the terminal.
+    fn answer_color_requests(&mut self) {
+        let requests = match self.color_requests.lock() {
+            Ok(mut queue) => std::mem::take(&mut *queue),
+            Err(_) => return,
+        };
+        for (index, format) in requests {
+            let color = match index {
+                0..=255 => AnsiColor::Indexed(index as u8),
+                256 => AnsiColor::Named(NamedColor::Foreground),
+                257 => AnsiColor::Named(NamedColor::Background),
+                258 => AnsiColor::Named(NamedColor::Cursor),
+                _ => continue,
+            };
+            let reply = format(resolve_color(color, &self.colors, false));
+            if let Ok(mut buf) = self.pty_out.lock() {
+                buf.extend_from_slice(reply.as_bytes());
+            }
+        }
     }
 
     /// Start / update a literal search over the whole buffer (scrollback +
@@ -1375,6 +1357,22 @@ mod tests {
             TerminalEmulator::new(colors, TermDimensions::new(cols, rows), tx),
             rx,
         )
+    }
+
+    #[test]
+    fn osc_color_queries_are_answered_from_the_palette() {
+        let (mut emu, _rx) = emulator(80, 24);
+        let colors = TerminalColors::xterm_default();
+        emu.feed(b"\x1b]11;?\x07\x1b]10;?\x1b\\");
+        let reply = String::from_utf8(emu.take_pty_output()).unwrap();
+        let hex = |c: Rgb| {
+            format!(
+                "rgb:{0:02x}{0:02x}/{1:02x}{1:02x}/{2:02x}{2:02x}",
+                c.r, c.g, c.b
+            )
+        };
+        assert!(reply.contains(&format!("\x1b]11;{}", hex(colors.background))));
+        assert!(reply.contains(&format!("\x1b]10;{}", hex(colors.foreground))));
     }
 
     #[test]

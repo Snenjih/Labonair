@@ -238,14 +238,15 @@ impl TerminalSession {
             cmd.env_clear();
         }
         cmd.args(&options.args);
-        // Load Labonair shell integration (OSC 7 + OSC 133 emitters, env).
-        crate::shell_integration::configure(&mut cmd, &shell, options.blocks);
         if let Some(dir) = &options.working_directory {
             cmd.cwd(dir);
         }
         for (k, v) in &options.env {
             cmd.env(k, v);
         }
+        // Applied after the inherited environment so the terminal identity and
+        // color capability always win over whatever the app was launched with.
+        crate::shell_integration::configure(&mut cmd, &shell, options.blocks);
         cmd.env("OSC7577_TOKEN", &resume_token);
 
         let child = pair
