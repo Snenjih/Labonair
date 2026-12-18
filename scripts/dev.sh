@@ -9,6 +9,8 @@ set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
+export CARGO_INCREMENTAL=0
+
 PROFILE_ARGS=()
 if [[ "${1:-}" == "--release" ]]; then
 	PROFILE_ARGS=(--release)
