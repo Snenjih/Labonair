@@ -8,16 +8,14 @@
 //! — every area struct, enum, and doc-comment description is
 //! covered because schemars walks the real Rust types, so this can never
 //! drift the way a hand-maintained schema file would). [`validate`] then
-//! checks a parsed `settings.json` value against that schema with the
-//! `jsonschema` crate, producing one [`SettingsValidationError`] per
+//! checks a parsed `settings.json` value against that schema, producing one [`SettingsValidationError`] per
 //! type/enum mismatch (dotted `json_path`, matching
 //! `labonair_settings_ui::schema::AnyField::json_path`'s convention, plus a
 //! best-effort line/column found via `labonair_settings_json::
 //! find_value_range` when the raw text is available) and a separate,
 //! non-fatal list of unknown-key warnings (unknown keys warn, never fail).
-//! `jsonschema`'s own `additionalProperties`
-//! keyword isn't used for this since schemars doesn't emit `false` for it on
-//! plain structs, so unknown keys are walked separately in
+//! `additionalProperties` isn't used for unknown keys since schemars doesn't
+//! emit `false` for it on plain structs, so they are walked separately in
 //! [`unknown_key_warnings`]).
 
 use serde_json::{Map, Value};
@@ -78,36 +76,27 @@ pub fn validate(
 ) -> (Vec<SettingsValidationError>, Vec<SettingsValidationError>) {
     let schema = json_schema();
 
-    let mut errors = Vec::new();
-    match jsonschema::validator_for(&schema) {
-        Ok(validator) => {
-            for err in validator.iter_errors(instance) {
-                let json_path = pointer_to_json_path(err.instance_path().as_str());
-                let message = err.to_string();
-                let (line, col) = raw_text
-                    .and_then(|text| position_for_path(text, &json_path))
-                    .map_or((None, None), |(l, c)| (Some(l), Some(c)));
-                errors.push(SettingsValidationError {
-                    json_path,
-                    message,
-                    line,
-                    col,
-                });
+    let defs = schema
+        .get("definitions")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    let mut findings = Vec::new();
+    check(instance, &schema, &defs, &mut Vec::new(), &mut findings);
+    let errors = findings
+        .into_iter()
+        .map(|(json_path, message)| {
+            let (line, col) = raw_text
+                .and_then(|text| position_for_path(text, &json_path))
+                .map_or((None, None), |(l, c)| (Some(l), Some(c)));
+            SettingsValidationError {
+                json_path,
+                message,
+                line,
+                col,
             }
-        }
-        Err(e) => {
-            // The schema itself failed to compile — this is a bug in this
-            // crate (a schemars output `jsonschema` can't parse), not a user
-            // settings-file problem. Surface it as a single error rather
-            // than silently skipping validation.
-            errors.push(SettingsValidationError {
-                json_path: String::new(),
-                message: format!("internal: settings schema failed to compile: {e}"),
-                line: None,
-                col: None,
-            });
-        }
-    }
+        })
+        .collect();
 
     let warnings = unknown_key_warnings(instance, &schema, raw_text);
 
@@ -163,15 +152,123 @@ pub fn description_for_path(json_path: &[&str]) -> Option<String> {
     last_desc
 }
 
-/// `"/terminal/terminalFontSize"` (a JSON Pointer, `jsonschema`'s
-/// `instance_path` format) -> `"terminal.terminalFontSize"` (this project's
-/// dotted `json_path` convention, matching `AnyField::json_path`).
-fn pointer_to_json_path(pointer: &str) -> String {
-    pointer
-        .split('/')
-        .filter(|s| !s.is_empty())
-        .collect::<Vec<_>>()
-        .join(".")
+/// Check `instance` against the schema keywords schemars emits for settings
+/// types (`$ref`, `allOf`, `anyOf`, `oneOf`, `enum`, `type`, `minimum`,
+/// `properties`, `additionalProperties`, `items`), pushing one
+/// `(dotted json_path, message)` per violated leaf. A failed `anyOf`/`oneOf`
+/// is reported once at its own path.
+fn check(
+    instance: &Value,
+    node: &Value,
+    defs: &Map<String, Value>,
+    path: &mut Vec<String>,
+    out: &mut Vec<(String, String)>,
+) {
+    let node = resolve(node, defs);
+
+    if let Some(all) = node.get("allOf").and_then(Value::as_array) {
+        for sub in all {
+            check(instance, sub, defs, path, out);
+        }
+    }
+    for (keyword, exactly_one) in [("anyOf", false), ("oneOf", true)] {
+        if let Some(options) = node.get(keyword).and_then(Value::as_array) {
+            let matching = options
+                .iter()
+                .filter(|option| {
+                    let mut probe = Vec::new();
+                    check(instance, option, defs, &mut path.clone(), &mut probe);
+                    probe.is_empty()
+                })
+                .count();
+            if matching == 0 || (exactly_one && matching > 1) {
+                out.push(finding(
+                    path,
+                    format!(
+                        "{instance} is not valid under {} of the given schemas",
+                        if exactly_one { "exactly one" } else { "any" }
+                    ),
+                ));
+            }
+        }
+    }
+    if let Some(allowed) = node.get("enum").and_then(Value::as_array) {
+        if !allowed.contains(instance) {
+            out.push(finding(
+                path,
+                format!("{instance} is not one of {}", Value::Array(allowed.clone())),
+            ));
+        }
+    }
+    if let Some(expected) = node.get("type") {
+        let names: Vec<&str> = match expected {
+            Value::String(name) => vec![name.as_str()],
+            Value::Array(names) => names.iter().filter_map(Value::as_str).collect(),
+            _ => Vec::new(),
+        };
+        if !names.is_empty() && !names.iter().any(|name| has_type(instance, name)) {
+            out.push(finding(
+                path,
+                format!("{instance} is not of type {expected}"),
+            ));
+        }
+    }
+    if let (Some(minimum), Some(value)) = (
+        node.get("minimum").and_then(Value::as_f64),
+        instance.as_f64(),
+    ) {
+        if value < minimum {
+            out.push(finding(
+                path,
+                format!("{instance} is less than the minimum of {minimum}"),
+            ));
+        }
+    }
+    match instance {
+        Value::Object(map) => {
+            let properties = node.get("properties").and_then(Value::as_object);
+            let additional = node.get("additionalProperties").filter(|v| v.is_object());
+            for (key, value) in map {
+                let schema = properties.and_then(|props| props.get(key)).or(additional);
+                if let Some(schema) = schema {
+                    path.push(key.clone());
+                    check(value, schema, defs, path, out);
+                    path.pop();
+                }
+            }
+        }
+        Value::Array(items) => {
+            if let Some(item_schema) = node.get("items").filter(|v| v.is_object()) {
+                for (index, item) in items.iter().enumerate() {
+                    path.push(index.to_string());
+                    check(item, item_schema, defs, path, out);
+                    path.pop();
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn finding(path: &[String], message: String) -> (String, String) {
+    (path.join("."), message)
+}
+
+fn has_type(instance: &Value, name: &str) -> bool {
+    match name {
+        "null" => instance.is_null(),
+        "boolean" => instance.is_boolean(),
+        "string" => instance.is_string(),
+        "array" => instance.is_array(),
+        "object" => instance.is_object(),
+        "number" => instance.is_number(),
+        "integer" => {
+            instance.is_i64()
+                || instance.is_u64()
+                || instance.as_f64().is_some_and(|value| value.fract() == 0.0)
+        }
+        _ => true,
+    }
 }
 
 fn position_for_path(text: &str, json_path: &str) -> Option<(usize, usize)> {
@@ -381,6 +478,24 @@ mod tests {
         let (errors, _warnings) = validate(&instance, Some(text));
         assert_eq!(errors.len(), 1);
         assert_eq!(errors[0].json_path, "terminal.terminalCursorStyle");
+    }
+
+    #[test]
+    fn unsigned_minimum_and_nested_array_items_are_checked() {
+        let value = json!({"terminal": {"terminalScrollback": -1, "terminalShellArgs": ["ok", 3]}});
+        let (errors, _) = validate(&value, None);
+        let paths: Vec<_> = errors.iter().map(|e| e.json_path.as_str()).collect();
+        assert_eq!(
+            paths,
+            vec!["terminal.terminalScrollback", "terminal.terminalShellArgs"]
+        );
+    }
+
+    #[test]
+    fn null_is_accepted_for_optional_fields() {
+        let value = json!({"terminal": {"terminalShell": null}});
+        let (errors, _) = validate(&value, None);
+        assert!(errors.is_empty(), "{errors:?}");
     }
 
     #[test]

@@ -8,7 +8,6 @@
 //! adapters belong in named integration siblings composed by the application
 //! root.
 
-use base64::Engine as _;
 use labonair_persistence::Database;
 use labonair_secrets::CREDENTIAL_SERVICE;
 use labonair_secrets::{delete_password, store_password, SecretsState};
@@ -277,54 +276,31 @@ pub async fn credentials_delete(
     Ok(())
 }
 
-fn ssh_wire_string(value: &[u8]) -> Vec<u8> {
-    let mut result = Vec::with_capacity(4 + value.len());
-    result.extend_from_slice(&(value.len() as u32).to_be_bytes());
-    result.extend_from_slice(value);
-    result
-}
+const KEY_COMMENT: &str = "labonair-generated";
 
-fn ssh_wire_mpint(bytes: &[u8]) -> Vec<u8> {
-    let position = bytes
-        .iter()
-        .position(|&byte| byte != 0)
-        .unwrap_or(bytes.len().saturating_sub(1));
-    let trimmed = &bytes[position..];
-    if trimmed.is_empty() || (trimmed[0] & 0x80 != 0) {
-        let mut padded = vec![0u8];
-        padded.extend_from_slice(trimmed);
-        ssh_wire_string(&padded)
-    } else {
-        ssh_wire_string(trimmed)
-    }
-}
+/// Generate an Ed25519 key, optionally encrypted with `passphrase`, and return
+/// its OpenSSH-format private key and one-line public key.
+fn generate_ed25519(passphrase: Option<&str>) -> Result<(String, String), String> {
+    use russh::keys::ssh_key::{rand_core::UnwrapErr, LineEnding};
+    use russh::keys::{Algorithm, PrivateKey};
 
-fn pkey_to_openssh_pubkey(
-    pkey: &openssl::pkey::PKey<openssl::pkey::Private>,
-    key_type: &str,
-) -> Result<String, String> {
-    let mut wire = Vec::new();
-    match key_type {
-        "ed25519" => {
-            let raw = pkey.raw_public_key().map_err(|error| error.to_string())?;
-            wire.extend(ssh_wire_string(b"ssh-ed25519"));
-            wire.extend(ssh_wire_string(&raw));
-        }
-        "rsa-4096" => {
-            let rsa = pkey.rsa().map_err(|error| error.to_string())?;
-            wire.extend(ssh_wire_string(b"ssh-rsa"));
-            wire.extend(ssh_wire_mpint(&rsa.e().to_vec()));
-            wire.extend(ssh_wire_mpint(&rsa.n().to_vec()));
-        }
-        _ => return Err(format!("Unknown key_type: {key_type}")),
+    let mut rng = UnwrapErr(getrandom::SysRng);
+    let mut key =
+        PrivateKey::random(&mut rng, Algorithm::Ed25519).map_err(|error| error.to_string())?;
+    key.set_comment(KEY_COMMENT);
+    let public_key = key
+        .public_key()
+        .to_openssh()
+        .map_err(|error| error.to_string())?;
+    if let Some(passphrase) = passphrase {
+        key = key
+            .encrypt(&mut rng, passphrase)
+            .map_err(|error| error.to_string())?;
     }
-    let encoded = base64::engine::general_purpose::STANDARD.encode(&wire);
-    let prefix = if key_type == "ed25519" {
-        "ssh-ed25519"
-    } else {
-        "ssh-rsa"
-    };
-    Ok(format!("{prefix} {encoded} labonair-generated"))
+    let private_key = key
+        .to_openssh(LineEnding::LF)
+        .map_err(|error| error.to_string())?;
+    Ok((private_key.to_string(), public_key))
 }
 
 /// Generate a private key in the app data directory and persist its public
@@ -338,33 +314,18 @@ pub async fn credential_generate_keypair(
     key_type: String,
     passphrase: Option<String>,
 ) -> Result<GenerateKeypairResult, String> {
-    let private_key: openssl::pkey::PKey<openssl::pkey::Private> = match key_type.as_str() {
-        "ed25519" => openssl::pkey::PKey::generate_ed25519().map_err(|error| error.to_string())?,
-        "rsa-4096" => {
-            let rsa = openssl::rsa::Rsa::generate(4096).map_err(|error| error.to_string())?;
-            openssl::pkey::PKey::from_rsa(rsa).map_err(|error| error.to_string())?
-        }
-        _ => return Err(format!("Unknown key_type: {key_type}")),
-    };
-    let pem = match passphrase.as_deref().filter(|value| !value.is_empty()) {
-        Some(passphrase) => private_key
-            .private_key_to_pem_pkcs8_passphrase(
-                openssl::symm::Cipher::aes_256_cbc(),
-                passphrase.as_bytes(),
-            )
-            .map_err(|error| error.to_string())?,
-        None => private_key
-            .private_key_to_pem_pkcs8()
-            .map_err(|error| error.to_string())?,
-    };
+    if key_type != "ed25519" {
+        return Err(format!("Unknown key_type: {key_type}"));
+    }
+    let passphrase = passphrase.as_deref().filter(|value| !value.is_empty());
+    let (pem, public_key) = generate_ed25519(passphrase)?;
     let keys_dir = data_dir.join("keys");
     labonair_util::fs::create_private_dir_all(&keys_dir).map_err(|error| error.to_string())?;
     let key_path = keys_dir.join(&cred_id);
-    labonair_util::fs::atomic_write(&key_path, &pem, Some(0o600))
+    labonair_util::fs::atomic_write(&key_path, pem.as_bytes(), Some(0o600))
         .map_err(|error| error.to_string())?;
 
     let key_path_string = key_path.to_string_lossy().to_string();
-    let public_key = pkey_to_openssh_pubkey(&private_key, &key_type)?;
     {
         let connection = database.0.lock().map_err(|error| error.to_string())?;
         connection
@@ -374,7 +335,7 @@ pub async fn credential_generate_keypair(
             )
             .map_err(|error| error.to_string())?;
     }
-    if let Some(passphrase) = passphrase.as_deref().filter(|value| !value.is_empty()) {
+    if let Some(passphrase) = passphrase {
         store_password(secrets, CREDENTIAL_SERVICE, &cred_id, passphrase)?;
         let connection = database.0.lock().map_err(|error| error.to_string())?;
         let _ = connection.execute(
@@ -392,36 +353,19 @@ pub async fn credential_generate_keypair(
 mod tests {
     use crate::NewCredential;
 
-    fn pem_for(key_type: &str, passphrase: Option<&str>) -> String {
-        let key = match key_type {
-            "ed25519" => openssl::pkey::PKey::generate_ed25519().unwrap(),
-            "rsa-4096" => {
-                let rsa = openssl::rsa::Rsa::generate(4096).unwrap();
-                openssl::pkey::PKey::from_rsa(rsa).unwrap()
-            }
-            _ => panic!("unknown key type"),
-        };
-        let pem = match passphrase {
-            Some(passphrase) => key
-                .private_key_to_pem_pkcs8_passphrase(
-                    openssl::symm::Cipher::aes_256_cbc(),
-                    passphrase.as_bytes(),
-                )
-                .unwrap(),
-            None => key.private_key_to_pem_pkcs8().unwrap(),
-        };
-        String::from_utf8(pem).unwrap()
+    fn pem_for(passphrase: Option<&str>) -> String {
+        crate::generate_ed25519(passphrase).unwrap().0
     }
 
     #[test]
     fn generated_ed25519_key_is_compatible_with_russh() {
-        let pem = pem_for("ed25519", None);
+        let pem = pem_for(None);
         russh::keys::decode_secret_key(&pem, None).expect("generated key decodes in russh");
     }
 
     #[test]
     fn generated_encrypted_key_requires_the_right_passphrase() {
-        let pem = pem_for("ed25519", Some("correct horse battery staple"));
+        let pem = pem_for(Some("correct horse battery staple"));
         assert!(russh::keys::decode_secret_key(&pem, Some("wrong password")).is_err());
         russh::keys::decode_secret_key(&pem, Some("correct horse battery staple"))
             .expect("correct passphrase decodes key");
