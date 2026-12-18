@@ -55,6 +55,9 @@ impl Shell {
 /// replaced by reserved blank rows and the pre-exec marker carries the literal
 /// command text). It is fixed for the shell's lifetime.
 pub fn configure(cmd: &mut CommandBuilder, shell: &str, blocks: bool) -> Shell {
+    cmd.env_remove("NO_COLOR");
+    cmd.env_remove("FORCE_COLOR");
+    cmd.env_remove("CLICOLOR");
     cmd.env("TERM", "xterm-256color");
     cmd.env("COLORTERM", "truecolor");
     cmd.env("TERM_PROGRAM", "Labonair");
@@ -169,6 +172,20 @@ mod tests {
         let zshrc = fs::read_to_string(dir.join(".zshrc")).unwrap();
         assert!(zshrc.contains("133;A"));
         assert!(zshrc.contains("]7;file://"));
+    }
+
+    #[test]
+    fn configure_overrides_inherited_color_environment() {
+        let mut cmd = CommandBuilder::new("/bin/sh");
+        for (k, v) in [("TERM", "dumb"), ("NO_COLOR", "1"), ("TERM_PROGRAM", "zed")] {
+            cmd.env(k, v);
+        }
+        configure(&mut cmd, "/bin/sh", false);
+        let get = |k: &str| cmd.get_env(k).map(|v| v.to_string_lossy().into_owned());
+        assert_eq!(get("TERM").as_deref(), Some("xterm-256color"));
+        assert_eq!(get("COLORTERM").as_deref(), Some("truecolor"));
+        assert_eq!(get("TERM_PROGRAM").as_deref(), Some("Labonair"));
+        assert_eq!(get("NO_COLOR"), None);
     }
 
     #[test]
