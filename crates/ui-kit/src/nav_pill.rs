@@ -6,7 +6,7 @@
 use std::rc::Rc;
 
 use gpui::{
-    div, prelude::FluentBuilder, px, transparent_black, App, ElementId, InteractiveElement,
+    div, prelude::FluentBuilder, px, transparent_black, App, ElementId, Entity, InteractiveElement,
     IntoElement, MouseButton, ParentElement, RenderOnce, SharedString, StatefulInteractiveElement,
     Styled, Window,
 };
@@ -67,7 +67,7 @@ impl NavPill {
 }
 
 impl RenderOnce for NavPill {
-    fn render(self, window: &mut Window, _cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let Self {
             id,
             palette: c,
@@ -75,9 +75,16 @@ impl RenderOnce for NavPill {
             forward,
         } = self;
         let active = window.is_window_active();
-        let pill: SharedString = format!("{id}-pill").into();
+        let hovered =
+            window.use_keyed_state(ElementId::Name(format!("{id}-hover").into()), cx, |_, _| {
+                [false; 2]
+            });
+        // A step that turned unavailable under the pointer stops reporting
+        // hover, so its stale flag must not count.
+        let [over_back, over_forward] = *hovered.read(cx);
+        let lit =
+            (over_back && back.handler.is_some()) || (over_forward && forward.handler.is_some());
         div()
-            .group(pill.clone())
             .flex()
             .flex_none()
             .items_center()
@@ -98,14 +105,14 @@ impl RenderOnce for NavPill {
                 back,
                 active,
                 c,
+                track_hover(hovered.clone(), 0),
             ))
             .child(
                 div()
                     .w(px(1.0))
                     .h(c.control_space(16.0))
                     .mx(c.control_space(2.0))
-                    .bg(c.border)
-                    .group_hover(pill, |s| s.bg(transparent_black())),
+                    .bg(if lit { transparent_black() } else { c.border }),
             )
             .child(segment(
                 format!("{id}-forward"),
@@ -113,7 +120,20 @@ impl RenderOnce for NavPill {
                 forward,
                 active,
                 c,
+                track_hover(hovered, 1),
             ))
+    }
+}
+
+fn track_hover(
+    hovered: Entity<[bool; 2]>,
+    side: usize,
+) -> impl Fn(&bool, &mut Window, &mut App) + 'static {
+    move |over, _, cx| {
+        hovered.update(cx, |sides, cx| {
+            sides[side] = *over;
+            cx.notify();
+        });
     }
 }
 
@@ -123,6 +143,7 @@ fn segment(
     step: NavStep,
     window_active: bool,
     c: Palette,
+    on_hover: impl Fn(&bool, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
     let NavStep { tooltip, handler } = step;
     let group: SharedString = id.clone().into();
@@ -151,6 +172,7 @@ fn segment(
         Some(handler) => segment
             .tab_index(0)
             .cursor_pointer()
+            .on_hover(on_hover)
             .hover(move |s| s.bg(c.hover))
             .focus(move |s| s.bg(c.hover))
             .active(move |s| s.bg(c.pressed))
