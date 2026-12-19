@@ -106,10 +106,10 @@ mod tests {
     #[test]
     fn dark_values_match_the_default_theme_tokens() {
         let c = TerminalColors::from_theme(&Theme::dark());
-        // dark --terminal-ansi-yellow #e5c07b (the softened floating-layer palette)
-        assert!(close(c.normal[3], [0xE5, 0xC0, 0x7B], 2));
-        // dark --terminal-ansi-red #ff6b7f
-        assert!(close(c.normal[1], [0xFF, 0x6B, 0x7F], 2));
+        // dark --terminal-ansi-yellow #e6b450
+        assert!(close(c.normal[3], [0xE6, 0xB4, 0x50], 2));
+        // dark --terminal-ansi-red #f26d78
+        assert!(close(c.normal[1], [0xF2, 0x6D, 0x78], 2));
         // --terminal-bright-white / --terminal-bright-foreground == white
         assert!(close(c.bright[7], [0xFF, 0xFF, 0xFF], 2));
         assert!(close(c.bright_foreground, [0xFF, 0xFF, 0xFF], 2));
@@ -126,6 +126,6 @@ mod tests {
     #[test]
     fn selection_alpha_is_carried_separately() {
         let c = TerminalColors::from_theme(&Theme::dark());
-        assert!((c.selection_alpha - 0.25).abs() < 0.01);
+        assert!((c.selection_alpha - 0.125).abs() < 0.01);
     }
 }

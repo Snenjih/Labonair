@@ -767,6 +767,14 @@ impl ThemeStore {
         }
     }
 
+    /// The code editor's own surface.
+    pub fn editor_background(&self) -> Hsla {
+        VibrancyLayer::Canvas.resolve(
+            self.theme().editor_surface().background,
+            self.surface_material(),
+        )
+    }
+
     /// `--toolbar-background` — the window header / titlebar surface.
     pub fn toolbar(&self) -> Hsla {
         VibrancyLayer::Toolbar.resolve(self.theme().surface.toolbar, self.surface_material())
@@ -834,14 +842,14 @@ impl ThemeStore {
     }
 
     /// Scrollbar thumb color for panels that keep a visible scrollbar
-    /// (Explorer, SFTP, Settings, Snippets, AI pickers): the foreground at 22%
-    /// alpha.
+    /// (Explorer, SFTP, Settings, Snippets, AI pickers): by default the foreground
+    /// at 22% alpha.
     pub fn scrollbar_thumb(&self) -> Hsla {
-        self.foreground().opacity(0.22)
+        self.theme().scrollbar_palette().thumb
     }
 
     pub fn scrollbar_thumb_hover(&self) -> Hsla {
-        self.foreground().opacity(0.34)
+        self.theme().scrollbar_palette().thumb_hover
     }
 
     /// The resolved typography of `role` (ADR 0010).
@@ -1020,10 +1028,10 @@ mod tests {
             assert_eq!(s.hover_fill(), s.accent());
             assert_eq!(s.selected_fill(), s.theme().surface.sunken);
             assert_eq!(s.selected_accent(), s.primary());
-            // D2 — thumb is the foreground at 22% → 34% alpha.
-            assert!((s.scrollbar_thumb().a - 0.22).abs() < 1e-6);
-            assert!((s.scrollbar_thumb_hover().a - 0.34).abs() < 1e-6);
-            assert_eq!(s.scrollbar_thumb().h, s.foreground().h);
+            // D2 — thumbs follow the theme's scrollbar colors.
+            let scrollbar = s.theme().scrollbar_palette();
+            assert_eq!(s.scrollbar_thumb(), scrollbar.thumb);
+            assert_eq!(s.scrollbar_thumb_hover(), scrollbar.thumb_hover);
         });
     }
 

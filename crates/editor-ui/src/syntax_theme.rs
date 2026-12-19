@@ -87,29 +87,28 @@ impl EditorPalette {
     }
 
     fn from_app_theme(store: &ThemeStore) -> Self {
-        let fg = store.foreground();
-        let muted = store.muted_foreground();
+        let s = store.theme().syntax_palette();
         Self {
-            comment: muted,
-            keyword: store.primary(),
-            function: store.accent(),
-            macro_: store.accent(),
-            type_: store.status_info(),
-            constructor: store.status_info(),
-            namespace: store.status_info(),
-            string: store.status_success(),
-            escape: store.status_warning(),
-            number: store.status_warning(),
-            boolean: store.status_warning(),
-            constant: store.status_warning(),
-            property: fg,
-            variable: fg,
-            parameter: fg,
-            operator: muted,
-            punctuation: muted,
-            tag: store.primary(),
-            attribute: store.accent(),
-            label: store.status_error(),
+            comment: s.comment,
+            keyword: s.keyword,
+            function: s.function,
+            macro_: s.macro_,
+            type_: s.type_,
+            constructor: s.constructor,
+            namespace: s.namespace,
+            string: s.string,
+            escape: s.escape,
+            number: s.number,
+            boolean: s.boolean,
+            constant: s.constant,
+            property: s.property,
+            variable: s.variable,
+            parameter: s.parameter,
+            operator: s.operator,
+            punctuation: s.punctuation,
+            tag: s.tag,
+            attribute: s.attribute,
+            label: s.label,
         }
     }
 

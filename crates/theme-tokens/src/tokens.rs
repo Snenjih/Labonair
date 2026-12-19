@@ -28,6 +28,9 @@ pub struct Theme {
     pub diff: DiffColors,
     pub interaction: InteractionColors,
     pub terminal: TerminalPalette,
+    pub syntax: SyntaxColors,
+    pub editor: EditorColors,
+    pub scrollbar: ScrollbarColors,
     pub radius: RadiusScale,
     pub shadows: Shadows,
     pub animation: Animation,
@@ -364,6 +367,165 @@ impl DiffColors {
     }
 }
 
+/// Token-class colors of the editor. `None` derives the role from the UI colors.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SyntaxColors {
+    pub comment: Option<Hsla>,
+    pub keyword: Option<Hsla>,
+    pub function: Option<Hsla>,
+    pub macro_: Option<Hsla>,
+    pub type_: Option<Hsla>,
+    pub constructor: Option<Hsla>,
+    pub namespace: Option<Hsla>,
+    pub string: Option<Hsla>,
+    pub escape: Option<Hsla>,
+    pub number: Option<Hsla>,
+    pub boolean: Option<Hsla>,
+    pub constant: Option<Hsla>,
+    pub property: Option<Hsla>,
+    pub variable: Option<Hsla>,
+    pub parameter: Option<Hsla>,
+    pub operator: Option<Hsla>,
+    pub punctuation: Option<Hsla>,
+    pub tag: Option<Hsla>,
+    pub attribute: Option<Hsla>,
+    pub label: Option<Hsla>,
+}
+
+/// [`SyntaxColors`] with every role filled in.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SyntaxPalette {
+    pub comment: Hsla,
+    pub keyword: Hsla,
+    pub function: Hsla,
+    pub macro_: Hsla,
+    pub type_: Hsla,
+    pub constructor: Hsla,
+    pub namespace: Hsla,
+    pub string: Hsla,
+    pub escape: Hsla,
+    pub number: Hsla,
+    pub boolean: Hsla,
+    pub constant: Hsla,
+    pub property: Hsla,
+    pub variable: Hsla,
+    pub parameter: Hsla,
+    pub operator: Hsla,
+    pub punctuation: Hsla,
+    pub tag: Hsla,
+    pub attribute: Hsla,
+    pub label: Hsla,
+}
+
+/// Editor surface and decoration colors. `None` derives the role from the UI colors.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct EditorColors {
+    pub background: Option<Hsla>,
+    pub foreground: Option<Hsla>,
+    pub gutter_background: Option<Hsla>,
+    pub line_number: Option<Hsla>,
+    pub active_line_number: Option<Hsla>,
+    pub active_line: Option<Hsla>,
+    pub indent_guide: Option<Hsla>,
+    pub invisible: Option<Hsla>,
+    pub selection_match: Option<Hsla>,
+    pub bracket_match: Option<Hsla>,
+    pub search_match: Option<Hsla>,
+    pub search_match_active: Option<Hsla>,
+    pub caret: Option<Hsla>,
+}
+
+/// [`EditorColors`] with every role filled in.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct EditorSurface {
+    pub background: Hsla,
+    pub foreground: Hsla,
+    pub gutter_background: Hsla,
+    pub line_number: Hsla,
+    pub active_line_number: Hsla,
+    pub active_line: Hsla,
+    pub indent_guide: Hsla,
+    pub invisible: Hsla,
+    pub selection_match: Hsla,
+    pub bracket_match: Hsla,
+    pub search_match: Hsla,
+    pub search_match_active: Hsla,
+    pub caret: Hsla,
+}
+
+/// Scrollbar colors. `None` derives the role from the UI colors.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ScrollbarColors {
+    pub thumb: Option<Hsla>,
+    pub thumb_hover: Option<Hsla>,
+}
+
+/// [`ScrollbarColors`] with every role filled in.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ScrollbarPalette {
+    pub thumb: Hsla,
+    pub thumb_hover: Hsla,
+}
+
+impl Theme {
+    /// The theme's `syntax` colors over their derived defaults.
+    pub fn syntax_palette(&self) -> SyntaxPalette {
+        let (c, s) = (&self.core, &self.status);
+        let o = &self.syntax;
+        SyntaxPalette {
+            comment: o.comment.unwrap_or(c.muted_foreground),
+            keyword: o.keyword.unwrap_or(c.primary),
+            function: o.function.unwrap_or(c.accent),
+            macro_: o.macro_.unwrap_or(c.accent),
+            type_: o.type_.unwrap_or(s.info),
+            constructor: o.constructor.unwrap_or(s.info),
+            namespace: o.namespace.unwrap_or(s.info),
+            string: o.string.unwrap_or(s.success),
+            escape: o.escape.unwrap_or(s.warning),
+            number: o.number.unwrap_or(s.warning),
+            boolean: o.boolean.unwrap_or(s.warning),
+            constant: o.constant.unwrap_or(s.warning),
+            property: o.property.unwrap_or(c.foreground),
+            variable: o.variable.unwrap_or(c.foreground),
+            parameter: o.parameter.unwrap_or(c.foreground),
+            operator: o.operator.unwrap_or(c.muted_foreground),
+            punctuation: o.punctuation.unwrap_or(c.muted_foreground),
+            tag: o.tag.unwrap_or(c.primary),
+            attribute: o.attribute.unwrap_or(c.accent),
+            label: o.label.unwrap_or(s.error),
+        }
+    }
+    /// The theme's `editor` colors over their derived defaults.
+    pub fn editor_surface(&self) -> EditorSurface {
+        let c = &self.core;
+        let o = &self.editor;
+        EditorSurface {
+            background: o.background.unwrap_or(c.background),
+            foreground: o.foreground.unwrap_or(c.foreground),
+            gutter_background: o.gutter_background.unwrap_or(c.card),
+            line_number: o.line_number.unwrap_or(c.muted_foreground),
+            active_line_number: o.active_line_number.unwrap_or(c.foreground),
+            active_line: o.active_line.unwrap_or(c.foreground.opacity(0.04)),
+            indent_guide: o.indent_guide.unwrap_or(c.muted_foreground.opacity(0.25)),
+            invisible: o.invisible.unwrap_or(c.muted_foreground.opacity(0.7)),
+            selection_match: o.selection_match.unwrap_or(c.accent.opacity(0.12)),
+            bracket_match: o.bracket_match.unwrap_or(c.accent.opacity(0.28)),
+            search_match: o.search_match.unwrap_or(c.accent.opacity(0.18)),
+            search_match_active: o.search_match_active.unwrap_or(c.accent.opacity(0.45)),
+            caret: o.caret.unwrap_or(c.accent),
+        }
+    }
+    /// The theme's `scrollbar` colors over their derived defaults.
+    pub fn scrollbar_palette(&self) -> ScrollbarPalette {
+        let c = &self.core;
+        let o = &self.scrollbar;
+        ScrollbarPalette {
+            thumb: o.thumb.unwrap_or(c.foreground.opacity(0.22)),
+            thumb_hover: o.thumb_hover.unwrap_or(c.foreground.opacity(0.34)),
+        }
+    }
+}
+
 /// UI interaction colors.
 #[derive(Debug, Clone, PartialEq)]
 pub struct InteractionColors {
@@ -679,138 +841,179 @@ fn hex(value: &str) -> Hsla {
 }
 
 impl Theme {
-    /// The default light theme: Ciel's warm-neutral palette (`tokens.css`
-    /// `:root`). Surfaces separate by fill contrast — `background` is Ciel's
-    /// `--surface`, `card`/`muted`/`secondary` its `--surface-muted`,
-    /// `accent` its hover fill, `surface.sunken` its selected fill, and the
-    /// chrome (`toolbar`/`sidebar`) its `--surface-chrome`.
+    /// The default light theme (Labonair Light).
     pub fn light() -> Self {
         Self {
             is_dark: false,
             core: CoreColors {
-                background: hex("#ffffff"),
-                foreground: hex("#1d1d1f"),
-                card: hex("#f4f4f6"),
-                card_foreground: hex("#1d1d1f"),
-                popover: hex("#ffffff"),
-                popover_foreground: hex("#1d1d1f"),
-                primary: hex("#007cf7"),
-                primary_foreground: hex("#ffffff"),
-                secondary: hex("#f4f4f6"),
-                secondary_foreground: hex("#48484a"),
-                muted: hex("#f4f4f6"),
-                muted_foreground: hex("#636366"),
-                accent: hex("#efeff2"),
-                accent_foreground: hex("#1d1d1f"),
-                destructive: hex("#e8222d"),
+                background: hex("#f5f5f5"),
+                foreground: hex("#333333"),
+                card: hex("#f8f8f8"),
+                card_foreground: hex("#333333"),
+                popover: hex("#f8f8f8"),
+                popover_foreground: hex("#333333"),
+                primary: hex("#e6b450"),
+                primary_foreground: hex("#333333"),
+                secondary: hex("#e8e8e8"),
+                secondary_foreground: hex("#333333"),
+                muted: hex("#e8e8e8"),
+                muted_foreground: hex("#8e8e8e"),
+                accent: hex("#f0f0f0"),
+                accent_foreground: hex("#333333"),
+                destructive: hex("#e32d27"),
                 destructive_foreground: hex("#ffffff"),
-                border: hex("#00000014"),
-                input: hex("#d9d9de"),
-                ring: hex("#6b6b70"),
+                border: hex("#e0e0e0"),
+                input: hex("#e0e0e0"),
+                ring: hex("#e6b450"),
                 charts: [
-                    hex("#2a78d6"),
-                    hex("#eb6834"),
-                    hex("#1baf7a"),
-                    hex("#eda100"),
-                    hex("#e87ba4"),
+                    hex("#e6b450"),
+                    hex("#39bae6"),
+                    hex("#5c7c1f"),
+                    hex("#7b3ff2"),
+                    hex("#d45113"),
                 ],
             },
             sidebar: SidebarColors {
-                background: hex("#f6f6f8"),
-                foreground: hex("#1d1d1f"),
-                primary: hex("#007cf7"),
-                primary_foreground: hex("#ffffff"),
-                accent: hex("#efeff2"),
-                accent_foreground: hex("#1d1d1f"),
-                border: hex("#00000014"),
-                ring: hex("#6b6b70"),
+                background: hex("#f5f5f5"),
+                foreground: hex("#333333"),
+                primary: hex("#e6b450"),
+                primary_foreground: hex("#333333"),
+                accent: hex("#f0f0f0"),
+                accent_foreground: hex("#333333"),
+                border: hex("#e0e0e0"),
+                ring: hex("#e6b450"),
             },
-            // `--surface-chrome` for every window bar and dock.
             surface: SurfaceColors {
-                toolbar: hex("#f6f6f8"),
-                title_bar: hex("#f6f6f8"),
-                status_bar: hex("#f6f6f8"),
-                hover_strong: hex("#dcdce0"),
-                sunken: hex("#e4e4e8"),
-                action: hex("#1c1c1e"),
-                action_foreground: hex("#ffffff"),
-                action_hover: hex("#343436"),
-                action_active: hex("#080809"),
+                toolbar: hex("#f5f5f5"),
+                title_bar: hex("#f5f5f5"),
+                status_bar: hex("#f5f5f5"),
+                hover_strong: hex("#e8e8e8"),
+                sunken: hex("#e8e8e8"),
+                action: hex("#333333"),
+                action_foreground: hex("#f5f5f5"),
+                action_hover: hex("#999999"),
+                action_active: hex("#999999"),
             },
-            // Floating surfaces use neutral alpha hover/pressed overlays.
             float: FloatColors {
-                canvas_top: hex("#f6e7f6"),
-                canvas_mid: hex("#efe1e6"),
-                canvas_low: hex("#eee0d3"),
-                canvas_bottom: hex("#ece1bd"),
-                canvas_tint: rgba8([242, 214, 222], 0.35),
-                pane: hex("#ffffff"),
-                pane_focused: hex("#ffffff"),
-                pane_border: hex("#ffffffb8"),
-                pane_border_focused: hex("#ffffff"),
-                tab_active: hex("#fffffff7"),
-                hover: hex("#0000000e"),
-                pressed: hex("#0000001a"),
+                canvas_top: hex("#f5f5f5"),
+                canvas_mid: hex("#f5f5f5"),
+                canvas_low: hex("#f5f5f5"),
+                canvas_bottom: hex("#f5f5f5"),
+                canvas_tint: transparent(),
+                pane: hex("#f5f5f5"),
+                pane_focused: hex("#f5f5f5"),
+                pane_border: hex("#e0e0e0"),
+                pane_border_focused: hex("#e6b450"),
+                tab_active: hex("#ffffff"),
+                hover: hex("#00000005"),
+                pressed: hex("#e6b45026"),
             },
             border: BorderVariants {
-                variant: hex("#00000014"),  // --line
-                focused: hex("#6b6b70"),    // --ring
-                selected: hex("#0000001f"), // --line-strong
+                variant: hex("#e0e0e0"),
+                focused: hex("#e6b450"),
+                selected: hex("#e6b450"),
                 transparent: transparent(),
-                disabled: hex("#0000000d"), // --line-subtle
-                strong: hex("#0000001f"),
-                subtle: hex("#0000000d"),
+                disabled: hex("#d8d8d8"),
+                strong: hex("#e0e0e0"),
+                subtle: hex("#e0e0e0"),
             },
             status: StatusColors {
-                modified: hex("#3a6ea5"),
-                error: hex("#c0392b"),
-                warning: hex("#b07a2a"),
-                info: hex("#3a6ea5"),
-                hint: hex("#6f6b5c"),
-                success: hex("#5a7d3c"),
+                modified: hex("#39bae6"),
+                error: hex("#e32d27"),
+                warning: hex("#d68a38"),
+                info: hex("#32a5cc"),
+                hint: hex("#999999"),
+                success: hex("#5c7c1f"),
             },
-            diff: DiffColors::default(),
+            diff: DiffColors {
+                added_background: Some(hex("#aad94c23")),
+                added_hollow_border: Some(hex("#aad94c60")),
+                deleted_background: Some(hex("#f26d7823")),
+                deleted_hollow_border: Some(hex("#f26d7860")),
+                ..DiffColors::default()
+            },
             interaction: InteractionColors {
-                cursor: hex("#3a3d42"),
-                selection: hex("#007cf740"),
+                cursor: hex("#e6b450"),
+                selection: hex("#e6b45020"),
             },
             terminal: TerminalPalette {
-                background: hex("#fbfbfb"),
-                foreground: hex("#2a2d31"),
-                bright_foreground: hex("#1d1d1f"),
-                dim_foreground: hex("#6e7178"),
+                background: hex("#ffffff"),
+                foreground: hex("#333333"),
+                bright_foreground: hex("#000000"),
+                dim_foreground: hex("#666666"),
                 normal: AnsiColors {
-                    black: hex("#2a2d31"),
-                    red: hex("#c2465a"),
-                    green: hex("#4e8e5f"),
-                    yellow: hex("#b07a1e"),
-                    blue: hex("#2e6fd0"),
-                    magenta: hex("#9050c8"),
-                    cyan: hex("#1e8c9c"),
-                    white: hex("#8a8d93"),
+                    black: hex("#333333"),
+                    red: hex("#e32d27"),
+                    green: hex("#5c7c1f"),
+                    yellow: hex("#d68a38"),
+                    blue: hex("#39bae6"),
+                    magenta: hex("#7b3ff2"),
+                    cyan: hex("#0b8b8c"),
+                    white: hex("#e8e8e8"),
                 },
                 bright: AnsiColors {
-                    black: hex("#6e7178"),
-                    red: hex("#d9566b"),
-                    green: hex("#5ba671"),
-                    yellow: hex("#c89026"),
-                    blue: hex("#4a8fe0"),
-                    magenta: hex("#a56bd8"),
-                    cyan: hex("#2ba2b3"),
-                    white: hex("#b5b8be"),
+                    black: hex("#999999"),
+                    red: hex("#ff8b8b"),
+                    green: hex("#c5ff89"),
+                    yellow: hex("#ffd966"),
+                    blue: hex("#4daaff"),
+                    magenta: hex("#e8b4ff"),
+                    cyan: hex("#b8e6ff"),
+                    white: hex("#ffffff"),
                 },
                 dim: AnsiColors {
-                    black: hex("#3d3a2f"),
-                    red: hex("#a3262c"),
-                    green: hex("#3f7a56"),
-                    yellow: hex("#8a6224"),
-                    blue: hex("#2a63a8"),
-                    magenta: hex("#8a5a73"),
-                    cyan: hex("#2f7c8a"),
-                    white: hex("#a8a597"),
+                    black: hex("#666666"),
+                    red: hex("#b82420"),
+                    green: hex("#496118"),
+                    yellow: hex("#aa6d2b"),
+                    blue: hex("#2e95b8"),
+                    magenta: hex("#6232c0"),
+                    cyan: hex("#096f70"),
+                    white: hex("#b8b8b8"),
                 },
-                cursor: hex("#007cf7"),
-                selection: hex("#007cf740"),
+                cursor: hex("#e6b450"),
+                selection: hex("#e6b45020"),
+            },
+            syntax: SyntaxColors {
+                comment: Some(hex("#999999")),
+                keyword: Some(hex("#d45113")),
+                function: Some(hex("#d68a38")),
+                macro_: Some(hex("#d45113")),
+                type_: Some(hex("#0b5394")),
+                constructor: Some(hex("#0b5394")),
+                namespace: Some(hex("#0b5394")),
+                string: Some(hex("#5c7c1f")),
+                escape: Some(hex("#0b8b8c")),
+                number: Some(hex("#7b3ff2")),
+                boolean: Some(hex("#7b3ff2")),
+                constant: Some(hex("#7b3ff2")),
+                property: Some(hex("#d32852")),
+                variable: Some(hex("#333333")),
+                parameter: Some(hex("#333333")),
+                operator: Some(hex("#d45113")),
+                punctuation: Some(hex("#333333")),
+                tag: Some(hex("#0b5394")),
+                attribute: Some(hex("#d68a38")),
+                label: Some(hex("#0b5394")),
+            },
+            editor: EditorColors {
+                background: Some(hex("#ffffff")),
+                foreground: Some(hex("#333333")),
+                gutter_background: Some(hex("#ffffff")),
+                line_number: Some(hex("#b0b0b0")),
+                active_line_number: Some(hex("#666666")),
+                active_line: Some(hex("#00000008")),
+                indent_guide: Some(hex("#e0e0e0")),
+                invisible: Some(hex("#cccccc")),
+                selection_match: Some(hex("#e6b45020")),
+                bracket_match: Some(hex("#00000000")),
+                search_match: Some(hex("#e6b45040")),
+                search_match_active: Some(hex("#e6b45080")),
+                caret: Some(hex("#e6b450")),
+            },
+            scrollbar: ScrollbarColors {
+                thumb: Some(hex("#e6b4501a")),
+                thumb_hover: Some(hex("#e6b45033")),
             },
             radius: RadiusScale::ciel(),
             shadows: shadow_tiers(LIGHT_SHADOW, 0.07, 0.12),
@@ -818,133 +1021,179 @@ impl Theme {
         }
     }
 
-    /// The default dark theme: Ciel's neutral dark palette (`tokens.css`
-    /// `.dark`) with the blue accent.
+    /// The default dark theme (Labonair Dark).
     pub fn dark() -> Self {
         Self {
             is_dark: true,
             core: CoreColors {
-                background: hex("#1e1e22"),
-                foreground: hex("#f2f2f7"),
-                card: hex("#26262b"),
-                card_foreground: hex("#f2f2f7"),
-                popover: hex("#26262b"),
-                popover_foreground: hex("#ffffff"),
-                primary: hex("#007cf7"),
-                primary_foreground: hex("#ffffff"),
-                secondary: hex("#26262b"),
-                secondary_foreground: hex("#d1d1d6"),
-                muted: hex("#26262b"),
-                muted_foreground: hex("#aeaeb2"),
-                accent: hex("#303036"),
-                accent_foreground: hex("#ffffff"),
-                destructive: hex("#fd2f3b"),
-                destructive_foreground: hex("#ffffff"),
-                border: hex("#ffffff0f"),
-                input: hex("#ffffff1a"),
-                ring: hex("#98989d"),
+                background: hex("#181818"),
+                foreground: hex("#bfbdb6"),
+                card: hex("#222222"),
+                card_foreground: hex("#bfbdb6"),
+                popover: hex("#222222"),
+                popover_foreground: hex("#bfbdb6"),
+                primary: hex("#e6b450"),
+                primary_foreground: hex("#181818"),
+                secondary: hex("#313131"),
+                secondary_foreground: hex("#bfbdb6"),
+                muted: hex("#313131"),
+                muted_foreground: hex("#9d9d9d"),
+                accent: hex("#e6b4500d"),
+                accent_foreground: hex("#bfbdb6"),
+                destructive: hex("#f26d78"),
+                destructive_foreground: hex("#181818"),
+                border: hex("#2b2b2b"),
+                input: hex("#2b2b2b"),
+                ring: hex("#e6b450"),
                 charts: [
-                    hex("#3987e5"),
-                    hex("#d95926"),
-                    hex("#199e70"),
-                    hex("#c98500"),
-                    hex("#d55181"),
+                    hex("#e6b450"),
+                    hex("#39bae6"),
+                    hex("#aad94c"),
+                    hex("#d2a6ff"),
+                    hex("#ff8f40"),
                 ],
             },
             sidebar: SidebarColors {
-                background: hex("#19191d"),
-                foreground: hex("#f2f2f7"),
-                primary: hex("#007cf7"),
-                primary_foreground: hex("#ffffff"),
-                accent: hex("#303036"),
-                accent_foreground: hex("#f2f2f7"),
-                border: hex("#ffffff0f"),
-                ring: hex("#98989d"),
+                background: hex("#181818"),
+                foreground: hex("#bfbdb6"),
+                primary: hex("#e6b450"),
+                primary_foreground: hex("#181818"),
+                accent: hex("#e6b4500d"),
+                accent_foreground: hex("#bfbdb6"),
+                border: hex("#2b2b2b"),
+                ring: hex("#e6b450"),
             },
             surface: SurfaceColors {
-                toolbar: hex("#19191d"),
-                title_bar: hex("#19191d"),
-                status_bar: hex("#19191d"),
-                hover_strong: hex("#46464c"),
-                sunken: hex("#3a3a40"),
-                action: hex("#f0f0f0"),
-                action_foreground: hex("#141414"),
-                action_hover: hex("#cdcdcd"),
-                action_active: hex("#c8c8c8"),
+                toolbar: hex("#181818"),
+                title_bar: hex("#181818"),
+                status_bar: hex("#181818"),
+                hover_strong: hex("#313131"),
+                sunken: hex("#2b2b2b"),
+                action: hex("#bfbdb6"),
+                action_foreground: hex("#181818"),
+                action_hover: hex("#ffffff"),
+                action_active: hex("#9d9d9d"),
             },
             float: FloatColors {
-                canvas_top: hex("#2c2131"),
-                canvas_mid: hex("#231e27"),
-                canvas_low: hex("#221f22"),
-                canvas_bottom: hex("#2a2619"),
-                canvas_tint: rgba8([80, 40, 60], 0.25),
-                pane: hex("#1e1e22"),
-                pane_focused: hex("#1e1e22"),
-                pane_border: hex("#ffffff0d"),
-                pane_border_focused: hex("#ffffff24"),
-                tab_active: hex("#ffffff24"),
-                hover: hex("#ffffff14"),
-                pressed: hex("#ffffff24"),
+                canvas_top: hex("#181818"),
+                canvas_mid: hex("#181818"),
+                canvas_low: hex("#181818"),
+                canvas_bottom: hex("#181818"),
+                canvas_tint: transparent(),
+                pane: hex("#181818"),
+                pane_focused: hex("#181818"),
+                pane_border: hex("#2b2b2b"),
+                pane_border_focused: hex("#e6b450"),
+                tab_active: hex("#1f1f1f"),
+                hover: hex("#e6b4500d"),
+                pressed: hex("#e6b45026"),
             },
             border: BorderVariants {
-                variant: hex("#ffffff0f"),
-                focused: hex("#cdcdcd"), // --field-ring
-                selected: hex("#ffffff1f"),
+                variant: hex("#2b2b2b"),
+                focused: hex("#e6b450"),
+                selected: hex("#e6b450"),
                 transparent: transparent(),
-                disabled: hex("#ffffff0a"),
-                strong: hex("#ffffff1f"),
-                subtle: hex("#ffffff0a"),
+                disabled: hex("#3c3c3c"),
+                strong: hex("#2b2b2b"),
+                subtle: hex("#2b2b2b"),
             },
             status: StatusColors {
-                modified: hex("#6bc7d9"),
-                error: hex("#fd2f3b"),
-                warning: hex("#ff9412"),
-                info: hex("#6bc7d9"),
-                hint: hex("#6a6a6a"),
-                success: hex("#31cf76"),
+                modified: hex("#39bae6"),
+                error: hex("#f26d78"),
+                warning: hex("#e6b450"),
+                info: hex("#39bae6"),
+                hint: hex("#6c7380"),
+                success: hex("#aad94c"),
             },
-            diff: DiffColors::default(),
+            diff: DiffColors {
+                added_background: Some(hex("#aad94c15")),
+                added_hollow_border: Some(hex("#aad94c40")),
+                deleted_background: Some(hex("#f26d7815")),
+                deleted_hollow_border: Some(hex("#f26d7840")),
+                ..DiffColors::default()
+            },
             interaction: InteractionColors {
-                cursor: hex("#ffffff"),
-                selection: hex("#007cf740"),
+                cursor: hex("#e6b450"),
+                selection: hex("#e6b45020"),
             },
             terminal: TerminalPalette {
-                background: hex("#1e1e22"),
-                foreground: hex("#e6e6ea"),
+                background: hex("#181818"),
+                foreground: hex("#cccccc"),
                 bright_foreground: hex("#ffffff"),
-                dim_foreground: hex("#98989d"),
+                dim_foreground: hex("#9d9d9d"),
                 normal: AnsiColors {
-                    black: hex("#3a3a40"),
-                    red: hex("#ff6b7f"),
-                    green: hex("#7bd88f"),
-                    yellow: hex("#e5c07b"),
-                    blue: hex("#6cb2ff"),
-                    magenta: hex("#c792ea"),
-                    cyan: hex("#56d4dd"),
-                    white: hex("#d0d0d6"),
+                    black: hex("#181818"),
+                    red: hex("#f26d78"),
+                    green: hex("#aad94c"),
+                    yellow: hex("#e6b450"),
+                    blue: hex("#39bae6"),
+                    magenta: hex("#d2a6ff"),
+                    cyan: hex("#95e6cb"),
+                    white: hex("#bfbdb6"),
                 },
                 bright: AnsiColors {
-                    black: hex("#6e6e78"),
-                    red: hex("#ff8c9c"),
-                    green: hex("#9be8a8"),
-                    yellow: hex("#f2d28a"),
-                    blue: hex("#8ec5ff"),
-                    magenta: hex("#d7a8f2"),
-                    cyan: hex("#7fe3ea"),
+                    black: hex("#6c7380"),
+                    red: hex("#ff8b8b"),
+                    green: hex("#c5ff89"),
+                    yellow: hex("#ffd966"),
+                    blue: hex("#4daaff"),
+                    magenta: hex("#e8b4ff"),
+                    cyan: hex("#b8e6ff"),
                     white: hex("#ffffff"),
                 },
                 dim: AnsiColors {
-                    black: hex("#141414"),
-                    red: hex("#b8353d"),
-                    green: hex("#2a9a5a"),
-                    yellow: hex("#b87020"),
-                    blue: hex("#3278bb"),
-                    magenta: hex("#a585bb"),
-                    cyan: hex("#4f93a0"),
-                    white: hex("#9a9a9a"),
+                    black: hex("#181818"),
+                    red: hex("#c45560"),
+                    green: hex("#88ac3c"),
+                    yellow: hex("#b89040"),
+                    blue: hex("#2e95b8"),
+                    magenta: hex("#a885cc"),
+                    cyan: hex("#77b8a2"),
+                    white: hex("#999690"),
                 },
-                cursor: hex("#007cf7"),
-                selection: hex("#007cf740"),
+                cursor: hex("#e6b450"),
+                selection: hex("#e6b45020"),
+            },
+            syntax: SyntaxColors {
+                comment: Some(hex("#6c7380")),
+                keyword: Some(hex("#ff8f40")),
+                function: Some(hex("#e6b450")),
+                macro_: Some(hex("#ff8f40")),
+                type_: Some(hex("#39bae6")),
+                constructor: Some(hex("#39bae6")),
+                namespace: Some(hex("#39bae6")),
+                string: Some(hex("#aad94c")),
+                escape: Some(hex("#95e6cb")),
+                number: Some(hex("#d2a6ff")),
+                boolean: Some(hex("#d2a6ff")),
+                constant: Some(hex("#d2a6ff")),
+                property: Some(hex("#f07178")),
+                variable: Some(hex("#bfbdb6")),
+                parameter: Some(hex("#bfbdb6")),
+                operator: Some(hex("#ff8f40")),
+                punctuation: Some(hex("#bfbdb6")),
+                tag: Some(hex("#39bae6")),
+                attribute: Some(hex("#e6b450")),
+                label: Some(hex("#39bae6")),
+            },
+            editor: EditorColors {
+                background: Some(hex("#1f1f1f")),
+                foreground: Some(hex("#bfbdb6")),
+                gutter_background: Some(hex("#1f1f1f")),
+                line_number: Some(hex("#6e7681")),
+                active_line_number: Some(hex("#bfbdb6")),
+                active_line: Some(hex("#ffffff05")),
+                indent_guide: Some(hex("#2b2b2b")),
+                invisible: Some(hex("#3c3c3c")),
+                selection_match: Some(hex("#e6b45015")),
+                bracket_match: Some(hex("#00000000")),
+                search_match: Some(hex("#e6b45033")),
+                search_match_active: Some(hex("#e6b45066")),
+                caret: Some(hex("#e6b450")),
+            },
+            scrollbar: ScrollbarColors {
+                thumb: Some(hex("#e6b4501a")),
+                thumb_hover: Some(hex("#e6b45033")),
             },
             radius: RadiusScale::ciel(),
             shadows: shadow_tiers(DARK_SHADOW, 0.25, 0.40),
@@ -1089,10 +1338,10 @@ mod tests {
     }
 
     #[test]
-    fn float_layer_defaults_are_a_gradient_canvas_with_translucent_state() {
+    fn float_layer_defaults_are_a_flat_canvas_with_translucent_state() {
         for theme in [Theme::light(), Theme::dark()] {
             let f = theme.float;
-            assert_ne!(f.canvas_top, f.canvas_bottom, "the canvas is a gradient");
+            assert_eq!(f.canvas_top, f.canvas_bottom, "the canvas is flat");
             assert!(f.hover.a < 1.0 && f.pressed.a > f.hover.a);
             assert!(f.pane.a == 1.0, "cards are opaque so editor bodies match");
         }
@@ -1114,32 +1363,47 @@ mod tests {
     }
 
     #[test]
-    fn dark_spot_checks_against_ciel_tokens() {
+    fn dark_spot_checks_against_the_labonair_palette() {
         let d = Theme::dark();
-        // --accent #007cf7, --surface #1e1e22, --surface-chrome #19191d,
-        // --surface-sunken #3a3a40, --destructive #fd2f3b
-        assert!(close(to_rgb8(d.core.primary), [0x00, 0x7C, 0xF7], 1));
-        assert!(close(to_rgb8(d.core.background), [0x1E, 0x1E, 0x22], 1));
-        assert!(close(to_rgb8(d.surface.toolbar), [0x19, 0x19, 0x1D], 1));
-        assert!(close(to_rgb8(d.surface.sunken), [0x3A, 0x3A, 0x40], 1));
-        assert!(close(to_rgb8(d.core.destructive), [0xFD, 0x2F, 0x3B], 1));
+        assert!(close(to_rgb8(d.core.primary), [0xE6, 0xB4, 0x50], 1));
+        assert!(close(to_rgb8(d.core.background), [0x18, 0x18, 0x18], 1));
+        assert!(close(to_rgb8(d.surface.toolbar), [0x18, 0x18, 0x18], 1));
+        assert!(close(to_rgb8(d.surface.sunken), [0x2B, 0x2B, 0x2B], 1));
+        assert!(close(
+            to_rgb8(d.editor_surface().background),
+            [0x1F, 0x1F, 0x1F],
+            1
+        ));
+        assert!(close(
+            to_rgb8(d.syntax_palette().keyword),
+            [0xFF, 0x8F, 0x40],
+            1
+        ));
     }
 
     #[test]
-    fn light_spot_checks_against_ciel_tokens() {
+    fn light_spot_checks_against_the_labonair_palette() {
         let l = Theme::light();
-        // --surface #fff, --surface-chrome #f6f6f8, --surface-sunken #e4e4e8,
-        // --action-surface #1c1c1e
-        assert!(close(to_rgb8(l.core.background), [0xFF, 0xFF, 0xFF], 1));
-        assert!(close(to_rgb8(l.surface.toolbar), [0xF6, 0xF6, 0xF8], 1));
-        assert!(close(to_rgb8(l.surface.sunken), [0xE4, 0xE4, 0xE8], 1));
-        assert!(close(to_rgb8(l.surface.action), [0x1C, 0x1C, 0x1E], 1));
+        assert!(close(to_rgb8(l.core.primary), [0xE6, 0xB4, 0x50], 1));
+        assert!(close(to_rgb8(l.core.background), [0xF5, 0xF5, 0xF5], 1));
+        assert!(close(to_rgb8(l.surface.sunken), [0xE8, 0xE8, 0xE8], 1));
+        assert!(close(
+            to_rgb8(l.editor_surface().background),
+            [0xFF, 0xFF, 0xFF],
+            1
+        ));
+        assert!(close(
+            to_rgb8(l.syntax_palette().keyword),
+            [0xD4, 0x51, 0x13],
+            1
+        ));
     }
 
     #[test]
     fn selection_carries_alpha() {
-        assert!((Theme::dark().interaction.selection.a - 0.25).abs() < 0.01);
-        assert!((Theme::light().interaction.selection.a - 0.25).abs() < 0.01);
+        let alpha = f32::from(0x20_u8) / 255.0;
+        assert!((Theme::dark().interaction.selection.a - alpha).abs() < 0.01);
+        assert!((Theme::light().interaction.selection.a - alpha).abs() < 0.01);
     }
 
     #[test]
