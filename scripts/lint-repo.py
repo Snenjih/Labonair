@@ -135,12 +135,12 @@ def compat_words():
                 yield f"{rel(f)}:{n}: {c.strip()[:100]}"
 
 
-@rule("R25", "a `.focus(..)` style must not set text properties: GPUI then drops the element's font size")
+@rule("R25", "a `.focus(..)`/`.active(..)` style must not set text properties: GPUI then drops the element's font size")
 def focus_text_style():
     setters = re.compile(r"\.(text_[a-z0-9_]+|font(_[a-z]+)?|italic|underline|line_through|line_height|whitespace_[a-z]+)\(")
     for f in files(".rs"):
         text = f.read_text(encoding="utf8", errors="ignore")
-        for m in re.finditer(r"\.(focus|in_focus)\(", text):
+        for m in re.finditer(r"\.(focus|in_focus|active|group_active)\(", text):
             depth, end = 1, m.end()
             while depth and end < len(text):
                 depth += {"(": 1, ")": -1}.get(text[end], 0)
@@ -404,7 +404,7 @@ def samples():
         + [("a.toml", "# T20" + "-007\n")],
         "R5": comments("TO" + "DO", "FIX" + "ME", "X" + "XX", "HA" + "CK"),
         "R6": comments("legacy", "backward compatible", "backwards-compat", "deprecated", "migration", "migrate", "compat type", "compatibility aliases", "shim", "shims"),
-        "R25": code(".focus(move |s| s.bg(c)" + ".text_color(c))", ".focus(|s| s" + ".font_weight(w))"),
+        "R25": code(".focus(move |s| s.bg(c)" + ".text_color(c))", ".focus(|s| s" + ".font_weight(w))", ".active(|s| s" + ".underline())"),
         "R8": [("a.md", "`crates/" + "missing.rs`\n")],
         "R10": [("a.orig", "x\n")],
         "R11": code('let p = "config' + '.json";'),

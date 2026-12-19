@@ -158,6 +158,8 @@ fn segment(
             // after the click; Tab still focuses the segment.
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
             .on_click(move |_, window, cx| handler(window, cx)),
-        None => segment,
+        // Keeps the focus handle alive: a step can become unavailable while it
+        // holds focus, and dropping the handle would cut off key dispatch.
+        None => segment.tab_index(-1),
     }
 }

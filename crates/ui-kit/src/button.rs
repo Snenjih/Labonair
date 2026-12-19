@@ -291,8 +291,8 @@ fn variant_hover(
     }
 }
 
-/// GPUI replaces the whole text style with a focus refinement's text part and
-/// applies it at layout, so this may set surfaces and borders only.
+/// GPUI replaces the whole text style with the text part of a focus or active
+/// refinement and applies it at layout, so both set surfaces and borders only.
 fn focus_style(style: StyleRefinement, variant: ButtonVariant, c: Palette) -> StyleRefinement {
     match variant {
         ButtonVariant::Outlined | ButtonVariant::OutlinedGhost => style.border_color(c.ring),
@@ -306,14 +306,14 @@ fn focus_style(style: StyleRefinement, variant: ButtonVariant, c: Palette) -> St
 
 fn active_style(style: StyleRefinement, variant: ButtonVariant, c: Palette) -> StyleRefinement {
     match variant {
-        ButtonVariant::Subtle | ButtonVariant::OutlinedGhost | ButtonVariant::Info => {
-            style.bg(c.pressed)
-        }
+        ButtonVariant::Subtle
+        | ButtonVariant::OutlinedGhost
+        | ButtonVariant::Info
+        | ButtonVariant::Link
+        | ButtonVariant::Transparent => style.bg(c.pressed),
         ButtonVariant::Filled | ButtonVariant::Outlined => style.bg(c.hover_strong),
         ButtonVariant::Action => style.bg(c.action_active),
         ButtonVariant::TintedError => style.bg(c.error.opacity(0.30)),
-        ButtonVariant::Link => style.underline(),
-        ButtonVariant::Transparent => style.text_color(c.fg),
     }
 }
 
@@ -322,7 +322,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn focus_never_replaces_the_text_style() {
+    fn focus_and_press_never_replace_the_text_style() {
         let palette = crate::test_support::test_palette();
         for variant in [
             ButtonVariant::Subtle,
@@ -336,7 +336,9 @@ mod tests {
             ButtonVariant::Info,
         ] {
             let style = focus_style(StyleRefinement::default(), variant, palette);
-            assert!(style.text.is_none(), "{variant:?}");
+            assert!(style.text.is_none(), "{variant:?} focus");
+            let style = active_style(StyleRefinement::default(), variant, palette);
+            assert!(style.text.is_none(), "{variant:?} active");
         }
     }
 

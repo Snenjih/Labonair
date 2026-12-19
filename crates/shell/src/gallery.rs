@@ -40,10 +40,10 @@ use labonair_ui_kit::{
     settings_row, slider, slider_control, slider_row, state_bar, state_screen, switch,
     tab_drop_marker, tab_group_gap, tab_item, text_field_surface, Axis, ButtonSize, ButtonVariant,
     CategoryIcon, ColorSchemeChoice, IconButtonShape, IconName, IndicatorSize,
-    InterfaceStyleChoice, ListItem, MenuItem, MotionExt, MotionLevel, MotionPrefs, Palette,
-    PaneAction, PaneLayoutStyle, Presence, PresenceStep, PreviewKind, SegmentSize, SegmentVariant,
-    Severity, SliderScale, SliderState, TabDropSide, TabIcon, TabLayout, TabStyle, TextFieldState,
-    TileMock,
+    InterfaceStyleChoice, ListItem, MenuItem, MotionExt, MotionLevel, MotionPrefs, NavPill,
+    NavStep, Palette, PaneAction, PaneLayoutStyle, Presence, PresenceStep, PreviewKind,
+    SegmentSize, SegmentVariant, Severity, SliderScale, SliderState, TabDropSide, TabIcon,
+    TabLayout, TabStyle, TextFieldState, TileMock,
 };
 
 fn noop_tab_activate(_: &mut Window, _: &mut App) {}
@@ -413,6 +413,13 @@ impl Gallery {
                 .child("Disabled"),
             );
         body = body.child(row("Icon states and shapes", c, icons));
+        let pill = NavPill::new(
+            "gallery-nav-pill",
+            c,
+            NavStep::new("Back", |_, _| {}),
+            NavStep::disabled("Forward"),
+        );
+        body = body.child(row("Back / forward", c, pill));
         section("Button", c, body)
     }
 
