@@ -291,33 +291,56 @@ fn variant_hover(
     }
 }
 
+/// GPUI replaces the whole text style with the text part of a focus or active
+/// refinement and applies it at layout, so both set surfaces and borders only.
 fn focus_style(style: StyleRefinement, variant: ButtonVariant, c: Palette) -> StyleRefinement {
-    if matches!(
-        variant,
-        ButtonVariant::Outlined | ButtonVariant::OutlinedGhost
-    ) {
-        style.border_color(c.ring)
-    } else {
-        variant_hover(variant, c)(style)
+    match variant {
+        ButtonVariant::Outlined | ButtonVariant::OutlinedGhost => style.border_color(c.ring),
+        ButtonVariant::Info | ButtonVariant::Link | ButtonVariant::Transparent => style.bg(c.hover),
+        ButtonVariant::Subtle
+        | ButtonVariant::Filled
+        | ButtonVariant::TintedError
+        | ButtonVariant::Action => variant_hover(variant, c)(style),
     }
 }
 
 fn active_style(style: StyleRefinement, variant: ButtonVariant, c: Palette) -> StyleRefinement {
     match variant {
-        ButtonVariant::Subtle | ButtonVariant::OutlinedGhost | ButtonVariant::Info => {
-            style.bg(c.pressed)
-        }
+        ButtonVariant::Subtle
+        | ButtonVariant::OutlinedGhost
+        | ButtonVariant::Info
+        | ButtonVariant::Link
+        | ButtonVariant::Transparent => style.bg(c.pressed),
         ButtonVariant::Filled | ButtonVariant::Outlined => style.bg(c.hover_strong),
         ButtonVariant::Action => style.bg(c.action_active),
         ButtonVariant::TintedError => style.bg(c.error.opacity(0.30)),
-        ButtonVariant::Link => style.underline(),
-        ButtonVariant::Transparent => style.text_color(c.fg),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn focus_and_press_never_replace_the_text_style() {
+        let palette = crate::test_support::test_palette();
+        for variant in [
+            ButtonVariant::Subtle,
+            ButtonVariant::Filled,
+            ButtonVariant::Outlined,
+            ButtonVariant::OutlinedGhost,
+            ButtonVariant::TintedError,
+            ButtonVariant::Action,
+            ButtonVariant::Link,
+            ButtonVariant::Transparent,
+            ButtonVariant::Info,
+        ] {
+            let style = focus_style(StyleRefinement::default(), variant, palette);
+            assert!(style.text.is_none(), "{variant:?} focus");
+            let style = active_style(StyleRefinement::default(), variant, palette);
+            assert!(style.text.is_none(), "{variant:?} active");
+        }
+    }
 
     #[test]
     fn shared_sizes_match_the_ciel_control_scale() {
