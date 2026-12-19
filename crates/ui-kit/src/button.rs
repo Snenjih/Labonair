@@ -291,14 +291,16 @@ fn variant_hover(
     }
 }
 
+/// GPUI replaces the whole text style with a focus refinement's text part and
+/// applies it at layout, so this may set surfaces and borders only.
 fn focus_style(style: StyleRefinement, variant: ButtonVariant, c: Palette) -> StyleRefinement {
-    if matches!(
-        variant,
-        ButtonVariant::Outlined | ButtonVariant::OutlinedGhost
-    ) {
-        style.border_color(c.ring)
-    } else {
-        variant_hover(variant, c)(style)
+    match variant {
+        ButtonVariant::Outlined | ButtonVariant::OutlinedGhost => style.border_color(c.ring),
+        ButtonVariant::Info | ButtonVariant::Link | ButtonVariant::Transparent => style.bg(c.hover),
+        ButtonVariant::Subtle
+        | ButtonVariant::Filled
+        | ButtonVariant::TintedError
+        | ButtonVariant::Action => variant_hover(variant, c)(style),
     }
 }
 
@@ -318,6 +320,25 @@ fn active_style(style: StyleRefinement, variant: ButtonVariant, c: Palette) -> S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn focus_never_replaces_the_text_style() {
+        let palette = crate::test_support::test_palette();
+        for variant in [
+            ButtonVariant::Subtle,
+            ButtonVariant::Filled,
+            ButtonVariant::Outlined,
+            ButtonVariant::OutlinedGhost,
+            ButtonVariant::TintedError,
+            ButtonVariant::Action,
+            ButtonVariant::Link,
+            ButtonVariant::Transparent,
+            ButtonVariant::Info,
+        ] {
+            let style = focus_style(StyleRefinement::default(), variant, palette);
+            assert!(style.text.is_none(), "{variant:?}");
+        }
+    }
 
     #[test]
     fn shared_sizes_match_the_ciel_control_scale() {

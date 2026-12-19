@@ -55,6 +55,7 @@ mod icon_button;
 mod indicator;
 mod kbd;
 mod list;
+mod nav_pill;
 mod number_field;
 mod option_card;
 mod palette;
@@ -119,6 +120,7 @@ pub use icon_button::{icon_button, icon_button_builder, IconButtonBuilder, IconB
 pub use indicator::{indicator, IndicatorSize};
 pub use kbd::{kbd, kbd_row, keybinding_hint};
 pub use list::{list_header, list_separator, ListItem};
+pub use nav_pill::{NavPill, NavStep};
 pub use number_field::{number_field, step_value, NumberField};
 pub use option_card::option_card;
 pub use palette::Palette;

@@ -135,6 +135,20 @@ def compat_words():
                 yield f"{rel(f)}:{n}: {c.strip()[:100]}"
 
 
+@rule("R25", "a `.focus(..)` style must not set text properties: GPUI then drops the element's font size")
+def focus_text_style():
+    setters = re.compile(r"\.(text_[a-z0-9_]+|font(_[a-z]+)?|italic|underline|line_through|line_height|whitespace_[a-z]+)\(")
+    for f in files(".rs"):
+        text = f.read_text(encoding="utf8", errors="ignore")
+        for m in re.finditer(r"\.(focus|in_focus)\(", text):
+            depth, end = 1, m.end()
+            while depth and end < len(text):
+                depth += {"(": 1, ")": -1}.get(text[end], 0)
+                end += 1
+            if setters.search(text, m.end(), end):
+                yield f"{rel(f)}:{text.count(chr(10), 0, m.start()) + 1}: text style inside `.{m.group(1)}(..)`"
+
+
 @rule("R7", "every crate root needs a `//!` module doc")
 def crate_docs():
     for f in sorted(ROOT.glob("crates/*/src/lib.rs")) + sorted(ROOT.glob("crates/*/src/main.rs")):
@@ -390,6 +404,7 @@ def samples():
         + [("a.toml", "# T20" + "-007\n")],
         "R5": comments("TO" + "DO", "FIX" + "ME", "X" + "XX", "HA" + "CK"),
         "R6": comments("legacy", "backward compatible", "backwards-compat", "deprecated", "migration", "migrate", "compat type", "compatibility aliases", "shim", "shims"),
+        "R25": code(".focus(move |s| s.bg(c)" + ".text_color(c))", ".focus(|s| s" + ".font_weight(w))"),
         "R8": [("a.md", "`crates/" + "missing.rs`\n")],
         "R10": [("a.orig", "x\n")],
         "R11": code('let p = "config' + '.json";'),

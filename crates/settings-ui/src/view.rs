@@ -27,8 +27,8 @@ pub(crate) use labonair_ui_kit::{
     button, checkbox, h_stack, icon_button_builder, keybinding_hint, number_field,
     search_clear_button, search_field, search_input, segmented_control, select_popover,
     select_trigger, select_trigger_disabled, text_field, text_field_surface, text_input, v_stack,
-    ButtonSize, ButtonVariant, IconButtonShape, IconName, InputEvent, InputState, Palette,
-    SegmentSize, SegmentVariant, SelectOption, SelectPopoverAnchor, TextFieldState,
+    ButtonSize, ButtonVariant, IconButtonShape, IconName, InputEvent, InputState, NavPill, NavStep,
+    Palette, SegmentSize, SegmentVariant, SelectOption, SelectPopoverAnchor, TextFieldState,
     SELECT_SEARCH_THRESHOLD,
 };
 pub(crate) use labonair_ui_kit::{
@@ -1932,39 +1932,23 @@ impl SettingsView {
             Some(i) => format!("{} \u{203A} {}", page.title, page.sub_pages[i].title),
             None => page.title.to_string(),
         };
-        let nav_button =
-            |id: &'static str, icon: IconName, tooltip: &'static str, enabled: bool| {
-                icon_button_builder(id, *c, icon)
-                    .variant(ButtonVariant::Subtle)
-                    .size(ButtonSize::IconXs)
-                    .shape(IconButtonShape::Square)
-                    .disabled(!enabled)
-                    .tooltip(tooltip)
-            };
-        let back = nav_button(
-            "settings-history-back",
-            IconName::ArrowLeft,
-            "Back",
-            self.can_go_back(),
-        )
-        .render();
-        let forward = nav_button(
-            "settings-history-forward",
-            IconName::ArrowRight,
-            "Forward",
-            self.can_go_forward(),
-        )
-        .render();
-        let back = if self.can_go_back() {
-            back.on_click(cx.listener(|this, _: &ClickEvent, _w, cx| this.step_visited(-1, cx)))
-        } else {
-            back
+        let view = cx.entity();
+        let step = move |label: &'static str, enabled: bool, direction: isize| {
+            let view = view.clone();
+            if enabled {
+                NavStep::new(label, move |_, cx| {
+                    view.update(cx, |this, cx| this.step_visited(direction, cx));
+                })
+            } else {
+                NavStep::disabled(label)
+            }
         };
-        let forward = if self.can_go_forward() {
-            forward.on_click(cx.listener(|this, _: &ClickEvent, _w, cx| this.step_visited(1, cx)))
-        } else {
-            forward
-        };
+        let history = NavPill::new(
+            "settings-history",
+            *c,
+            step("Back", self.can_go_back(), -1),
+            step("Forward", self.can_go_forward(), 1),
+        );
         let up: Option<gpui::AnyElement> = self.active_subpage.map(|_| {
             icon_button_builder("settings-back", *c, IconName::ArrowUp)
                 .variant(ButtonVariant::Subtle)
@@ -2012,8 +1996,7 @@ impl SettingsView {
             .min_w_0()
             .items_center()
             .gap(c.space(8.0))
-            .child(back)
-            .child(forward)
+            .child(history)
             .child(
                 div()
                     .min_w_0()
