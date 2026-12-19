@@ -4,7 +4,7 @@
 //! The app-side end of one daemon-hosted SSH session: receives everything the
 //! daemon sends for it (PTY bytes, steal / loss notices) on the client's
 //! reader thread and hands it to whoever shows the session: a hosted terminal
-//! pane, the output sink the connect call came with, and the MCP agent tap.
+//! pane or the output sink the connect call came with.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -12,7 +12,6 @@ use std::sync::{Arc, Mutex};
 use labonair_events::EventBus;
 use labonair_ssh::{SharedSshEventSink, SshSessionEvent};
 use labonair_util::sync::lock;
-use tokio::sync::broadcast;
 
 use crate::client::{HostClient, SessionSink};
 use crate::protocol::{DetachReason, ErrorKind, SessionId, WireColors};
@@ -61,12 +60,10 @@ pub(crate) struct HostedSsh {
     /// The session's connection was reported lost (pane close => `Ack`).
     lost: AtomicBool,
     targets: Mutex<Targets>,
-    pub(crate) tap: broadcast::Sender<String>,
 }
 
 impl HostedSsh {
     pub(crate) fn new(client: HostClient, bus: EventBus, ssh_id: String) -> Arc<Self> {
-        let (tap, _) = broadcast::channel(256);
         Arc::new(Self {
             ssh_id,
             client,
@@ -78,7 +75,6 @@ impl HostedSsh {
                 size: (80, 24),
                 ..Targets::default()
             }),
-            tap,
         })
     }
 
@@ -189,23 +185,17 @@ impl SessionSink for HostedSsh {
         if let Some(pane) = self.pane() {
             pane.snapshot(data, resync);
         } else {
-            // History for a sink that only knows text output; not for the tap.
+            // History for a sink that only knows text output.
             self.to_events(String::from_utf8_lossy(data).into_owned());
         }
     }
 
     fn output(&self, data: &[u8]) {
         let pane = self.pane();
-        let tapped = self.tap.receiver_count() > 0;
-        if tapped || pane.is_none() {
+        if pane.is_none() {
             let text = self.text(data);
             if !text.is_empty() {
-                if tapped {
-                    let _ = self.tap.send(text.clone());
-                }
-                if pane.is_none() {
-                    self.to_events(text);
-                }
+                self.to_events(text);
             }
         }
         if let Some(pane) = pane {

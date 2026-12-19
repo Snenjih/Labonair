@@ -121,7 +121,7 @@ pub async fn fs_create_file(path: String) -> Result<(), String> {
             return Err(format!("already exists: {}", p.display()));
         }
         std::fs::write(&p, "").map_err(|e| {
-            log::debug!("fs_create_file({}) failed: {e}", p.display());
+            tracing::debug!("fs_create_file({}) failed: {e}", p.display());
             e.to_string()
         })
     })
@@ -139,7 +139,7 @@ pub async fn fs_create_dir(path: String) -> Result<(), String> {
             return Err(format!("already exists: {}", p.display()));
         }
         std::fs::create_dir_all(&p).map_err(|e| {
-            log::debug!("fs_create_dir({}) failed: {e}", p.display());
+            tracing::debug!("fs_create_dir({}) failed: {e}", p.display());
             e.to_string()
         })
     })
@@ -159,7 +159,7 @@ pub async fn fs_rename(from: String, to: String) -> Result<(), String> {
             return Err(format!("already exists: {}", to_p.display()));
         }
         std::fs::rename(&from_p, &to_p).map_err(|e| {
-            log::debug!(
+            tracing::debug!(
                 "fs_rename({} -> {}) failed: {e}",
                 from_p.display(),
                 to_p.display()
@@ -215,7 +215,7 @@ pub async fn fs_delete(path: String) -> Result<(), String> {
     tokio::task::spawn_blocking(move || {
         let p = super::paths::expand_home(&path)?;
         let meta = std::fs::symlink_metadata(&p).map_err(|e| {
-            log::debug!("fs_delete stat({}) failed: {e}", p.display());
+            tracing::debug!("fs_delete stat({}) failed: {e}", p.display());
             e.to_string()
         })?;
 
@@ -226,7 +226,7 @@ pub async fn fs_delete(path: String) -> Result<(), String> {
         };
 
         result.map_err(|e| {
-            log::warn!("fs_delete({}) failed: {e}", p.display());
+            tracing::warn!("fs_delete({}) failed: {e}", p.display());
             e.to_string()
         })
     })

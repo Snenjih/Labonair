@@ -1201,7 +1201,6 @@ pub fn status_item_label(id: &str) -> &'static str {
         "preview-url" => "Preview URL",
         "updater" => "Updater",
         "transfers" => "Transfers",
-        "agent-access" => "Agent Access",
         "host-status" => "Session Host",
         _ => "Status Bar Item",
     }

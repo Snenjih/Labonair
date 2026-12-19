@@ -84,7 +84,6 @@ Pfade relativ zum Repo-Wurzelverzeichnis. Stand 2026-12-11, Branch `r16-session-
 | `crates/control/src/lib.rs` (1062), `crates/*/src/control_methods.rs` (workspace, terminal, settings, keymap, notifications, command-palette) | Protokoll plus 23 benannte Methoden | Teil 2 (UC-16/17) |
 | `crates/cli/src/lib.rs` (1733) | Subcommand → Methode; ruft die nicht existierende Methode `wait` (Fehler, `lib.rs:250,359,469`) | Teil 2 (UC-16) |
 | `crates/scripting` (`lib.rs` 2506, `host_calls.rs`) und `crates/app/src/main.rs:361-448,577-700` | `lab.invoke` → `command.invoke` → `ControlAction::RunLua`; Pump awaitet inline | Teil 2 (UC-18) |
-| `crates/mcp-server`, `crates/mcp-core` | Sechs Tools, Grants, eigene SSH-Prüfung; kein Bezug zur Command-Registry, `CommandOrigin::Mcp` wird nirgends gebaut | Unverändert |
 | `crates/keymap/src/{adapter,runtime,file}.rs`, `crates/shell/src/{menu,keymap_loader}.rs` | Bindungen, `command_for_action`, `command_among`, `action_for` (50-Arm-Match), `RunRegisteredCommand`, `action_origin` | Teil 3 (UC-32) |
 | `crates/command-palette/src/` | Palette-UI, `PaletteEvent::{Run,Action}`, `sync_preview`/`end_preview` (`view.rs:398-428`), Settings-Toggle-Lesen (`settings_read.rs`) | Teil 3 (UC-31) |
 | `crates/settings/src/command_provider.rs` | `BOOL_TOGGLES` (echte Commands) und `toggle_setting_bool` (zweiter Mechanismus), `set-choice` als `PaletteAction` | Teil 3 (UC-20) |

@@ -20,12 +20,11 @@
 //!
 //! Crate root (`labonair-workspace`). Besides [`Workspace`]
 //! it hosts the pane tree, session snapshot/replay, the tab store, the AI live
-//! bridge, the per-workspace stores (`agent_access`, `background`) and every
+//! bridge, the per-workspace `background` store and every
 //! workspace-owned tab-content view under [`views`]. Transfer state and UI are
 //! owned by `labonair-transfers` / `labonair-transfers-ui`; Workspace only
 //! forwards transfer requests from SFTP views to the injected service.
 
-pub mod agent_access;
 pub(crate) mod agent_integration;
 pub mod bell;
 mod close_commands;
@@ -53,7 +52,6 @@ mod host_sessions;
 mod host_sessions_notices;
 pub mod host_status_item;
 pub mod layout;
-pub mod mcp_event_bridge;
 pub mod menu_slot;
 pub mod modal_layer;
 mod problems;
@@ -133,8 +131,6 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use crate::agent_access::{AgentAccessStore, GrantChange};
-use crate::mcp_event_bridge::McpEventBridge;
 use crate::ssh_event_bridge::SshEventBridge;
 use gpui::prelude::FluentBuilder;
 use gpui::{
@@ -145,10 +141,6 @@ use gpui::{
 };
 use labonair_commands_core::{CommandError, CommandId, CommandResult, CommandTarget};
 use labonair_git::{GitGraphService, GitService};
-use labonair_mcp_core::{
-    McpEvent, McpEventSource, McpSessionAccessService, McpTabOperationService, SessionGrantRequest,
-    SessionKind, TabOpResult,
-};
 use labonair_sftp::{SftpBrowserService, SftpSessionService};
 use labonair_ssh::{
     SshConnectionEvent, SshConnectionService, SshEventSource, SshForwardService,
@@ -504,25 +496,6 @@ pub(crate) struct SshTab {
     pub(crate) tab_id: u64,
     /// The terminal pane showing this session.
     pub(crate) pane_id: PaneId,
-}
-
-/// A tab-lifecycle request from the MCP bridge (`labonair-mcp-server`), queued
-/// off the event bus and drained in `render` where a `&mut Window` is available
-/// — the bridge itself cannot touch tab state (tabs are pure UI), so it emits a
-/// request event and waits on a `oneshot` for [`mcp_tab_op_response`].
-/// `(session_id, label, kind, host_id)` for a tab that can be
-/// granted MCP agent access — see [`Workspace::mcp_grant_target`].
-type McpGrantTarget = (String, String, SessionKind, Option<String>);
-
-enum McpTabOp {
-    Open {
-        request_id: String,
-        host_id: String,
-    },
-    Close {
-        request_id: String,
-        session_id: String,
-    },
 }
 
 /// Why no session can be created while the server is down (ADR 0007).
@@ -981,8 +954,6 @@ pub struct Workspace {
     /// Shared typed projection of diagnostics from the open Editor buffers.
     pub(crate) editor_diagnostics: HashMap<SpaceId, ProjectDiagnosticRegistry>,
     pub(crate) git_graph_service: Arc<dyn GitGraphService>,
-    pub(crate) mcp_access: Arc<dyn McpSessionAccessService>,
-    pub(crate) mcp_tab_operations: Arc<dyn McpTabOperationService>,
     pub(crate) tokio: TokioHandle,
     pub(crate) host_view: HostView,
     /// Host ids queued by the host manager for connection, drained in `render`
@@ -992,18 +963,9 @@ pub struct Workspace {
     /// Injected SSH connection-event source → UI bridge. The source
     /// owns transport translation; Workspace receives typed events only.
     pub(crate) _ssh_event_bridge: Entity<SshEventBridge>,
-    /// Injected MCP event source → UI bridge. MCP requests and activity are
-    /// delivered separately from the SSH connection lifecycle.
-    pub(crate) _mcp_event_bridge: Entity<McpEventBridge>,
     /// Periodic session-snapshot writer — covers force-quit; the
     /// window-close hook in `AppShell` covers the normal path.
     pub(crate) transfer_service: Arc<dyn TransferService>,
-
-    /// Tab open/close requests from the MCP bridge, drained in `render`.
-    pub(crate) pending_mcp: Vec<McpTabOp>,
-    /// Client-side mirror of the bridge's per-tab agent-access grants
-    /// — shared with the header badge in `AppShell`.
-    pub(crate) agent_access: Entity<AgentAccessStore>,
 
     /// Signature of the rejected project-settings keys already reported for
     /// the current explicit project transition. This is only notification
@@ -1063,9 +1025,6 @@ pub struct WorkspaceServices {
     pub git: Arc<dyn GitService>,
     pub git_graph_service: Arc<dyn GitGraphService>,
     pub ssh_event_source: Arc<dyn SshEventSource>,
-    pub mcp_event_source: Arc<dyn McpEventSource>,
-    pub mcp_access: Arc<dyn McpSessionAccessService>,
-    pub mcp_tab_operations: Arc<dyn McpTabOperationService>,
     pub transfer_service: Arc<dyn TransferService>,
     pub daemon_services: DaemonServices,
 }
@@ -1073,7 +1032,6 @@ pub struct WorkspaceServices {
 /// Entities and the host contract a [`Workspace`] shares with other surfaces.
 pub struct WorkspaceShared {
     pub theme: Entity<ThemeStore>,
-    pub agent_access: Entity<AgentAccessStore>,
     pub host_view: HostView,
     pub hosts: Entity<HostManagerView>,
 }
@@ -1108,15 +1066,11 @@ impl Workspace {
             git,
             git_graph_service,
             ssh_event_source,
-            mcp_event_source,
-            mcp_access,
-            mcp_tab_operations,
             transfer_service,
             daemon_services,
         } = services;
         let WorkspaceShared {
             theme,
-            agent_access,
             host_view,
             hosts,
         } = shared;
@@ -1191,10 +1145,6 @@ impl Workspace {
         let ssh_event_bridge = {
             let workspace = cx.entity().downgrade();
             cx.new(|cx| SshEventBridge::new(ssh_event_source, workspace, cx))
-        };
-        let mcp_event_bridge = {
-            let workspace = cx.entity().downgrade();
-            cx.new(|cx| McpEventBridge::new(mcp_event_source, workspace, cx))
         };
 
         let search_tokio = tokio.clone();
@@ -1367,8 +1317,6 @@ impl Workspace {
             project_trust: project_trust::ProjectTrust::new(cx),
             editor_diagnostics,
             git_graph_service,
-            mcp_access,
-            mcp_tab_operations,
             ssh,
             ssh_remote,
             sftp_session,
@@ -1378,10 +1326,7 @@ impl Workspace {
             pending_connect: Vec::new(),
             prompt_shown: false,
             _ssh_event_bridge: ssh_event_bridge,
-            _mcp_event_bridge: mcp_event_bridge,
             transfer_service,
-            pending_mcp: Vec::new(),
-            agent_access,
             last_project_settings_rejection_signature: None,
         };
         cx.on_app_quit(|this, cx| {
@@ -1392,8 +1337,6 @@ impl Workspace {
             }
         })
         .detach();
-        cx.observe(&this.agent_access, |_, _, cx| cx.notify())
-            .detach();
 
         // Startup. A passed-in snapshot
         // means session restore is on *and* a snapshot was found — replay
@@ -4415,26 +4358,6 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Closing a tab revokes any agent-access grant that followed it —
-    /// backend (so the bridge stops exposing the session) and local mirror.
-    fn revoke_tab_grant(&mut self, tab_id: u64, cx: &mut Context<Self>) {
-        if self.agent_access.read(cx).is_granted(tab_id) {
-            self.agent_access.update(cx, |s, cx| {
-                s.set_grant(
-                    tab_id,
-                    GrantChange {
-                        session_id: String::new(),
-                        granted: false,
-                        label: String::new(),
-                        kind: SessionKind::Ssh,
-                        host_id: None,
-                    },
-                    cx,
-                );
-            });
-        }
-    }
-
     /// Tear down a removed tab's whole pane tree: every pane retires its own
     /// session, view, document binding and connection.
     fn retire_tab(&mut self, tab: &Tab, cx: &mut Context<Self>) {
@@ -4454,7 +4377,6 @@ impl Workspace {
         closing: Option<host_sessions::ClosingTab>,
         cx: &mut Context<Self>,
     ) {
-        self.revoke_tab_grant(tab.id, cx);
         self.zoom.clear(tab.id);
         self.pane_sync.remove(&tab.id);
         self.pane_motion.remove(&tab.id);
@@ -4472,24 +4394,11 @@ impl Workspace {
     /// Disconnect the SSH connection of a removed pane.
     pub(crate) fn disconnect_ssh_link(&mut self, t: SshTab, cx: &mut Context<Self>) {
         self.ssh_connect.update(cx, |c, cx| c.forget(&t.ssh_id, cx));
-        let mcp_access = self.mcp_access.clone();
         let ssh = self.ssh.clone();
         self.port_forwards
             .update(cx, |f, _| f.release_host(&t.ssh_id));
         let ssh_id = t.ssh_id.clone();
-        let tab_key = t.tab_id.to_string();
         self.tokio.spawn(async move {
-            // Closing a tab revokes any MCP bridge grant that followed it.
-            let _ = mcp_access
-                .set_session_grant(SessionGrantRequest {
-                    tab_id: tab_key,
-                    session_id: String::new(),
-                    granted: false,
-                    label: String::new(),
-                    kind: SessionKind::Ssh,
-                    host_id: None,
-                })
-                .await;
             let _ = ssh.disconnect(SshSessionId::new(ssh_id)).await;
         });
     }
@@ -4741,128 +4650,6 @@ impl Workspace {
 
     fn set_host_status(&mut self, host_id: &str, status: HostStatus, cx: &mut Context<Self>) {
         self.host_view.set_status(host_id, status, cx);
-    }
-
-    /// Push a completed [`TabOpResult`] back to a pending MCP `open_tab` /
-    /// `close_tab` tool call waiting on its `oneshot` in `labonair-mcp-server`.
-    fn respond_mcp_tab_op(&self, request_id: String, result: TabOpResult) {
-        let mcp_tab_operations = self.mcp_tab_operations.clone();
-        self.tokio.spawn(async move {
-            let _ = mcp_tab_operations
-                .respond_tab_operation(request_id, result)
-                .await;
-        });
-    }
-
-    /// Handle an MCP `open_tab` request: open a real SSH tab to `host_id`,
-    /// auto-grant the bridge access to it (the agent explicitly asked for it),
-    /// and answer the pending tool call.
-    fn mcp_open_tab(
-        &mut self,
-        request_id: String,
-        host_id: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let label = match self.host_view.host_name(&host_id, cx) {
-            Some(name) => name,
-            None => {
-                self.respond_mcp_tab_op(
-                    request_id,
-                    TabOpResult {
-                        ok: false,
-                        error: Some(format!("host '{host_id}' not found")),
-                        ..Default::default()
-                    },
-                );
-                return;
-            }
-        };
-        let tab = self
-            .connect_host(host_id.clone(), window, cx)
-            .and_then(|ssh_id| {
-                self.panes
-                    .ssh_by_id(&ssh_id)
-                    .map(|t| (ssh_id.clone(), t.tab_id))
-            });
-        let Some((ssh_id, tab_id)) = tab else {
-            self.respond_mcp_tab_op(
-                request_id,
-                TabOpResult {
-                    ok: false,
-                    error: Some("failed to open tab".to_string()),
-                    ..Default::default()
-                },
-            );
-            return;
-        };
-        let tab_id_str = tab_id.to_string();
-        let mcp_access = self.mcp_access.clone();
-        let mcp_tab_operations = self.mcp_tab_operations.clone();
-        self.tokio.spawn(async move {
-            let result = match mcp_access
-                .set_session_grant(SessionGrantRequest {
-                    tab_id: tab_id_str.clone(),
-                    session_id: ssh_id.clone(),
-                    granted: true,
-                    label,
-                    kind: SessionKind::Ssh,
-                    host_id: Some(host_id),
-                })
-                .await
-            {
-                Ok(()) => TabOpResult {
-                    ok: true,
-                    session_id: Some(ssh_id),
-                    tab_id: Some(tab_id_str),
-                    error: None,
-                },
-                Err(error) => TabOpResult {
-                    ok: false,
-                    error: Some(error),
-                    ..Default::default()
-                },
-            };
-            let _ = mcp_tab_operations
-                .respond_tab_operation(request_id, result)
-                .await;
-        });
-    }
-
-    /// Handle an MCP `close_tab` request: close the SSH tab whose transport
-    /// session matches `session_id` (its grant is revoked by `retire_tab`).
-    fn mcp_close_tab(
-        &mut self,
-        request_id: String,
-        session_id: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(tab_id) = self.panes.ssh_by_id(&session_id).map(|t| t.tab_id) else {
-            self.respond_mcp_tab_op(
-                request_id,
-                TabOpResult {
-                    ok: false,
-                    error: Some("no tab found for that session_id".to_string()),
-                    ..Default::default()
-                },
-            );
-            return;
-        };
-        self.do_close(tab_id, window, cx);
-        let result = if self.tabs.read(cx).get(tab_id).is_some() {
-            TabOpResult {
-                ok: false,
-                error: Some("tab could not be closed".to_string()),
-                ..Default::default()
-            }
-        } else {
-            TabOpResult {
-                ok: true,
-                ..Default::default()
-            }
-        };
-        self.respond_mcp_tab_op(request_id, result);
     }
 
     /// Open an SSH terminal tab for `host_id` and start the connection. Returns
@@ -5174,86 +4961,6 @@ impl Workspace {
             window,
             cx,
         );
-    }
-
-    pub(crate) fn handle_mcp_event(&mut self, ev: McpEvent, cx: &mut Context<Self>) {
-        match ev {
-            McpEvent::OpenTabRequest {
-                request_id,
-                host_id,
-                ..
-            } => match host_id {
-                Some(host_id) => self.pending_mcp.push(McpTabOp::Open {
-                    request_id,
-                    host_id,
-                }),
-                None => self.respond_mcp_tab_op(
-                    request_id,
-                    TabOpResult {
-                        ok: false,
-                        error: Some("open_tab requires a host_id".to_string()),
-                        ..Default::default()
-                    },
-                ),
-            },
-            McpEvent::CloseTabRequest {
-                request_id,
-                session_id,
-            } => match session_id {
-                Some(session_id) => self.pending_mcp.push(McpTabOp::Close {
-                    request_id,
-                    session_id,
-                }),
-                None => self.respond_mcp_tab_op(
-                    request_id,
-                    TabOpResult {
-                        ok: false,
-                        error: Some("close_tab requires a session_id".to_string()),
-                        ..Default::default()
-                    },
-                ),
-            },
-            McpEvent::ServerError { message } => {
-                let center = labonair_notifications::notification_center(cx);
-                center.update(cx, |c, cx| {
-                    c.push(
-                        labonair_notifications::Notification::problem(
-                            &crate::problems::AI_AGENT_BRIDGE_FAILED_TO_START,
-                            message,
-                        ),
-                        cx,
-                    );
-                });
-            }
-            McpEvent::GrantExpired { tab_id } => {
-                // Auto-revoke sweep or a host's "Block AI Agent Access" flag
-                // being switched on: Rust already dropped the grant, clear the
-                // local mirror so the badge / context-menu checkbox catch up.
-                if let Ok(id) = tab_id.parse::<u64>() {
-                    self.agent_access.update(cx, |s, cx| s.clear_local(id, cx));
-                }
-            }
-            McpEvent::Activity {
-                label,
-                action,
-                detail,
-            } => {
-                tracing::debug!(%label, %action, "mcp agent activity");
-                if self.agent_access.read(cx).notify_on_activity() {
-                    let center = labonair_notifications::notification_center(cx);
-                    center.update(cx, |c, cx| {
-                        c.push(
-                            labonair_notifications::Notification::info(
-                                format!("Agent: {action} \u{2014} {label}"),
-                                detail.clone(),
-                            ),
-                            cx,
-                        );
-                    });
-                }
-            }
-        }
-        cx.notify();
     }
 
     fn sftp_view_of(&self, session_id: &str) -> Option<Entity<labonair_sftp_ui::SftpView>> {
@@ -5603,29 +5310,6 @@ impl Workspace {
             self.close_new_space_menu(cx);
         }
     }
-
-    /// local terminal tab and the bridge is enabled.
-    fn mcp_grant_target(&self, tab_id: u64, cx: &mut Context<Self>) -> Option<McpGrantTarget> {
-        if !self.agent_access.read(cx).bridge_enabled() {
-            return None;
-        }
-        let tab = self.tabs.read(cx).get(tab_id)?.clone();
-        let label = tab.label();
-        if let Some(ssh) = self.panes.ssh_links().find(|t| t.tab_id == tab_id) {
-            return Some((
-                ssh.ssh_id.clone(),
-                label,
-                SessionKind::Ssh,
-                Some(ssh.host_id.clone()),
-            ));
-        }
-        if tab.kind == PaneKind::Terminal {
-            if let Some(sid) = tab.data.session_id {
-                return Some((sid.to_string(), label, SessionKind::Local, None));
-            }
-        }
-        None
-    }
 }
 
 impl Focusable for Workspace {
@@ -5839,20 +5523,6 @@ impl Render for Workspace {
         if !self.pending_connect.is_empty() {
             for host_id in std::mem::take(&mut self.pending_connect) {
                 let _ = self.connect_host(host_id, window, cx);
-            }
-        }
-        if !self.pending_mcp.is_empty() {
-            for op in std::mem::take(&mut self.pending_mcp) {
-                match op {
-                    McpTabOp::Open {
-                        request_id,
-                        host_id,
-                    } => self.mcp_open_tab(request_id, host_id, window, cx),
-                    McpTabOp::Close {
-                        request_id,
-                        session_id,
-                    } => self.mcp_close_tab(request_id, session_id, window, cx),
-                }
             }
         }
         if !self.pending_sftp.is_empty() {

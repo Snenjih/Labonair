@@ -36,8 +36,7 @@ const INITIAL_PROJECT_SETTINGS: &str =
 /// Kontext's "Default-SSH-Host" / "AI-Directives-Datei-Verweis" use cases
 /// need such a field added first, which is a future, narrower whitelist
 /// addition, not a reason to open either area's existing fields, which are
-/// all either credentials-adjacent or network endpoints); `mcp`
-/// (bridge port/enable — not allowed); `keymap`
+/// all either credentials-adjacent or network endpoints); `keymap`
 /// (not allowed);
 /// `appearance`, `file_manager` (cosmetic, but not asked
 /// for — narrower is cheaper to widen later than a leak is to undo).

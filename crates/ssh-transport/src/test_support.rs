@@ -219,7 +219,7 @@ impl Scratch {
         let dir =
             std::env::temp_dir().join(format!("labonair-remote-{}", uuid::Uuid::new_v4().simple()));
         if let Err(e) = std::fs::create_dir_all(&dir) {
-            log::error!("scratch dir: {e}");
+            tracing::error!("scratch dir: {e}");
         }
         Self(dir)
     }
@@ -231,7 +231,7 @@ impl Scratch {
     pub fn file(&self, name: &str, content: &str) -> String {
         let path = self.path(name);
         if let Err(e) = std::fs::write(&path, content) {
-            log::error!("scratch file: {e}");
+            tracing::error!("scratch file: {e}");
         }
         path
     }

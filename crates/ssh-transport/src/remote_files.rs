@@ -191,7 +191,7 @@ pub async fn promote<R: RemoteFiles>(
     }
     if let Some(mode) = old.mode {
         if let Err(e) = remote.set_mode(part, mode & 0o7777).await {
-            log::warn!("[sftp] could not keep permissions of {target}: {e}");
+            tracing::warn!("[sftp] could not keep permissions of {target}: {e}");
         }
     }
     if remote.rename(part, target).await.is_ok() {
@@ -211,7 +211,7 @@ pub async fn promote<R: RemoteFiles>(
         });
     }
     if let Err(e) = remote.remove_file(&backup).await {
-        log::warn!("[sftp] could not remove {backup}: {e}");
+        tracing::warn!("[sftp] could not remove {backup}: {e}");
     }
     Ok(())
 }
@@ -219,7 +219,7 @@ pub async fn promote<R: RemoteFiles>(
 /// Best-effort removal of a staged file after a failure.
 pub async fn discard<R: RemoteFiles>(remote: &R, part: &str) {
     if let Err(e) = remote.remove_file(part).await {
-        log::warn!("[sftp] could not remove partial file {part}: {e}");
+        tracing::warn!("[sftp] could not remove partial file {part}: {e}");
     }
 }
 

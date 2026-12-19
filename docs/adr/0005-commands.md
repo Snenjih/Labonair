@@ -13,7 +13,7 @@ Click, key, palette, menu, CLI, control socket and Lua must trigger the same act
 1. **`CommandId` is an open value.** It wraps the persisted action name (`CommandId(&'static str)`, `CommandId::new("ns::Action")`); the name is the identity and the type stays `Copy`. Owner crates define ids in a `command_ids` module next to their commands; the registry enforces uniqueness. When a UI owner invokes another owner's command, it depends on the owning module's public contract crate for the id.
 2. **A command is an action that makes sense outside its view:** stable serializable arguments, callable by key or script. View-local state (selection, expansion, hover, dialog internals), typing, PTY bytes and scrolling are not commands.
 3. **Two crates, one direction.** `labonair-commands-core` (UI-free types: `CommandId`, `Access`, `Scope`, `Actor`, `CommandTarget`, `ResolvedTarget`, `HostReach`, `HostAccess`, `ArgSchema`, `ResultSchema`, `CommandDescriptor`, `CommandError`) and `labonair-commands` (GPUI: the `Commands` registry and the dispatcher). `labonair-command-palette-core` keeps palette presentation types, including `CommandSubmenu`, submenu rows, `PaletteWorkspace`, and `KeybindDisplay`, plus the public palette entrypoint id used by other UI owners. Owner crates depend on `commands-core` for descriptors and depend on `commands` where their UI dispatches registered commands. Cross-owner UI dependencies target the owning module's public contract; callers use the shared dispatcher and never reach the owner's state or methods. `keymap`, `control`, `cli` and `scripting` depend only on `commands-core`. `commands` depends on neither `notifications` nor `workspace`.
-4. **The core is neutral.** It knows no consumer: no `Origin::Mcp`, no `user_only`, `exposed` or `mcp` fields. Each consumer decides which commands it offers and how it grants them; MCP grants stay with the MCP bridge.
+4. **The core is neutral.** It knows no consumer: no `Origin::Mcp`, no `user_only`, `exposed` or `mcp` fields. Each consumer decides which commands it offers and how it grants them.
 
 **Descriptor and registry.**
 
@@ -29,7 +29,7 @@ Click, key, palette, menu, CLI, control socket and Lua must trigger the same act
 
 9. A `CommandDescriptor` carries an `ArgSchema` of named arguments (`string, number, integer, boolean, object, array, any`, optional flag, description, semantics `Plain`, `Argv`, `Input`, `HostId`, `HostIds`), exportable as JSON Schema. String arguments may carry an enum; the schema publishes it and validation rejects values outside it with `bad_args`. Arguments are an object or `null`; unknown names are rejected with `bad_args`; `null` means absent for optional arguments. The result has a JSON Schema too, including optional object properties and nullable values when access policy redacts fields; a command without data returns `null`, a creating command returns an object with the ids.
 10. Program text is explicit: `argv` (non-empty string array) runs without shell source; `input` (string) is typed into the shell. They are mutually exclusive; no command takes an ambiguous `command` argument.
-11. Commands never accept or return passwords, passphrases, tokens or credentials. Security switches (`block_agent_access`, `general.controlSocket`, MCP settings and grants) have no command. There is no generic `settings::Set`.
+11. Commands never accept or return passwords, passphrases, tokens or credentials. Security switches (`block_agent_access`, `general.controlSocket`) have no command. There is no generic `settings::Set`.
 
 **Callers and dispatch.**
 
@@ -75,5 +75,4 @@ Click, key, palette, menu, CLI, control socket and Lua must trigger the same act
 - Owner handlers are asynchronous and window-free, and test with fake resolver and host access.
 - Handlers may run after the caller's update returns, so a caller never sees the effect synchronously.
 - A timeout never cancels the action it timed out on.
-- MCP can later build its tools on `dispatch` without changing the core.
 - Newly added ids fail the registry test unless they follow the id rule and carry a classification.

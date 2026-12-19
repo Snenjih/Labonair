@@ -1,10 +1,10 @@
 # Security model
 
-This document records current trust boundaries, controls, and known gaps in the repository. It is not a claim that Labonair is a sandbox or has undergone an independent security audit. MCP tool names and limits are documented in [automation.md](automation.md).
+This document records current trust boundaries, controls, and known gaps in the repository. It is not a claim that Labonair is a sandbox or has undergone an independent security audit.
 
 ## Scope and trust boundaries
 
-Sensitive assets include stored credentials and API keys, private-key material and paths, the MCP bearer token, host and session metadata, local files, terminal input and output, and remote sessions and transfers.
+Sensitive assets include stored credentials and API keys, private-key material and paths, host and session metadata, local files, terminal input and output, and remote sessions and transfers.
 
 ## User scripting
 
@@ -12,29 +12,15 @@ User `init.lua` is trusted code. Luau runs on a dedicated thread with the safe l
 
 | Component | Trust boundary |
 |---|---|
-| User | Chooses hosts and actions, and grants or revokes access to individual terminal tabs. |
+| User | Chooses hosts and actions. |
 | Labonair app | Trusted local process that owns UI state and composes capability services. |
-| MCP client or agent | Untrusted until authenticated and explicitly granted a tab. |
-| MCP bridge | Local Streamable HTTP adapter; bearer token and tab grants gate access. It is not a sandbox. |
 | Session host | Local daemon reached through a Unix socket; same-OS-user boundary. |
 | SSH/SFTP server | External system reached through the saved-host and transport contracts. |
 | Secret stores | Sensitive sources; values should be read only by the authentication path that needs them. |
 
-Security ownership follows the capability boundaries: `labonair-mcp-core` owns MCP contracts and preferences, `labonair-mcp-server` owns the HTTP server and grants, and `labonair-shell` composes terminal and SSH access. `labonair-hosts` owns host policy; `labonair-credentials` owns credential metadata; `labonair-secrets` owns local secret values; SSH and SFTP modules own their transports. See the [capability matrix](modules.md).
+Security ownership follows the capability boundaries: `labonair-shell` composes terminal and SSH access. `labonair-hosts` owns host policy; `labonair-credentials` owns credential metadata; `labonair-secrets` owns local secret values; SSH and SFTP modules own their transports. See the [capability matrix](modules.md).
 
-Processes running as the same OS user can generally access the app data directory and should be treated as within the trusted local boundary. Local and remote terminal grants carry the authority of the corresponding shell account.
-
-## MCP bridge
-
-The bridge is disabled by default. When enabled, it listens on `127.0.0.1` (default port `47823`) and requires an `Authorization: Bearer …` header on every request. A random 256-bit token is generated on first enable and stored through `labonair-secrets`, outside SQLite. The listener does not expose a remote network endpoint or provide TLS; a local client that obtains the token can use the bridge.
-
-Access is granted per terminal tab. The bridge supports listing granted sessions, sending commands and raw keystrokes, reading new live output, opening a visible SSH tab to a saved host, and closing a granted tab. `run_command` and `send_keys` write to the real visible PTY. A grant does not ask for confirmation before each command. `close_tab` closes the granted tab without an unsaved-changes prompt. `run_command` and `read_output` return terminal output, so a command can expose data readable by that shell. Do not send passwords, API keys, or other secrets through commands or keystrokes.
-
-For SSH tabs, grants and `open_tab` reject hosts with `block_agent_access` enabled. `open_tab` also requires a saved host and non-interactive stored authentication. The host policy is re-read before `run_command`, `read_output`, and `send_keys`; `close_tab` checks the grant but does not re-read the host flag. A missing host row, poisoned database lock, or failed query denies SSH access. Blocking access revokes existing grants. Disabling the bridge stops the listener and clears grants. Automatic revocation is optional and defaults to off (`autoRevokeMinutes = 0`).
-
-**Sensitive activity data:** MCP action events include the command text or raw keystroke data in their `detail` field. The bridge does not provide a secret-safe channel for shell input or output. Consumers must not persist or display these values as though they were redacted.
-
-See [automation.md](automation.md) for tool behavior and limits. The current source includes preference and OSC 133 parser tests, but no MCP server-level tests were found for bearer authentication, grants, host-policy rechecks, or terminal-action integration.
+Processes running as the same OS user can generally access the app data directory and should be treated as within the trusted local boundary.
 
 ## Program notifications
 
@@ -44,7 +30,7 @@ Any program in a terminal, including one on a remote SSH server or text merely p
 
 The public event vocabulary and bounded subscriber queues are owned by `labonair-automation-core` ([ADR 0011](adr/0011-automation-control.md)). Event payloads use an allow-listed typed contract; clipboard contents, credentials, secret values, and agent resume command lines are not event fields. Event consumers can be slow or disconnected: producers use nonblocking publication and bounded queues, and dropped events are reported with `events.lagged`. Any future control-socket or Lua consumer must preserve these payload restrictions and cannot turn an event subscription into a method for reading another pane's resume command.
 
-**Command dispatcher ([ADR 0005](adr/0005-commands.md)).** Control socket, CLI and Lua calls run as `Actor::Automation`. The dispatcher loads a fresh `HostAccess` snapshot for every such call and denies it when the snapshot cannot be read, a host row is missing or `block_agent_access` is set, for every SSH host affected by the resolved target and its declared `HostReach`, and every `HostId`/`HostIds` argument; it resolves the target and reach again before the handler and refuses any newly reached host. List commands omit `cwd`, `processTitle` and host ids for blocked or unknown hosts. Target-resolution errors do not reveal hidden terminal process titles or working-directory names. No command accepts or returns passwords, passphrases, tokens or other credentials, and `block_agent_access`, `general.controlSocket` and the MCP settings and grants have no command. `confirmation_required` and `force` protect against accidents only; the trust boundary stays the same OS user (ADR 0011). MCP grants stay in the MCP bridge.
+**Command dispatcher ([ADR 0005](adr/0005-commands.md)).** Control socket, CLI and Lua calls run as `Actor::Automation`. The dispatcher loads a fresh `HostAccess` snapshot for every such call and denies it when the snapshot cannot be read, a host row is missing or `block_agent_access` is set, for every SSH host affected by the resolved target and its declared `HostReach`, and every `HostId`/`HostIds` argument; it resolves the target and reach again before the handler and refuses any newly reached host. List commands omit `cwd`, `processTitle` and host ids for blocked or unknown hosts. Target-resolution errors do not reveal hidden terminal process titles or working-directory names. No command accepts or returns passwords, passphrases, tokens or other credentials, and `block_agent_access` and `general.controlSocket` have no command. `confirmation_required` and `force` protect against accidents only; the trust boundary stays the same OS user (ADR 0011).
 
 OSC 7577 tokens are generated per local PTY and appear only in its initial process environment. They are never serialized, logged, recorded, or forwarded to SSH. Authenticated session-host reports are stored as owner-only files using atomic replacement; accepted command arguments travel only through the dedicated local host control message, never through `SessionEvent`, `BusEvent`, or the public automation catalog. Resume launch remains deferred under [ADR 0013](adr/0013-program-resume-reports.md); the trust evaluator is not execution authorization.
 
@@ -54,7 +40,7 @@ The agent-skill installer writes only `SKILL.md` beneath Claude Code or Codex sk
 
 ## Credentials and local data
 
-SSH credential metadata and host records are stored separately from secret values. `labonair-secrets` stores passwords, passphrases, and the MCP token in the app data directory:
+SSH credential metadata and host records are stored separately from secret values. `labonair-secrets` stores passwords and passphrases in the app data directory:
 
 - By default, values are written to `secrets.json` as plain JSON. On Unix, files written by the store use mode `0600`.
 - Optional at-rest encryption writes `secrets.enc` using AES-256-GCM. The app generates `enc_key.bin` and stores it alongside the data; on Unix the key file also uses mode `0600`. There is no master password or separate user-held encryption key.
@@ -88,7 +74,7 @@ SSH host-key prompts and transfer conflict decisions are tied to the owning conn
 ## Port forwards and jump routes
 
 - Binding a forward to a non-loopback address (public bind) requires explicit confirmation while `forwardsConfirmPublicBind` is on (default).
-- Forward creation is not exposed to AI tools or the MCP bridge; `block_agent_access` hosts are unaffected.
+- Forward creation is not exposed to AI tools; `block_agent_access` hosts are unaffected.
 - Prompt answers (passwords, passphrases, host-key trust) and stored hop secrets are never logged and never stored in `ForwardInfo`, forward JSON or the daemon cache. Prompts expire after 300 s.
 - The in-process e2e test `crates/ssh-transport/tests/forwards_e2e.rs` redirects `HOME` to a temp directory and never touches the real `~/.ssh`.
 
@@ -103,4 +89,4 @@ There is no general Workspace Trust or Restricted Mode today. Project settings a
 
 ## Security-sensitive changes
 
-Changes to MCP authorization, secret handling, remote authentication, session-host IPC, or project trust should update this document and include both allowed and denied cases at the owning contract boundary. In particular, MCP server authentication and grant-policy integration tests remain an open gap.
+Changes to secret handling, remote authentication, session-host IPC, or project trust should update this document and include both allowed and denied cases at the owning contract boundary.

@@ -2,7 +2,7 @@
 
 Non-obvious API behavior, constraints and fixed-bug lessons, grouped by topic. Entries describe the code as of when they were recorded; where a symbol was later renamed, the current code and normative docs win. Add new findings under the matching heading.
 
-Index: [GPUI](#gpui) · [Terminal and alacritty_terminal](#terminal-and-alacritty_terminal) · [Editor and Vim](#editor-and-vim) · [Settings and keymap](#settings-and-keymap) · [Composition and ownership](#composition-and-ownership) · [SSH, SFTP, transfers, MCP](#ssh-sftp-transfers-mcp) · [Build, test, toolchain](#build-test-toolchain) · [Native launch and screenshots](#native-launch-and-screenshots)
+Index: [GPUI](#gpui) · [Terminal and alacritty_terminal](#terminal-and-alacritty_terminal) · [Editor and Vim](#editor-and-vim) · [Settings and keymap](#settings-and-keymap) · [Composition and ownership](#composition-and-ownership) · [SSH, SFTP, transfers](#ssh-sftp-transfers) · [Build, test, toolchain](#build-test-toolchain) · [Native launch and screenshots](#native-launch-and-screenshots)
 
 ## GPUI
 
@@ -48,7 +48,7 @@ Index: [GPUI](#gpui) · [Terminal and alacritty_terminal](#terminal-and-alacritt
 
 - **Keep project-settings loading out of render.** Project settings sync from the typed `WorkspaceTransition` boundary and the explicit refresh command only; rejected-key notifications are deduplicated there. The pure `WorkspaceContext` owns transition mutation and no-op detection.
 - **Project settings are keyed by explicit workspace identity**, never by the active terminal cwd.
-- **Removed areas stay removed.** The `mcp` and `personalization` wire types and the pre-v2 settings migrator were deleted with ADR 0014; never add them back to `SettingsContent` or the schema. Removed fields (e.g. `notify_on_errors`) are ignored on deserialize and reported as unknown-key warnings.
+- **Removed areas stay removed.** The `personalization` wire type and the pre-v2 settings migrator were deleted with ADR 0014; never add them back to `SettingsContent` or the schema. Removed fields (e.g. `notify_on_errors`) are ignored on deserialize and reported as unknown-key warnings.
 - **Settings navigation:** removing `Themes`/`Hosts`/`Shortcuts` from `AREAS` also required removing their panes, registry rows and deep-link tests; later the Hosts page returned as a full Settings page (see ADR 0003).
 - **`OpenShortcuts` compatibility:** the old `settings::OpenShortcuts` action name maps to `OpenKeymapJson`, preserving old user keymap files without a second Shortcuts surface.
 - **Command metadata is shared.** `labonair-commands-core` holds the UI-free identity, descriptor, argument and error types. `labonair-commands::Commands` owns each descriptor and handler and resolves built-in and runtime names with `descriptor_by_name`; owner crates define open `CommandId` values next to their commands. `CommandId` and `CommandSubmenu` are string newtypes; constant patterns on them are not exhaustive, so always add `_`. Keymap core must not depend on GPUI (`KeybindDisplay` stays in the palette crate). The workspace empty-state hint shows the registered Command Palette binding (`⌘P`).
@@ -60,18 +60,15 @@ Index: [GPUI](#gpui) · [Terminal and alacritty_terminal](#terminal-and-alacritt
 - **Host contracts instead of owner entities.** `Workspace`/`TerminalView` hold `labonair_background_host::BackgroundHost` (layer callback plus a `BackgroundPulse` entity the background crate bumps on store notify), `LayerScope` lives in that leaf crate and is re-exported by `labonair-background`. Explorer holds `labonair_explorer_host::ExplorerHost` (four callbacks) and the composition root calls `ExplorerView::notify_active_file_changed` from the workspace observer; `DraggedPaths`, `quote_paths`, `shell_quote`, `is_previewable`, `PREVIEW_EXTENSIONS` live in `labonair-explorer-host`.
 - **Persistence moves with UI state.** A capability's store and its persistence module belong to the same crate (`labonair-background` took both); a split owner keeps the old facade alive.
 - **Share one `SecretsState`.** `AppInner.secrets` is an `Arc<SecretsState>`; a second instance would split the cache and give inconsistent reads. `labonair-persistence::Database` is `Clone` (`Arc<Mutex<_>>`), so panels receive the handle directly. `AppInner::snippet_run` is an `Arc` so the injected SSH executor and cancellation share one run registry.
-- **Hosts UI callback.** `HostEventHandler` preserves MCP grant revocation when a host is blocked (`HostEvent::AgentAccessBlocked`) without giving the UI crate the broad application facade.
 - **One error surface.** Operation errors go to the statusbar notification registry (structured, neutral summary, expandable details, source id, dedupe key). Immediate-decision prompts stay modal: transfer conflict/file error, SFTP permission validation, editor external-change. `labonair-notifications-core` is UI-free; `labonair-notifications` adapts it and owns the statusbar item and dropdown (history, read state, unread badge from read state). Status items consumed by `labonair-panel` must not depend back on notifications; constructing entities in that module needs `gpui::AppContext` imported.
 - **Registration signatures.** Metadata-only command composition passes `None` for owner entities that only exist at runtime (Hosts, Workspace); name complex callback types (`OpenRawHandler`) to satisfy `clippy::type_complexity`; workspace-owned commands have no shell fallback in the metadata-only registry.
 - **Transfers wire format.** `TransferStatus` needs `#[serde(rename_all = "snake_case")]`; without it worker payloads like `"status": "running"` fail to decode even though everything compiles (regression test in `labonair-transfers`).
 
-## SSH, SFTP, transfers, MCP
+## SSH, SFTP, transfers
 
 - **SFTP must not own host authentication.** SSH creates the authenticated session; SFTP receives an opaque `SftpSessionHandle` (`SftpSessionService` / `SftpBrowserService`) and exposes only remote filesystem operations.
 - **Close SSH when SFTP subsystem setup fails**, otherwise the authenticated session stays registered; normal tab retirement closes the SFTP handle before disconnecting SSH.
 - **Snippet execution:** local runs use `labonair_snippets::exec` (`LocalRunRegistry`, `LocalRunEvent`); SSH runs go through the `SshCommandExecutor` trait with `SnippetRunEvent`s.
-- **MCP command capture:** SSH broadcast receivers and the injected local terminal receiver have different error types; convert to `String` at the MCP adapter boundary so both flow as `Result<Vec<u8>, String>`.
-- **`labonair-mcp-server` declares `rusqlite` directly** (it uses `rusqlite::params!`).
 - **Host and credential secrets** are resolved at the composition boundary; the `Host` read model must never contain secrets (store test enforces it).
 
 - **SSH sessions cannot rely on `env` channel requests for `COLORTERM`.** `sshd` only accepts variables listed in `AcceptEnv`, so `COLORTERM=truecolor` is exported by the bootstrap script typed into the remote shell (`ssh-transport/src/shell_integration.rs`) while `TERM=xterm-256color` travels in the PTY request. Programs started before the bootstrap runs (e.g. a remote `ForceCommand`) may not see `COLORTERM`.

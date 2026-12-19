@@ -20,7 +20,7 @@ A host's jump host can itself have a jump host, and users need local, remote and
 8. **Ownership.** `labonair-forwards` is GPUI-free (quick-spec parser for `-L` / `-R` / `-D`, validation, saved-forward codec, command metadata and submenu builders); `labonair-forwards-ui` owns the view, statusbar item, popover, editor and prompt dialog. `labonair-hosts` only stores the column.
 9. **Surfaces.** The statusbar item `forwards` (right side, order 15) is shown only while a forward exists. The palette offers `Port Forwards: New…`, `Start Saved…`, `Stop…`, `Stop All`, `Manage`, `Jump Hosts: Edit Route…` and `Open SSH via…` (a one-off route override, not persisted). Routes are shown in the tab title, tab hover, loading screen and hosts list (`HostView::route_labels`); jump hosts have no statusbar item or menu of their own. Failures and prompts use the Notifications registry.
 10. **Settings** (`connections` group, flat keys): `forwardsDefaultListenHost` (`127.0.0.1`), `forwardsAutoReconnect` (`true`), `forwardsConfirmPublicBind` (`true`; a non-loopback bind asks for confirmation).
-11. **Security.** Forward commands use the Universal Command Registry and host-access policy for same-user automation. Consumers decide separately whether to expose them to AI or MCP tools. Secrets never enter `ForwardInfo`, logs or persisted forward JSON.
+11. **Security.** Forward commands use the Universal Command Registry and host-access policy for same-user automation. Consumers decide separately whether to expose them to AI tools. Secrets never enter `ForwardInfo`, logs or persisted forward JSON.
 
 ## Consequences
 

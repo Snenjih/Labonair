@@ -9,13 +9,13 @@ name = "labonair_sftp_ssh"
 path = "src/lib.rs"
 
 [dependencies]
+tracing = { workspace = true }
 labonair-errors = { path = "../errors" }
 labonair-events = { path = "../events" }
 labonair-sftp = { path = "../sftp" }
 labonair-ssh = { path = "../ssh" }
 labonair-ssh-transport = { path = "../ssh-transport" }
 labonair-util = { path = "../util" }
-log = "0.4"
 russh-sftp = { workspace = true }
 serde_json = { workspace = true }
 tokio = { workspace = true }

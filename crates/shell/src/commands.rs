@@ -137,18 +137,6 @@ mod tests {
             "controlSocket",
             "Keep the persisted camel-case command-socket setting guarded.",
         ),
-        (
-            "bridgeEnabled",
-            "MCP bridge access is a user-controlled security boundary.",
-        ),
-        (
-            "bridge_token",
-            "MCP bridge tokens are secret authentication material.",
-        ),
-        (
-            "mcp*Grant*",
-            "MCP grants control which external agents can access capabilities.",
-        ),
     ];
 
     const DESTRUCTIVE_EXCEPTIONS: &[(&str, &str)] = &[
@@ -200,13 +188,9 @@ mod tests {
 
     fn has_policy_switch_name(name: &str) -> bool {
         let normalized = normalize_name(name);
-        POLICY_SWITCHES.iter().any(|(field, _)| {
-            if *field == "mcp*Grant*" {
-                normalized.contains("mcp") && normalized.contains("grant")
-            } else {
-                normalized.contains(&normalize_name(field))
-            }
-        })
+        POLICY_SWITCHES
+            .iter()
+            .any(|(field, _)| normalized.contains(&normalize_name(field)))
     }
 
     fn result_property_names<'a>(schema: &'a Value, names: &mut Vec<&'a str>) {
@@ -299,7 +283,6 @@ mod tests {
         assert!(nested_properties.iter().any(|name| has_secret_name(name)));
         assert!(has_policy_switch_name("blockAgentAccess"));
         assert!(has_policy_switch_name("settings::ControlSocket"));
-        assert!(has_policy_switch_name("mcp::GrantToolAccess"));
 
         for (field, reason) in SECRET_FIELDS {
             assert!(!field.is_empty() && !reason.trim().is_empty());

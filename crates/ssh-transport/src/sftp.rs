@@ -157,7 +157,7 @@ fn write_stamp(temp_path: &std::path::Path, stamp: Option<EditStamp>) {
         None => std::fs::remove_file(&path),
     };
     if let Err(e) = result {
-        log::warn!("[sftp] could not update remote-edit stamp: {e}");
+        tracing::warn!("[sftp] could not update remote-edit stamp: {e}");
     }
 }
 

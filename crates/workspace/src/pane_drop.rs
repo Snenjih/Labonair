@@ -742,7 +742,6 @@ impl Workspace {
     /// Drop the tab whose last pane moved away, without retiring any pane
     /// (they live on in the target tab).
     fn remove_emptied_tab(&mut self, tab: u64, cx: &mut Context<Self>) {
-        self.revoke_tab_grant(tab, cx);
         self.layouts.remove(&tab);
         self.pane_icon_recency.remove(&tab);
         self.zoom.clear(tab);

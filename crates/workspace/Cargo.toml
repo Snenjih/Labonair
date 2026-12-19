@@ -48,7 +48,6 @@ labonair-sftp-ui = { path = "../sftp-ui" }
 labonair-transfers = { path = "../transfers" }
 labonair-settings = { path = "../settings" }
 labonair-settings-json = { path = "../settings-json" }
-labonair-mcp-core = { path = "../mcp-core" }
 labonair-workspace-storage = { path = "../workspace-storage" }
 labonair-util = { path = "../util" }
 labonair-layout = { path = "../layout" }

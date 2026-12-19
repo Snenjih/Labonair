@@ -279,7 +279,7 @@ impl SshEventReceiver for SshEventReceiverAdapter {
                         }
                     }
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
-                        log::warn!("SSH event source lagged; resyncing ({skipped} events)");
+                        tracing::warn!("SSH event source lagged; resyncing ({skipped} events)");
                     }
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => return None,
                 }

@@ -3,7 +3,7 @@
 
 //! Sessions hosted outside this process (the detached session host).
 //!
-//! Remote git, snippet runs and the MCP bridge read the in-process session map
+//! Remote git and snippet runs read the in-process session map
 //! directly, which cannot see a session the daemon owns. They ask this module
 //! first and fall back to their in-process path when it answers `None`. The
 //! composition root hands the router to the [`SshState`] those consumers
@@ -43,22 +43,4 @@ pub async fn try_exec(
         .exec(SshSessionId::new(session_id), command, stdin)
         .await;
     Some(result.map(|out| (out.stdout, out.stderr, out.exit_code)))
-}
-
-/// Live PTY output of a hosted session (the MCP `agent_tap`).
-pub fn agent_tap(
-    state: &SshState,
-    session_id: &str,
-) -> Option<tokio::sync::broadcast::Receiver<String>> {
-    state.hosted_for(session_id)?.agent_tap(session_id)
-}
-
-/// Type `data` into a hosted session's PTY; `None` when it is not hosted.
-pub async fn try_write(
-    state: &SshState,
-    session_id: &str,
-    data: String,
-) -> Option<Result<(), String>> {
-    let access = state.hosted_for(session_id)?;
-    Some(access.write_pty(SshSessionId::new(session_id), data).await)
 }

@@ -27,7 +27,7 @@ use gpui::{
 use labonair_commands::DecisionSender;
 use labonair_credentials::{self, Credential};
 use labonair_forwards::{parse_saved, serialize_saved, HostForwards, SavedForward};
-use labonair_hosts::store::{HostCreateRequest, HostEventHandler, HostUpdateRequest};
+use labonair_hosts::store::{HostCreateRequest, HostUpdateRequest};
 use labonair_hosts::{store as host_store, Group, Host, HostPickerRow, ReorderItem};
 use labonair_persistence::Database;
 use labonair_secrets::SecretsState;
@@ -548,7 +548,6 @@ pub struct HostManagerServices {
     pub database: Database,
     pub secrets: std::sync::Arc<SecretsState>,
     pub data_dir: std::path::PathBuf,
-    pub host_event_handler: Option<std::sync::Arc<HostEventHandler<'static>>>,
     pub ssh_tester: std::sync::Arc<dyn SshConnectionTester>,
     pub ssh_config: std::sync::Arc<dyn SshConfigService>,
 }
@@ -557,7 +556,6 @@ pub struct HostManagerView {
     database: Database,
     secrets: std::sync::Arc<SecretsState>,
     data_dir: std::path::PathBuf,
-    host_event_handler: Option<std::sync::Arc<HostEventHandler<'static>>>,
     ssh_tester: std::sync::Arc<dyn SshConnectionTester>,
     ssh_config: std::sync::Arc<dyn SshConfigService>,
     tokio: TokioHandle,
@@ -650,7 +648,6 @@ impl HostManagerView {
             database,
             secrets,
             data_dir,
-            host_event_handler,
             ssh_tester,
             ssh_config,
         } = services;
@@ -669,7 +666,6 @@ impl HostManagerView {
             database,
             secrets,
             data_dir,
-            host_event_handler,
             ssh_tester,
             ssh_config,
             tokio,
@@ -743,7 +739,6 @@ impl HostManagerView {
             database: Database(std::sync::Arc::new(std::sync::Mutex::new(connection))),
             secrets: std::sync::Arc::new(SecretsState::new(data_dir.clone())),
             data_dir,
-            host_event_handler: None,
             ssh_tester,
             ssh_config,
         };
@@ -1059,7 +1054,6 @@ impl HostManagerView {
         self.save_state = SaveState::Saving;
         let database = self.database.clone();
         let secrets = self.secrets.clone();
-        let host_event_handler = self.host_event_handler.clone();
         let icon = Some(form.icon.clone().unwrap_or_default());
         let snippet_id = Some(form.snippet_id.clone().unwrap_or_default());
         let snippet_mode = Some(form.snippet_mode.clone());
@@ -1153,14 +1147,9 @@ impl HostManagerView {
                         icon: create_request.icon.clone(),
                         block_agent_access: create_request.block_agent_access,
                     };
-                    host_store::hosts_update(
-                        &database,
-                        &secrets,
-                        request,
-                        host_event_handler.as_deref(),
-                    )
-                    .await
-                    .map(|host| host.id)
+                    host_store::hosts_update(&database, &secrets, request)
+                        .await
+                        .map(|host| host.id)
                 }
                 None => host_store::hosts_create(&database, &secrets, create_request)
                     .await
@@ -1330,7 +1319,6 @@ impl HostManagerView {
                     icon: None,
                     block_agent_access: None,
                 },
-                None,
             )
             .await
         });
@@ -1408,7 +1396,6 @@ impl HostManagerView {
                     icon: None,
                     block_agent_access: None,
                 },
-                None,
             )
             .await
         });

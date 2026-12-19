@@ -28,7 +28,6 @@ mod explorer_service;
 #[cfg(any(debug_assertions, feature = "gallery"))]
 pub mod gallery;
 pub mod keymap_loader;
-mod local_terminal_access;
 pub mod menu;
 pub mod modals;
 mod onboarding;

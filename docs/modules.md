@@ -14,7 +14,7 @@ This prevents both mixed god-crates and forests of empty facade crates.
 
 ## 2. When to create a module or crate
 
-Create a **module** when a capability has its own user intent, lifecycle, state, or persistence (SSH, SFTP, transfers, themes, backgrounds, hosts, notifications, the MCP agent bridge). A visual primitive or one-line helper is not a module: reusable buttons, lists, badges, and other controls belong to `labonair-ui-kit`.
+Create a **module** when a capability has its own user intent, lifecycle, state, or persistence (SSH, SFTP, transfers, themes, backgrounds, hosts, notifications). A visual primitive or one-line helper is not a module: reusable buttons, lists, badges, and other controls belong to `labonair-ui-kit`.
 
 Split a module into **multiple crates** when at least one holds: core logic is testable without GPUI; UI and backend have different dependency needs; persistence is an independent boundary; several consumers need a stable contract; compilation isolation materially helps; a platform integration must be isolated. Do not split to mirror a theoretical layer. A new crate needs one responsibility, a current consumer or independent test boundary, and a public API that reduces coupling.
 
@@ -76,7 +76,7 @@ The authoritative index of product capabilities: one owner, one canonical crate,
 | Themes (color and icon) | Redesign | `labonair-theme`, `labonair-theme-ui` | `labonair-theme` (runtime + catalogs); `labonair-theme-ui` (settings→store policy, Settings link, palette handler) | none | Titlebar global menu → Themes / Icon Themes → palette submenu | No remote distribution. |
 | Updates | Keep / isolate | `labonair-updater` | `labonair-updater-ui` | release manifest, signed artifact verification, macOS installation | Settings/global menu update action | macOS install only. |
 | Onboarding | Redesign | `labonair-onboarding` | `labonair-onboarding` | per-installation progress file in the data dir; consumes `labonair-ssh` `SshConfigService` | First launch (workspace tab), then palette `Onboarding: Open` | See capability notes. |
-| AI | Keep | `labonair-ai` | none while the AI frontend is parked | provider/session persistence; MCP in `labonair-mcp-core` / `labonair-mcp-server` | AI panel / workspace context (frontend removed) | Backend retained; frontend parked. |
+| AI | Keep | `labonair-ai` | none while the AI frontend is parked | provider/session persistence | AI panel / workspace context (frontend removed) | Backend retained; frontend parked. |
 
 Command ids live in each capability owner's `command_ids` module (for example, `labonair-editor::command_ids`, `labonair-workspace::command_ids`, and `labonair-terminal::command_ids`) and use that owner's `namespace::PascalCase` namespace ([ADR 0005](adr/0005-commands.md)). `CommandId` is an open value in `labonair-commands-core`; the registry contract is described in [`registries.md`](registries.md).
 

@@ -149,7 +149,6 @@ fn spawn_reader(
 ) {
     let shutdown: Arc<AtomicBool> = session.shutdown.clone();
     let disconnect_reason_slot: Arc<Mutex<Option<String>>> = session.disconnect_reason.clone();
-    let agent_tap = session.agent_tap.clone();
     tokio::spawn(async move {
         // Carry buffer for incomplete multi-byte UTF-8 sequences. When a read ends
         // in the middle of a multi-byte character (e.g. a 3-byte box-drawing glyph
@@ -227,7 +226,6 @@ fn spawn_reader(
                     pending_output.len() >= SSH_BATCH_BYTES || last_flush.elapsed() >= SSH_BATCH_MS;
                 if should_flush {
                     let chunk = std::mem::take(&mut pending_output);
-                    let _ = agent_tap.send(chunk.clone());
                     if !send_ssh_output(&on_event, chunk) {
                         break 'reader; // the receiver closed the channel — not a real disconnect
                     }
@@ -240,7 +238,6 @@ fn spawn_reader(
         // bytes are lost when the connection closes mid-stream. If the channel is
         // already closed this is a harmless no-op (ignored return value).
         if !pending_output.is_empty() {
-            let _ = agent_tap.send(pending_output.clone());
             send_ssh_output(&on_event, pending_output);
         }
 
@@ -318,7 +315,7 @@ fn send_ssh_output(channel: &EventChannel<SshPtyEvent>, data: String) -> bool {
     match channel.send(SshPtyEvent::Data { data }) {
         Ok(()) => true,
         Err(e) => {
-            log::debug!("ssh pty channel closed, ending reader thread: {e}");
+            tracing::debug!("ssh pty channel closed, ending reader thread: {e}");
             false
         }
     }

@@ -68,7 +68,7 @@ Structure checks: bundle dir, executable, Info.plist (present, lints, version su
 | macOS Apple Silicon | `Labonair_<version>_arm64.dmg` | primary |
 | macOS Intel | none | not supported |
 | macOS | `Labonair_<version>_<arch>.app.tar.gz`, `latest.json` | update payload and manifest |
-| Linux | none | builds from source (`cargo build --release -p labonair`; needs Vulkan loader, `libxkbcommon`, wayland/xcb, `fontconfig`, openssl dev libs); no packaging, no updater. Candidate formats AppImage/Flatpak behind a future `scripts/package-<os>.sh`. |
+| Linux | none | builds from source (`cargo build --release -p labonair`; needs Vulkan loader, `libxkbcommon`, wayland/xcb, `fontconfig`); no packaging, no updater. Candidate formats AppImage/Flatpak behind a future `scripts/package-<os>.sh`. |
 | Windows | none | out of scope |
 
 Limitations vs. the original Tauri app: no in-app web/URL preview (GPUI cannot embed a WebView; markdown rendering and open-in-system-browser instead); no Windows; auto-update macOS only.

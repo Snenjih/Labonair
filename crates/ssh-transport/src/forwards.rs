@@ -97,17 +97,17 @@ impl RemoteForwardDispatch {
     /// closes the channel.
     pub(crate) fn serve(&self, addr: &str, port: u32, mut stream: BoxedDuplexStream) {
         let Some(t) = self.lookup(addr, port) else {
-            return log::debug!("remote forward: no target for {addr}:{port}");
+            return tracing::debug!("remote forward: no target for {addr}:{port}");
         };
         tokio::spawn(async move {
             let connect = TcpStream::connect((t.host.as_str(), t.port));
             let mut tcp = match tokio::time::timeout(LOCAL_CONNECT_TIMEOUT, connect).await {
                 Ok(Ok(s)) => s,
                 Ok(Err(e)) => {
-                    return log::debug!("remote forward: connect {}:{}: {e}", t.host, t.port)
+                    return tracing::debug!("remote forward: connect {}:{}: {e}", t.host, t.port)
                 }
                 Err(_) => {
-                    return log::debug!("remote forward: connect {}:{} timed out", t.host, t.port)
+                    return tracing::debug!("remote forward: dial {}:{} timed out", t.host, t.port)
                 }
             };
             t.counters.connections.fetch_add(1, Ordering::Relaxed);
@@ -851,20 +851,20 @@ async fn bridge(
         Some(t) => t,
         None => match tokio::time::timeout(SESSION_WAIT, socks5_handshake(&mut tcp)).await {
             Ok(Ok(t)) => t,
-            Ok(Err(e)) => return log::debug!("forward: SOCKS5 handshake failed: {e}"),
-            Err(_) => return log::debug!("forward: SOCKS5 handshake timed out"),
+            Ok(Err(e)) => return tracing::debug!("forward: SOCKS5 handshake failed: {e}"),
+            Err(_) => return tracing::debug!("forward: SOCKS5 handshake timed out"),
         },
     };
     let Some(session) = current_session(rx).await else {
         if socks {
             let _ = tcp.write_all(&socks_reply(0x01)).await;
         }
-        return log::debug!("forward: no session for {host}:{port}");
+        return tracing::debug!("forward: no session for {host}:{port}");
     };
     let mut remote = match session.open_direct_tcpip(&host, port).await {
         Ok(s) => s,
         Err(e) => {
-            log::debug!("forward: open {host}:{port} failed: {e}");
+            tracing::debug!("forward: open {host}:{port} failed: {e}");
             if socks {
                 let _ = tcp.write_all(&socks_reply(socks_open_reply(&e))).await;
             }
@@ -880,7 +880,7 @@ async fn bridge(
             counters.bytes_out.fetch_add(out, Ordering::Relaxed);
             counters.bytes_in.fetch_add(back, Ordering::Relaxed);
         }
-        Err(e) => log::debug!("forward: connection closed: {e}"),
+        Err(e) => tracing::debug!("forward: connection closed: {e}"),
     }
 }
 
@@ -1034,7 +1034,7 @@ async fn run_forward(
                                 tokio::select! { _ = work => {}, _ = cancel.cancelled() => {} }
                             });
                         }
-                        Err(e) => { log::debug!("forward: accept failed: {e}"); break; }
+                        Err(e) => { tracing::debug!("forward: accept failed: {e}"); break; }
                     }
                 }
             }

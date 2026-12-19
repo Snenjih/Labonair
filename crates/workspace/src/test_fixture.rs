@@ -19,7 +19,6 @@ use std::time::{Duration, Instant};
 use gpui::{AppContext, Entity, TestAppContext, VisualTestContext, WindowAppearance};
 use labonair_git::*;
 use labonair_hosts_ui::HostManagerView;
-use labonair_mcp_core as mcp;
 use labonair_sftp as sftp;
 use labonair_ssh::{self as ssh, LabonairError};
 use labonair_terminal_host::server::{ExitReason, Server, ServerConfig, ServerHandle};
@@ -80,40 +79,9 @@ impl ssh::SshEventReceiver for Silent {
     }
 }
 
-impl mcp::McpEventReceiver for Silent {
-    fn recv<'a>(&'a mut self) -> mcp::BoxFuture<'a, Option<mcp::McpEvent>> {
-        Box::pin(std::future::pending())
-    }
-}
-
 impl ssh::SshEventSource for Inert {
     fn subscribe(&self) -> Box<dyn ssh::SshEventReceiver> {
         Box::new(Silent)
-    }
-}
-
-impl mcp::McpEventSource for Inert {
-    fn subscribe(&self) -> Box<dyn mcp::McpEventReceiver> {
-        Box::new(Silent)
-    }
-}
-
-impl mcp::McpSessionAccessService for Inert {
-    fn set_session_grant(
-        &self,
-        _: mcp::SessionGrantRequest,
-    ) -> mcp::BoxFuture<'_, Result<(), String>> {
-        Box::pin(async { Ok(()) })
-    }
-}
-
-impl mcp::McpTabOperationService for Inert {
-    fn respond_tab_operation(
-        &self,
-        _: String,
-        _: mcp::TabOpResult,
-    ) -> mcp::BoxFuture<'_, Result<(), String>> {
-        Box::pin(async { Ok(()) })
     }
 }
 
@@ -743,7 +711,7 @@ impl Fixture {
         });
         let remote_files = Arc::new(FakeRemoteFiles::default());
 
-        let (theme, hosts, agent_access, background) = cx.update(|cx| {
+        let (theme, hosts, background) = cx.update(|cx| {
             labonair_notifications::init(cx);
             let theme = cx.new(|_| crate::theme::ThemeStore::new(WindowAppearance::Dark));
             let hosts = cx.new(|cx| {
@@ -756,11 +724,9 @@ impl Fixture {
                     cx,
                 )
             });
-            let agent_access = cx
-                .new(|_| crate::agent_access::AgentAccessStore::new(inert.clone(), handle.clone()));
             let pulse = cx.new(|_| labonair_background_host::BackgroundPulse);
             let background = labonair_background_host::BackgroundHost::new(pulse, |_, _| None);
-            (theme, hosts, agent_access, background)
+            (theme, hosts, background)
         });
 
         let runtime = WorkspaceRuntime {
@@ -789,14 +755,10 @@ impl Fixture {
             git: inert.clone(),
             git_graph_service: inert.clone(),
             ssh_event_source: inert.clone(),
-            mcp_event_source: inert.clone(),
-            mcp_access: inert.clone(),
-            mcp_tab_operations: inert.clone(),
             transfer_service: inert.clone(),
         };
         let shared = WorkspaceShared {
             theme,
-            agent_access,
             host_view,
             hosts,
         };

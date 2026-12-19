@@ -13,7 +13,6 @@ use std::sync::{Arc, Mutex as StdMutex};
 use labonair_automation_core::EventHub;
 use labonair_control::ControlServerManager;
 use labonair_events::EventBus;
-use labonair_mcp_server::McpState;
 use labonair_persistence::Database;
 use labonair_secrets::SecretsState;
 use labonair_snippets_ssh::exec::SnippetRunState;
@@ -33,7 +32,6 @@ struct AppCompositionInner {
     prompts: PromptBroker,
     forwards: ForwardRegistry,
     snippet_run: Arc<SnippetRunState>,
-    mcp: McpState,
     transfer: TransferWorkerState,
     worker_rx: StdMutex<Option<tokio::sync::mpsc::Receiver<WorkerMessage>>>,
 }
@@ -87,10 +85,6 @@ impl AppComposition {
     pub fn snippet_run(&self) -> &Arc<SnippetRunState> {
         &self.0.snippet_run
     }
-    /// MCP server state.
-    pub fn mcp(&self) -> &McpState {
-        &self.0.mcp
-    }
     /// Transfer worker channel + shared queue state.
     pub fn transfer(&self) -> &TransferWorkerState {
         &self.0.transfer
@@ -136,7 +130,6 @@ impl AppComposition {
             prompts: PromptBroker::default(),
             forwards,
             snippet_run: Arc::new(SnippetRunState::default()),
-            mcp: McpState::default(),
             transfer,
             worker_rx: StdMutex::new(Some(receiver)),
         })))
@@ -179,6 +172,5 @@ impl AppComposition {
                     .await;
             });
         }
-        labonair_mcp_server::spawn_auto_revoke_sweeper(self.0.events.clone(), self.0.mcp.clone());
     }
 }

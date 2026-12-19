@@ -703,12 +703,11 @@ where
             // `russh::keys::Error::KeyIsEncrypted` is only ever raised by the
             // OpenSSH-format and PKCS#5 ("-----BEGIN RSA PRIVATE
             // KEY-----" with a DEK-Info header) decoders — never by the
-            // PKCS#8 path, which is what `credential_generate_keypair`
-            // actually produces (`-----BEGIN ENCRYPTED PRIVATE KEY-----`).
+            // PKCS#8 path (`-----BEGIN ENCRYPTED PRIVATE KEY-----`).
             // Detect that format directly from the PEM header so a missing
-            // or wrong passphrase on one of this app's own generated keys
-            // still routes through the passphrase prompt instead of a
-            // generic auth-failed error.
+            // or wrong passphrase on an imported PKCS#8 key still routes
+            // through the passphrase prompt instead of a generic auth-failed
+            // error.
             let is_pkcs8_encrypted = pem.contains("-----BEGIN ENCRYPTED PRIVATE KEY-----");
             // Interactive hops: stored passphrase first, then up to 3 prompts.
             let mut pass = passphrase.map(str::to_string);
@@ -1389,7 +1388,6 @@ async fn ssh_connect_async(
         sftp: tokio::sync::OnceCell::new(),
         shutdown: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         disconnect_reason,
-        agent_tap: tokio::sync::broadcast::channel(256).0,
     });
     {
         let mut map = state.0.lock().map_err(|e| e.to_string())?;

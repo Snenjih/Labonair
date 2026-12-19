@@ -5,7 +5,7 @@
 //
 // Only a small whitelist of keys is read from here (see
 // `labonair-settings::project::PROJECT_SETTINGS_WHITELIST`); anything else
-// — credentials, the MCP bridge, keymaps, host entries, AI provider
+// — credentials, keymaps, host entries, AI provider
 // endpoints, … — is silently ignored, because this file travels with a
 // cloned repo and is never trusted the way your personal settings are.
 //
