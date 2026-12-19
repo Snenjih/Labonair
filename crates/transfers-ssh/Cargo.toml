@@ -15,7 +15,7 @@ labonair-filesystem = { path = "../filesystem" }
 labonair-ssh-transport = { path = "../ssh-transport" }
 labonair-transfers = { path = "../transfers" }
 labonair-util = { path = "../util" }
-russh = { version = "0.62.2", default-features = false, features = ["ring", "flate2", "rsa"] }
+russh = { version = "0.65.1", default-features = false, features = ["ring", "flate2", "rsa"] }
 russh-sftp = { workspace = true }
 tokio = { workspace = true }
 tokio-util = "0.7"

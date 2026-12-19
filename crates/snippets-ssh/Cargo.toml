@@ -11,7 +11,7 @@ path = "src/lib.rs"
 [dependencies]
 labonair-snippets = { path = "../snippets" }
 labonair-ssh-transport = { path = "../ssh-transport" }
-russh = { version = "0.62.2", default-features = false, features = ["ring", "flate2", "rsa"] }
+russh = { version = "0.65.1", default-features = false, features = ["ring", "flate2", "rsa"] }
 
 [lints]
 workspace = true
