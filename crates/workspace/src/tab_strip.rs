@@ -753,9 +753,11 @@ impl Workspace {
             .max_w(px(140.0))
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(move |this, ev: &MouseDownEvent, _window, cx| {
-                    this.open_spaces_menu(
+                cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                    this.open_space_picker(
                         Self::tab_bar_popup_anchor(ev.position, tab_bar_height, layout),
+                        crate::spaces_ui::SpacePickerMode::List,
+                        window,
                         cx,
                     );
                 }),
@@ -819,7 +821,7 @@ impl Workspace {
     ) {
         self.context_menu.open((id, anchor));
         self.close_new_tab_menu(cx);
-        self.close_spaces_menu(cx);
+        self.close_space_picker(cx);
     }
 
     /// Open the "+" new-tab dropdown at `anchor`.
@@ -831,19 +833,7 @@ impl Workspace {
         self.new_tab_menu.open(anchor);
         self.new_tab_submenu = None;
         self.close_tab_menu(cx);
-        self.close_spaces_menu(cx);
-    }
-
-    /// Open the Spaces popover at `anchor`.
-    pub(crate) fn open_spaces_menu(
-        &mut self,
-        anchor: gpui::Point<gpui::Pixels>,
-        cx: &mut Context<Self>,
-    ) {
-        self.spaces_menu.open(anchor);
-        self.refresh_parked_tabs(cx);
-        self.close_new_tab_menu(cx);
-        self.close_tab_menu(cx);
+        self.close_space_picker(cx);
     }
 
     /// The vertical tab list shown in the Tabs sidebar panel when
@@ -989,12 +979,12 @@ impl Workspace {
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|this, ev: &MouseDownEvent, window, cx| {
-                            this.new_space_menu.open(ev.position);
-                            this.new_space_search.update(cx, |input, cx| {
-                                input.set_value("", window, cx);
-                                input.focus(window, cx);
-                            });
-                            cx.notify();
+                            this.open_space_picker(
+                                ev.position,
+                                crate::spaces_ui::SpacePickerMode::New,
+                                window,
+                                cx,
+                            );
                         }),
                     ),
             )

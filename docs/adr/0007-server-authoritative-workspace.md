@@ -29,6 +29,7 @@ Spaces, tabs and pane layout must survive an app crash and be shared by several 
 16. **Other windows.** A window whose Space was deleted gets `SpaceNotFound`, shows one "Space was deleted" warning, closes that Space's tabs under [ADR 0008](0008-session-lifecycle-and-restore.md) and claims another Space as in decision 13. A Space that disappears from the catalog is removed from the local list and never re-added.
 17. **Local ids.** The shared id is the key. A local `SpaceId` is allocated once per shared id for the process lifetime from a monotonic counter and is never reassigned by catalog position or reused. `DEFAULT_SPACE_ID` is only the handle of the placeholder Space seeded at process start; the first claimed shared Space adopts it, and it can be closed. A catalog update never removes a locally created Space that is not yet persisted (`in_catalog == false`).
 18. **Move a tab between Spaces atomically.** The host moves a tab in one SQLite transaction: remove it from the caller's leased Space and add the same stored tab, including its scrollback references, to an existing destination Space. The source lease authorizes the operation; the destination may have other participants, who receive the destination change push. Both Spaces advance one revision and receive their own change-log entry. The requesting window then joins the destination. A tab with an unsaved editor buffer cannot move until it is saved.
+19. **Space display order.** The host stores a catalog position for every Space, independent of last-used recency. A client holding any Workspace lease may move a Space to a catalog position; the host compacts positions and broadcasts the ordered catalog. Startup Space selection continues to use last-used recency.
 
 ## Consequences
 
@@ -39,3 +40,4 @@ Spaces, tabs and pane layout must survive an app crash and be shared by several 
 - Leaving and the follow-up claim are two transactions; a crash between them leaves no lease, and the next start claims as usual.
 - A Space another window is viewing with a live lease can never be deleted from under it.
 - A tab move cannot leave the tab in both Spaces or in neither Space, even if the app disconnects after the host commits it.
+- Space display order is shared by clients and does not change startup recency.

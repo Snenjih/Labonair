@@ -33,7 +33,7 @@ use tokio::io::{AsyncRead, AsyncReadExt};
 
 /// Revision of the app <-> host API. Raise it for every change of a message,
 /// a wire type or their meaning; `scripts/lint-repo.py` enforces the review.
-pub const API_REVISION: u32 = 16;
+pub const API_REVISION: u32 = 17;
 
 /// Largest accepted frame payload. Bigger frames are a protocol error.
 pub const MAX_FRAME_LEN: usize = 32 * 1024 * 1024;
@@ -596,6 +596,13 @@ pub enum Message {
     },
     WorkspaceListSpaces {
         req_id: u64,
+    },
+    /// Move a Space in the shared catalog; the connection must hold any
+    /// Workspace lease. Answered with the ordered `WorkspaceSpaces` list.
+    WorkspaceReorderSpace {
+        req_id: u64,
+        space_id: SpaceId,
+        position: u32,
     },
     /// Read one Space's full snapshot without joining it: no lease needed,
     /// the Space's revision and participants stay unchanged and it is not

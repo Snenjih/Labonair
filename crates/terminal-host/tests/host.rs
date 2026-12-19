@@ -1925,6 +1925,43 @@ mod workspace {
         }
     }
 
+    #[tokio::test]
+    async fn space_reorder_is_persisted_and_broadcast_to_lease_holders() {
+        let host = Harness::start().await;
+        let mut a = host.client().await;
+        let mut b = host.client().await;
+        claim(&mut a, 1).await;
+        claim(&mut b, 2).await;
+
+        let before = spaces(&mut a, 3).await;
+        assert_eq!(before.len(), 2);
+        let first = before[0].id;
+        let second = before[1].id;
+        a.send(Message::WorkspaceReorderSpace {
+            req_id: 4,
+            space_id: first,
+            position: 1,
+        })
+        .await;
+        let reordered = match a
+            .wait_msg(|message| matches!(message, Message::WorkspaceSpaces { req_id: 4, .. }))
+            .await
+        {
+            Message::WorkspaceSpaces { spaces, .. } => spaces,
+            other => panic!("unexpected {other:?}"),
+        };
+        assert_eq!(
+            reordered.iter().map(|space| space.id).collect::<Vec<_>>(),
+            [second, first]
+        );
+        let pushed = catalog_push(&mut b, |spaces| {
+            spaces.iter().map(|space| space.id).collect::<Vec<_>>() == [second, first]
+        })
+        .await;
+        assert_eq!(pushed, reordered);
+        host.shutdown().await;
+    }
+
     async fn expect_error(client: &mut Client, kind: ErrorKind) {
         let message = client
             .wait_msg(|m| matches!(m, Message::Error { .. }))
