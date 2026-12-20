@@ -1075,7 +1075,6 @@ impl Theme {
                 pane: hex("#181818"),
                 pane_focused: hex("#181818"),
                 pane_border: hex("#2b2b2b"),
-                pane_border_focused: hex("#e6b450"),
                 tab_active: hex("#2b2b2b"),
                 hover: hex("#e6b4500d"),
                 pressed: hex("#e6b45026"),
