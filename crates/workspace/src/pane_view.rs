@@ -16,11 +16,12 @@ use std::time::Instant;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    canvas, div, px, AnyElement, AppContext, ClickEvent, Context, DragMoveEvent,
+    canvas, div, px, AnyElement, AppContext, ClickEvent, Context, DragMoveEvent, Hsla,
     InteractiveElement, IntoElement, MouseDownEvent, MouseMoveEvent, ParentElement, Pixels, Point,
     Render, SharedString, StatefulInteractiveElement, Styled, Window,
 };
 use labonair_settings::Settings as _;
+use labonair_theme::PaneHighlight;
 use labonair_ui_kit::{
     pane_bar, pane_frame, MotionExt, MotionLevel, Palette, PaneAction, PaneLayoutStyle, TabIcon,
 };
@@ -118,8 +119,15 @@ struct TreeCtx {
     multi: bool,
     /// `appearance.dimInactivePanes`: darken every pane but the active one.
     dim_inactive: bool,
-    /// `appearance.paneHighlightColor`: outline drawn around the active pane.
-    highlight: Option<gpui::Hsla>,
+    /// `appearance.paneHighlight*`: outline drawn around the active pane.
+    highlight: Option<PaneHighlight>,
+}
+
+/// The outline colour of the active pane, or `None` for no outline.
+fn outline_color(highlight: Option<PaneHighlight>, multi: bool, theme: Hsla) -> Option<Hsla> {
+    highlight
+        .filter(|h| multi || h.single)
+        .map(|h| h.color.unwrap_or(theme).opacity(h.opacity))
 }
 
 /// A flex child that takes `weight` of the free space (basis 0, no shrink).
@@ -656,7 +664,7 @@ impl Workspace {
             .pb(inset)
             .child(body);
 
-        let frame = pane_frame(("pane-frame", pane), c, ctx.style, focused, surface)
+        let frame = pane_frame(("pane-frame", pane), c, ctx.style, surface)
             .size_full()
             // Capture phase: editors and terminals handle (and stop) their own
             // clicks, so a bubble listener here never sees them.
@@ -692,7 +700,7 @@ impl Workspace {
             })
             // An overlay, not a border: the outline must not shift the content.
             .when_some(
-                ctx.highlight.filter(|_| ctx.multi && focused),
+                outline_color(ctx.highlight, ctx.multi, c.primary).filter(|_| focused),
                 |frame, color| {
                     let radius = if ctx.style.is_framed() {
                         c.radius.lg
@@ -729,6 +737,28 @@ mod tests {
     use super::*;
     use crate::command_test_support::{install, open_terminal, two_panes};
     use crate::test_fixture::Fixture;
+
+    #[test]
+    fn a_single_pane_is_outlined_only_on_request() {
+        let theme = gpui::red();
+        let highlight = |single| {
+            Some(PaneHighlight {
+                color: None,
+                opacity: 0.5,
+                single,
+            })
+        };
+        assert_eq!(outline_color(highlight(false), false, theme), None);
+        assert_eq!(
+            outline_color(highlight(false), true, theme),
+            Some(theme.opacity(0.5))
+        );
+        assert_eq!(
+            outline_color(highlight(true), false, theme),
+            Some(theme.opacity(0.5))
+        );
+        assert_eq!(outline_color(None, true, theme), None);
+    }
 
     #[gpui::test]
     fn pane_header_close_dispatches_pane_close(cx: &mut TestAppContext) {

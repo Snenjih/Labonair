@@ -114,9 +114,8 @@ pub struct FloatColors {
     /// The fill of a floating card (pane, dock) at rest and while focused.
     pub pane: Hsla,
     pub pane_focused: Hsla,
-    /// The 1 px rim of a card at rest and while focused.
+    /// The 1 px rim of a card.
     pub pane_border: Hsla,
-    pub pane_border_focused: Hsla,
     /// The selected floating tab fill.
     pub tab_active: Hsla,
     /// Neutral hover / pressed overlays for borderless controls. Alpha black on
@@ -633,8 +632,6 @@ pub struct Shadows {
     pub row: Vec<ShadowLayer>,
     /// A floating card (pane, dock) at rest.
     pub pane: Vec<ShadowLayer>,
-    /// The focused card: same geometry, stronger alpha.
-    pub pane_focused: Vec<ShadowLayer>,
     /// Menus, dropdowns, tooltips, toasts.
     pub popover: Vec<ShadowLayer>,
     /// Dialogs and the command palette.
@@ -814,10 +811,6 @@ fn shadow_tiers(rgb: [u8; 3], rest: f32, lift: f32) -> Shadows {
             shadow(0.0, 1.0, 2.0, 0.0, rgb, rest),
             shadow(0.0, 6.0, 22.0, -2.0, rgb, rest),
         ],
-        pane_focused: vec![
-            shadow(0.0, 1.0, 2.0, 0.0, rgb, lift),
-            shadow(0.0, 6.0, 22.0, -2.0, rgb, lift),
-        ],
         popover: vec![
             shadow(0.0, 1.0, 2.0, 0.0, rgb, lift),
             shadow(0.0, 8.0, 24.0, 0.0, rgb, lift),
@@ -903,7 +896,6 @@ impl Theme {
                 pane: hex("#f5f5f5"),
                 pane_focused: hex("#f5f5f5"),
                 pane_border: hex("#e0e0e0"),
-                pane_border_focused: hex("#e6b450"),
                 tab_active: hex("#ffffff"),
                 hover: hex("#00000005"),
                 pressed: hex("#e6b45026"),
@@ -1083,7 +1075,6 @@ impl Theme {
                 pane: hex("#181818"),
                 pane_focused: hex("#181818"),
                 pane_border: hex("#2b2b2b"),
-                pane_border_focused: hex("#e6b450"),
                 tab_active: hex("#2b2b2b"),
                 hover: hex("#e6b4500d"),
                 pressed: hex("#e6b45026"),
@@ -1322,14 +1313,11 @@ mod tests {
             for tier in [
                 &theme.shadows.row,
                 &theme.shadows.pane,
-                &theme.shadows.pane_focused,
                 &theme.shadows.popover,
                 &theme.shadows.modal,
             ] {
                 assert_eq!(tier.len(), 2);
             }
-            // A focused card casts a stronger shadow than a resting one.
-            assert!(theme.shadows.pane_focused[1].color.a > theme.shadows.pane[1].color.a);
         }
 
         let dark = Theme::dark();

@@ -30,6 +30,58 @@ impl MergeFrom for PaneLayout {
     }
 }
 
+/// Colour of the active-pane outline (`appearance.paneHighlightColor`):
+/// `"theme"` or a hex string.
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(from = "String", into = "String")]
+pub enum PaneHighlightColor {
+    /// Follows the theme's primary colour.
+    #[default]
+    Theme,
+    /// A fixed `#rrggbb` colour.
+    Hex(String),
+}
+
+impl PaneHighlightColor {
+    /// The stored form of [`PaneHighlightColor::Theme`].
+    pub const THEME: &'static str = "theme";
+}
+
+impl schemars::JsonSchema for PaneHighlightColor {
+    fn schema_name() -> String {
+        String::schema_name()
+    }
+
+    fn json_schema(generator: &mut schemars::gen::SchemaGenerator) -> schemars::schema::Schema {
+        String::json_schema(generator)
+    }
+}
+
+impl From<String> for PaneHighlightColor {
+    fn from(value: String) -> Self {
+        if value == Self::THEME {
+            Self::Theme
+        } else {
+            Self::Hex(value)
+        }
+    }
+}
+
+impl From<PaneHighlightColor> for String {
+    fn from(value: PaneHighlightColor) -> Self {
+        match value {
+            PaneHighlightColor::Theme => PaneHighlightColor::THEME.to_string(),
+            PaneHighlightColor::Hex(hex) => hex,
+        }
+    }
+}
+
+impl MergeFrom for PaneHighlightColor {
+    fn merge_from(&mut self, other: &Self) {
+        self.clone_from(other);
+    }
+}
+
 /// Position of the horizontal tab strip when `tabsLocation` is `"titlebar"`.
 #[derive(
     Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema,
@@ -100,8 +152,10 @@ pub struct AppearanceContent {
     pub pane_layout: Option<PaneLayout>,
     /// Outline the active pane.
     pub pane_highlight: Option<bool>,
-    /// Outline colour of the active pane as a hex string (`#rrggbb`).
-    pub pane_highlight_color: Option<String>,
+    /// Outline the pane even when it is the only one in its tab.
+    pub pane_highlight_single: Option<bool>,
+    /// Outline colour of the active pane.
+    pub pane_highlight_color: Option<PaneHighlightColor>,
     /// Opacity of the active-pane outline, percent (0–100).
     pub pane_highlight_opacity: Option<u32>,
     /// macOS text anti-aliasing weight (`"system"` | `"none"` | `"light"` |
@@ -163,7 +217,8 @@ impl AppearanceContent {
             animations: Some(Animations::System),
             pane_layout: Some(PaneLayout::Comfortable),
             pane_highlight: Some(false),
-            pane_highlight_color: Some("#3b82f6".to_string()),
+            pane_highlight_single: Some(false),
+            pane_highlight_color: Some(PaneHighlightColor::Hex("#3b82f6".to_string())),
             pane_highlight_opacity: Some(100),
             font_smoothing: Some("system".to_string()),
             ui_density: Some("default".to_string()),

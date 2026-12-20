@@ -43,6 +43,7 @@ mod animation;
 mod banner;
 mod button;
 mod checkbox;
+mod color_picker;
 mod confirm;
 mod context_menu;
 mod density;
@@ -91,6 +92,7 @@ pub use animation::{
 pub use banner::{banner, Banner, Severity};
 pub use button::{button, button_disabled, ButtonSize, ButtonVariant, DISABLED_OPACITY};
 pub use checkbox::{checkbox, Checkbox};
+pub use color_picker::{ColorChoice, ColorPicker, ColorPickerEvent};
 pub use confirm::{
     confirm_dialog, confirm_dialog_floating, window_overlay, ConfirmPrompt, ConfirmTone,
 };

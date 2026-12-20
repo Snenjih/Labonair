@@ -31,8 +31,8 @@ pub use icons::{
     BUILTIN_ICON_THEME_ID, BUILTIN_ICON_THEME_NAME,
 };
 pub use metrics::{
-    ActiveTheme, AnimationLevel, GlobalActiveTheme, PaneLayout, ThemeMetrics, UiDensity,
-    PANE_GAP_COMFORTABLE,
+    ActiveTheme, AnimationLevel, GlobalActiveTheme, PaneHighlight, PaneLayout, ThemeMetrics,
+    UiDensity, PANE_GAP_COMFORTABLE,
 };
 pub use tokens::{
     Animation, AnsiColors, BorderVariants, CoreColors, CubicBezier, DiffColors, DiffSideColors,

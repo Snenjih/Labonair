@@ -7,7 +7,7 @@ Labonair adopts **Ciel's design system** (clean-room: measured values and rules,
 ## Core rules
 
 - **Two surface levels.** Chrome (`surface.toolbar/title_bar/status_bar`, `sidebar.background`) holds titlebar, statusbar, and docks; the main area is `core.background`. Inside it, separate by spacing and at most a `core.card`/`core.muted` fill; never border *and* shadow together, never a card in a card.
-- **Elevation comes only from shadow tiers.** Menus, dropdowns, popovers, tooltips: 1 px `border.variant` hairline + `popover` tier. Dialogs and the command palette: 1 px `border.strong` hairline + `modal` tier. Panes and docks (comfortable layout): `pane` / `pane_focused`. No view invents a shadow.
+- **Elevation comes only from shadow tiers.** Menus, dropdowns, popovers, tooltips: 1 px `border.variant` hairline + `popover` tier. Dialogs and the command palette: 1 px `border.strong` hairline + `modal` tier. Panes and docks (comfortable layout): `pane`. No view invents a shadow.
 - **One active state.** Selected/active rows, tabs, nav items, and toggles use `surface.sunken` plus a semibold label; hover is `core.accent`. No accent tint, side stripe, or underline. The blue `core.primary` is for links, toggled markers, and genuine "changed" highlights.
 - **The primary action is neutral.** `ButtonVariant::Action` uses `surface.action` (dark in light themes, light in dark), once per view.
 - **Every button has chrome** (fill or outline) except breadcrumb-style navigation text; icon-only buttons may be ghost.
@@ -33,7 +33,7 @@ All colors, spacing, radii, typography, shadows, focus states, and semantic stat
 | `--radius-sm/md/lg/xl/3xl/bubble/modal` | `RadiusScale` `sm/md/lg/xl/xl2/xl3/xl4` = 4/8/12/14/20/22/30 (window radius fixed 12) |
 | `--dur-fast/base/slow` | `Animation` 120/160/200 ms |
 | canvas gradient, cards, tab track, hover/pressed | `float.*` (`FloatColors`) |
-| `--shadow-*` | `Shadows` tiers `row/pane/pane_focused/popover/modal` |
+| `--shadow-*` | `Shadows` tiers `row/pane/popover/modal` |
 
 Built-in themes are `Theme::light()` and `Theme::dark()`; the embedded `labonair.json` is regenerated from them (`REGEN_BUILTIN_THEME=1 cargo test -p labonair-theme builtin_json`). The default palette: flat canvas (`#181818` dark, `#f5f5f5` light), gold `#e6b450` as `primary` and focus ring, and explicit `syntax.*`, `editor.*` and `scrollbar.*` tokens. A theme that omits those three groups derives them from its own UI colors.
 
@@ -79,10 +79,10 @@ In the comfortable layout the canvas and every card on it are two stacked transl
 The comfortable pane layout (`appearance.paneLayout = comfortable`, default; "Cards" in the UI, `compact` is "Flush") paints the window as a **canvas with cards on it**; `compact` keeps flat, opaque chrome. Five tokenized parts:
 
 1. **Canvas.** `ui-kit::canvas_backdrop` is the first child of the shell root: a vertical gradient `float.canvas_top` → `canvas_mid` (first 38 %) → `canvas_low` (next 32 %) → `canvas_bottom` (last 30 %), plus a horizontal `float.canvas_tint` wash over the right 65 %. In Glassy/image materials every stop's alpha scales with the `Canvas` opacity.
-2. **Cards.** A pane (`pane_frame`) and a dock are cards: `radius.lg` corners, a 1 px rim (`float.pane_border`, `pane_border_focused` when focused), a surface fill chosen by the pane kind (terminal: `terminal.background`; editor: `background`; others: `float.pane` / `pane_focused`; docks keep `sidebar`), and the `pane` / `pane_focused` shadow. Cards sit `PANE_GAP` = 8 px apart and 8 px from the window edge (a dock has the margin on its outer sides; the pane area supplies the inner one). The fill covers bar, padding and content; a terminal body paints no base fill of its own.
+2. **Cards.** A pane (`pane_frame`) and a dock are cards: `radius.lg` corners, a 1 px rim (`float.pane_border`), a surface fill chosen by the pane kind (terminal: `terminal.background`; editor: `background`; others: `float.pane` / `pane_focused`; docks keep `sidebar`), and the `pane` shadow; rim and shadow do not change with focus. Cards sit `PANE_GAP` = 8 px apart and 8 px from the window edge (a dock has the margin on its outer sides; the pane area supplies the inner one). The fill covers bar, padding and content; a terminal body paints no base fill of its own.
 3. **Transparent chrome.** Titlebar and statusbar draw no fill or divider, so the canvas shows through. Titlebar tabs use a transparent row; only the selected tab gets a `float.tab_active` fill.
 4. **Neutral state overlays.** Borderless controls hover to `float.hover` and press to `float.pressed` (alpha black on light, white on dark). Icon-only buttons are soft squares (`edge / 2.6` radius).
-5. **Focus is depth.** The focused card gets the stronger shadow and rim; the unfocused bar keeps its title at 72 % opacity. Dividers show a 3x36 px grip pill (`muted` at 60 %) while hovered instead of tinting the gap.
+5. **Focus is opt-in.** The only focus outline is `appearance.paneHighlight` (optionally on a tab's single pane); its colour is a fixed hex or the theme's `core.primary`. The unfocused bar keeps its title at 72 % opacity. Dividers show a 3x36 px grip pill (`muted` at 60 %) while hovered instead of tinting the gap.
 
 ### Shadow tiers
 
@@ -92,7 +92,6 @@ All shadows are `Theme::shadows` tiers, read through `Palette` helpers (`row_sha
 |---|---|---:|---|
 | `row` | `0 1 2 0`, `0 2 8 0` | .07 / .25 | sticky diff header |
 | `pane` | `0 1 2 0`, `0 6 22 -2` | .07 / .25 | unfocused pane, dock |
-| `pane_focused` | same geometry | .12 / .40 | focused pane |
 | `popover` | `0 1 2 0`, `0 8 24 0` | .12 / .40 | menus, dropdowns, tooltips, toasts, editor popovers |
 | `modal` | `0 2 6 0`, `0 18 48 -4` | .12 / .40 | dialogs, command palette |
 
@@ -100,8 +99,8 @@ All shadows are `Theme::shadows` tiers, read through `Palette` helpers (`row_sha
 
 Every value is a token a theme can replace.
 
-- **Colors:** a variant's `colors` map gains `canvas.top|mid|low|bottom|tint`, `pane.background`, `pane.background_focused`, `pane.border`, `pane.border_focused`, `tabs.active`, `state.hover`, `state.pressed` (see `COLOR_TOKENS`). Omitted `pane.*` tokens follow the theme's own `background` and `border`; other omitted tokens inherit the built-in default of the same appearance.
-- **Shadows:** a `shadows` map from tier name (`row`, `pane`, `pane_focused`, `popover`, `modal`) to up to three `{ "x", "y", "blur", "spread", "color" }` layers. Omitted tier inherits; an empty list removes the shadow; unknown tiers and bad colors are skipped with a warning.
+- **Colors:** a variant's `colors` map gains `canvas.top|mid|low|bottom|tint`, `pane.background`, `pane.background_focused`, `pane.border`, `tabs.active`, `state.hover`, `state.pressed` (see `COLOR_TOKENS`). Omitted `pane.*` tokens follow the theme's own `background` and `border`; other omitted tokens inherit the built-in default of the same appearance.
+- **Shadows:** a `shadows` map from tier name (`row`, `pane`, `popover`, `modal`) to up to three `{ "x", "y", "blur", "spread", "color" }` layers. Omitted tier inherits; an empty list removes the shadow; unknown tiers and bad colors are skipped with a warning.
 - **Flat look:** set the four canvas stops to one color, `canvas.tint` transparent, and every shadow tier to `[]`; `paneLayout = compact` switches the layer off entirely.
 
 ```json
@@ -200,6 +199,8 @@ The workspace renders every tab this way (`workspace/src/tab_strip.rs`), reading
 A pane-group tab names itself from its panes: the user's rename wins, else "<active pane title> +N"; the panes' icons are stacked, a dirty editor marks the tab. Hovering such a tab (strip or sidebar, active or not) opens after 350 ms a `popover_with_exit` list of its panes (`ListItem`: icon, title, check on active; click focuses). It never opens over a context menu, another popover, a rename, or a drag, and replaces the tooltip.
 
 **Tab icons**. Every source asset uses a 24 × 24 viewBox. Its front tile is 21 × 16 px with a 4.5 px radius; the 23 × 18 px rim extends by 1 px, and the 11 × 11 px mark is centered on the tile face. At 2× raster scale the face and rim are 42 × 32 px and 46 × 36 px, and the mark is 22 × 22 px. The rim is white at 95 % in light themes and 22 % in dark themes; a white gloss fades from 18 %. Codex and Bun have an extra fine outline. Stacks have a 20 px height and 23 / 28 / 33 px width for one / two / three icons. Older layers offset by 5 px horizontally and 0.8 px vertically, shrinking 1.6 px in height per depth; the front tile begins 1 px from the left and 2 px from the top of the stack area. Layers paint back-to-front, with the focused pane in front, and follow recent pane focus/open activity. Supported agents use official marks independently of status tracking; program and language tabs use matching brand marks where available, with their original palettes retained. Sources, license and attribution live in `scripts/tab-icon-sources/README.md`. Generated artwork comes from `scripts/gen-tab-icons.py`; `scripts/check.sh` verifies the generated SVGs match their sources. UI artwork uses `svg_artwork(path)`, whose cache key includes the target device-pixel size and whose raster is oversampled for smooth edges; `svg()` remains for monochrome vectors. Which icon applies is decided only by the Workspace's tab-icon registry. Strip, Tabs sidebar, Spaces popover, pane header, pane hover list and drag chips use it.
+
+**Colour picker.** `ColorPicker` is the only colour control: a swatch trigger opening a popover with a shade grid and a hex field (Enter commits). `follow_theme_option` adds "Follow theme color", reported as `ColorChoice::Theme`.
 
 **Drag and drop.** A dragged tab or pane shows `PaneDragChip` (tab icon and title on a `popover` surface, 12 px from the pointer). Over a pane area the drop zone is a `primary` highlight (18 % fill, 1 px 70 % ring) over the half the pane would occupy (whole pane for a swap), absolutely positioned and faded with `motion_fade_in`. A pane over a tab block highlights the block (it joins the group); over empty strip space it shows `tab_drop_marker` after the last tab of its Space (a new tab). Rejected targets (other Space, a tab onto itself, pinned merges, zoomed tab) show nothing. Esc cancels; strips scroll near their ends.
 

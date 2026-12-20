@@ -79,12 +79,12 @@ pub fn register_settings_surfaces(
             SettingsSurfacePage::section("themes", "Themes", "Background"),
         ),
         open_backgrounds,
-        move |window, cx| {
+        move |_window, cx| {
             let store = background_store(cx);
             let theme = labonair_theme::theme_store(cx);
             let report_error = report_error.clone();
             cx.new(|cx| {
-                BackgroundSettingsView::new(store, theme, window, cx, move |message, app| {
+                BackgroundSettingsView::new(store, theme, cx, move |message, app| {
                     report_error(message, app)
                 })
             })

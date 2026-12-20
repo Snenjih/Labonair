@@ -10,7 +10,7 @@
 //! These slices are the *single* settings surface every feature reads from.
 
 use labonair_settings_content::{
-    appearance::{Animations, AppearanceContent, PaneLayout, TabBarPosition},
+    appearance::{Animations, AppearanceContent, PaneHighlightColor, PaneLayout, TabBarPosition},
     connections::ConnectionsContent,
     editor::{
         EditorContent, EditorCursorStyle, EditorDiagnosticMaxSeverity, EditorDocumentColorMode,
@@ -149,9 +149,14 @@ impl ThemeSettings {
         self.0.pane_highlight.unwrap_or_default()
     }
 
-    /// Active-pane outline colour (hex).
-    pub fn pane_highlight_color(&self) -> &str {
-        self.0.pane_highlight_color.as_deref().unwrap_or_default()
+    /// Whether the outline also shows on a tab's only pane.
+    pub fn pane_highlight_single(&self) -> bool {
+        self.0.pane_highlight_single.unwrap_or_default()
+    }
+
+    /// Active-pane outline colour.
+    pub fn pane_highlight_color(&self) -> PaneHighlightColor {
+        self.0.pane_highlight_color.clone().unwrap_or_default()
     }
 
     /// Active-pane outline opacity, percent (0–100).

@@ -592,6 +592,7 @@ const APPEARANCE_CUSTOMIZE_PANES: &[Group] = &[
         "Focus",
         &[
             "appearance.paneHighlight",
+            "appearance.paneHighlightSingle",
             "appearance.paneHighlightColor",
             "appearance.paneHighlightOpacity",
             "appearance.dimInactivePanes",

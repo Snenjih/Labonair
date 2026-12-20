@@ -171,3 +171,17 @@ impl ActiveThemeExt for App {
         &self.global::<GlobalActiveTheme>().0
     }
 }
+
+impl UiTheme for ActiveTheme {
+    fn theme(&self) -> &Theme {
+        ActiveTheme::theme(self)
+    }
+
+    fn radius(&self) -> RadiusScale {
+        ActiveTheme::radius(self)
+    }
+
+    fn metrics(&self) -> ThemeMetrics {
+        ActiveTheme::metrics(self).clone()
+    }
+}

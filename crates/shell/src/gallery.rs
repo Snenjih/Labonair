@@ -1034,7 +1034,6 @@ impl Gallery {
                         SharedString::from(format!("gp-{tag}-fa")),
                         c,
                         style,
-                        true,
                         c.pane_focused,
                     )
                     .flex_1()
@@ -1042,21 +1041,15 @@ impl Gallery {
                     .child(div().p_2().text_color(c.muted).child("Focused pane")),
                 )
                 .child(
-                    pane_frame(
-                        SharedString::from(format!("gp-{tag}-fb")),
-                        c,
-                        style,
-                        false,
-                        c.pane,
-                    )
-                    .flex_1()
-                    .child(singleton)
-                    .child(
-                        div()
-                            .p_2()
-                            .text_color(c.muted)
-                            .child("Singleton (no split)"),
-                    ),
+                    pane_frame(SharedString::from(format!("gp-{tag}-fb")), c, style, c.pane)
+                        .flex_1()
+                        .child(singleton)
+                        .child(
+                            div()
+                                .p_2()
+                                .text_color(c.muted)
+                                .child("Singleton (no split)"),
+                        ),
                 )
         };
         section(

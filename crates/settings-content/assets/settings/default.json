@@ -41,6 +41,7 @@
     // "comfortable" (floating panes) | "compact".
     "paneLayout": "comfortable",
     "paneHighlight": false,
+    "paneHighlightSingle": false,
     "paneHighlightColor": "#3b82f6",
     "paneHighlightOpacity": 100,
     // Glyph rasterisation weight; one setting for UI, editor and terminal.
