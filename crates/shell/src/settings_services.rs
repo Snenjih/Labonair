@@ -193,6 +193,7 @@ pub(crate) fn settings_services(
         },
         surfaces,
     )
+    .with_tab_preview(labonair_workspace::tab_preview)
     .with_about(labonair_updater::CURRENT_VERSION, {
         move |cx| {
             let result = main_window.update(cx, |_, window, cx| {

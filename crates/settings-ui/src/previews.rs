@@ -45,7 +45,10 @@ impl SettingsView {
                     .clone();
                 preview_card(c, preview)
             }
-            _ => preview_card(c, crate::tab_preview::render(*c, cx)),
+            _ => match self.services.tab_preview {
+                Some(preview) => preview_card(c, preview(*c, cx)),
+                None => gpui::Empty.into_any_element(),
+            },
         }
     }
 }

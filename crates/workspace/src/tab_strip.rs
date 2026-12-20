@@ -12,17 +12,17 @@ use std::path::Path;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    div, point, px, App, AppContext, ClipboardItem, Context, DragMoveEvent, Hsla,
+    div, point, px, App, AppContext, ClipboardItem, Context, Div, DragMoveEvent, Hsla,
     InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement, ScrollHandle,
-    SharedString, StatefulInteractiveElement, Styled, Window,
+    SharedString, Stateful, StatefulInteractiveElement, Styled, Window,
 };
 use labonair_commands_core::{CommandId, CommandTarget};
 use labonair_settings::{Settings as _, TabsChromeLayout, ThemeSettings, WorkspaceSettings};
 use labonair_ui_kit::{
     context_menu_with_exit, divider, floating_tab_strip, icon_button_builder, tab_drop_marker,
-    tab_group_gap, tab_item, Axis, ButtonSize, Density, IconButtonShape, IconName, MenuItem,
-    MotionExt, Palette, PaneLayoutStyle, SubmenuHoverSource, TabDensity, TabDropSide, TabIcon,
-    TabLayout, TabShape, TabStyle, Tooltip,
+    tab_group_gap, tab_item, Axis, ButtonSize, Density, IconButtonBuilder, IconButtonShape,
+    IconName, MenuItem, MotionExt, Palette, PaneLayoutStyle, SubmenuHoverSource, TabDensity,
+    TabDropSide, TabIcon, TabItemBuilder, TabLayout, TabShape, TabStyle, Tooltip,
 };
 
 use crate::pane::PaneId;
@@ -34,6 +34,7 @@ use crate::pane_view::PaneDragChip;
 use crate::tab_icons::{SshLink, TabIconQuery, TabIconRegistry};
 use crate::tabs::{Tab, TabDiagnosticStatus, TabGitStatus};
 use crate::{relative_path_under_root, DraggedPane, DraggedTab, NewTabSubmenu, Workspace};
+use labonair_terminal::agent::AgentStatus;
 use serde_json::{json, Value};
 
 pub(crate) fn dispatch_tab_action(
@@ -144,15 +145,157 @@ pub(crate) fn tab_display(tab: &Tab, workspace: &Workspace, cx: &App) -> TabDisp
     }
 }
 
-/// Density and shape from the settings (defaults before settings load).
-fn tab_look(cx: &App) -> (TabDensity, TabShape) {
-    labonair_settings::ThemeSettings::try_get(cx).map_or_else(Default::default, |s| {
+/// The settings that shape a tab block.
+#[derive(Clone, Copy)]
+pub(crate) struct TabLook {
+    pub(crate) density: TabDensity,
+    shape: TabShape,
+    icon_count: usize,
+    fill_space: bool,
+}
+
+/// Defaults apply before settings load.
+pub(crate) fn tab_look(cx: &App) -> TabLook {
+    let settings = ThemeSettings::try_get(cx);
+    let (density, shape) = settings.map_or_else(Default::default, |s| {
         (
             // Compact UI density means compact tabs, anything else comfortable.
             TabDensity::from_setting(s.ui_density()),
             TabShape::from_setting(s.tab_shape()),
         )
+    });
+    TabLook {
+        density,
+        shape,
+        icon_count: settings.map_or(3, ThemeSettings::tab_icon_count),
+        fill_space: settings.is_some_and(ThemeSettings::tab_fill_space),
+    }
+}
+
+impl TabLook {
+    /// Fill mode splits the horizontal strip between unpinned tabs.
+    pub(crate) fn fills(self, sidebar: bool, pinned: bool) -> bool {
+        self.fill_space && !sidebar && !pinned
+    }
+}
+
+/// The content and chrome every workspace tab block shares.
+pub(crate) fn tab_block(
+    id: impl Into<SharedString>,
+    c: Palette,
+    look: TabLook,
+    layout: TabLayout,
+    label: SharedString,
+    icons: &[TabIcon],
+    agent_status: Option<AgentStatus>,
+) -> TabItemBuilder {
+    let mut block = tab_item(id, c, label)
+        .style(TabStyle::Floating)
+        .density_shape(look.density, look.shape)
+        .layout(layout)
+        .leading_icons(icons.iter().take(look.icon_count).copied().collect());
+    if let Some(status) = agent_status {
+        block = block.badge(crate::agent_integration::badge(status, &c));
+    }
+    block
+}
+
+/// One line, clipped with an ellipsis. The title takes the slack so the close
+/// button sits flush right in fill mode.
+pub(crate) fn tab_title(label: SharedString, sidebar: bool, fill: bool) -> Div {
+    div()
+        .flex_1()
+        .min_w_0()
+        .overflow_hidden()
+        .whitespace_nowrap()
+        .text_ellipsis()
+        .when(!sidebar && !fill, |d| d.max_w(px(180.0)))
+        .child(label)
+}
+
+/// Sidebar and fill-mode sizing of a rendered tab block.
+pub(crate) fn size_tab_block(
+    row: Stateful<Div>,
+    c: Palette,
+    density: TabDensity,
+    sidebar: bool,
+    fill: bool,
+) -> Stateful<Div> {
+    row.when(sidebar, |row| {
+        row.h(c.space(density.metrics().height + 4.0))
+            .px(c.space(10.0))
+            .text_size(c.control_space(13.0))
     })
+    // Basis 0 + equal grow = equal widths; the floor keeps a crowded strip
+    // scrolling instead of crushing titles.
+    .when(fill, |row| {
+        row.flex_1()
+            .flex_shrink()
+            .min_w(px(64.0))
+            .max_w(c.space(214.0))
+    })
+}
+
+/// The horizontal strip; it shrinks and scrolls, unlike the kit default.
+pub(crate) fn horizontal_strip(id: &'static str, c: Palette, fill: bool) -> Stateful<Div> {
+    floating_tab_strip(id, c, TabLayout::Horizontal)
+        .flex_shrink()
+        .min_w_0()
+        .when(fill, |strip| strip.flex_1())
+}
+
+pub(crate) fn vertical_strip(id: &'static str, c: Palette, compact: bool) -> Stateful<Div> {
+    floating_tab_strip(id, c, TabLayout::Vertical)
+        .when(compact, |strip| strip.p(px(0.0)).gap(px(0.0)))
+}
+
+pub(crate) fn history_button(id: &'static str, c: Palette, icon: IconName) -> IconButtonBuilder {
+    icon_button_builder(id, c, icon)
+        .size(ButtonSize::Icon)
+        .shape(IconButtonShape::Square)
+}
+
+pub(crate) fn new_tab_button(c: Palette) -> Stateful<Div> {
+    icon_button_builder("tab-new", c, IconName::PlusBold)
+        .size(ButtonSize::Icon)
+        .shape(IconButtonShape::Square)
+        .tooltip("New Tab")
+        .render()
+}
+
+pub(crate) fn spaces_trigger(c: Palette, space: Option<String>) -> Stateful<Div> {
+    let trigger = icon_button_builder("spaces-trigger", c, IconName::Box).size(ButtonSize::Default);
+    match space {
+        Some(name) => trigger.label(name),
+        None => trigger,
+    }
+    .render()
+    .max_w(px(140.0))
+}
+
+pub(crate) fn sidebar_new_tab_button(c: Palette) -> Stateful<Div> {
+    icon_button_builder("sidebar-new-tab", c, IconName::PlusBold)
+        .size(ButtonSize::Icon)
+        .tooltip("New Tab")
+        .render()
+}
+
+pub(crate) fn new_space_button(c: Palette) -> Stateful<Div> {
+    icon_button_builder("sidebar-new-space", c, IconName::FolderAdd)
+        .size(ButtonSize::Icon)
+        .tooltip("New Space")
+        .render()
+}
+
+pub(crate) fn sidebar_footer_row(c: Palette) -> Div {
+    div()
+        .flex_shrink_0()
+        .border_t_1()
+        .border_color(c.line_subtle)
+        .p_1p5()
+        .flex()
+        .items_center()
+        .gap_1()
 }
 
 /// `(showNavHistoryButtons, showTabBarButtons)`.
@@ -323,11 +466,7 @@ impl Workspace {
         };
         let compact_sidebar = sidebar && self.pane_style(cx).0 == PaneLayoutStyle::Compact;
         let label = display.label.clone();
-        // Fill mode (horizontal strip): unpinned tabs split the row equally.
-        let fill = !sidebar
-            && !tab.pinned
-            && labonair_settings::ThemeSettings::try_get(cx)
-                .is_some_and(|settings| settings.tab_fill_space());
+        let fill = tab_look(cx).fills(sidebar, tab.pinned);
 
         let label_content = match self.rename_tab.filter(|rid| *rid == id) {
             Some(_) => div()
@@ -346,78 +485,66 @@ impl Workspace {
                 .items_center()
                 .child(labonair_ui_kit::text_input(&self.rename_input, c))
                 .into_any_element(),
-            // Fill mode: the title takes the slack so the close button sits flush right.
-            // Never wraps: one line, clipped with an ellipsis.
-            None => div()
-                .flex_1()
-                .min_w_0()
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_ellipsis()
-                .when(!sidebar && !fill, |d| d.max_w(px(180.0)))
-                .child(label.clone())
-                .into_any_element(),
+            None => tab_title(label.clone(), sidebar, fill).into_any_element(),
         };
 
         let view = cx.entity();
-        let mut tab_item = tab_item(format!("workspace-tab-{id}"), c, label.clone());
-        let icon_count =
-            labonair_settings::ThemeSettings::try_get(cx).map_or(3, |s| s.tab_icon_count());
-        tab_item = tab_item.leading_icons(display.icons.iter().take(icon_count).copied().collect());
-        if let Some(status) = display.agent_status {
-            tab_item = tab_item.badge(crate::agent_integration::badge(status, &c));
-        }
-        let (density, shape) = tab_look(cx);
-        tab_item = tab_item
-            .style(TabStyle::Floating)
-            .density_shape(density, shape)
-            .layout(layout)
-            .edge_to_edge(compact_sidebar)
-            .selected(active)
-            .dirty(display.dirty)
-            .peek(tab.kind == PaneKind::Editor && tab.peek)
-            .pinned(tab.pinned)
-            .status_color(display.status_color)
-            .status_marker(display.diagnostic_color)
-            .label_content(label_content)
-            .on_activate({
-                let view = view.clone();
-                move |_window, app| {
-                    view.update(app, |this, cx| {
-                        this.acknowledge_agent_badges(id, cx);
-                        dispatch_tab_select(this, id, cx);
-                    });
-                }
-            })
-            .on_navigate({
-                let view = view.clone();
-                move |forward, _window, app| {
-                    view.update(app, |this, cx| {
-                        if let Some(target) = this.tabs.read(cx).adjacent_in_space(id, forward) {
-                            dispatch_tab_select(this, target, cx);
-                        }
-                    });
-                }
-            })
-            .on_double_click({
-                let view = view.clone();
-                move |_window, app| {
-                    view.update(app, |this, cx| {
-                        if this.tabs.read(cx).get(id).is_some_and(|tab| tab.peek) {
-                            this.tabs
-                                .update(cx, |store, cx| store.set_peek(id, false, cx));
-                        } else {
-                            dispatch_tab_action(
-                                this,
-                                id,
-                                crate::command_ids::TAB_RENAME,
-                                json!({}),
-                                cx,
-                            );
-                        }
-                    });
-                }
-            });
+        let look = tab_look(cx);
+        let mut tab_item = tab_block(
+            format!("workspace-tab-{id}"),
+            c,
+            look,
+            layout,
+            label.clone(),
+            &display.icons,
+            display.agent_status,
+        )
+        .edge_to_edge(compact_sidebar)
+        .selected(active)
+        .dirty(display.dirty)
+        .peek(tab.kind == PaneKind::Editor && tab.peek)
+        .pinned(tab.pinned)
+        .status_color(display.status_color)
+        .status_marker(display.diagnostic_color)
+        .label_content(label_content)
+        .on_activate({
+            let view = view.clone();
+            move |_window, app| {
+                view.update(app, |this, cx| {
+                    this.acknowledge_agent_badges(id, cx);
+                    dispatch_tab_select(this, id, cx);
+                });
+            }
+        })
+        .on_navigate({
+            let view = view.clone();
+            move |forward, _window, app| {
+                view.update(app, |this, cx| {
+                    if let Some(target) = this.tabs.read(cx).adjacent_in_space(id, forward) {
+                        dispatch_tab_select(this, target, cx);
+                    }
+                });
+            }
+        })
+        .on_double_click({
+            let view = view.clone();
+            move |_window, app| {
+                view.update(app, |this, cx| {
+                    if this.tabs.read(cx).get(id).is_some_and(|tab| tab.peek) {
+                        this.tabs
+                            .update(cx, |store, cx| store.set_peek(id, false, cx));
+                    } else {
+                        dispatch_tab_action(
+                            this,
+                            id,
+                            crate::command_ids::TAB_RENAME,
+                            json!({}),
+                            cx,
+                        );
+                    }
+                });
+            }
+        });
         if !tab.pinned {
             tab_item = tab_item.on_close(move |_window, app| {
                 view.update(app, |this, cx| {
@@ -434,21 +561,7 @@ impl Workspace {
             .filter(|(target, _)| *target == id && cx.has_active_drag())
             .map(|(_, side)| tab_drop_marker(c, layout, side))
             .or_else(|| strip_end.then(|| tab_drop_marker(c, layout, TabDropSide::After)));
-        tab_item
-            .render()
-            .when(sidebar, |row| {
-                row.h(c.space(density.metrics().height + 4.0))
-                    .px(c.space(10.0))
-                    .text_size(c.control_space(13.0))
-            })
-            // Basis 0 + equal grow = equal widths; the floor keeps a crowded
-            // strip scrolling instead of crushing titles.
-            .when(fill, |row| {
-                row.flex_1()
-                    .flex_shrink()
-                    .min_w(px(64.0))
-                    .max_w(c.space(214.0))
-            })
+        size_tab_block(tab_item.render(), c, look.density, sidebar, fill)
             .when(!renaming && display.pane_count < 2, |row| {
                 let tooltip = display.tooltip.clone();
                 row.tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
@@ -594,9 +707,7 @@ impl Workspace {
             editor_history.unwrap_or((can_cycle_tabs, can_cycle_tabs));
         let history_buttons_active = editor_history.is_some();
         let workspace = cx.entity();
-        let previous = icon_button_builder("tab-previous", c, IconName::ArrowLeft)
-            .size(ButtonSize::Icon)
-            .shape(IconButtonShape::Square)
+        let previous = history_button("tab-previous", c, IconName::ArrowLeft)
             .disabled(!can_go_back)
             .tooltip(if history_buttons_active {
                 "Back"
@@ -633,9 +744,7 @@ impl Workspace {
                     }
                 })
             });
-        let next = icon_button_builder("tab-next", c, IconName::ArrowRight)
-            .size(ButtonSize::Icon)
-            .shape(IconButtonShape::Square)
+        let next = history_button("tab-next", c, IconName::ArrowRight)
             .disabled(!can_go_forward)
             .tooltip(if history_buttons_active {
                 "Forward"
@@ -727,45 +836,29 @@ impl Workspace {
             .map(|settings| settings.tabs_chrome_layout())
             .unwrap_or(TabsChromeLayout::Top);
         let history = self.tab_history_buttons(tabs.len() > 1, cx);
-        let new_tab = icon_button_builder("tab-new", c, IconName::PlusBold)
-            .size(ButtonSize::Icon)
-            .shape(IconButtonShape::Square)
-            .tooltip("New Tab")
-            .render()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, ev: &MouseDownEvent, _window, cx| {
-                    this.open_new_tab_menu(
-                        Self::tab_bar_popup_anchor(ev.position, tab_bar_height, layout),
-                        cx,
-                    );
-                }),
-            );
+        let new_tab = new_tab_button(c).on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |this, ev: &MouseDownEvent, _window, cx| {
+                this.open_new_tab_menu(
+                    Self::tab_bar_popup_anchor(ev.position, tab_bar_height, layout),
+                    cx,
+                );
+            }),
+        );
 
-        let spaces_trigger = {
-            let trigger =
-                icon_button_builder("spaces-trigger", c, IconName::Box).size(ButtonSize::Default);
-            match active_space {
-                Some(space) => trigger.label(space.name),
-                None => trigger,
-            }
-            .render()
-            .max_w(px(140.0))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
-                    this.open_space_picker(
-                        Self::tab_bar_popup_anchor(ev.position, tab_bar_height, layout),
-                        crate::spaces_ui::SpacePickerMode::List,
-                        window,
-                        cx,
-                    );
-                }),
-            )
-        };
+        let spaces_trigger = spaces_trigger(c, active_space.map(|space| space.name)).on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                this.open_space_picker(
+                    Self::tab_bar_popup_anchor(ev.position, tab_bar_height, layout),
+                    crate::spaces_ui::SpacePickerMode::List,
+                    window,
+                    cx,
+                );
+            }),
+        );
 
-        let fill_tabs = labonair_settings::ThemeSettings::try_get(cx)
-            .is_some_and(|settings| settings.tab_fill_space());
+        let fill_tabs = tab_look(cx).fill_space;
         div()
             .flex()
             .items_center()
@@ -786,11 +879,7 @@ impl Workspace {
             .when(show_nav_history_buttons, |bar| bar.child(history.h_full()))
             .when(show_tab_bar_buttons, |bar| bar.child(spaces_trigger))
             .child(
-                floating_tab_strip("tab-strip", c, TabLayout::Horizontal)
-                    // Shrinkable and scrollable, unlike the kit default.
-                    .flex_shrink()
-                    .min_w_0()
-                    .when(fill_tabs, |strip| strip.flex_1())
+                horizontal_strip("tab-strip", c, fill_tabs)
                     .overflow_x_scroll()
                     .track_scroll(&self.tab_strip.scroll_h)
                     .on_drag_move(cx.listener(
@@ -913,8 +1002,7 @@ impl Workspace {
                 this.drop_pane_on_strip(dragged, window, cx);
             }))
             .child(
-                floating_tab_strip("sidebar-tab-list", c, TabLayout::Vertical)
-                    .when(compact_layout, |strip| strip.p(px(0.0)).gap(px(0.0)))
+                vertical_strip("sidebar-tab-list", c, compact_layout)
                     .flex_1()
                     .flex_shrink()
                     .min_h_0()
@@ -947,16 +1035,12 @@ impl Workspace {
         let history = (in_sidebar && show_nav_history_buttons)
             .then(|| self.tab_history_buttons(can_cycle_tabs, cx));
         let new_tab = (in_sidebar && show_tab_bar_buttons).then(|| {
-            icon_button_builder("sidebar-new-tab", c, IconName::PlusBold)
-                .size(ButtonSize::Icon)
-                .tooltip("New Tab")
-                .render()
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|this, ev: &MouseDownEvent, _window, cx| {
-                        this.open_new_tab_menu(ev.position, cx);
-                    }),
-                )
+            sidebar_new_tab_button(c).on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, ev: &MouseDownEvent, _window, cx| {
+                    this.open_new_tab_menu(ev.position, cx);
+                }),
+            )
         });
         // While the panel is off screen the window corner carries the menu.
         let menu = self
@@ -964,34 +1048,21 @@ impl Workspace {
             .as_ref()
             .filter(|_| in_sidebar && self.tabs_panel_visible())
             .map(|chrome| chrome.menu.clone());
-        div()
-            .flex_shrink_0()
-            .border_t_1()
-            .border_color(c.line_subtle)
-            .p_1p5()
-            .flex()
-            .items_center()
-            .gap_1()
+        sidebar_footer_row(c)
             .children(history)
             .child(div().flex_1())
             .children(new_tab)
-            .child(
-                icon_button_builder("sidebar-new-space", c, IconName::FolderAdd)
-                    .size(ButtonSize::Icon)
-                    .tooltip("New Space")
-                    .render()
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, ev: &MouseDownEvent, window, cx| {
-                            this.open_space_picker(
-                                ev.position,
-                                crate::spaces_ui::SpacePickerMode::New,
-                                window,
-                                cx,
-                            );
-                        }),
-                    ),
-            )
+            .child(new_space_button(c).on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, ev: &MouseDownEvent, window, cx| {
+                    this.open_space_picker(
+                        ev.position,
+                        crate::spaces_ui::SpacePickerMode::New,
+                        window,
+                        cx,
+                    );
+                }),
+            ))
             .children(menu)
     }
 

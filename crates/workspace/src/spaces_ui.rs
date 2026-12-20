@@ -11,8 +11,9 @@
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    div, px, App, Context, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
-    ParentElement, SharedString, StatefulInteractiveElement, Styled, Window,
+    div, px, App, Context, Div, ElementId, InteractiveElement, IntoElement, MouseButton,
+    MouseDownEvent, ParentElement, SharedString, Stateful, StatefulInteractiveElement, Styled,
+    Window,
 };
 use labonair_commands_core::{CommandId, CommandTarget};
 use labonair_ui_kit::{
@@ -76,6 +77,54 @@ const POPOVER_WIDTH: f32 = 300.0;
 const POPOVER_MAX_HEIGHT: f32 = 420.0;
 /// Left indent of tab rows and recent-project rows under their header.
 const NESTED_INDENT: f32 = 28.0;
+
+pub(crate) fn space_chevron(c: Palette, collapsed: bool, sidebar: bool) -> impl IntoElement {
+    if collapsed {
+        IconName::ChevronRight
+    } else {
+        IconName::ChevronDown
+    }
+    .svg(c.muted)
+    .size(px(if sidebar { 15.0 } else { 13.0 }))
+}
+
+pub(crate) fn space_tab_count(c: Palette, count: usize, sidebar: bool, cx: &App) -> Div {
+    div()
+        .flex_none()
+        .text_size(labonair_ui_kit::ui_text(
+            cx,
+            if sidebar { 12.0 } else { 11.0 },
+        ))
+        .text_color(c.muted)
+        .child(count.to_string())
+}
+
+/// The actions button, visible while the header row is hovered.
+pub(crate) fn space_more_button(id: impl Into<ElementId>, c: Palette) -> Stateful<Div> {
+    icon_button_builder(id, c, IconName::Ellipsis)
+        .size(ButtonSize::IconXs)
+        .shape(IconButtonShape::Square)
+        .tooltip("Space actions")
+        .render()
+        .invisible()
+        .group_hover("space-row", |s| s.visible())
+}
+
+pub(crate) fn style_space_header(
+    row: Stateful<Div>,
+    c: Palette,
+    sidebar: bool,
+    compact: bool,
+) -> Stateful<Div> {
+    let row = if sidebar {
+        row.min_h(c.control_space(32.0))
+            .px(c.space(10.0))
+            .text_size(c.control_space(14.0))
+    } else {
+        row
+    };
+    if compact { row.rounded(px(0.0)) } else { row }.group("space-row")
+}
 
 impl Workspace {
     /// `Space: Rename`: open the Spaces popover on space `id` and start its
@@ -237,28 +286,15 @@ impl Workspace {
                 }
                 cx.notify();
             }))
-            .child(
-                if collapsed {
-                    IconName::ChevronRight
-                } else {
-                    IconName::ChevronDown
-                }
-                .svg(c.muted)
-                .size(px(if sidebar { 15.0 } else { 13.0 })),
-            );
+            .child(space_chevron(c, collapsed, sidebar));
 
-        let more = icon_button_builder(("space-more", id), c, IconName::Ellipsis)
-            .size(ButtonSize::IconXs)
-            .shape(IconButtonShape::Square)
-            .tooltip("Space actions")
-            .render()
-            .invisible()
-            .group_hover("space-row", |s| s.visible())
-            .on_click(cx.listener(move |this, ev: &gpui::ClickEvent, _w, cx| {
+        let more = space_more_button(("space-more", id), c).on_click(cx.listener(
+            move |this, ev: &gpui::ClickEvent, _w, cx| {
                 cx.stop_propagation();
                 this.space_actions_menu.open((id, ev.position()));
                 cx.notify();
-            }));
+            },
+        ));
 
         let trailing = div()
             .flex()
@@ -288,16 +324,7 @@ impl Workspace {
                         .child(format!("{} open", space.participants)),
                 )
             })
-            .child(
-                div()
-                    .flex_none()
-                    .text_size(labonair_ui_kit::ui_text(
-                        cx,
-                        if sidebar { 12.0 } else { 11.0 },
-                    ))
-                    .text_color(c.muted)
-                    .child(visible_tab_count.to_string()),
-            )
+            .child(space_tab_count(c, visible_tab_count, sidebar, cx))
             .child(more);
 
         ListItem::new(("space-header", id), c)
@@ -311,16 +338,7 @@ impl Workspace {
                 }
                 cx.notify();
             }))
-            .extra(move |row| {
-                let row = if sidebar {
-                    row.min_h(c.control_space(32.0))
-                        .px(c.space(10.0))
-                        .text_size(c.control_space(14.0))
-                } else {
-                    row
-                };
-                if compact { row.rounded(px(0.0)) } else { row }.group("space-row")
-            })
+            .extra(move |row| style_space_header(row, c, sidebar, compact))
     }
 
     /// Rows for the saved tabs of a Space this window has not joined; clicking

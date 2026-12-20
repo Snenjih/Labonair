@@ -8,11 +8,13 @@
 //! operations that a settings surface genuinely needs without exposing their
 //! application state or storage types to this crate.
 
+use gpui::AnyElement;
 use gpui::{App, Window};
 pub use labonair_settings::{
     SettingsSurface, SettingsSurfaceContribution, SettingsSurfaceId, SettingsSurfacePage,
     SettingsSurfaceRegistry,
 };
+use labonair_ui_kit::Palette;
 use std::future::Future;
 use std::pin::Pin;
 use std::rc::Rc;
@@ -105,7 +107,11 @@ pub struct SettingsServices {
     surfaces: SettingsSurfaceRegistry,
     background_host: Option<Arc<dyn BackgroundHostService>>,
     about: Option<AboutService>,
+    pub(crate) tab_preview: Option<TabPreview>,
 }
+
+/// The tab chrome sample, rendered by the module that owns the tabs.
+type TabPreview = fn(Palette, &App) -> AnyElement;
 
 /// What the General page's About card needs from the composition root: the
 /// running version and the one imperative action (the updater is not owned
@@ -128,7 +134,14 @@ impl SettingsServices {
             surfaces,
             background_host: None,
             about: None,
+            tab_preview: None,
         }
+    }
+
+    /// Provide the live sample shown on the tab settings pages.
+    pub fn with_tab_preview(mut self, preview: fn(Palette, &App) -> AnyElement) -> Self {
+        self.tab_preview = Some(preview);
+        self
     }
 
     /// Provide the About card's version and "Check for updates" action.

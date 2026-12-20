@@ -22,7 +22,6 @@ mod problems;
 mod schema;
 mod search;
 mod services;
-mod tab_preview;
 mod terminal_preview;
 mod view;
 mod visibility;
