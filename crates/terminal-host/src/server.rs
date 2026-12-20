@@ -65,9 +65,9 @@ use crate::protocol::{
     MAX_SCROLLBACK_LINES,
 };
 use crate::session_snapshot;
-
 mod ssh_host;
 mod workspace_move_tab;
+mod workspace_reorder_space;
 pub use ssh_host::{HostServices, InstallHost};
 
 /// `sun_path` is 104 bytes on macOS (108 on Linux), including the NUL.
@@ -2087,6 +2087,7 @@ impl Conn {
                     Err(e) => self.workspace_failed(req_id, &e),
                 }
             }
+            message @ Message::WorkspaceReorderSpace { .. } => self.reorder_space(message),
             Message::WorkspaceApply {
                 req_id,
                 space_id,

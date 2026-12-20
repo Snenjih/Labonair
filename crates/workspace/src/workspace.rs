@@ -785,9 +785,9 @@ pub struct Workspace {
     pub(crate) restore_alive_ssh: Vec<labonair_terminal::HostedSshSession>,
     /// Host sessions a tab is being opened for; no sweep may end them.
     pub(crate) attaching_sessions: std::collections::HashSet<u64>,
-    /// Anchor position of the open Spaces popover, if any (mirrors
-    /// `new_tab_menu`).
-    pub(crate) spaces_menu: MenuSlot<gpui::Point<gpui::Pixels>>,
+    /// One shared Spaces picker surface; its mode selects the catalog or the
+    /// new-space list.
+    pub(crate) space_picker: MenuSlot<crate::spaces_ui::SpacePickerState>,
     /// The per-space "..." actions menu: `(space id, anchor)`.
     pub(crate) space_actions_menu: MenuSlot<(SpaceId, gpui::Point<gpui::Pixels>)>,
     /// Which spaces are collapsed in the Spaces popover / Tabs sidebar.
@@ -801,10 +801,7 @@ pub struct Workspace {
     /// Whether the "Recent Projects" section is expanded in the Spaces
     /// popover / Tabs sidebar footer.
     pub(crate) recent_projects_open: bool,
-    /// Anchor position of the Tabs sidebar's "New Space" dropdown (search +
-    /// Recent Projects + New Space / Open Local Folder), if open.
-    pub(crate) new_space_menu: MenuSlot<gpui::Point<gpui::Pixels>>,
-    /// Filter field of the New Space dropdown.
+    /// Filter field shared by the picker new-space mode in both anchors.
     pub(crate) new_space_search: Entity<InputState>,
     pub(crate) theme: Entity<ThemeStore>,
     pub(crate) background: BackgroundHost,
@@ -1240,13 +1237,12 @@ impl Workspace {
             restore_alive_inflight: false,
             restore_alive_ssh: Vec::new(),
             attaching_sessions: Default::default(),
-            spaces_menu: MenuSlot::new(),
+            space_picker: MenuSlot::new(),
             space_actions_menu: MenuSlot::new(),
             collapsed_spaces: std::collections::HashSet::new(),
             space_rename: None,
             recent_projects: recent_projects::load(&data_dir),
             recent_projects_open: false,
-            new_space_menu: MenuSlot::new(),
             new_space_search,
             theme,
             background,
@@ -5282,20 +5278,70 @@ impl Workspace {
     /// matches everything).
     pub(crate) fn filtered_recent_projects(&self, cx: &App) -> Vec<recent_projects::RecentProject> {
         let query = self.new_space_search.read(cx).value().trim().to_lowercase();
+        let spaces = self.spaces.read(cx).spaces().to_vec();
+        let space_roots = spaces
+            .iter()
+            .filter_map(|space| {
+                space
+                    .identity
+                    .project_root()
+                    .map(std::path::Path::to_path_buf)
+            })
+            .collect::<std::collections::HashSet<_>>();
         self.recent_projects
             .entries()
             .iter()
-            .filter(|e| query.is_empty() || e.name.to_lowercase().contains(&query))
+            .filter(|entry| {
+                !space_roots.contains(&entry.root)
+                    && (query.is_empty()
+                        || entry.name.to_lowercase().contains(&query)
+                        || entry.root.to_string_lossy().to_lowercase().contains(&query))
+            })
             .cloned()
             .collect()
     }
 
     fn open_first_recent_match(&mut self, cx: &mut Context<Self>) {
-        if !self.new_space_menu.is_open() {
+        if !self.space_picker.is_open()
+            || self.space_picker_mode() != Some(crate::spaces_ui::SpacePickerMode::New)
+        {
+            return;
+        }
+        let query = self.new_space_search.read(cx).value().trim().to_lowercase();
+        let summaries = self.server_workspace.read(cx).spaces().to_vec();
+        let space =
+            self.spaces
+                .read(cx)
+                .spaces()
+                .iter()
+                .filter(|space| !space.loaded)
+                .filter(|space| {
+                    query.is_empty()
+                        || space.name.to_lowercase().contains(&query)
+                        || space.identity.project_root().is_some_and(|path| {
+                            path.to_string_lossy().to_lowercase().contains(&query)
+                        })
+                })
+                .filter_map(|space| {
+                    let recency = summaries
+                        .iter()
+                        .find(|summary| summary.id == space.shared_id)?
+                        .last_used_sequence;
+                    Some((recency, crate::command_exec::space_public(space.shared_id)))
+                })
+                .max_by_key(|(recency, _)| *recency)
+                .map(|(_, public)| public);
+        if let Some(space) = space {
+            self.close_space_picker(cx);
+            labonair_commands::dispatch_user(
+                cx,
+                crate::command_ids::SPACE_JOIN,
+                serde_json::json!({"space": space}),
+            );
             return;
         }
         if let Some(first) = self.filtered_recent_projects(cx).into_iter().next() {
-            self.close_new_space_menu(cx);
+            self.close_space_picker(cx);
             crate::spaces_ui::dispatch_recent_project(first.root, cx);
         }
     }
@@ -5306,8 +5352,11 @@ impl Workspace {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if ev.keystroke.key == "escape" && self.new_space_menu.is_open() {
-            self.close_new_space_menu(cx);
+        if ev.keystroke.key == "escape"
+            && self.space_picker.is_open()
+            && self.space_picker_mode() == Some(crate::spaces_ui::SpacePickerMode::New)
+        {
+            self.close_space_picker(cx);
         }
     }
 }
@@ -5609,21 +5658,16 @@ impl Render for Workspace {
                     .into_any_element()
             });
         let tab_hover = self.render_tab_hover(cx);
-        let spaces_menu = self
-            .spaces_menu
+        let space_picker = self
+            .space_picker
             .mounted()
-            .map(|(&pos, closing)| (pos, closing))
-            .map(|(pos, closing)| self.render_spaces_popover(pos, closing, cx));
+            .map(|(state, closing)| (*state, closing))
+            .map(|(state, closing)| self.render_space_picker(state, closing, cx));
         let space_actions_menu = self
             .space_actions_menu
             .mounted()
             .map(|(&(id, pos), closing)| (id, pos, closing))
             .map(|(id, pos, closing)| self.render_space_actions_menu(id, pos, closing, cx));
-        let new_space_menu = self
-            .new_space_menu
-            .mounted()
-            .map(|(&pos, closing)| (pos, closing))
-            .map(|(pos, closing)| self.render_new_space_menu(pos, closing, cx));
 
         // The three edge docks and the drag-to-resize handler compose here, so the shell only
         // has to `.child(workspace.clone())`.
@@ -5690,9 +5734,8 @@ impl Render for Workspace {
             .children(context_menu)
             .children(new_tab_menu)
             .children(tab_hover)
-            .children(spaces_menu)
+            .children(space_picker)
             .children(space_actions_menu)
-            .children(new_space_menu)
             .children(trust_prompt)
     }
 }

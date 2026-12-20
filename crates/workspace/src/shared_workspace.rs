@@ -100,6 +100,7 @@ pub(crate) struct JoinState {
     pub target_local_id: crate::spaces::SpaceId,
     pub space: StoredSpace,
     pub summaries: Vec<SpaceSummary>,
+    pub rename_after_join: bool,
     /// Set when this transition leaves a Space for good (ADR 0007).
     pub left: Option<LeftSpace>,
 }
@@ -115,16 +116,17 @@ pub(crate) struct LeftSpace {
 
 /// How a window changes the Space it holds.
 enum Transition {
-    Join(SpaceId),
+    Join {
+        space: SpaceId,
+        rename_after_join: bool,
+    },
     /// Create a Space and give it the local Space's name and identity.
     Create {
         name: String,
         identity: serde_json::Value,
     },
     /// Close Space: leave the held Space, then claim another one.
-    Leave {
-        local_id: crate::spaces::SpaceId,
-    },
+    Leave { local_id: crate::spaces::SpaceId },
 }
 
 /// What this window last sent to the server, until the server's pushes have
@@ -1104,6 +1106,7 @@ impl crate::Workspace {
                     space,
                     summaries,
                     left: None,
+                    rename_after_join: false,
                 });
             }
             return;
@@ -1401,13 +1404,16 @@ impl crate::Workspace {
                         tracing::warn!(%error, "the last edits were not committed before leaving the Space");
                     }
                 }
-                let (local, left) = match transition {
-                    Transition::Join(space) => {
+                let (local, left, rename_after_join) = match transition {
+                    Transition::Join {
+                        space,
+                        rename_after_join,
+                    } => {
                         server
                             .update(cx, |server, cx| server.join_space(space, cx))
                             .map_err(|e| e.to_string())?
                             .await?;
-                        (target_local_id, None)
+                        (target_local_id, None, rename_after_join)
                     }
                     Transition::Create { name, identity } => {
                         server
@@ -1432,7 +1438,7 @@ impl crate::Workspace {
                                 .await
                                 .map_err(|e| e.to_string())?;
                         }
-                        (target_local_id, None)
+                        (target_local_id, None, false)
                     }
                     Transition::Leave { local_id } => {
                         let outcome = server
@@ -1449,6 +1455,7 @@ impl crate::Workspace {
                                 local_id,
                                 deleted: outcome == LeaveOutcome::Deleted,
                             }),
+                            false,
                         )
                     }
                 };
@@ -1485,6 +1492,7 @@ impl crate::Workspace {
                         space,
                         summaries,
                         left,
+                        rename_after_join,
                     })
                 })
                 .map_err(|e| e.to_string())?
@@ -1520,6 +1528,23 @@ impl crate::Workspace {
         target_local_id: crate::spaces::SpaceId,
         cx: &mut gpui::Context<Self>,
     ) {
+        self.request_shared_space_join_with_rename(target_local_id, false, cx);
+    }
+
+    pub(crate) fn request_shared_space_rename(
+        &mut self,
+        target_local_id: crate::spaces::SpaceId,
+        cx: &mut gpui::Context<Self>,
+    ) {
+        self.request_shared_space_join_with_rename(target_local_id, true, cx);
+    }
+
+    fn request_shared_space_join_with_rename(
+        &mut self,
+        target_local_id: crate::spaces::SpaceId,
+        rename_after_join: bool,
+        cx: &mut gpui::Context<Self>,
+    ) {
         let Some(target) = self
             .spaces
             .read(cx)
@@ -1530,7 +1555,10 @@ impl crate::Workspace {
         };
         self.start_transition(
             Some(target_local_id),
-            Transition::Join(target),
+            Transition::Join {
+                space: target,
+                rename_after_join,
+            },
             "Could not join the selected Workspace Space",
             cx,
         );
@@ -1798,6 +1826,9 @@ impl crate::Workspace {
         }
         self.sweep_unheld_sessions(window, cx);
         self.save_session_soon(cx);
+        if join.rename_after_join {
+            self.rename_space(join.target_local_id, window, cx);
+        }
         cx.notify();
     }
 }
