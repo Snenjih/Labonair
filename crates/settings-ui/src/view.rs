@@ -18,6 +18,7 @@ pub(crate) use serde_json::Value;
 pub(crate) use tokio::runtime::Handle as TokioHandle;
 
 pub(crate) use labonair_notifications::{notification_center, Notification};
+use labonair_settings::content::appearance::PaneHighlightColor;
 pub(crate) use labonair_settings::{
     enqueue_user_settings_write, Settings as _, SettingsStore, ThemeSettings, UserSettingsWrite,
 };
@@ -36,7 +37,7 @@ pub(crate) use labonair_ui_kit::{
     CategoryIcon, ListItem, SliderEvent, SliderScale, SliderState,
 };
 
-pub(crate) use gpui_component::color_picker::{ColorPicker, ColorPickerEvent, ColorPickerState};
+pub(crate) use labonair_ui_kit::{ColorChoice, ColorPicker, ColorPickerEvent};
 
 pub(crate) use crate::apply::*;
 pub(crate) use crate::pages::*;
@@ -264,8 +265,8 @@ pub struct SettingsView {
     /// One `SliderState` per slider field, created lazily by the renderer.
     pub(crate) slider_states: HashMap<&'static str, Entity<SliderState>>,
     pub(crate) _slider_subscriptions: Vec<Subscription>,
-    /// One `ColorPickerState` per colour field, created lazily by the renderer.
-    pub(crate) color_states: HashMap<&'static str, Entity<ColorPickerState>>,
+    /// One `ColorPicker` per colour field, created lazily by the renderer.
+    pub(crate) color_pickers: HashMap<&'static str, Entity<ColorPicker>>,
     pub(crate) _color_subscriptions: Vec<Subscription>,
     /// Coalesced file write for slider changes already applied to the live store.
     pub(crate) pending_slider_write: Option<UserSettingsWrite>,
@@ -384,7 +385,7 @@ impl SettingsView {
             published_diagnostics: None,
             slider_states: HashMap::new(),
             _slider_subscriptions: Vec::new(),
-            color_states: HashMap::new(),
+            color_pickers: HashMap::new(),
             _color_subscriptions: Vec::new(),
             pending_slider_write: None,
             slider_commit: Task::ready(()),
@@ -1378,38 +1379,36 @@ impl SettingsView {
     }
 
     /// The colour-picker entity of `json_path`, created on first use and kept
-    /// in sync with the stored hex string (a Reset or file edit moves it).
-    pub(crate) fn color_state(
+    /// in sync with the stored string (a Reset or file edit moves it).
+    pub(crate) fn theme_color_picker(
         &mut self,
         json_path: &'static str,
         stored: &str,
-        window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Entity<ColorPickerState> {
-        let color = labonair_theme::parse_color(stored).ok();
-        if let Some(state) = self.color_states.get(json_path).cloned() {
-            if state.read(cx).value() != color {
-                if let Some(color) = color {
-                    state.update(cx, |state, cx| state.set_value(color, window, cx));
-                }
-            }
-            return state;
+    ) -> Entity<ColorPicker> {
+        let choice = if stored == PaneHighlightColor::THEME {
+            Some(ColorChoice::Theme)
+        } else {
+            labonair_theme::parse_color(stored)
+                .ok()
+                .map(ColorChoice::Color)
+        };
+        if let Some(picker) = self.color_pickers.get(json_path).cloned() {
+            picker.update(cx, |picker, cx| picker.set_value(choice, cx));
+            return picker;
         }
-        let state = cx.new(|cx| {
-            let mut state = ColorPickerState::new(window, cx);
-            if let Some(color) = color {
-                state = state.default_value(color);
-            }
-            state
-        });
-        let subscription = cx.subscribe(&state, move |this, _, event: &ColorPickerEvent, cx| {
-            let ColorPickerEvent::Change(color) = event;
-            let hex = color.map(labonair_theme::to_hex).unwrap_or_default();
-            this.set_field_value(json_path, Value::String(hex), cx);
+        let picker = cx.new(|cx| ColorPicker::new(choice, cx).follow_theme_option());
+        let subscription = cx.subscribe(&picker, move |this, _, event: &ColorPickerEvent, cx| {
+            let ColorPickerEvent::Change(choice) = event;
+            let stored = match choice {
+                ColorChoice::Theme => PaneHighlightColor::THEME.to_string(),
+                ColorChoice::Color(color) => labonair_theme::to_hex(*color),
+            };
+            this.set_field_value(json_path, Value::String(stored), cx);
         });
         self._color_subscriptions.push(subscription);
-        self.color_states.insert(json_path, state.clone());
-        state
+        self.color_pickers.insert(json_path, picker.clone());
+        picker
     }
 
     // ── key handling ──────────────────────────────────────────────────────

@@ -89,8 +89,8 @@ pub(crate) enum FieldControl {
     /// A closed spatial choice: rows of sub-buttons in one position tile.
     /// `None` leaves a cell empty.
     Positions(&'static [&'static [Option<PositionOption>]]),
-    /// A colour stored as a hex string, edited with a colour picker.
-    Color,
+    /// A colour that can also follow the theme.
+    ThemeColor,
     /// An ordered list of font family names (a JSON array of strings). Entries
     /// can be moved and removed, a family is added from the system font list,
     /// and names that are not installed are marked.
@@ -556,8 +556,8 @@ mod appearance_fields;
 /// (`pages.rs`) decides on-screen placement, not this list.
 pub(crate) fn all_fields() -> Vec<AnyField> {
     use FieldControl::{
-        Color, Float, FontFamilyList, Int, Positions, Segmented, Select, SftpColumns, Slider,
-        Switch, Text, Tiles,
+        Float, FontFamilyList, Int, Positions, Segmented, Select, SftpColumns, Slider, Switch,
+        Text, ThemeColor, Tiles,
     };
     let mut fields = vec![
         // ── general ─────────────────────────────────────────────────────
@@ -644,9 +644,16 @@ pub(crate) fn all_fields() -> Vec<AnyField> {
             "Outline the active pane so it stands out from the others."
         ),
         field!(
+            appearance.pane_highlight_single,
+            "paneHighlightSingle",
+            Switch,
+            "Highlight single panes",
+            "Also outline a pane that is the only one in its tab."
+        ),
+        field!(
             appearance.pane_highlight_color,
             "paneHighlightColor",
-            Color,
+            ThemeColor,
             "Highlight color",
             "Outline color of the active pane."
         ),

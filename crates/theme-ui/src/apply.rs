@@ -9,7 +9,9 @@
 
 use gpui::{transparent_black, App, Entity, Window, WindowBackgroundAppearance};
 
-use labonair_settings::content::appearance::{Animations, PaneLayout as PaneLayoutSetting};
+use labonair_settings::content::appearance::{
+    Animations, PaneHighlightColor, PaneLayout as PaneLayoutSetting,
+};
 use labonair_settings::content::general::ThemePref;
 use labonair_settings::content::typography::FontConfig;
 use labonair_settings::{
@@ -17,8 +19,8 @@ use labonair_settings::{
 };
 use labonair_theme::ThemePreference;
 use labonair_theme::{
-    parse_color, AnimationLevel, FontInput, FontRole, PaneLayout, ThemeMetrics, ThemeStore,
-    Typography, TypographyInput, UiDensity, VibrancyLayer,
+    parse_color, AnimationLevel, FontInput, FontRole, PaneHighlight, PaneLayout, ThemeMetrics,
+    ThemeStore, Typography, TypographyInput, UiDensity, VibrancyLayer,
 };
 
 fn font_input(config: FontConfig) -> FontInput {
@@ -91,10 +93,14 @@ pub fn theme_metrics_from_settings(cx: &App) -> Option<ThemeMetrics> {
             PaneLayoutSetting::Comfortable => PaneLayout::Comfortable,
             PaneLayoutSetting::Compact => PaneLayout::Compact,
         },
-        pane_highlight: parse_color(s.pane_highlight_color())
-            .ok()
-            .filter(|_| s.pane_highlight())
-            .map(|color| color.opacity(s.pane_highlight_opacity() as f32 / 100.0)),
+        pane_highlight: s.pane_highlight().then(|| PaneHighlight {
+            color: match s.pane_highlight_color() {
+                PaneHighlightColor::Theme => None,
+                PaneHighlightColor::Hex(hex) => parse_color(&hex).ok(),
+            },
+            opacity: s.pane_highlight_opacity() as f32 / 100.0,
+            single: s.pane_highlight_single(),
+        }),
         // Owned by the background capability: `ThemeStore::set_metrics`
         // keeps the live value, `set_background_active` changes it.
         background_active: false,
@@ -468,6 +474,26 @@ mod tests {
             assert!(m.reduce_motion);
             assert_eq!(m.pane_layout, PaneLayout::Compact);
             assert_eq!(m.pane_gap(), 0.0);
+        });
+    }
+
+    #[gpui::test]
+    fn pane_highlight_metrics_follow_settings(cx: &mut TestAppContext) {
+        let mut content = SettingsContent::default();
+        content.appearance.pane_highlight = Some(true);
+        content.appearance.pane_highlight_color = Some(PaneHighlightColor::Theme);
+        content.appearance.pane_highlight_opacity = Some(50);
+        cx.update(|cx| {
+            install_store(cx, content);
+            let m = theme_metrics_from_settings(cx).expect("settings store installed");
+            assert_eq!(
+                m.pane_highlight,
+                Some(PaneHighlight {
+                    color: None,
+                    opacity: 0.5,
+                    single: false,
+                })
+            );
         });
     }
 

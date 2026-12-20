@@ -27,7 +27,6 @@ use crate::theme::UiTheme;
 struct PaletteShadows {
     row: ShadowStack,
     pane: ShadowStack,
-    pane_focused: ShadowStack,
     popover: ShadowStack,
     modal: ShadowStack,
 }
@@ -135,7 +134,6 @@ pub struct Palette {
     /// A framed dock's card fill (Sidebar role, stacked over the canvas).
     pub dock_card: Hsla,
     pub pane_line: Hsla,
-    pub pane_line_focused: Hsla,
     /// The selected floating tab fill (`float.tab_active`).
     pub tab_active: Hsla,
     /// Neutral hover / pressed overlays for borderless controls
@@ -198,14 +196,12 @@ impl Palette {
             pane_focused: VibrancyLayer::Canvas.resolve_stacked(f.pane_focused, translucent),
             dock_card: VibrancyLayer::Sidebar.resolve_stacked(t.sidebar.background, translucent),
             pane_line: f.pane_border,
-            pane_line_focused: f.pane_border_focused,
             tab_active: f.tab_active,
             hover: f.hover,
             pressed: f.pressed,
             shadows: PaletteShadows {
                 row: ShadowStack::from_layers(&shadows.row),
                 pane: card_shadow(&shadows.pane),
-                pane_focused: card_shadow(&shadows.pane_focused),
                 popover: ShadowStack::from_layers(&shadows.popover),
                 modal: ShadowStack::from_layers(&shadows.modal),
             },
@@ -285,13 +281,9 @@ impl Palette {
         self.shadows.row.to_box_shadows()
     }
 
-    /// A floating card (`shadows.pane` / `shadows.pane_focused`).
-    pub fn pane_shadow(&self, focused: bool) -> Vec<BoxShadow> {
-        if focused {
-            self.shadows.pane_focused.to_box_shadows()
-        } else {
-            self.shadows.pane.to_box_shadows()
-        }
+    /// A floating card (`shadows.pane`).
+    pub fn pane_shadow(&self) -> Vec<BoxShadow> {
+        self.shadows.pane.to_box_shadows()
     }
 
     /// A spacing/size literal (px) scaled by the active UI density.
@@ -368,7 +360,7 @@ mod tests {
     #[test]
     fn glass_cards_drop_their_shadow() {
         let c = Palette::from_theme(&GlassTheme(Theme::dark()));
-        assert!(c.pane_shadow(false).is_empty() && c.pane_shadow(true).is_empty());
+        assert!(c.pane_shadow().is_empty());
     }
 
     #[test]
@@ -389,9 +381,7 @@ mod tests {
     fn shadows_and_float_colors_come_from_the_theme() {
         let theme = TestTheme(Theme::light());
         let c = Palette::from_theme(&theme);
-        assert_eq!(c.pane_shadow(false).len(), theme.0.shadows.pane.len());
-        let focused = c.pane_shadow(true);
-        assert_eq!(focused[1].color, theme.0.shadows.pane_focused[1].color);
+        assert_eq!(c.pane_shadow().len(), theme.0.shadows.pane.len());
         assert_eq!(
             c.popover_shadow()[0].color,
             theme.0.shadows.popover[0].color

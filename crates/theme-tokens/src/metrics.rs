@@ -102,6 +102,17 @@ pub enum PaneLayout {
 /// Gap between floating panes (px, before density scaling).
 pub const PANE_GAP_COMFORTABLE: f32 = 8.0;
 
+/// The active-pane outline the user asked for.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PaneHighlight {
+    /// `None` follows the theme's primary colour.
+    pub color: Option<gpui::Hsla>,
+    /// 0.0 to 1.0.
+    pub opacity: f32,
+    /// Also outline a tab's only pane.
+    pub single: bool,
+}
+
 /// The resolved metric bundle — the "settings" half of [`ActiveTheme`].
 ///
 /// Built from the user's theme-settings by the settings → `ThemeStore` bridge
@@ -128,7 +139,7 @@ pub struct ThemeMetrics {
     /// Pane arrangement; see [`Self::pane_gap`].
     pub pane_layout: PaneLayout,
     /// Outline colour of the active pane (`None` = no highlight).
-    pub pane_highlight: Option<gpui::Hsla>,
+    pub pane_highlight: Option<PaneHighlight>,
     /// `true` while a background image is shown in the window. Surface fills
     /// then resolve to translucent alphas ([`VibrancyLayer::resolve`]) so the
     /// image stays visible. Set by the shell from the background owner.

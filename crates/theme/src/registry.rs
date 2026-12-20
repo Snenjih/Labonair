@@ -187,13 +187,12 @@ pub struct ShadowSpec {
 }
 
 /// The shadow tiers a theme may override, in document order.
-pub const SHADOW_TIERS: &[&str] = &["row", "pane", "pane_focused", "popover", "modal"];
+pub const SHADOW_TIERS: &[&str] = &["row", "pane", "popover", "modal"];
 
 fn shadow_tier<'a>(theme: &'a mut Theme, name: &str) -> Option<&'a mut Vec<ShadowLayer>> {
     Some(match name {
         "row" => &mut theme.shadows.row,
         "pane" => &mut theme.shadows.pane,
-        "pane_focused" => &mut theme.shadows.pane_focused,
         "popover" => &mut theme.shadows.popover,
         "modal" => &mut theme.shadows.modal,
         _ => return None,
@@ -204,7 +203,6 @@ fn shadow_specs_of(theme: &Theme) -> BTreeMap<String, Vec<ShadowSpec>> {
     let tiers = [
         ("row", &theme.shadows.row),
         ("pane", &theme.shadows.pane),
-        ("pane_focused", &theme.shadows.pane_focused),
         ("popover", &theme.shadows.popover),
         ("modal", &theme.shadows.modal),
     ];
@@ -377,13 +375,8 @@ fn derive_pane_colors(theme: &mut Theme, set: &BTreeMap<String, String>) {
             theme.float.pane_focused = theme.float.pane;
         }
     }
-    if set.contains_key("border") {
-        if missing("pane.border") {
-            theme.float.pane_border = theme.core.border;
-        }
-        if missing("pane.border_focused") {
-            theme.float.pane_border_focused = theme.core.border;
-        }
+    if set.contains_key("border") && missing("pane.border") {
+        theme.float.pane_border = theme.core.border;
     }
 }
 
@@ -785,10 +778,6 @@ mod tests {
         assert!(dark.shadows.pane.is_empty(), "an empty tier removes it");
         assert_eq!(dark.shadows.popover.len(), 1);
         assert_eq!(dark.shadows.popover[0].blur, 10.0);
-        assert_eq!(
-            dark.shadows.pane_focused,
-            Theme::dark().shadows.pane_focused
-        );
         let (_, warnings) = content.resolve_variant(&content.themes[1]);
         assert_eq!(warnings.len(), 1, "unknown tier warns");
     }
@@ -798,7 +787,6 @@ mod tests {
         let fam = ThemeFamilyContent::from_json(BUILTIN_THEME_JSON).unwrap();
         for v in &fam.themes {
             assert!(v.colors.contains_key("canvas.top"));
-            assert!(v.colors.contains_key("pane.border_focused"));
             assert_eq!(v.shadows.len(), SHADOW_TIERS.len());
         }
     }
@@ -828,7 +816,6 @@ mod tests {
         assert_eq!(theme.float.pane, theme.core.background);
         assert_eq!(theme.float.pane_focused, theme.core.background);
         assert_eq!(theme.float.pane_border, theme.core.border);
-        assert_eq!(theme.float.pane_border_focused, theme.core.border);
     }
 
     #[test]

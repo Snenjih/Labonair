@@ -47,6 +47,7 @@ pub(crate) const RULES: &[Rule] = &[
     ),
     (
         &[
+            "appearance.paneHighlightSingle",
             "appearance.paneHighlightColor",
             "appearance.paneHighlightOpacity",
         ],

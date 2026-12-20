@@ -9,7 +9,7 @@
 //!
 //! This crate was split out of `labonair-theme` so `labonair-ui-kit` can build
 //! its primitives against the token contract ([`UiTheme`], [`Theme`],
-//! [`RadiusScale`], [`ThemeMetrics`], [`IconThemeContent`]) without depending
+//! [`RadiusScale`], [`PaneHighlight, ThemeMetrics`], [`IconThemeContent`]) without depending
 //! on the Themes *feature* crate (the runtime `ThemeStore`, registries,
 //! preview, and import stay in `labonair-theme`, which re-exports every type
 //! here so downstream code is unaffected).
@@ -31,8 +31,8 @@ pub use icons::{
     BUILTIN_ICON_THEME_ID, BUILTIN_ICON_THEME_NAME,
 };
 pub use metrics::{
-    ActiveTheme, AnimationLevel, GlobalActiveTheme, PaneLayout, ThemeMetrics, UiDensity,
-    PANE_GAP_COMFORTABLE,
+    ActiveTheme, AnimationLevel, GlobalActiveTheme, PaneHighlight, PaneLayout, ThemeMetrics,
+    UiDensity, PANE_GAP_COMFORTABLE,
 };
 pub use tokens::{
     Animation, AnsiColors, BorderVariants, CoreColors, CubicBezier, DiffColors, DiffSideColors,

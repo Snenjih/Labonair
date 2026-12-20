@@ -5484,7 +5484,7 @@ impl Workspace {
                 d.rounded(px(card.radius.lg))
                     .border_1()
                     .border_color(card.pane_line)
-                    .shadow(card.pane_shadow(false))
+                    .shadow(card.pane_shadow())
                     // Inset only along the rounded-corner axis; the content
                     // uses the full card width (hover / active fills).
                     .when(!is_bottom, |d| d.py(px(card.radius.lg * 0.3)))

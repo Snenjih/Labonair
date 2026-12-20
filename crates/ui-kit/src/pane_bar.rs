@@ -18,7 +18,7 @@
 //!     .window_drag(drag_region)       // only for panes at the window top
 //!     .close(PaneAction::new("Close pane").on_click(..))
 //!     .render();
-//! let pane = pane_frame("pane-3", c, style, focused, surface).child(bar).child(body);
+//! let pane = pane_frame("pane-3", c, style, surface).child(bar).child(body);
 //! ```
 //!
 //! The icon-and-title pill is the pane's drag handle; the free space of the bar
@@ -76,17 +76,15 @@ impl PaneLayoutStyle {
 
 /// The frame around one pane. Comfortable panes are floating **cards**: a
 /// `radius.lg` corner, a 1px `float.pane_border` rim and the `shadows.pane`
-/// tier; focusing swaps in the `pane_border_focused` rim and the stronger
-/// `shadows.pane_focused` tier.
+/// tier, the same whether or not the pane has focus.
 /// Compact panes are flush. `surface` is the fill of the pane's content, so
 /// the bar, the padding around the content and the content read as one
-/// material; focus shows in the rim and shadow. The caller sizes the frame and
+/// material. The caller sizes the frame and
 /// adds the bar and body as children.
 pub fn pane_frame(
     id: impl Into<ElementId>,
     c: Palette,
     style: PaneLayoutStyle,
-    focused: bool,
     surface: Hsla,
 ) -> Stateful<Div> {
     div()
@@ -101,12 +99,8 @@ pub fn pane_frame(
             frame
                 .rounded(px(c.radius.lg))
                 .border_1()
-                .border_color(if focused {
-                    c.pane_line_focused
-                } else {
-                    c.pane_line
-                })
-                .shadow(c.pane_shadow(focused))
+                .border_color(c.pane_line)
+                .shadow(c.pane_shadow())
         })
 }
 

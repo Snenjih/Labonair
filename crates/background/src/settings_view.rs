@@ -13,12 +13,11 @@ use gpui::{
     IntoElement, KeyDownEvent, ObjectFit, ParentElement, Render, SharedString, Stateful,
     StatefulInteractiveElement, Styled, StyledImage, Subscription, Window,
 };
-use gpui_component::color_picker::{ColorPicker, ColorPickerEvent, ColorPickerState};
 use labonair_theme::ThemeStore;
 use labonair_ui_kit::{
     button, button_disabled, divider, segmented_control, settings_row, slider_row, Axis,
-    ButtonSize, ButtonVariant, Palette, SegmentSize, SegmentVariant, SettingsRow, SliderEvent,
-    SliderScale, SliderState,
+    ButtonSize, ButtonVariant, ColorChoice, ColorPicker, ColorPickerEvent, Palette, SegmentSize,
+    SegmentVariant, SettingsRow, SliderEvent, SliderScale, SliderState,
 };
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -43,7 +42,7 @@ enum BackgroundSlider {
 pub struct BackgroundSettingsView {
     store: Entity<BackgroundStore>,
     theme: Entity<ThemeStore>,
-    tint_picker: Entity<ColorPickerState>,
+    tint_picker: Entity<ColorPicker>,
     opacity: Entity<SliderState>,
     blur: Entity<SliderState>,
     tint_opacity: Entity<SliderState>,
@@ -63,18 +62,14 @@ impl BackgroundSettingsView {
     pub fn new(
         store: Entity<BackgroundStore>,
         theme: Entity<ThemeStore>,
-        window: &mut Window,
         cx: &mut Context<Self>,
         report_error: impl Fn(String, &mut App) + 'static,
     ) -> Self {
         let settings = store.read(cx).settings().clone();
-        let tint_picker = cx.new(|cx| {
-            let mut state = ColorPickerState::new(window, cx);
-            if let Ok(color) = labonair_theme::parse_color(&settings.background_tint_color) {
-                state = state.default_value(color);
-            }
-            state
-        });
+        let tint = labonair_theme::parse_color(&settings.background_tint_color)
+            .ok()
+            .map(ColorChoice::Color);
+        let tint_picker = cx.new(|cx| ColorPicker::new(tint, cx));
         let opacity = cx.new(|_| slider_state(settings.background_opacity));
         let blur = cx.new(|_| slider_state(settings.background_blur));
         let tint_opacity = cx.new(|_| slider_state(settings.background_tint_opacity));
@@ -88,7 +83,7 @@ impl BackgroundSettingsView {
         subscriptions.push(cx.subscribe(
             &tint_picker,
             move |_, _, event: &ColorPickerEvent, cx| {
-                let ColorPickerEvent::Change(Some(color)) = event else {
+                let ColorPickerEvent::Change(ColorChoice::Color(color)) = event else {
                     return;
                 };
                 // The tint's alpha is its own opacity slider; keep `#rrggbb`.
@@ -548,7 +543,7 @@ impl Render for BackgroundSettingsView {
                     .child(
                         settings_row("background-tint-color", c, "Tint color")
                             .description("A color laid over the image.")
-                            .control(ColorPicker::new(&self.tint_picker)),
+                            .control(self.tint_picker.clone()),
                     )
                     .child(hairline())
                     .child(self.keyboard_slider(

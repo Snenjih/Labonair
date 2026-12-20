@@ -11,7 +11,6 @@ path = "src/lib.rs"
 [dependencies]
 tracing = { workspace = true }
 gpui = { workspace = true }
-gpui-component = { workspace = true }
 image = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

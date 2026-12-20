@@ -26,9 +26,9 @@ pub use labonair_theme_tokens::{
     to_rgb8, transparent, ActiveTheme, ActiveThemeExt, Animation, AnimationLevel, AnsiColors,
     BorderVariants, ChevronIcons, CoreColors, CubicBezier, DiffColors, DiffSideColors,
     DirectoryIcons, FloatColors, GlobalActiveTheme, IconDefinition, IconThemeContent,
-    InteractionColors, PaneLayout, RadiusScale, ShadowLayer, ShadowStack, Shadows, SidebarColors,
-    StatusColors, SurfaceColors, TerminalPalette, Theme, ThemeMetrics, UiDensity, UiTheme,
-    VibrancyLayer, BUILTIN_ICON_THEME_ID, BUILTIN_ICON_THEME_NAME, TAB_IN_FROM_SCALE,
+    InteractionColors, PaneHighlight, PaneLayout, RadiusScale, ShadowLayer, ShadowStack, Shadows,
+    SidebarColors, StatusColors, SurfaceColors, TerminalPalette, Theme, ThemeMetrics, UiDensity,
+    UiTheme, VibrancyLayer, BUILTIN_ICON_THEME_ID, BUILTIN_ICON_THEME_NAME, TAB_IN_FROM_SCALE,
 };
 pub use labonair_theme_tokens::{
     parse_family_stack, FontInput, FontLimits, FontRole, FontSpec, Typography, TypographyInput,

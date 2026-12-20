@@ -3812,7 +3812,6 @@ name = "labonair-background"
 version = "1.0.0"
 dependencies = [
  "gpui",
- "gpui-component",
  "image",
  "labonair-background-host",
  "labonair-filesystem",
