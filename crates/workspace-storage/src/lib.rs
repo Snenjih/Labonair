@@ -212,7 +212,7 @@ impl fmt::Display for StoreError {
             Self::UnsupportedSchema(version) => {
                 write!(
                     f,
-                    "workspace database schema {version} is newer than this build"
+                    "workspace database schema {version} does not match this build's schema {SCHEMA_VERSION}"
                 )
             }
             Self::LeaseLost => write!(f, "workspace lease is no longer current"),
@@ -1385,6 +1385,23 @@ mod tests {
     use super::*;
     use std::sync::{Arc, Barrier};
     use std::thread;
+
+    #[test]
+    fn schema_mismatch_names_both_versions() {
+        for found in [SCHEMA_VERSION - 1, SCHEMA_VERSION + 1] {
+            let connection = Connection::open_in_memory().unwrap();
+            connection
+                .pragma_update(None, "user_version", found)
+                .unwrap();
+            let message = initialize_schema(&connection).unwrap_err().to_string();
+            assert_eq!(
+                message,
+                format!(
+                    "workspace database schema {found} does not match this build's schema {SCHEMA_VERSION}"
+                )
+            );
+        }
+    }
 
     const NOW: i64 = 1_800_000_000;
     const TTL: Duration = Duration::from_secs(30);
