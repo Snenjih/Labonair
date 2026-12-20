@@ -125,8 +125,7 @@ impl Workspace {
                 || self.new_tab_menu.mounted().is_some()
                 || self.space_actions_menu.mounted().is_some(),
             dragging: cx.has_active_drag(),
-            popover_open: self.spaces_menu.mounted().is_some()
-                || self.new_space_menu.mounted().is_some()
+            popover_open: self.space_picker.mounted().is_some()
                 || self.rename_tab.is_some()
                 || self.close_prompt().is_some()
                 || self.ssh_connect.read(cx).has_prompt(),

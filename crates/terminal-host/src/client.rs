@@ -690,6 +690,21 @@ impl HostClient {
         }
     }
 
+    pub fn workspace_reorder_space(
+        &self,
+        space_id: SpaceId,
+        position: u32,
+    ) -> Result<Vec<SpaceSummary>, ClientError> {
+        match self.workspace_call(|req_id| Message::WorkspaceReorderSpace {
+            req_id,
+            space_id,
+            position,
+        })? {
+            Message::WorkspaceSpaces { spaces, .. } => Ok(spaces),
+            _ => Err(Self::workspace_unexpected()),
+        }
+    }
+
     pub fn workspace_apply(
         &self,
         space_id: SpaceId,
@@ -1462,6 +1477,7 @@ fn dispatch(inner: &Inner, frame: Frame) {
             | Message::WorkspaceJoin { .. }
             | Message::WorkspaceCreateSpace { .. }
             | Message::WorkspaceListSpaces { .. }
+            | Message::WorkspaceReorderSpace { .. }
             | Message::WorkspaceReadSpace { .. }
             | Message::WorkspaceDeleteSpace { .. }
             | Message::WorkspaceApply { .. }

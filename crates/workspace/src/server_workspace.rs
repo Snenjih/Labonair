@@ -617,6 +617,26 @@ impl ServerWorkspace {
         cx.spawn(async move |_, _| task.await.map(|_| ()))
     }
 
+    pub(crate) fn reorder_space(
+        &mut self,
+        space_id: SpaceId,
+        position: u32,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<(), String>> {
+        let task = self.request(
+            cx,
+            move |client| client.workspace_reorder_space(space_id, position),
+            |this, spaces, cx| {
+                if this.spaces != *spaces {
+                    this.spaces = spaces.clone();
+                    cx.emit(ServerWorkspaceEvent::SpacesChanged);
+                    cx.notify();
+                }
+            },
+        );
+        cx.spawn(async move |_, _| task.await.map(|_| ()))
+    }
+
     pub(crate) fn move_tab(
         &mut self,
         source_space: SpaceId,

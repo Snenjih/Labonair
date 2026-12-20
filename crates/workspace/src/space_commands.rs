@@ -199,13 +199,19 @@ pub(crate) fn register_commands(
                 .and_then(Value::as_u64)
                 .ok_or_else(|| CommandError::bad_args("`index` must be a non-negative integer"))?
                 as usize;
-            workspace.spaces.update(cx, |spaces, cx| {
-                if spaces.reorder(space, index, cx) {
-                    Ok(Value::Null)
-                } else {
-                    Err(CommandError::no_target("no such Space"))
-                }
-            })
+            let shared_id = workspace
+                .spaces
+                .read(cx)
+                .get(space)
+                .map(|space| space.shared_id)
+                .ok_or_else(|| CommandError::no_target("no such Space"))?;
+            workspace
+                .server_workspace
+                .update(cx, |server, cx| {
+                    server.reorder_space(shared_id, index as u32, cx)
+                })
+                .detach();
+            Ok(Value::Null)
         }),
     )?;
     commands.register(

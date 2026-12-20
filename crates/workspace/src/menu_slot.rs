@@ -19,11 +19,10 @@ impl Workspace {
         Palette::from_theme(self.theme.read(cx)).motion
     }
 
-    /// Dismiss the Spaces popover (fade out), committing an inline space
-    /// rename that was still open inside it so typed text is not lost.
-    pub(crate) fn close_spaces_menu(&mut self, cx: &mut Context<Self>) {
+    /// Dismiss the shared Spaces picker, committing any inline rename.
+    pub(crate) fn close_space_picker(&mut self, cx: &mut Context<Self>) {
         let motion = self.motion(cx);
-        self.spaces_menu.close(&motion);
+        self.space_picker.close(&motion);
         self.commit_space_rename(cx);
         cx.notify();
     }
@@ -50,20 +49,12 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Dismiss the sidebar "New Space" dropdown and reset its search.
-    pub(crate) fn close_new_space_menu(&mut self, cx: &mut Context<Self>) {
-        let motion = self.motion(cx);
-        self.new_space_menu.close(&motion);
-        cx.notify();
-    }
-
     /// Whether any workspace-owned menu is still on screen (open or fading).
     pub(crate) fn any_menu_mounted(&self) -> bool {
-        self.spaces_menu.mounted().is_some()
+        self.space_picker.mounted().is_some()
             || self.space_actions_menu.mounted().is_some()
             || self.context_menu.mounted().is_some()
             || self.new_tab_menu.mounted().is_some()
-            || self.new_space_menu.mounted().is_some()
     }
 
     /// Advance every menu's exit fade; call once at the top of `render`.
@@ -73,11 +64,10 @@ impl Workspace {
     pub(crate) fn tick_menus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let motion = self.motion(cx);
         let steps = [
-            self.spaces_menu.tick(&motion),
+            self.space_picker.tick(&motion),
             self.space_actions_menu.tick(&motion),
             self.context_menu.tick(&motion),
             self.new_tab_menu.tick(&motion),
-            self.new_space_menu.tick(&motion),
         ];
         let just_closed = steps.contains(&PresenceStep::JustClosed);
         if just_closed

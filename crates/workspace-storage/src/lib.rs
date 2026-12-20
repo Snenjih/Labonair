@@ -23,7 +23,7 @@ use uuid::Uuid;
 
 mod move_tab;
 
-const SCHEMA_VERSION: i64 = 2;
+const SCHEMA_VERSION: i64 = 3;
 const DEFAULT_IDENTITY: &str = r#"{"kind":"standalone"}"#;
 const META_LEASE_GENERATION: &str = "lease_generation";
 const META_USAGE_SEQUENCE: &str = "space_usage_sequence";
@@ -212,7 +212,7 @@ impl fmt::Display for StoreError {
             Self::UnsupportedSchema(version) => {
                 write!(
                     f,
-                    "workspace database schema {version} is newer than this build"
+                    "workspace database schema {version} does not match this build's schema {SCHEMA_VERSION}"
                 )
             }
             Self::LeaseLost => write!(f, "workspace lease is no longer current"),
@@ -362,8 +362,8 @@ impl WorkspaceStorage {
         if spaces.is_empty() {
             let id = SpaceId::new();
             tx.execute(
-                "INSERT INTO spaces(space_id, name, identity_json, revision, last_used_sequence) \
-                 VALUES (?1, 'Default', ?2, 0, 0)",
+                "INSERT INTO spaces(space_id, name, identity_json, revision, last_used_sequence, display_position) \
+                 VALUES (?1, 'Default', ?2, 0, 0, 0)",
                 params![id.to_string(), DEFAULT_IDENTITY],
             )?;
         }
@@ -377,9 +377,14 @@ impl WorkspaceStorage {
                 let next_number: i64 =
                     tx.query_row("SELECT COUNT(*) + 1 FROM spaces", [], |row| row.get(0))?;
                 tx.execute(
-                    "INSERT INTO spaces(space_id, name, identity_json, revision, last_used_sequence) \
-                     VALUES (?1, ?2, ?3, 0, 0)",
-                    params![id.to_string(), format!("Space {next_number}"), identity_json],
+                    "INSERT INTO spaces(space_id, name, identity_json, revision, last_used_sequence, display_position) \
+                     VALUES (?1, ?2, ?3, 0, 0, ?4)",
+                    params![
+                        id.to_string(),
+                        format!("Space {next_number}"),
+                        identity_json,
+                        next_space_position(&tx)? as i64
+                    ],
                 )?;
                 id
             }
@@ -499,13 +504,14 @@ impl WorkspaceStorage {
         validate_lease(&tx, lease, now)?;
         let sequence = next_counter(&tx, META_USAGE_SEQUENCE)?;
         tx.execute(
-            "INSERT INTO spaces(space_id, name, identity_json, revision, last_used_sequence) \
-             VALUES (?1, ?2, ?3, 0, ?4)",
+            "INSERT INTO spaces(space_id, name, identity_json, revision, last_used_sequence, display_position) \
+             VALUES (?1, ?2, ?3, 0, ?4, ?5)",
             params![
                 id.to_string(),
                 name,
                 serde_json::to_string(identity)?,
-                sequence as i64
+                sequence as i64,
+                next_space_position(&tx)? as i64
             ],
         )?;
         let space = read_space(&tx, id, now)?.ok_or(StoreError::SpaceNotFound(id))?;
@@ -711,7 +717,7 @@ impl WorkspaceStorage {
         read_space(&self.connection(), space_id, now)
     }
 
-    /// List Spaces ordered by persisted use recency, with active participant
+    /// List Spaces in their persisted display order, with active participant
     /// counts suitable for the explicit join surface.
     pub fn list_spaces(&self, now: i64) -> StoreResult<Vec<SpaceSummary>> {
         let connection = self.connection();
@@ -720,7 +726,7 @@ impl WorkspaceStorage {
                     (SELECT COUNT(*) FROM leases l WHERE l.space_id = s.space_id AND l.expires_at > ?1) \
                     , (SELECT COUNT(*) FROM tabs t WHERE t.space_id = s.space_id) \
                     , s.revision \
-             FROM spaces s ORDER BY s.last_used_sequence DESC, s.space_id ASC",
+             FROM spaces s ORDER BY s.display_position ASC, s.space_id ASC",
         )?;
         let rows = statement.query_map([now], |row| {
             let id: String = row.get(0)?;
@@ -747,6 +753,40 @@ impl WorkspaceStorage {
             })
         })
         .collect()
+    }
+
+    /// Move `space_id` to its zero-based position in the shared catalog.
+    /// Startup selection continues to use `last_used_sequence`.
+    pub fn reorder_space(
+        &self,
+        lease: &WorkspaceLease,
+        space_id: SpaceId,
+        position: usize,
+        now: i64,
+    ) -> StoreResult<()> {
+        let mut connection = self.connection();
+        let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        validate_lease(&tx, lease, now)?;
+        let mut statement =
+            tx.prepare("SELECT space_id FROM spaces ORDER BY display_position ASC, space_id ASC")?;
+        let mut order = statement
+            .query_map([], |row| row.get::<_, String>(0))?
+            .map(|row| parse_id(&row?))
+            .collect::<StoreResult<Vec<SpaceId>>>()?;
+        drop(statement);
+        let Some(from) = order.iter().position(|id| *id == space_id) else {
+            return Err(StoreError::SpaceNotFound(space_id));
+        };
+        let moved = order.remove(from);
+        order.insert(position.min(order.len()), moved);
+        for (index, id) in order.into_iter().enumerate() {
+            tx.execute(
+                "UPDATE spaces SET display_position = ?1 WHERE space_id = ?2",
+                params![index as i64, id.to_string()],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
     }
 
     /// Load committed typed changes after a client's revision. A missing log
@@ -864,7 +904,8 @@ fn initialize_schema(connection: &Connection) -> StoreResult<()> {
          );\
          CREATE TABLE IF NOT EXISTS spaces(\
              space_id TEXT PRIMARY KEY, name TEXT NOT NULL, identity_json TEXT NOT NULL,\
-             revision INTEGER NOT NULL DEFAULT 0, last_used_sequence INTEGER NOT NULL DEFAULT 0\
+             revision INTEGER NOT NULL DEFAULT 0, last_used_sequence INTEGER NOT NULL DEFAULT 0,\
+             display_position INTEGER NOT NULL DEFAULT 0\
          );\
          CREATE TABLE IF NOT EXISTS leases(\
              instance_id TEXT PRIMARY KEY, space_id TEXT NOT NULL REFERENCES spaces(space_id) ON DELETE CASCADE,\
@@ -890,7 +931,7 @@ fn initialize_schema(connection: &Connection) -> StoreResult<()> {
          );\
          INSERT OR IGNORE INTO meta(key, value) VALUES\
              ('lease_generation', '0'), ('space_usage_sequence', '0');\
-         PRAGMA user_version = 2;",
+         PRAGMA user_version = 3;",
     )?;
     tx.commit()?;
     Ok(())
@@ -1010,6 +1051,15 @@ fn space_order(tx: &Transaction<'_>) -> StoreResult<Vec<SpaceId>> {
         .map(|row| parse_id(&row?))
         .collect();
     spaces
+}
+
+fn next_space_position(tx: &Transaction<'_>) -> StoreResult<u64> {
+    let position: i64 = tx.query_row(
+        "SELECT COALESCE(MAX(display_position), -1) + 1 FROM spaces",
+        [],
+        |row| row.get(0),
+    )?;
+    u64::try_from(position).map_err(|error| StoreError::Invalid(error.to_string()))
 }
 
 fn find_unleased_space(tx: &Transaction<'_>, now: i64) -> StoreResult<Option<SpaceId>> {
@@ -1336,6 +1386,23 @@ mod tests {
     use std::sync::{Arc, Barrier};
     use std::thread;
 
+    #[test]
+    fn schema_mismatch_names_both_versions() {
+        for found in [SCHEMA_VERSION - 1, SCHEMA_VERSION + 1] {
+            let connection = Connection::open_in_memory().unwrap();
+            connection
+                .pragma_update(None, "user_version", found)
+                .unwrap();
+            let message = initialize_schema(&connection).unwrap_err().to_string();
+            assert_eq!(
+                message,
+                format!(
+                    "workspace database schema {found} does not match this build's schema {SCHEMA_VERSION}"
+                )
+            );
+        }
+    }
+
     const NOW: i64 = 1_800_000_000;
     const TTL: Duration = Duration::from_secs(30);
 
@@ -1538,6 +1605,55 @@ mod tests {
             .unwrap();
         assert_ne!(fresh.space_id, first.id);
         let _ = lease_b;
+    }
+
+    #[test]
+    fn catalog_display_order_is_persisted_separately_from_recency() {
+        let store = WorkspaceStorage::in_memory().unwrap();
+        let (lease, first) = store
+            .claim_startup(WorkspaceInstanceId::new(), NOW, TTL, true)
+            .unwrap();
+        let second = store
+            .create_space(
+                &lease,
+                SpaceId::new(),
+                "Second",
+                &serde_json::json!({}),
+                NOW,
+            )
+            .unwrap();
+        let third = store
+            .create_space(&lease, SpaceId::new(), "Third", &serde_json::json!({}), NOW)
+            .unwrap();
+
+        store.reorder_space(&lease, first.id, 2, NOW).unwrap();
+        let order = store
+            .list_spaces(NOW)
+            .unwrap()
+            .into_iter()
+            .map(|space| space.id)
+            .collect::<Vec<_>>();
+        assert_eq!(order, [second.id, third.id, first.id]);
+
+        store
+            .join_space(WorkspaceInstanceId::new(), second.id, NOW, TTL)
+            .unwrap();
+        let after_recent_use = store
+            .list_spaces(NOW)
+            .unwrap()
+            .into_iter()
+            .map(|space| space.id)
+            .collect::<Vec<_>>();
+        assert_eq!(after_recent_use, [second.id, third.id, first.id]);
+
+        store.reorder_space(&lease, third.id, 0, NOW).unwrap();
+        let after_move = store
+            .list_spaces(NOW)
+            .unwrap()
+            .into_iter()
+            .map(|space| space.id)
+            .collect::<Vec<_>>();
+        assert_eq!(after_move, [third.id, second.id, first.id]);
     }
 
     #[test]

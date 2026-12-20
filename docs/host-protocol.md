@@ -126,6 +126,7 @@ Rules:
 | | `WorkspaceJoin` | c to d | `req_id`, `space_id`; moves the held lease to that Space (also an occupied one) |
 | | `WorkspaceCreateSpace` | c to d | `req_id`; creates an empty Space and moves the held lease to it |
 | | `WorkspaceListSpaces` | c to d | `req_id` |
+| | `WorkspaceReorderSpace` | c to d | `req_id`, `space_id`, zero-based `position`; requires any held Workspace lease. The host persists and compacts catalog display positions, independently of last-used recency, then answers with `WorkspaceSpaces` and broadcasts the ordered catalog |
 | | `WorkspaceReadSpace` | c to d | `req_id`, `space_id`; answered by `WorkspaceClaimed` with `generation` 0 (no lease is granted). Needs no lease; the Space's revision, participants and recency stay unchanged |
 | | `WorkspaceDeleteSpace` | c to d | `req_id`, `space_id`; the connection must hold a lease (any Space). Deletes a Space nobody holds, answered by `WorkspaceLeft` (`deleted`). A Space any connection holds, this one included, is refused with `WorkspaceSpaceOccupied` (leave the held Space with `WorkspaceLeave`); unknown Space: `WorkspaceSpaceNotFound`; no lease: `WorkspaceLeaseLost` |
 | | `WorkspaceApply` | c to d | `req_id`, `space_id`, `expected_revision`, `change`; requires the lease on `space_id` |

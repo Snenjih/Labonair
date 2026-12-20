@@ -36,10 +36,14 @@ pub const DEFAULT_SPACE_ID: SpaceId = 1;
 #[derive(Debug, Clone, PartialEq)]
 pub struct ParkedTab {
     pub shared_id: labonair_workspace_storage::TabId,
-    pub kind: PaneKind,
-    /// Terminal tab on a remote host.
-    pub ssh: bool,
+    pub panes: Vec<ParkedPane>,
     pub label: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ParkedPane {
+    pub kind: PaneKind,
+    pub ssh: bool,
 }
 
 /// One named group of tabs.
@@ -119,21 +123,6 @@ impl SpaceStore {
 
     pub fn get(&self, id: SpaceId) -> Option<&Space> {
         self.spaces.iter().find(|s| s.id == id)
-    }
-
-    pub(crate) fn reorder(
-        &mut self,
-        id: SpaceId,
-        index: usize,
-        cx: &mut gpui::Context<Self>,
-    ) -> bool {
-        let Some(from) = self.spaces.iter().position(|space| space.id == id) else {
-            return false;
-        };
-        let space = self.spaces.remove(from);
-        self.spaces.insert(index.min(self.spaces.len()), space);
-        cx.notify();
-        true
     }
 
     pub fn len(&self) -> usize {
@@ -432,6 +421,17 @@ impl SpaceStore {
                 !space.in_catalog || summaries.iter().any(|s| s.id == space.shared_id)
             });
         self.spaces = kept;
+        let positions = summaries
+            .iter()
+            .enumerate()
+            .map(|(index, summary)| (summary.id, index))
+            .collect::<std::collections::HashMap<_, _>>();
+        self.spaces.sort_by_key(|space| {
+            positions
+                .get(&space.shared_id)
+                .copied()
+                .unwrap_or(usize::MAX)
+        });
         if !removed.is_empty() {
             self.ensure_active_exists();
             cx.notify();
@@ -663,6 +663,14 @@ mod tests {
                 let id_c = s.find_shared(c).unwrap().id;
                 assert_ne!(id_c, id_a, "ids are never reassigned");
                 assert_ne!(id_c, id_b);
+                s.sync_catalog(&[summary(c, "C"), summary(b, "B")], cx);
+                assert_eq!(
+                    s.spaces()
+                        .iter()
+                        .map(|space| space.shared_id)
+                        .collect::<Vec<_>>(),
+                    [c, b]
+                );
                 assert_eq!(s.active_id(), id_b);
             });
         });
@@ -710,7 +718,7 @@ mod tests {
                 assert!(!other.loaded);
                 let labels: Vec<_> = other.parked_tabs.iter().map(|t| t.label.as_str()).collect();
                 assert_eq!(labels, ["logs", "app", "main.rs"]);
-                assert_eq!(other.parked_tabs[2].kind, PaneKind::Editor);
+                assert_eq!(other.parked_tabs[2].panes[0].kind, PaneKind::Editor);
             });
         });
     }
