@@ -879,7 +879,11 @@ impl Workspace {
                 }
             }
             if idx != last_space_idx {
-                groups.push(divider(Axis::Horizontal, border).my_1().into_any_element());
+                groups.push(
+                    divider(Axis::Horizontal, border)
+                        .when(!compact_layout, |line| line.my_1())
+                        .into_any_element(),
+                );
             }
         }
         if self.tab_strip.scrolled_to[1] != Some(active_id) {
