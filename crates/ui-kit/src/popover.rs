@@ -27,14 +27,16 @@ use crate::presence::{closing_guard, enter_or_popup};
 /// This keeps flip/clamp decisions consistent for menus, selects, and rich
 /// popovers instead of relying on each caller to estimate panel dimensions.
 pub(crate) struct PopupPositioner {
-    anchor: Point<Pixels>,
+    /// The area the popup must not cover when it flips; zero-sized for a
+    /// pointer position.
+    anchor: Bounds<Pixels>,
     margin: Pixels,
     children: Vec<AnyElement>,
 }
 
 pub(crate) fn anchored_popup(anchor: Point<Pixels>, c: Palette) -> PopupPositioner {
     PopupPositioner {
-        anchor,
+        anchor: Bounds::new(anchor, Size::default()),
         margin: c.space(8.0),
         children: Vec::new(),
     }
@@ -142,13 +144,14 @@ impl Element for PopupPositioner {
 }
 
 fn popup_origin(
-    anchor: Point<Pixels>,
+    anchor: Bounds<Pixels>,
     panel: Size<Pixels>,
     viewport: Size<Pixels>,
     margin: Pixels,
 ) -> Point<Pixels> {
-    let x = f32::from(anchor.x);
-    let y = f32::from(anchor.y);
+    let x = f32::from(anchor.left());
+    let y = f32::from(anchor.bottom());
+    let top = f32::from(anchor.top());
     let width = f32::from(panel.width);
     let height = f32::from(panel.height);
     let viewport_width = f32::from(viewport.width);
@@ -158,7 +161,7 @@ fn popup_origin(
     let right_space = viewport_width - margin - x;
     let left_space = x - margin;
     let below_space = viewport_height - margin - y;
-    let above_space = y - margin;
+    let above_space = top - margin;
 
     let mut origin_x = x;
     let mut origin_y = y;
@@ -166,7 +169,7 @@ fn popup_origin(
         origin_x = x - width;
     }
     if height > below_space && above_space > below_space {
-        origin_y = y - height;
+        origin_y = top - height;
     }
 
     let max_x = (viewport_width - margin - width).max(margin);
@@ -208,12 +211,44 @@ pub fn popover_with_exit(
     dismiss: impl Fn(&mut Window, &mut App) + 'static,
     content: AnyElement,
 ) -> AnyElement {
+    popover_card(
+        anchored_popup(anchor, c),
+        width,
+        c,
+        closing,
+        dismiss,
+        content,
+    )
+}
+
+/// [`popover`] hanging below `trigger`, or above it without covering it.
+pub(crate) fn trigger_popover(
+    trigger: Bounds<Pixels>,
+    width: Pixels,
+    c: Palette,
+    dismiss: impl Fn(&mut Window, &mut App) + 'static,
+    content: AnyElement,
+) -> AnyElement {
+    let mut positioner = anchored_popup(trigger.origin, c);
+    // The gap also covers the card's slide-in, which starts offset downwards.
+    positioner.anchor = trigger.dilate(c.space(4.0));
+    popover_card(positioner, width, c, false, dismiss, content)
+}
+
+fn popover_card(
+    positioner: PopupPositioner,
+    width: Pixels,
+    c: Palette,
+    closing: bool,
+    dismiss: impl Fn(&mut Window, &mut App) + 'static,
+    content: AnyElement,
+) -> AnyElement {
     let (card_bg, border) = (c.popover, c.border);
     let dismiss = Rc::new(dismiss);
     let dismiss_outside = dismiss.clone();
     let dismiss_escape = dismiss.clone();
 
-    let card = anchored_popup(anchor, c).child(enter_or_popup(
+    let card = positioner.child(enter_or_popup(
         div()
             .occlude()
             .w(width)
@@ -251,7 +286,7 @@ mod tests {
     #[test]
     fn pointer_popups_flip_to_the_opposite_corner_when_it_fits() {
         let origin = popup_origin(
-            point(px(790.0), px(590.0)),
+            Bounds::new(point(px(790.0), px(590.0)), Size::default()),
             size(px(200.0), px(120.0)),
             size(px(800.0), px(600.0)),
             px(8.0),
@@ -263,7 +298,7 @@ mod tests {
     #[test]
     fn trigger_popups_flip_above_when_the_below_space_is_insufficient() {
         let origin = popup_origin(
-            point(px(400.0), px(590.0)),
+            Bounds::new(point(px(400.0), px(590.0)), Size::default()),
             size(px(180.0), px(200.0)),
             size(px(800.0), px(600.0)),
             px(8.0),
@@ -273,9 +308,21 @@ mod tests {
     }
 
     #[test]
+    fn a_flipped_popup_leaves_its_trigger_uncovered() {
+        let origin = popup_origin(
+            Bounds::new(point(px(100.0), px(500.0)), size(px(32.0), px(32.0))),
+            size(px(180.0), px(200.0)),
+            size(px(800.0), px(600.0)),
+            px(8.0),
+        );
+
+        assert_eq!(origin, point(px(100.0), px(300.0)));
+    }
+
+    #[test]
     fn anchored_popups_flip_left_when_the_right_side_is_too_narrow() {
         let origin = popup_origin(
-            point(px(790.0), px(100.0)),
+            Bounds::new(point(px(790.0), px(100.0)), Size::default()),
             size(px(180.0), px(120.0)),
             size(px(800.0), px(600.0)),
             px(8.0),
@@ -287,7 +334,7 @@ mod tests {
     #[test]
     fn edge_collisions_clamp_to_the_shared_viewport_margin() {
         let origin = popup_origin(
-            point(px(2.0), px(4.0)),
+            Bounds::new(point(px(2.0), px(4.0)), Size::default()),
             size(px(200.0), px(100.0)),
             size(px(800.0), px(600.0)),
             px(8.0),

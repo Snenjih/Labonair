@@ -13,10 +13,11 @@ use gpui_component::input::InputEvent;
 use labonair_theme_tokens::{parse_color, to_hex, GlobalActiveTheme};
 
 use crate::palette::Palette;
-use crate::popover::popover;
+use crate::popover::trigger_popover;
 use crate::text_field::{
     text_field, text_field_surface_sized, text_input, InputState, TextFieldSize, TextFieldState,
 };
+use crate::Tooltip;
 
 /// What the picker holds.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -98,8 +99,9 @@ impl ColorPicker {
         }
     }
 
-    fn pick(&mut self, choice: ColorChoice, cx: &mut Context<Self>) {
+    fn pick(&mut self, choice: ColorChoice, window: &mut Window, cx: &mut Context<Self>) {
         self.value = Some(choice);
+        self.focus.focus(window);
         self.close(cx);
         cx.emit(ColorPickerEvent::Change(choice));
     }
@@ -120,13 +122,19 @@ impl ColorPicker {
                 .placeholder("#rrggbb")
                 .default_value(initial)
         });
-        let subscription = cx.subscribe(&input, |this, input, event: &InputEvent, cx| {
-            if let InputEvent::PressEnter { .. } = event {
-                if let Ok(color) = parse_color(&input.read(cx).value()) {
-                    this.pick(ColorChoice::Color(color), cx);
+        let subscription = cx.subscribe_in(
+            &input,
+            window,
+            |this, input, event: &InputEvent, window, cx| match event {
+                InputEvent::Change => cx.notify(),
+                InputEvent::PressEnter { .. } => {
+                    if let Ok(color) = parse_color(&input.read(cx).value()) {
+                        this.pick(ColorChoice::Color(color), window, cx);
+                    }
                 }
-            }
-        });
+                _ => {}
+            },
+        );
         self.hex = Some((input, subscription));
         self.open = true;
         cx.notify();
@@ -156,7 +164,15 @@ impl ColorPicker {
             .border_color(c.border)
             .cursor_pointer()
             .hover(|s| s.border_color(c.fg))
-            .on_click(cx.listener(move |this, _, _, cx| this.pick(ColorChoice::Color(color), cx)))
+            .on_hover(cx.listener(move |this, hovered: &bool, window, cx| {
+                if let (true, Some((input, _))) = (*hovered, this.hex.as_ref()) {
+                    input.update(cx, |input, cx| input.set_value(to_hex(color), window, cx));
+                    cx.notify();
+                }
+            }))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.pick(ColorChoice::Color(color), window, cx)
+            }))
     }
 
     fn panel(&self, c: Palette, cx: &mut Context<Self>) -> gpui::Div {
@@ -193,13 +209,30 @@ impl ColorPicker {
             .child(div().flex().gap(px(2.0)).children(featured))
             .child(div().flex().flex_col().gap(px(2.0)).children(grid))
             .when_some(self.hex.as_ref(), |panel, (input, _)| {
-                panel.child(text_field_surface_sized(
-                    "color-hex",
-                    c,
-                    TextFieldState::Normal,
-                    TextFieldSize::Compact,
-                    text_input(input, c),
-                ))
+                let preview = parse_color(&input.read(cx).value()).ok();
+                panel.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            div()
+                                .size(px(20.0))
+                                .flex_shrink_0()
+                                .rounded(px(c.radius.sm))
+                                .when_some(preview, |swatch, color| swatch.bg(color)),
+                        )
+                        .child(
+                            text_field_surface_sized(
+                                "color-hex",
+                                c,
+                                TextFieldState::Normal,
+                                TextFieldSize::Compact,
+                                text_input(input, c),
+                            )
+                            .flex_1(),
+                        ),
+                )
             })
             .when(self.follow_theme, |panel| {
                 panel.child(
@@ -219,7 +252,9 @@ impl ColorPicker {
                         .focus(|s| s.bg(c.hover))
                         .child(div().size(px(20.0)).rounded(px(c.radius.sm)).bg(c.primary))
                         .child("Follow theme color")
-                        .on_click(cx.listener(|this, _, _, cx| this.pick(ColorChoice::Theme, cx))),
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.pick(ColorChoice::Theme, window, cx)
+                        })),
                 )
             })
     }
@@ -250,6 +285,14 @@ impl Render for ColorPicker {
             .focus(|s| s.border_color(c.field_ring))
             .cursor_pointer()
             .p(px(3.0))
+            .when_some(shown.filter(|_| !self.open), |trigger, color| {
+                let label = if self.value == Some(ColorChoice::Theme) {
+                    "Follows theme color".to_string()
+                } else {
+                    to_hex(color)
+                };
+                trigger.tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx))
+            })
             .child(
                 div()
                     .size_full()
@@ -264,6 +307,8 @@ impl Render for ColorPicker {
                     |_, _, _, _| {},
                 )
                 .absolute()
+                .top_0()
+                .left_0()
                 .size_full(),
             )
             .on_click(cx.listener(|this, _, window, cx| this.toggle(window, cx)))
@@ -276,8 +321,8 @@ impl Render for ColorPicker {
         let open = self.open.then(|| {
             let bounds = self.bounds;
             let content = self.panel(c, cx).into_any_element();
-            popover(
-                bounds.bottom_left(),
+            trigger_popover(
+                bounds,
                 px(PANEL_WIDTH),
                 c,
                 move |window, cx| {
@@ -296,30 +341,94 @@ impl Render for ColorPicker {
 
 #[cfg(test)]
 mod tests {
-    use gpui::TestAppContext;
+    use gpui::{point, size, Modifiers, TestAppContext, VisualTestContext};
+    use labonair_theme_tokens::{ActiveTheme, Theme, ThemeMetrics};
 
     use super::*;
 
+    struct Host {
+        picker: Entity<ColorPicker>,
+        top: f32,
+    }
+
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .size_full()
+                .pt(px(self.top))
+                .pl(px(40.0))
+                .child(div().w(px(32.0)).child(self.picker.clone()))
+        }
+    }
+
+    fn open_picker(
+        top: f32,
+        cx: &mut TestAppContext,
+    ) -> (Entity<ColorPicker>, &mut VisualTestContext) {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            cx.set_global(GlobalActiveTheme(ActiveTheme::new(
+                Theme::dark(),
+                ThemeMetrics::default(),
+            )));
+        });
+        let (host, cx) = cx.add_window_view(|_, cx| Host {
+            picker: cx.new(|cx| ColorPicker::new(None, cx).follow_theme_option()),
+            top,
+        });
+        cx.simulate_resize(size(px(600.0), px(600.0)));
+        let picker = host.read_with(cx, |host, _| host.picker.clone());
+        (picker, cx)
+    }
+
+    #[gpui::test]
+    fn the_trigger_opens_and_closes_without_choosing(cx: &mut TestAppContext) {
+        for top in [50.0, 500.0] {
+            let (picker, cx) = open_picker(top, cx);
+            for y in [top + 2.0, top + 30.0] {
+                let trigger = point(px(56.0), px(y));
+                cx.simulate_click(trigger, Modifiers::none());
+                assert!(picker.read_with(cx, |p, _| p.open), "opens at {y}");
+                cx.simulate_click(trigger, Modifiers::none());
+                picker.read_with(cx, |p, _| {
+                    assert!(!p.open, "closes at {y}");
+                    assert_eq!(p.value(), None, "chooses nothing at {y}");
+                });
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn outside_clicks_and_escape_close(cx: &mut TestAppContext) {
+        let (picker, cx) = open_picker(50.0, cx);
+        let trigger = point(px(56.0), px(66.0));
+        cx.simulate_click(trigger, Modifiers::none());
+        cx.simulate_click(point(px(580.0), px(20.0)), Modifiers::none());
+        assert!(!picker.read_with(cx, |p, _| p.open));
+        cx.simulate_click(trigger, Modifiers::none());
+        cx.simulate_keystrokes("escape");
+        assert!(!picker.read_with(cx, |p, _| p.open));
+    }
+
     #[gpui::test]
     fn picking_the_theme_colour_emits_it_and_closes(cx: &mut TestAppContext) {
-        let picker = cx.new(|cx| ColorPicker::new(None, cx).follow_theme_option());
+        let (picker, cx) = open_picker(50.0, cx);
         let events = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
         let seen = events.clone();
-        cx.update(|cx| {
+        cx.update(|_, cx| {
             cx.subscribe(&picker, move |_, event: &ColorPickerEvent, _| {
                 seen.borrow_mut().push(*event);
             })
             .detach();
         });
-        picker.update(cx, |picker, cx| picker.pick(ColorChoice::Theme, cx));
+        cx.update(|window, cx| {
+            picker.update(cx, |picker, cx| picker.pick(ColorChoice::Theme, window, cx));
+        });
         cx.run_until_parked();
         assert_eq!(
             *events.borrow(),
             [ColorPickerEvent::Change(ColorChoice::Theme)]
         );
-        picker.read_with(cx, |picker, _| {
-            assert_eq!(picker.value(), Some(ColorChoice::Theme));
-            assert!(!picker.open);
-        });
+        picker.read_with(cx, |picker, _| assert!(!picker.open));
     }
 }

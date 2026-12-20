@@ -9,7 +9,7 @@
 //!
 //! This crate was split out of `labonair-theme` so `labonair-ui-kit` can build
 //! its primitives against the token contract ([`UiTheme`], [`Theme`],
-//! [`RadiusScale`], [`PaneHighlight, ThemeMetrics`], [`IconThemeContent`]) without depending
+//! [`RadiusScale`], [`ThemeMetrics`], [`IconThemeContent`]) without depending
 //! on the Themes *feature* crate (the runtime `ThemeStore`, registries,
 //! preview, and import stay in `labonair-theme`, which re-exports every type
 //! here so downstream code is unaffected).

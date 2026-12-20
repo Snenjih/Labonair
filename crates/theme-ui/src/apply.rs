@@ -93,14 +93,19 @@ pub fn theme_metrics_from_settings(cx: &App) -> Option<ThemeMetrics> {
             PaneLayoutSetting::Comfortable => PaneLayout::Comfortable,
             PaneLayoutSetting::Compact => PaneLayout::Compact,
         },
-        pane_highlight: s.pane_highlight().then(|| PaneHighlight {
-            color: match s.pane_highlight_color() {
-                PaneHighlightColor::Theme => None,
-                PaneHighlightColor::Hex(hex) => parse_color(&hex).ok(),
-            },
-            opacity: s.pane_highlight_opacity() as f32 / 100.0,
-            single: s.pane_highlight_single(),
-        }),
+        pane_highlight: s
+            .pane_highlight()
+            .then(|| match s.pane_highlight_color() {
+                PaneHighlightColor::Theme => Some(None),
+                // An unreadable colour means no outline, not the theme's.
+                PaneHighlightColor::Hex(hex) => parse_color(&hex).ok().map(Some),
+            })
+            .flatten()
+            .map(|color| PaneHighlight {
+                color,
+                opacity: s.pane_highlight_opacity() as f32 / 100.0,
+                single: s.pane_highlight_single(),
+            }),
         // Owned by the background capability: `ThemeStore::set_metrics`
         // keeps the live value, `set_background_active` changes it.
         background_active: false,

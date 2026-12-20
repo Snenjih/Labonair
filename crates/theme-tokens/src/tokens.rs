@@ -1318,7 +1318,6 @@ mod tests {
             ] {
                 assert_eq!(tier.len(), 2);
             }
-            // A focused card casts a stronger shadow than a resting one.
         }
 
         let dark = Theme::dark();
