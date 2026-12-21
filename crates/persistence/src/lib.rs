@@ -163,7 +163,7 @@ mod tests {
     /// value, covering every column the query selects.
     fn row_by_column(conn: &rusqlite::Connection, sql: &str) -> BTreeMap<String, Value> {
         let mut stmt = conn.prepare(sql).expect("prepare row query");
-        let names: Vec<String> = stmt.column_names().into_iter().map(str::to_owned).collect();
+        let names: Vec<String> = stmt.column_names().map(str::to_owned).collect();
         stmt.query_row([], |row| {
             names
                 .iter()

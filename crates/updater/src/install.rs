@@ -151,7 +151,7 @@ pub fn verify_update(
 }
 
 /// The trusted comment `scripts/package-macos.sh` signs for a release.
-pub fn signed_version_comment(version: &str) -> String {
+fn signed_version_comment(version: &str) -> String {
     format!("Labonair {}", version.trim().trim_start_matches('v'))
 }
 

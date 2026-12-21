@@ -4,7 +4,7 @@ How Labonair is built into a distributable artifact. macOS is the only packaged 
 
 ## 1. Version
 
-Single source: `[workspace.package] version` in the root `Cargo.toml` (currently `1.0.0`); `crates/app` inherits it (`version.workspace = true`), and `scripts/package-macos.sh` reads it from the workspace manifest. The binary exposes it as `CARGO_PKG_VERSION`; the bundle gets `CFBundleShortVersionString` = version and `CFBundleVersion` = `git rev-list --count HEAD`. Release steps:
+Single source: `[workspace.package] version` in the root `Cargo.toml` (currently `0.1.0`, a beta); `crates/app` inherits it (`version.workspace = true`), and `scripts/package-macos.sh` reads it from the workspace manifest. The binary exposes it as `CARGO_PKG_VERSION`; the bundle gets `CFBundleShortVersionString` = version and `CFBundleVersion` = `git rev-list --count HEAD`. Release steps:
 
 1. On a branch: bump the version, run `scripts/changelog.py prepare X.Y.Z` (collects the titles of PRs merged since the last `v*` tag), review the section, merge the PR.
 2. Tag that commit on `main` as `vX.Y.Z` and push the tag.

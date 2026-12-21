@@ -3723,7 +3723,7 @@ dependencies = [
 
 [[package]]
 name = "labonair"
-version = "1.0.0"
+version = "0.1.0"
 dependencies = [
  "gpui",
  "gpui-component",
@@ -3746,11 +3746,11 @@ dependencies = [
 
 [[package]]
 name = "labonair-activity"
-version = "1.0.0"
+version = "0.1.0"
 
 [[package]]
 name = "labonair-activity-ui"
-version = "1.0.0"
+version = "0.1.0"
 dependencies = [
  "gpui",
  "labonair-activity",
@@ -3761,7 +3761,7 @@ dependencies = [
 
 [[package]]
 name = "labonair-ai"
-version = "1.0.0"
+version = "0.1.0"
 dependencies = [
  "dirs 6.0.0",
  "futures-util",
@@ -3779,7 +3779,7 @@ dependencies = [
 
 [[package]]
 name = "labonair-automation-core"
-version = "1.0.0"
+version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -3787,7 +3787,7 @@ dependencies = [
 
 [[package]]
 name = "labonair-background"
-version = "1.0.0"
+version = "0.1.0"
 dependencies = [
  "gpui",
  "image",
@@ -3805,14 +3805,14 @@ dependencies = [
 
 [[package]]
 name = "labonair-background-host"
-version = "1.0.0"
+version = "0.1.0"
 dependencies = [
  "gpui",
 ]
 
 [[package]]
 name = "labonair-cli"
-version = "1.0.0"
+version = "0.1.0"
 dependencies = [
  "dirs 6.0.0",
  "jsonc-parser",
@@ -3832,7 +3832,7 @@ dependencies = [
 
 [[package]]
 name = "labonair-command-palette"
-version = "1.0.0"
+version = "0.1.0"
 dependencies = [
  "gpui",
  "gpui-component",
@@ -3851,7 +3851,7 @@ dependencies = [
 
 [[package]]
 name = "labonair-command-palette-core"
-version = "1.0.0"
+version = "0.1.0"
 dependencies = [
  "gpui",
  "labonair-commands-core",
@@ -3860,7 +3860,7 @@ dependencies = [
 
 [[package]]
 name = "labonair-commands"
-version = "1.0.0"
+version = "0.1.0"
 dependencies = [
  "futures",
  "gpui",
@@ -3871,14 +3871,14 @@ dependencies = [
 
 [[package]]
 name = "labonair-commands-core"
-version = "1.0.0"
+version = "0.1.0"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "labonair-control"
-version = "1.0.0"
+version = "0.1.0"
 dependencies = [
  "labonair-automation-core",
  "labonair-commands-core",
@@ -3893,7 +3893,7 @@ dependencies = [
 
 [[package]]
 name = "labonair-credentials"
-version = "1.0.0"
+version = "0.1.0"
 dependencies = [
  "getrandom 0.4.3",
  "labonair-persistence",
@@ -3907,7 +3907,7 @@ dependencies = [
 
 [[package]]
 name = "labonair-editor"
-version = "1.0.0"
+version = "0.1.0"
 dependencies = [
  "labonair-command-palette-core",
  "labonair-commands-core",
@@ -3938,7 +3938,7 @@ dependencies = [
 
 [[package]]
 name = "labonair-editor-ui"
-version = "1.0.0"
+version = "0.1.0"
 dependencies = [
  "gpui",
  "image",
@@ -3966,7 +3966,7 @@ dependencies = [
 
 [[package]]
 name = "labonair-errors"
-version = "1.0.0"
+version = "0.1.0"
 dependencies = [
  "rusqlite",
  "russh",
@@ -3978,7 +3978,7 @@ dependencies = [
 
 [[package]]
 name = "labonair-events"
-version = "1.0.0"
+version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -3987,14 +3987,14 @@ dependencies = [
 
 [[package]]
 name = "labonair-explorer-host"
-version = "1.0.0"
+version = "0.1.0"
 dependencies = [
  "gpui",
 ]
 
 [[package]]
 name = "labonair-filesystem"
-version = "1.0.0"
+version = "0.1.0"
 dependencies = [
  "dirs 6.0.0",
  "encoding_rs",
@@ -4011,7 +4011,7 @@ dependencies = [
 
 [[package]]
 name = "labonair-forwards"
-version = "1.0.0"
+version = "0.1.0"
 dependencies = [
  "labonair-command-palette-core",
  "labonair-commands-core",
@@ -4022,7 +4022,7 @@ dependencies = [
 
 [[package]]
 name = "labonair-forwards-ui"
-version = "1.0.0"
+version = "0.1.0"
 dependencies = [
  "gpui",
  "labonair-commands",
@@ -4037,7 +4037,7 @@ dependencies = [
 
 [[package]]
 name = "labonair-git"
-version = "1.0.0"
+version = "0.1.0"
 dependencies = [
  "labonair-command-palette-core",
  "labonair-commands-core",
@@ -4047,7 +4047,7 @@ dependencies = [
 
 [[package]]
 name = "labonair-git-transport"
-version = "1.0.0"
+version = "0.1.0"
 dependencies = [
  "labonair-events",
  "labonair-git",
@@ -4059,14 +4059,14 @@ dependencies = [
 
 [[package]]
 name = "labonair-gpui-ext"
-version = "1.0.0"
+version = "0.1.0"
 dependencies = [
  "gpui",
 ]
 
 [[package]]
 name = "labonair-hosts"
-version = "1.0.0"
+version = "0.1.0"
 dependencies = [
  "labonair-command-palette-core",
  "labonair-commands-core",
@@ -4083,7 +4083,7 @@ dependencies = [
 
 [[package]]
 name = "labonair-hosts-host"
-version = "1.0.0"
+version = "0.1.0"
 dependencies = [
  "gpui",
  "labonair-forwards",
@@ -4093,7 +4093,7 @@ dependencies = [
 
 [[package]]
 name = "labonair-hosts-ui"
-version = "1.0.0"
+version = "0.1.0"
 dependencies = [
  "gpui",
  "labonair-commands",
@@ -4120,7 +4120,7 @@ dependencies = [
 
 [[package]]
 name = "labonair-keymap"
-version = "1.0.0"
+version = "0.1.0"
 dependencies = [
  "gpui",
  "jsonc-parser",
@@ -4133,7 +4133,7 @@ dependencies = [
 
 [[package]]
 name = "labonair-keymap-ui"
-version = "1.0.0"
+version = "0.1.0"
 dependencies = [
  "gpui",
  "labonair-commands",
@@ -4150,7 +4150,7 @@ dependencies = [
 
 [[package]]
 name = "labonair-layout"
-version = "1.0.0"
+version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -4158,7 +4158,7 @@ dependencies = [
 
 [[package]]
 name = "labonair-notifications"
-version = "1.0.0"
+version = "0.1.0"
 dependencies = [
  "block2",
  "gpui",
@@ -4180,11 +4180,11 @@ dependencies = [
 
 [[package]]
 name = "labonair-notifications-core"
-version = "1.0.0"
+version = "0.1.0"
 
 [[package]]
 name = "labonair-onboarding"
-version = "1.0.0"
+version = "0.1.0"
 dependencies = [
  "gpui",
  "labonair-commands",
@@ -4203,7 +4203,7 @@ dependencies = [
 
 [[package]]
 name = "labonair-panel"
-version = "1.0.0"
+version = "0.1.0"
 dependencies = [
  "gpui",
  "labonair-gpui-ext",
@@ -4211,7 +4211,7 @@ dependencies = [
 
 [[package]]
 name = "labonair-panel-explorer"
-version = "1.0.0"
+version = "0.1.0"
 dependencies = [
  "gpui",
  "labonair-activity-ui",
@@ -4236,7 +4236,7 @@ dependencies = [
 
 [[package]]
 name = "labonair-panel-git-graph"
-version = "1.0.0"
+version = "0.1.0"
 dependencies = [
  "gpui",
  "labonair-commands",
@@ -4254,7 +4254,7 @@ dependencies = [
 
 [[package]]
 name = "labonair-panel-scm"
-version = "1.0.0"
+version = "0.1.0"
 dependencies = [
  "chrono",
  "gpui",
@@ -4277,7 +4277,7 @@ dependencies = [
 
 [[package]]
 name = "labonair-panel-snippets"
-version = "1.0.0"
+version = "0.1.0"
 dependencies = [
  "gpui",
  "labonair-commands",
@@ -4298,7 +4298,7 @@ dependencies = [
 
 [[package]]
 name = "labonair-persistence"
-version = "1.0.0"
+version = "0.1.0"
 dependencies = [
  "rusqlite",
  "uuid",
@@ -4306,21 +4306,21 @@ dependencies = [
 
 [[package]]
 name = "labonair-power"
-version = "1.0.0"
+version = "0.1.0"
 dependencies = [
  "tracing",
 ]
 
 [[package]]
 name = "labonair-problems"
-version = "1.0.0"
+version = "0.1.0"
 dependencies = [
  "labonair-notifications-core",
 ]
 
 [[package]]
 name = "labonair-scripting"
-version = "1.0.0"
+version = "0.1.0"
 dependencies = [
  "labonair-automation-core",
  "labonair-commands-core",
@@ -4334,7 +4334,7 @@ dependencies = [
 
 [[package]]
 name = "labonair-secrets"
-version = "1.0.0"
+version = "0.1.0"
 dependencies = [
  "aes-gcm 0.10.3",
  "labonair-filesystem",
@@ -4346,7 +4346,7 @@ dependencies = [
 
 [[package]]
 name = "labonair-settings"
-version = "1.0.0"
+version = "0.1.0"
 dependencies = [
  "gpui",
  "inventory",
@@ -4368,7 +4368,7 @@ dependencies = [
 
 [[package]]
 name = "labonair-settings-content"
-version = "1.0.0"
+version = "0.1.0"
 dependencies = [
  "jsonc-parser",
  "labonair-settings-macros",
@@ -4379,7 +4379,7 @@ dependencies = [
 
 [[package]]
 name = "labonair-settings-json"
-version = "1.0.0"
+version = "0.1.0"
 dependencies = [
  "jsonc-parser",
  "labonair-util",
@@ -4391,7 +4391,7 @@ dependencies = [
 
 [[package]]
 name = "labonair-settings-macros"
-version = "1.0.0"
+version = "0.1.0"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -4400,7 +4400,7 @@ dependencies = [
 
 [[package]]
 name = "labonair-settings-ui"
-version = "1.0.0"
+version = "0.1.0"
 dependencies = [
  "gpui",
  "gpui-component",
@@ -4423,7 +4423,7 @@ dependencies = [
 
 [[package]]
 name = "labonair-sftp"
-version = "1.0.0"
+version = "0.1.0"
 dependencies = [
  "labonair-errors",
  "labonair-ssh",
@@ -4432,7 +4432,7 @@ dependencies = [
 
 [[package]]
 name = "labonair-sftp-ssh"
-version = "1.0.0"
+version = "0.1.0"
 dependencies = [
  "labonair-errors",
  "labonair-events",
@@ -4448,7 +4448,7 @@ dependencies = [
 
 [[package]]
 name = "labonair-sftp-ui"
-version = "1.0.0"
+version = "0.1.0"
 dependencies = [
  "dirs 6.0.0",
  "gpui",
@@ -4472,7 +4472,7 @@ dependencies = [
 
 [[package]]
 name = "labonair-shell"
-version = "1.0.0"
+version = "0.1.0"
 dependencies = [
  "futures",
  "gpui",
@@ -4542,7 +4542,7 @@ dependencies = [
 
 [[package]]
 name = "labonair-snippets"
-version = "1.0.0"
+version = "0.1.0"
 dependencies = [
  "labonair-command-palette-core",
  "labonair-commands-core",
@@ -4559,14 +4559,14 @@ dependencies = [
 
 [[package]]
 name = "labonair-snippets-host"
-version = "1.0.0"
+version = "0.1.0"
 dependencies = [
  "gpui",
 ]
 
 [[package]]
 name = "labonair-snippets-ssh"
-version = "1.0.0"
+version = "0.1.0"
 dependencies = [
  "labonair-snippets",
  "labonair-ssh-transport",
@@ -4575,7 +4575,7 @@ dependencies = [
 
 [[package]]
 name = "labonair-ssh"
-version = "1.0.0"
+version = "0.1.0"
 dependencies = [
  "labonair-errors",
  "serde",
@@ -4585,7 +4585,7 @@ dependencies = [
 
 [[package]]
 name = "labonair-ssh-transport"
-version = "1.0.0"
+version = "0.1.0"
 dependencies = [
  "dirs 6.0.0",
  "labonair-errors",
@@ -4612,7 +4612,7 @@ dependencies = [
 
 [[package]]
 name = "labonair-terminal"
-version = "1.0.0"
+version = "0.1.0"
 dependencies = [
  "alacritty_terminal",
  "gpui",
@@ -4636,7 +4636,7 @@ dependencies = [
 
 [[package]]
 name = "labonair-terminal-core"
-version = "1.0.0"
+version = "0.1.0"
 dependencies = [
  "alacritty_terminal",
  "base64",
@@ -4656,7 +4656,7 @@ dependencies = [
 
 [[package]]
 name = "labonair-terminal-host"
-version = "1.0.0"
+version = "0.1.0"
 dependencies = [
  "base64",
  "dirs 6.0.0",
@@ -4687,11 +4687,11 @@ dependencies = [
 
 [[package]]
 name = "labonair-terminal-integration"
-version = "1.0.0"
+version = "0.1.0"
 
 [[package]]
 name = "labonair-theme"
-version = "1.0.0"
+version = "0.1.0"
 dependencies = [
  "gpui",
  "labonair-command-palette-core",
@@ -4704,7 +4704,7 @@ dependencies = [
 
 [[package]]
 name = "labonair-theme-tokens"
-version = "1.0.0"
+version = "0.1.0"
 dependencies = [
  "gpui",
  "palette",
@@ -4714,7 +4714,7 @@ dependencies = [
 
 [[package]]
 name = "labonair-theme-ui"
-version = "1.0.0"
+version = "0.1.0"
 dependencies = [
  "gpui",
  "gpui-component",
@@ -4733,7 +4733,7 @@ dependencies = [
 
 [[package]]
 name = "labonair-transfers"
-version = "1.0.0"
+version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -4742,7 +4742,7 @@ dependencies = [
 
 [[package]]
 name = "labonair-transfers-ssh"
-version = "1.0.0"
+version = "0.1.0"
 dependencies = [
  "labonair-events",
  "labonair-filesystem",
@@ -4761,7 +4761,7 @@ dependencies = [
 
 [[package]]
 name = "labonair-transfers-ui"
-version = "1.0.0"
+version = "0.1.0"
 dependencies = [
  "gpui",
  "labonair-commands",
@@ -4781,7 +4781,7 @@ dependencies = [
 
 [[package]]
 name = "labonair-ui-kit"
-version = "1.0.0"
+version = "0.1.0"
 dependencies = [
  "gpui",
  "gpui-component",
@@ -4790,7 +4790,7 @@ dependencies = [
 
 [[package]]
 name = "labonair-updater"
-version = "1.0.0"
+version = "0.1.0"
 dependencies = [
  "base64",
  "flate2",
@@ -4807,7 +4807,7 @@ dependencies = [
 
 [[package]]
 name = "labonair-updater-ui"
-version = "1.0.0"
+version = "0.1.0"
 dependencies = [
  "gpui",
  "labonair-activity-ui",
@@ -4827,11 +4827,11 @@ dependencies = [
 
 [[package]]
 name = "labonair-util"
-version = "1.0.0"
+version = "0.1.0"
 
 [[package]]
 name = "labonair-workspace"
-version = "1.0.0"
+version = "0.1.0"
 dependencies = [
  "dirs 6.0.0",
  "gpui",
@@ -4880,7 +4880,7 @@ dependencies = [
 
 [[package]]
 name = "labonair-workspace-storage"
-version = "1.0.0"
+version = "0.1.0"
 dependencies = [
  "labonair-util",
  "libc",
