@@ -203,3 +203,15 @@ mod tests {
         }
     }
 }
+
+/// Host certificates are not trusted, so only a plain host key can be checked against known_hosts.
+pub(crate) fn plain_host_key(
+    key: &russh::keys::PublicKeyOrCertificate,
+) -> Result<&russh::keys::PublicKey, String> {
+    match key {
+        russh::keys::PublicKeyOrCertificate::PublicKey { key, .. } => Ok(key),
+        russh::keys::PublicKeyOrCertificate::Certificate(_) => {
+            Err("host certificates are not supported".into())
+        }
+    }
+}

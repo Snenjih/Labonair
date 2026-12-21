@@ -1,0 +1,15 @@
+# Advisory gate for Cargo.lock; run by CI and a weekly schedule (docs/lint-rules.md).
+[graph]
+all-features = true
+
+[advisories]
+version = 2
+yanked = "deny"
+# Unmaintained notices only count for crates this workspace depends on directly;
+# the transitive ones come from the GPUI/zbus/smol stacks and cannot be replaced here.
+unmaintained = "workspace"
+ignore = [
+  { id = "RUSTSEC-2026-0183", reason = "git2 only reaches the build through vendored gpui_util; the affected API is never called" },
+  { id = "RUSTSEC-2026-0184", reason = "git2 only reaches the build through vendored gpui_util; the affected API is never called" },
+  { id = "RUSTSEC-2026-0543", reason = "chrono is a direct dependency flagged only as unmaintained; no vulnerability, replacing it is a separate change" },
+]

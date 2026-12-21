@@ -115,14 +115,14 @@ vte = "0.13"
 tokio = { version = "1", features = ["full"] }
 
 # SSH — versions taken 1:1 from reference-src/src-tauri/Cargo.toml
-russh = { version = "0.62.2", default-features = false, features = ["ring", "flate2"] }
+russh = { version = "0.65.1", default-features = false, features = ["ring", "flate2"] }
 russh-sftp = "2.3.0"
 
 # Git — NO git2/libgit2. The original shells out to the `git` CLI
 # (local AND remote-over-SSH via GitExecutor). Parity = keep the same strategy.
 
 # SQLite
-rusqlite = { version = "0.40", features = ["bundled"] }
+rusqlite = { version = "0.41", features = ["bundled"] }
 
 # Keyring
 keyring = "3"

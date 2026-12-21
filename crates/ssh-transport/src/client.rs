@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Snenjih
 
-use super::host_auth::resolve_host_auth;
+use super::host_auth::{plain_host_key, resolve_host_auth};
 use super::prompts::{HopPromptCtx, HopPrompts};
 use labonair_errors::LabonairError;
 use labonair_events::{EventBus, EventChannel};
@@ -208,8 +208,9 @@ impl russh::client::Handler for ClientHandler {
 
     async fn check_server_key(
         &mut self,
-        server_public_key: &russh::keys::PublicKey,
+        server_key: &russh::keys::PublicKeyOrCertificate,
     ) -> Result<bool, Self::Error> {
+        let server_public_key = plain_host_key(server_key).map_err(ClientHandlerError::Other)?;
         log_step!(self.events, self.session_id, "Verifying host fingerprint…");
 
         let key_bytes = server_public_key
