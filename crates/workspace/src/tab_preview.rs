@@ -248,6 +248,8 @@ fn window_frame(title: &'static str, window: Div, c: Palette) -> Div {
     div()
         .flex()
         .flex_col()
+        .flex_1()
+        .min_w_0()
         .gap(c.space(6.0))
         .child(
             div()
@@ -258,6 +260,8 @@ fn window_frame(title: &'static str, window: Div, c: Palette) -> Div {
         )
         .child(
             window
+                .flex()
+                .flex_1()
                 .rounded(px(c.radius.lg))
                 .border_1()
                 .border_color(c.line_subtle)
@@ -285,9 +289,9 @@ pub fn tab_preview(c: Palette, cx: &App) -> AnyElement {
         == PaneLayout::Compact;
     div()
         .flex()
-        .flex_col()
+        .flex_row()
         .w_full()
-        .gap(c.space(16.0))
+        .gap(c.space(12.0))
         .p(c.space(12.0))
         .child(window_frame(
             "Sidebar",
