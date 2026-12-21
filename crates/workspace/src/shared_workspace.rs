@@ -74,7 +74,7 @@ fn write_active_tab(data_dir: &std::path::Path, space: SpaceId, tab: TabId) {
     if let Err(error) = labonair_util::fs::atomic_write(
         &active_tab_file(data_dir, space),
         tab.to_string().as_bytes(),
-        None,
+        Some(0o600),
     ) {
         tracing::warn!(%error, "could not persist the active tab");
     }
