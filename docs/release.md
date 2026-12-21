@@ -32,7 +32,6 @@ Both are optional and never block the build; without the env vars the bundle is 
 |---|---|
 | `LABONAIR_SIGN_IDENTITY` | `codesign --force --deep --options runtime --timestamp` with `packaging/macos/Labonair.entitlements`, then verify; also signs the dmg. `"-"` = ad-hoc, without entitlements or hardened runtime. |
 | `LABONAIR_NOTARY_PROFILE` | With a signing identity: `xcrun notarytool submit --wait` + `stapler staple` on the dmg if `--dmg`, else on a zip of the `.app`. Profile is a keychain profile from `notarytool store-credentials`. |
-| `LABONAIR_UPDATER_KEY` / `LABONAIR_UPDATER_KEY_PASSWORD` | Path to a minisign secret key and its password; signs the update tarball (needs `minisign` on PATH). |
 
 The entitlements file declares keychain access group `com.labonair.rust` and disables the app sandbox (terminal/editor filesystem access, SSH/SFTP networking).  The update tarball is built from the `.app` after these steps (stapled only if notarization ran on the `.app`, i.e. without `--dmg`).
 
@@ -45,12 +44,12 @@ Custom minimal updater, not Sparkle; it reuses a Tauri-compatible `latest.json` 
 - Download with progress, then `verify_update()`: minisign signature against `UPDATE_PUBLIC_KEY` (set in `crates/updater/src/install.rs`). Empty key or signature is a hard failure; updates are never applied unverified.
 - Apply (`apply_macos_update`): unpack `<name>.app.tar.gz`, atomically swap the running `.app` (old bundle moved aside, rolled back on failure), `relaunch()` via `open`.
 - UI: `UpdaterView` dialog (available/downloading/ready), a "Check for Updates..." app-menu/palette entry, failures through the notification system.
-- Signing the artifact: keypair via `minisign -G`; public key goes into `UPDATE_PUBLIC_KEY`; the secret key and password are the CI secrets `LABONAIR_UPDATER_PRIVATE_KEY` / `LABONAIR_UPDATER_KEY_PASSWORD`. The script writes `latest.json` next to the artifacts with the signature inline, or an empty signature if `LABONAIR_UPDATER_KEY` is unset (the app then refuses that update). Key rotation requires shipping a build with the new public key.
+- Signing the artifact: keypair via `minisign -G`; public key goes into `UPDATE_PUBLIC_KEY`; the secret key and password are the CI secrets `LABONAIR_UPDATER_PRIVATE_KEY` / `LABONAIR_UPDATER_KEY_PASSWORD`. `scripts/package-macos.sh` never sees the key: it writes `latest.json` with an empty signature (the app refuses such an update). `scripts/sign-update.sh <bundle-dir>` signs the tarball with trusted comment `Labonair <version>` and fills the signature in. The updater accepts a signature only if that comment equals the manifest version, so an older signed artifact cannot be served as a newer release. Key rotation requires shipping a build with the new public key.
 
 ## 5. CI and release workflows
 
 - `.github/workflows/ci.yml`: macOS job runs `scripts/check.sh` (fmt, check, clippy `-D warnings`, test, `scripts/check-crate-deps.sh`); Linux job is `cargo check --workspace --all-targets`, informational.
-- `.github/workflows/release.yml`: on `v*` tags, on an Apple Silicon runner: checks that the tag matches the workspace version and has a changelog section, builds with ad-hoc signing ([ADR 0020](adr/0020-release-distribution.md)), signs the update tarball with secret `LABONAIR_UPDATER_PRIVATE_KEY` (and `LABONAIR_UPDATER_KEY_PASSWORD` if the key has one), verifies that signature against `UPDATE_PUBLIC_KEY`, and attaches `*.dmg`, `*.app.tar.gz`, `latest.json` to a draft release. A manual run is a dry run that uploads the same files as a workflow artifact.
+- `.github/workflows/release.yml`: on `v*` tags, on an Apple Silicon runner: checks that the tag matches the workspace version and has a changelog section, runs `scripts/check.sh` (job `check`), builds with ad-hoc signing ([ADR 0020](adr/0020-release-distribution.md)) in a job without secrets (`build`), then signs the update tarball in a separate job (`sign`) that only installs minisign and runs `scripts/sign-update.sh` with secret `LABONAIR_UPDATER_PRIVATE_KEY` (and `LABONAIR_UPDATER_KEY_PASSWORD` if the key has one), verifies that signature against `UPDATE_PUBLIC_KEY`, and attaches `*.dmg`, `*.app.tar.gz`, `latest.json` to a draft release. A manual run is a dry run that uploads the same files as a workflow artifact.
 
 ## 6. Verifying a release
 

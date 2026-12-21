@@ -135,6 +135,21 @@ def compat_words():
                 yield f"{rel(f)}:{n}: {c.strip()[:100]}"
 
 
+@rule("R26", "release workflow: `scripts/check.sh` gates the build and only the `sign` job can read the updater key")
+def release_gate():
+    path = ROOT / ".github/workflows/release.yml"
+    text = path.read_text(encoding="utf8")
+    jobs = re.split(r"^  ([a-z_]+):\n", text.split("\njobs:\n", 1)[1], flags=re.M)
+    body = dict(zip(jobs[1::2], jobs[2::2]))
+    if "scripts/check.sh" not in body.get("check", ""):
+        yield f"{rel(path)}: job `check` must run scripts/check.sh"
+    if not re.search(r"needs:\s*check\b", body.get("build", "")):
+        yield f"{rel(path)}: job `build` must need `check`"
+    for name, job in body.items():
+        if name != "sign" and "secrets.LABONAIR_UPDATER" in job:
+            yield f"{rel(path)}: job `{name}` reads the updater key; only `sign` may"
+
+
 @rule("R25", "a `.focus(..)`/`.active(..)` style must not set text properties: GPUI then drops the element's font size")
 def focus_text_style():
     setters = re.compile(r"\.(text_[a-z0-9_]+|font(_[a-z]+)?|italic|underline|line_through|line_height|whitespace_[a-z]+)\(")
@@ -393,6 +408,10 @@ def samples():
         + [("a.toml", "# T20" + "-007\n")],
         "R5": comments("TO" + "DO", "FIX" + "ME", "X" + "XX", "HA" + "CK"),
         "R6": comments("legacy", "backward compatible", "backwards-compat", "deprecated", "compat type", "compatibility aliases", "shim", "shims"),
+        "R26": [
+            (".github/workflows/release.yml", "\njobs:\n  check:\n    steps: []\n  build:\n    needs: check\n"),
+            (".github/workflows/release.yml", "\njobs:\n  check:\n    run: scripts/check.sh\n  build:\n    needs: check\n    key: ${{ secrets.LABONAIR_UPDATER_PRIVATE_KEY }}\n"),
+        ],
         "R25": code(".focus(move |s| s.bg(c)" + ".text_color(c))", ".focus(|s| s" + ".font_weight(w))", ".active(|s| s" + ".underline())"),
         "R8": [("a.md", "`crates/" + "missing.rs`\n")],
         "R10": [("a.orig", "x\n")],

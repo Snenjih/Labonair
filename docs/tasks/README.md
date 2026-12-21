@@ -31,8 +31,5 @@ scripts/check.sh and git diff --check (plus focused tests)
 | [UC-41](UC-41-scripting-exec-ssh-trust-boundary.md) | open | Document the trust boundary for `lab.exec`, SSH, and command-dispatched scripting actions |
 | [UC-43](UC-43-await-user-command-results.md) | open | Return completed results from `user::` command actions to their callers |
 | [server-workspace-remaining](server-workspace-remaining.md) | in-progress | Remaining direct mutations to intents (delete `plan_changes`), latency, unsaved-buffer loss |
-| [W2](W2-update-signature-version.md) | open | Bind the version to the update signature; postponed, needs a release signing change |
-| [dependency-advisories](dependency-advisory-check.md) | open | Whole task: advisory check for dependencies |
 | [app-drive](automated-app-drive.md) | open | Whole task: automated drive of the running app |
-| [release-gate](release-gate.md) | open | Run the checks in the release workflow and keep the signing key away from build code; postponed, needs approval |
 | [structure-followups](structure-followups.md) | open | Editor pane document model, repeated SFTP contract wrapper, duplicated date algorithm |

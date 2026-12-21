@@ -114,10 +114,15 @@ pub async fn download_update(
 /// (the shape stored in `latest.json`). `public_key_b64` defaults to
 /// [`UPDATE_PUBLIC_KEY`]. An empty key or empty signature is a hard error: the
 /// update is never applied unverified.
+///
+/// The signed trusted comment must be [`signed_version_comment`] of
+/// `version`, so a validly signed older artifact cannot be offered as a newer
+/// release.
 pub fn verify_update(
     artifact: &[u8],
     signature_b64: &str,
     public_key_b64: &str,
+    version: &str,
 ) -> Result<(), String> {
     if public_key_b64.trim().is_empty() {
         return Err("no updater public key configured — refusing unverified update".into());
@@ -134,7 +139,20 @@ pub fn verify_update(
         String::from_utf8(sig_file).map_err(|_| "signature is not valid UTF-8".to_string())?;
     let sig = Signature::decode(&sig_file).map_err(|e| format!("malformed signature: {e}"))?;
     pk.verify(artifact, &sig, false)
-        .map_err(|e| format!("signature verification failed: {e}"))
+        .map_err(|e| format!("signature verification failed: {e}"))?;
+    let expected = signed_version_comment(version);
+    if sig.trusted_comment() != expected {
+        return Err(format!(
+            "signature covers \"{}\", not \"{expected}\" — refusing to install",
+            sig.trusted_comment()
+        ));
+    }
+    Ok(())
+}
+
+/// The trusted comment `scripts/package-macos.sh` signs for a release.
+pub fn signed_version_comment(version: &str) -> String {
+    format!("Labonair {}", version.trim().trim_start_matches('v'))
 }
 
 /// The `.app` bundle the running binary lives in
@@ -281,10 +299,17 @@ mod tests {
         d
     }
 
+    const VERSION: &str = "1.2.0";
+
     fn sign(data: &[u8]) -> (String, String) {
+        sign_for(data, VERSION)
+    }
+
+    fn sign_for(data: &[u8], version: &str) -> (String, String) {
         use minisign::{sign, KeyPair};
         let KeyPair { pk, sk } = KeyPair::generate_unencrypted_keypair().unwrap();
-        let sig_box = sign(Some(&pk), &sk, Cursor::new(data), None, None).unwrap();
+        let comment = signed_version_comment(version);
+        let sig_box = sign(Some(&pk), &sk, Cursor::new(data), Some(&comment), None).unwrap();
         let sig_b64 = base64::engine::general_purpose::STANDARD.encode(sig_box.into_string());
         (pk.to_base64(), sig_b64)
     }
@@ -293,7 +318,22 @@ mod tests {
     fn valid_signature_passes() {
         let data = b"labonair-update-artifact-bytes";
         let (pk, sig) = sign(data);
-        assert!(verify_update(data, &sig, &pk).is_ok());
+        assert!(verify_update(data, &sig, &pk, VERSION).is_ok());
+    }
+
+    #[test]
+    fn a_signature_for_another_version_is_rejected() {
+        let data = b"labonair-update-artifact-bytes";
+        let (pk, sig) = sign_for(data, "1.1.0");
+        let err = verify_update(data, &sig, &pk, "1.2.0").unwrap_err();
+        assert!(err.contains("Labonair 1.1.0"), "{err}");
+    }
+
+    #[test]
+    fn a_leading_v_in_the_manifest_version_is_ignored() {
+        let data = b"labonair-update-artifact-bytes";
+        let (pk, sig) = sign(data);
+        assert!(verify_update(data, &sig, &pk, "v1.2.0").is_ok());
     }
 
     #[test]
@@ -302,7 +342,7 @@ mod tests {
         let (pk, sig) = sign(data);
         let mut bad = data.to_vec();
         bad[0] ^= 0xff;
-        assert!(verify_update(&bad, &sig, &pk).is_err());
+        assert!(verify_update(&bad, &sig, &pk, VERSION).is_err());
     }
 
     #[test]
@@ -310,13 +350,13 @@ mod tests {
         let data = b"payload";
         let (_pk, sig) = sign(data);
         let (other_pk, _) = sign(b"unrelated");
-        assert!(verify_update(data, &sig, &other_pk).is_err());
+        assert!(verify_update(data, &sig, &other_pk, VERSION).is_err());
     }
 
     #[test]
     fn missing_signature_or_key_is_an_error() {
-        assert!(verify_update(b"x", "", "RWQsomekey").is_err());
-        assert!(verify_update(b"x", "c2ln", "").is_err());
+        assert!(verify_update(b"x", "", "RWQsomekey", VERSION).is_err());
+        assert!(verify_update(b"x", "c2ln", "", VERSION).is_err());
     }
 
     #[test]
@@ -324,7 +364,7 @@ mod tests {
         // Guard: a typo in UPDATE_PUBLIC_KEY would silently disable updates.
         assert!(PublicKey::from_base64(UPDATE_PUBLIC_KEY).is_ok());
         let (_pk, sig) = sign(b"payload");
-        let err = verify_update(b"payload", &sig, UPDATE_PUBLIC_KEY).unwrap_err();
+        let err = verify_update(b"payload", &sig, UPDATE_PUBLIC_KEY, VERSION).unwrap_err();
         assert!(err.contains("verification failed"), "{err}");
     }
 

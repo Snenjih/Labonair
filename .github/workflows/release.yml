@@ -4,6 +4,10 @@ name: Release
 # Publishing the draft is a manual step, after the artifacts were tried.
 # A manual run is a dry run: it builds and signs, and uploads the result as a
 # workflow artifact without creating a release. See docs/release.md.
+#
+# Three jobs keep the updater key away from build code: `check` and `build`
+# run the repository's scripts and dependencies without any secret; only `sign`
+# holds the key and runs nothing but minisign.
 
 on:
   push:
@@ -11,13 +15,37 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  macos:
-    name: macOS bundle (Apple Silicon)
+  check:
+    name: Full gate
     runs-on: macos-15
     timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@79536f047a033aa558f358128a1e991ee36b3583 # 1.95.0
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache cargo build
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+
+      - name: Install cargo-machete
+        run: cargo install cargo-machete --version 0.9.2 --locked
+
+      - name: Run canonical verification
+        run: scripts/check.sh
+
+  build:
+    name: macOS bundle (Apple Silicon)
+    needs: check
+    runs-on: macos-15
+    timeout-minutes: 90
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -41,9 +69,45 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
 
       - name: Install packaging tools
-        run: |
-          cargo install --locked --version 0.9.3 --features cli cargo-about
-          brew install minisign
+        run: cargo install --locked --version 0.9.3 --features cli cargo-about
+
+      - name: Build and package
+        env:
+          LABONAIR_SIGN_IDENTITY: '-'
+        run: scripts/smoke-test.sh && scripts/package-macos.sh --dmg
+
+      - name: Upload unsigned bundle
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: bundle
+          if-no-files-found: error
+          path: |
+            target/release/bundle/macos/*.dmg
+            target/release/bundle/macos/*.app.tar.gz
+            target/release/bundle/macos/latest.json
+
+      - name: Upload release notes
+        if: github.ref_type == 'tag'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: notes
+          path: ${{ runner.temp }}/notes.md
+
+  sign:
+    name: Sign update artifact
+    needs: build
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: bundle
+          path: bundle
+
+      - name: Install minisign
+        run: brew install minisign
 
       - name: Write updater signing key
         env:
@@ -52,43 +116,60 @@ jobs:
           [[ -n "$LABONAIR_UPDATER_PRIVATE_KEY" ]] || { echo "::error::secret LABONAIR_UPDATER_PRIVATE_KEY is not set"; exit 1; }
           (umask 077; printf '%s\n' "$LABONAIR_UPDATER_PRIVATE_KEY" > "$RUNNER_TEMP/updater.key")
 
-      - name: Build, verify and package
+      - name: Sign
         env:
-          LABONAIR_SIGN_IDENTITY: '-'
           LABONAIR_UPDATER_KEY: ${{ runner.temp }}/updater.key
           LABONAIR_UPDATER_KEY_PASSWORD: ${{ secrets.LABONAIR_UPDATER_KEY_PASSWORD }}
-        run: scripts/smoke-test.sh && scripts/package-macos.sh --dmg
-
-      - name: Verify the update signature against the key compiled into the app
-        run: |
-          pubkey="$(sed -n 's/^pub const UPDATE_PUBLIC_KEY: &str = "\(.*\)";$/\1/p' crates/updater/src/install.rs)"
-          for tarball in target/release/bundle/macos/*.app.tar.gz; do
-            minisign -V -P "$pubkey" -m "$tarball"
-          done
+        run: scripts/sign-update.sh bundle
 
       - name: Remove signing key
         if: always()
         run: rm -f "$RUNNER_TEMP/updater.key"
 
-      - name: Upload dry-run artifacts
-        if: github.ref_type != 'tag'
+      - name: Verify the update signature against the key compiled into the app
+        run: |
+          pubkey="$(sed -n 's/^pub const UPDATE_PUBLIC_KEY: &str = "\(.*\)";$/\1/p' crates/updater/src/install.rs)"
+          for tarball in bundle/*.app.tar.gz; do
+            minisign -V -P "$pubkey" -m "$tarball"
+          done
+
+      - name: Upload signed bundle
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: labonair-dry-run
+          name: signed
+          if-no-files-found: error
           path: |
-            target/release/bundle/macos/*.dmg
-            target/release/bundle/macos/*.app.tar.gz
-            target/release/bundle/macos/latest.json
+            bundle/*.dmg
+            bundle/*.app.tar.gz
+            bundle/latest.json
+
+  publish:
+    name: Draft release
+    if: github.ref_type == 'tag'
+    needs: [build, sign]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: signed
+          path: signed
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: notes
+          path: notes
 
       - name: Create draft release
-        if: github.ref_type == 'tag'
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
           draft: true
-          prerelease: ${{ contains(github.ref_name, '-') }}
-          body_path: ${{ runner.temp }}/notes.md
+          prerelease: ${{ contains(github.ref_name, '-') || startsWith(needs.build.outputs.version, '0.') }}
+          body_path: notes/notes.md
           files: |
-            target/release/bundle/macos/*.dmg
-            target/release/bundle/macos/*.app.tar.gz
-            target/release/bundle/macos/latest.json
+            signed/*.dmg
+            signed/*.app.tar.gz
+            signed/latest.json
           fail_on_unmatched_files: true

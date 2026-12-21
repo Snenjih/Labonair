@@ -389,7 +389,7 @@ async fn install_flow(
     })
     .await?;
 
-    updater::verify_update(&bytes, &update.signature, public_key)?;
+    updater::verify_update(&bytes, &update.signature, public_key, &update.version)?;
 
     let bundle = updater::current_app_bundle()
         .ok_or("not running from an installed .app bundle — cannot self-update")?;
