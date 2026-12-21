@@ -93,7 +93,7 @@ fn screen_refresh_required(
 }
 
 /// The most urgent status that may show a tab badge.
-fn badge_status(
+pub(crate) fn badge_status(
     statuses: impl Iterator<Item = AgentStatus>,
     settings: Option<&WorkspaceSettings>,
 ) -> Option<AgentStatus> {

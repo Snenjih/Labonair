@@ -102,6 +102,8 @@ mod surface_commands;
 mod tab_commands;
 pub(crate) mod tab_hover;
 pub mod tab_icons;
+mod tab_preview;
+pub use tab_preview::tab_preview;
 mod tab_intents;
 mod tab_publish;
 pub mod tab_strip;
