@@ -12,7 +12,7 @@ Local files get language intelligence from external server processes. Starting a
 
 1. `labonair-editor` owns the servers (`LanguageServers`). The editor view acquires one for its local document; Workspace only hands the shared handle to views and shuts it down on quit.
 2. The server table is built in (`ServerSpec`): `rust-analyzer`, `clangd`, `gopls`, `pyright-langserver`, `typescript-language-server`. No user or project setting names a command, argument or environment value.
-3. A server starts only if its binary is on `PATH`, in an absolute entry outside the project root. Nothing is downloaded. A missing binary is silent.
+3. A server starts only if its binary is in an absolute `PATH` entry outside the project root. The `PATH` is the process's plus the entries of the user's login shell (`$SHELL -l -i`, resolved once off the UI thread with a 5 s limit), so an app started from the Dock finds what a terminal finds. If the login shell fails, the process `PATH` alone is used. Nothing is downloaded. A missing binary is silent.
 4. One process runs per project root and server, and stops when its last document closes or the app quits.
 5. A server that fails to start or crashes is reported once through the problem and notification registries and is not started again until the app restarts. The `Restart language server` command stays available for a crashed one.
 6. `rust-analyzer` runs, in trusted projects too, without build scripts, proc macros and checks, and with the compiler and wrappers fixed by environment so project Cargo configuration cannot replace them. `gopls` does not download toolchains.
@@ -26,4 +26,5 @@ Local files get language intelligence from external server processes. Starting a
 - Rust diagnostics exclude compiler checks and macro expansion.
 - Outside Space folders a server that reads project configuration is trusted with it. Adding a server or relaxing item 6 or 9 needs this ADR changed.
 - Node resolves modules upward, so a project without its own TypeScript can load one from a parent of the trusted folder.
-- A `PATH` that lacks a server's directory, as for apps started from the macOS Dock, means no server.
+- A server whose directory is in neither `PATH` is not found.
+- The login shell runs the user's shell start-up files once per app run.

@@ -131,10 +131,29 @@ type Key = (PathBuf, String);
 struct Inner {
     tokio: Handle,
     specs: Vec<ServerSpec>,
-    search_path: Option<OsString>,
+    search_path: SearchPath,
     entries: Mutex<HashMap<Key, Entry>>,
     trust: TrustStore,
     open_projects: Mutex<Vec<PathBuf>>,
+}
+
+/// Where server binaries are looked up.
+enum SearchPath {
+    Fixed(Option<OsString>),
+    /// The process `PATH` plus the login shell's, resolved once on first use.
+    LoginShell(tokio::sync::OnceCell<Option<OsString>>),
+}
+
+impl SearchPath {
+    async fn get(&self) -> Option<&OsString> {
+        match self {
+            Self::Fixed(path) => path.as_ref(),
+            Self::LoginShell(cell) => cell
+                .get_or_init(crate::login_path::search_path)
+                .await
+                .as_ref(),
+        }
+    }
 }
 
 impl Inner {
@@ -203,16 +222,26 @@ async fn stop(slot: &mut Slot) {
 }
 
 impl LanguageServers {
-    /// The built-in servers, looked up on this process's `PATH`.
+    /// The built-in servers, looked up on the process `PATH` and the login
+    /// shell's, so a Dock launch finds what a terminal launch finds.
     pub fn system(tokio: Handle, trust_file: PathBuf) -> Self {
-        let search_path = std::env::var_os("PATH");
-        Self::new(tokio, ServerSpec::builtin(), search_path, trust_file)
+        let search_path = SearchPath::LoginShell(tokio::sync::OnceCell::new());
+        Self::with_search_path(tokio, ServerSpec::builtin(), search_path, trust_file)
     }
 
     pub fn new(
         tokio: Handle,
         specs: Vec<ServerSpec>,
         search_path: Option<OsString>,
+        trust_file: PathBuf,
+    ) -> Self {
+        Self::with_search_path(tokio, specs, SearchPath::Fixed(search_path), trust_file)
+    }
+
+    fn with_search_path(
+        tokio: Handle,
+        specs: Vec<ServerSpec>,
+        search_path: SearchPath,
         trust_file: PathBuf,
     ) -> Self {
         Self {
@@ -329,7 +358,7 @@ impl LanguageServers {
                 root = folder;
             }
         }
-        let Some(program) = find_program(&spec.program, self.inner.search_path.as_ref(), &root)
+        let Some(program) = find_program(&spec.program, self.inner.search_path.get().await, &root)
         else {
             return Ok(None);
         };

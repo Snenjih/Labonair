@@ -35,5 +35,4 @@ scripts/check.sh and git diff --check (plus focused tests)
 | [dependency-advisories](dependency-advisory-check.md) | open | Whole task: advisory check for dependencies |
 | [app-drive](automated-app-drive.md) | open | Whole task: automated drive of the running app |
 | [release-gate](release-gate.md) | open | Run the checks in the release workflow and keep the signing key away from build code; postponed, needs approval |
-| [gui-launch-path](gui-launch-path.md) | open | Whole task: find language servers when the app is launched from the GUI |
 | [structure-followups](structure-followups.md) | open | Editor pane document model, repeated SFTP contract wrapper, duplicated date algorithm |
