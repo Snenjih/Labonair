@@ -23,7 +23,7 @@ Each rule exists because the problem happened once. When a fix introduces a new 
 | R3 | ADR history chatter (`Superseded`, `Amended`, `Update`), wrong title/status format |
 | R4 | Task ids, phases and deleted specs cited in comments (history belongs to git) |
 | R5 | `TODO`/`FIXME`/`XXX`/`HACK` markers; open work lives in `docs/tasks/` |
-| R6 | Legacy/compat/migration wording and code before the first release (ADR 0014) |
+| R6 | Legacy, deprecated and shim wording in comments (history belongs to git) |
 | R7 | Crate roots without a `//!` doc |
 | R8 | Backticked repo paths in docs that do not exist |
 | R9 | `docs/*.md` not indexed in `docs/README.md` |

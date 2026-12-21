@@ -47,7 +47,7 @@ Workspace of ~68 crates under `crates/`. The invariant: **one product capability
 
 Prefer removal/deferral over a new framework when a feature has no current user workflow. Compatibility code needs a named removal condition. Move the contract first, then adapters/consumers, then delete the old path.
 
-**Owner-Information-to-you**: This project is still in early development and because of that we dont need any backwards compatibility yet, so this is your information that we do not need to consider about backward compatibility, when changing anything releated just leave out the backward compatibility or migrations. - Do not use this as an excuse in docs or comments just do it, because this rule changes when we release.
+**Persisted data:** settings, keymaps, hosts, themes and workspace data must survive updates. A change existing data cannot satisfy ships a migration plus a frozen fixture test (ADR 0014). Code serving no released format is deleted.
 
 ## Code rules
 
@@ -74,7 +74,7 @@ Every fixed class of problem gets a guard so it cannot return: a clippy lint in 
 
 ## Comments
 
-Comments explain *why* in present tense. No task ids (`T20-007`, `R10-002`), phases, dates, history, or "legacy/migration/compat" wording (ADR 0014); that belongs in git. `ADR NNNN` is allowed only where it justifies a non-obvious constraint. Every crate root has a `//!` doc.
+Comments explain *why* in present tense. No task ids (`T20-007`, `R10-002`), phases, dates, history, or history wording ("legacy", "previously", "old version"); that belongs in git. `ADR NNNN` is allowed only where it justifies a non-obvious constraint. Every crate root has a `//!` doc.
 
 ## cstack
 @.cstack/project.md

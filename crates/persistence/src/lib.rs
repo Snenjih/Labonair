@@ -36,9 +36,19 @@ pub fn initialize_in_memory_database() -> Result<rusqlite::Connection, String> {
     Ok(conn)
 }
 
-// Creates the current schema only. Databases from older builds are not
-// upgraded in place (ADR 0014).
+const SCHEMA_VERSION: i64 = 1;
+
+// Every released table layout is reproduced by `CREATE TABLE IF NOT EXISTS`;
+// a column added later needs an ordered migration step (ADR 0014).
 fn apply_schema(conn: &rusqlite::Connection) -> Result<(), String> {
+    let found: i64 = conn
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .map_err(|e| e.to_string())?;
+    if found > SCHEMA_VERSION {
+        return Err(format!(
+            "database schema {found} is newer than this build's schema {SCHEMA_VERSION}"
+        ));
+    }
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS groups (
             id TEXT PRIMARY KEY,
@@ -110,8 +120,8 @@ fn apply_schema(conn: &rusqlite::Connection) -> Result<(), String> {
         );",
     )
     .map_err(|e| e.to_string())?;
-
-    Ok(())
+    conn.pragma_update(None, "user_version", SCHEMA_VERSION)
+        .map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
@@ -119,6 +129,35 @@ mod tests {
     use super::{initialize_database, initialize_in_memory_database};
     use rusqlite::types::Value;
     use std::collections::BTreeMap;
+
+    #[test]
+    fn released_v1_database_opens_unchanged() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch(include_str!("../tests/fixtures/v1.sql"))
+            .unwrap();
+        super::apply_schema(&conn).unwrap();
+        let name: String = conn
+            .query_row("SELECT name FROM hosts WHERE id = 'h1'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(name, "prod");
+        let version: i64 = conn
+            .pragma_query_value(None, "user_version", |r| r.get(0))
+            .unwrap();
+        assert_eq!(version, super::SCHEMA_VERSION);
+    }
+
+    #[test]
+    fn newer_database_is_rejected_untouched() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.pragma_update(None, "user_version", super::SCHEMA_VERSION + 1)
+            .unwrap();
+        let error = super::apply_schema(&conn).unwrap_err();
+        assert!(error.contains("newer than this build"), "{error}");
+        let tables: i64 = conn
+            .query_row("SELECT count(*) FROM sqlite_master", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(tables, 0);
+    }
 
     /// Reads the single row matched by `sql` into a map from column name to
     /// value, covering every column the query selects.
