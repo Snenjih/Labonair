@@ -433,14 +433,14 @@ impl Workspace {
                 if self.remote_edits.read(cx).contains(slot) {
                     return None;
                 }
-                let (editor, _) = self.editor_binding(pane, cx)?;
+                let (editor, group) = self.editor_binding(pane, cx)?;
                 let editor = editor.read(cx);
                 let path = editor.path()?.to_string_lossy().into_owned();
                 Some(PaneState::Editor(EditorPaneState {
                     path,
                     cwd: self.panes.record(pane).and_then(|r| r.anchor.clone()),
                     state: Some(editor.session_snapshot()),
-                    preview: editor.view_mode() == labonair_editor_ui::ViewMode::Preview,
+                    preview: editor.group_view_mode(group) == labonair_editor_ui::ViewMode::Preview,
                 }))
             }
             PaneKind::Sftp => {
@@ -884,7 +884,7 @@ impl Workspace {
                 if let Some(owner) = shared {
                     // Same file twice in one tree: the second pane is another
                     // view group on the first pane's document.
-                    if self.clone_editor_pane_for_restore(owner, pane, cx) {
+                    if self.clone_editor_pane_for_restore(owner, pane, e.preview, cx) {
                         self.register_pane(pane, PaneKind::Editor);
                     }
                     return;

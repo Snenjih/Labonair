@@ -41,7 +41,10 @@ use labonair_ui_kit::{
 };
 
 use crate::markdown::{parse_markdown, Inline, MdBlock};
+
+mod markdown_render;
 use labonair_theme::ThemeStore;
+use markdown_render::{render_block, MarkdownRenderContext, MARKDOWN_COLUMN_MAX_WIDTH};
 
 /// The previewable-extension list and predicate are shared with the Explorer
 /// panel through the `labonair-explorer-host` value crate.
@@ -1606,23 +1609,32 @@ impl Render for PreviewView {
                     images: &self.markdown_images,
                     syntax_runs: &self.markdown_syntax_runs,
                 };
-                div()
-                    .id("preview-md")
-                    .flex_1()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.markdown_scroll)
-                    .p_4()
+                let column = div()
+                    .w_full()
+                    .max_w(px(MARKDOWN_COLUMN_MAX_WIDTH))
                     .flex()
                     .flex_col()
-                    .gap_2()
-                    .text_color(fg)
-                    .text_size(labonair_ui_kit::ui_text(cx, 13.0))
+                    .gap_3()
                     .children(
                         blocks
                             .iter()
                             .enumerate()
                             .map(|(index, block)| render_block(index, block, &render, cx)),
-                    )
+                    );
+                div()
+                    .id("preview-md")
+                    .flex_1()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.markdown_scroll)
+                    .px_6()
+                    .py_5()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .text_color(fg)
+                    .text_size(labonair_ui_kit::ui_text(cx, 14.0))
+                    .line_height(gpui::relative(1.55))
+                    .child(column)
                     .into_any_element()
             }
             Content::Table(table) => {
@@ -1887,266 +1899,10 @@ impl Render for PreviewView {
     }
 }
 
-struct MarkdownRenderContext<'a> {
-    foreground: gpui::Hsla,
-    muted: gpui::Hsla,
-    border: gpui::Hsla,
-    accent: gpui::Hsla,
-    primary: gpui::Hsla,
-    success: gpui::Hsla,
-    warning: gpui::Hsla,
-    info: gpui::Hsla,
-    base: &'a str,
-    images: &'a HashMap<String, PreviewImage>,
-    syntax_runs: &'a HashMap<usize, Vec<Vec<StyledRun>>>,
-}
-
-fn render_inlines(
-    spans: &[Inline],
-    color: gpui::Hsla,
-    render: &MarkdownRenderContext<'_>,
-    cx: &mut Context<PreviewView>,
-) -> gpui::AnyElement {
-    use gpui::FontWeight;
-    div()
-        .flex()
-        .flex_wrap()
-        .items_baseline()
-        .children(spans.iter().enumerate().map(|(index, span)| {
-            match span {
-                Inline::Text(text) => div()
-                    .text_color(color)
-                    .whitespace_normal()
-                    .child(SharedString::from(text.clone()))
-                    .into_any_element(),
-                Inline::Code(text) => div()
-                    .font(labonair_ui_kit::code_font(cx))
-                    .text_color(color)
-                    .child(SharedString::from(text.clone()))
-                    .into_any_element(),
-                Inline::Bold(text) => div()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(color)
-                    .child(SharedString::from(text.clone()))
-                    .into_any_element(),
-                Inline::Italic(text) => div()
-                    .italic()
-                    .text_color(color)
-                    .child(SharedString::from(text.clone()))
-                    .into_any_element(),
-                Inline::Image { alt, src } => {
-                    if let Some(image) = render.images.get(src) {
-                        let scale = (640.0 / image.width.max(1) as f32)
-                            .min(480.0 / image.height.max(1) as f32)
-                            .min(1.0);
-                        gpui::img(image.image.clone())
-                            .w(px(image.width as f32 * scale))
-                            .h(px(image.height as f32 * scale))
-                            .max_w_full()
-                            .flex_none()
-                            .into_any_element()
-                    } else {
-                        div()
-                            .italic()
-                            .text_color(color)
-                            .child(SharedString::from(alt.clone()))
-                            .into_any_element()
-                    }
-                }
-                Inline::Link { text, href } => {
-                    let href = href.clone();
-                    let base = render.base.to_string();
-                    div()
-                        .id(SharedString::from(format!("preview-md-link-{index}")))
-                        .cursor_pointer()
-                        .underline()
-                        .text_color(render.accent)
-                        .child(SharedString::from(text.clone()))
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
-                            this.open_markdown_link(&base, &href, cx);
-                        }))
-                        .into_any_element()
-                }
-            }
-        }))
-        .into_any_element()
-}
-
-fn render_block(
-    block_index: usize,
-    block: &MdBlock,
-    render: &MarkdownRenderContext<'_>,
-    cx: &mut Context<PreviewView>,
-) -> gpui::AnyElement {
-    use gpui::FontWeight;
-    let fg = render.foreground;
-    let muted = render.muted;
-    let border = render.border;
-    match block {
-        MdBlock::Heading { level, spans } => div()
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_size(px(match level {
-                1 => 20.0,
-                2 => 17.0,
-                3 => 15.0,
-                _ => 13.5,
-            }))
-            .text_color(fg)
-            .child(render_inlines(spans, fg, render, cx))
-            .into_any_element(),
-        MdBlock::Paragraph(spans) => div()
-            .whitespace_normal()
-            .child(render_inlines(spans, fg, render, cx))
-            .into_any_element(),
-        MdBlock::Quote(spans) => div()
-            .border_l_2()
-            .border_color(border)
-            .pl_3()
-            .text_color(muted)
-            .child(render_inlines(spans, muted, render, cx))
-            .into_any_element(),
-        // shared `Divider` primitive.
-        MdBlock::Rule => divider(Axis::Horizontal, border).into_any_element(),
-        MdBlock::Bullets(items) => div()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .children(items.iter().map(|it| {
-                div()
-                    .flex()
-                    .gap_2()
-                    .child(div().text_color(muted).child("\u{2022}"))
-                    .child(
-                        div()
-                            .flex_1()
-                            .whitespace_normal()
-                            .child(render_inlines(it, fg, render, cx)),
-                    )
-            }))
-            .into_any_element(),
-        MdBlock::Ordered(items) => div()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .children(items.iter().map(|(n, it)| {
-                div()
-                    .flex()
-                    .gap_2()
-                    .child(
-                        div()
-                            .text_color(muted)
-                            .child(SharedString::from(format!("{n}."))),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .whitespace_normal()
-                            .child(render_inlines(it, fg, render, cx)),
-                    )
-            }))
-            .into_any_element(),
-        MdBlock::Table { headers, rows } => div()
-            .flex()
-            .flex_col()
-            .rounded_sm()
-            .border_1()
-            .border_color(border)
-            .overflow_hidden()
-            .child(table_row(headers, render, true, cx))
-            .children(rows.iter().map(|row| table_row(row, render, false, cx)))
-            .into_any_element(),
-        MdBlock::Code { lang, text, .. } => {
-            let code = if let Some(lines) = render.syntax_runs.get(&block_index) {
-                div()
-                    .flex()
-                    .flex_col()
-                    .children(lines.iter().map(|line| {
-                        div()
-                            .flex()
-                            .h(px(16.0))
-                            .whitespace_nowrap()
-                            .children(line.iter().map(|run| {
-                                let color = run
-                                    .kind
-                                    .map(|kind| markdown_syntax_color(kind, render))
-                                    .unwrap_or(fg);
-                                div()
-                                    .text_color(color)
-                                    .child(SharedString::from(run.text.clone()))
-                            }))
-                    }))
-                    .into_any_element()
-            } else {
-                div()
-                    .whitespace_normal()
-                    .child(SharedString::from(text.clone()))
-                    .into_any_element()
-            };
-            div()
-                .flex()
-                .flex_col()
-                .gap_1()
-                .p_3()
-                .rounded_sm()
-                .border_1()
-                .border_color(border)
-                .child(
-                    div()
-                        .text_size(labonair_ui_kit::ui_text(cx, 10.0))
-                        .text_color(muted)
-                        .child(lang.as_deref().unwrap_or("text").to_string()),
-                )
-                .child(
-                    div()
-                        .font(labonair_ui_kit::code_font(cx))
-                        .text_size(labonair_ui_kit::ui_text(cx, 12.0))
-                        .child(code),
-                )
-                .into_any_element()
-        }
-    }
-}
-
-fn markdown_syntax_color(kind: HighlightKind, render: &MarkdownRenderContext<'_>) -> gpui::Hsla {
-    match kind {
-        HighlightKind::Keyword | HighlightKind::Tag => render.primary,
-        HighlightKind::Function
-        | HighlightKind::Type
-        | HighlightKind::Constructor
-        | HighlightKind::Namespace => render.info,
-        HighlightKind::String | HighlightKind::Escape => render.success,
-        HighlightKind::Number | HighlightKind::Boolean | HighlightKind::Constant => render.warning,
-        HighlightKind::Comment => render.muted,
-        _ => render.foreground,
-    }
-}
-
-fn table_row(
-    cells: &[Vec<Inline>],
-    render: &MarkdownRenderContext<'_>,
-    header: bool,
-    cx: &mut Context<PreviewView>,
-) -> gpui::AnyElement {
-    use gpui::FontWeight;
-    let fg = render.foreground;
-    let accent = render.accent;
-    div()
-        .flex()
-        .when(header, |d| d.bg(accent))
-        .children(cells.iter().map(|c| {
-            div()
-                .flex_1()
-                .px_2()
-                .py_1()
-                .when(header, |d| d.font_weight(FontWeight::SEMIBOLD))
-                .child(render_inlines(c, fg, render, cx))
-        }))
-        .into_any_element()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
     use gpui::AppContext;
 
     #[test]

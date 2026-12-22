@@ -186,10 +186,22 @@ impl EditorView {
     /// document, its history and its dirty state stay shared.
     pub fn add_group(&mut self, cx: &mut Context<Self>) -> labonair_editor::EditorGroupId {
         let seed = self.capture_active_editor_group_view();
+        let previous_group = self.active_group();
         let group = self.editor_groups.add();
         let mut view = seed;
         view.group_id = group.value();
         self.editor_group_views.insert(group, view);
+        let mode = self
+            .group_previews
+            .get(&previous_group)
+            .and_then(|state| state.mode);
+        self.group_previews.insert(
+            group,
+            GroupPreview {
+                mode,
+                ..GroupPreview::default()
+            },
+        );
         self.doc.create_editor_group_view(group);
         self.doc.activate_editor_group_view(group);
         self.restore_editor_group_view(group);
@@ -226,6 +238,8 @@ impl EditorView {
         let groups = self.editor_groups.groups();
         self.doc.retain_editor_group_views(&groups);
         self.editor_group_views
+            .retain(|view_group, _| groups.contains(view_group));
+        self.group_previews
             .retain(|view_group, _| groups.contains(view_group));
         cx.notify();
         true

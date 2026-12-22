@@ -213,9 +213,11 @@ impl EditorView {
         self.pending_navigation = None;
         self.pending_lsp_navigation = None;
         self.navigation_history.clear();
-        self.view_mode = preview_mode::open_mode(&path);
-        self.preview_synced = None;
-        self.preview_disk_dirty = true;
+        self.group_previews.values_mut().for_each(|state| {
+            state.mode = None;
+            state.synced = None;
+        });
+        self.preview_epoch += 1;
         self.doc = Document::loading(path.clone());
         self.reset_editor_group_views();
         self.recovery_prompt = None;
@@ -234,7 +236,7 @@ impl EditorView {
             let result = load.await;
             let _ = this.update(cx, |this, cx| {
                 let failed = result.is_err();
-                this.preview_disk_dirty = true;
+                this.preview_epoch += 1;
                 this.doc = Self::document_from_load(path, result);
                 this.reset_editor_group_views();
                 if !failed {
@@ -349,7 +351,7 @@ impl EditorView {
         cx.spawn(async move |this, cx| {
             let result = load.await;
             let _ = this.update(cx, |this, cx| {
-                this.preview_disk_dirty = true;
+                this.preview_epoch += 1;
                 let decision = if matches!(this.doc.file_state(), FileState::Conflict) {
                     ReloadDecision::DiscardBuffer
                 } else {

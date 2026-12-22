@@ -80,9 +80,21 @@ impl Workspace {
         &mut self,
         owner: PaneId,
         new_id: PaneId,
+        preview: bool,
         cx: &mut Context<Self>,
     ) -> bool {
-        self.clone_editor_pane(owner, new_id, cx).is_ok()
+        if self.clone_editor_pane(owner, new_id, cx).is_err() {
+            return false;
+        }
+        if let Some((editor, group)) = self.editor_binding(new_id, cx) {
+            let mode = if preview {
+                labonair_editor_ui::ViewMode::Preview
+            } else {
+                labonair_editor_ui::ViewMode::Source
+            };
+            editor.update(cx, |e, cx| e.set_group_view_mode(group, mode, cx));
+        }
+        true
     }
 
     /// Drop a pane's view group; the document goes with its last pane.
