@@ -97,7 +97,7 @@ allow_attributes_without_reason = "warn"
 too_many_arguments = "warn"
 
 [workspace.package]
-version = "0.1.0"
+version = "0.1.1"
 
 [workspace.dependencies]
 # GPUI, the GPU-accelerated native UI framework.
