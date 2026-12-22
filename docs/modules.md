@@ -84,7 +84,7 @@ Foundation crates that own no capability (`labonair-util`, [ADR 0001](adr/0001-m
 
 ## Capability notes
 
-**Editor preview.** The editor tab has two content forms, `ViewMode::Source` and `ViewMode::Preview`; there is no preview tab kind. `labonair-editor-ui` owns `PreviewView`, the Markdown parser and classification (`preview_mode`). Images and PDF open directly in Preview; text kinds toggle with `editor::TogglePreview` (no side-by-side). The choice is persisted per pane.
+**Editor preview.** The editor tab has two content forms, `ViewMode::Source` and `ViewMode::Preview`; there is no preview tab kind. `labonair-editor-ui` owns `PreviewView`, the Markdown parser and classification (`preview_mode`). Images and PDF open directly in Preview; text kinds toggle with `editor::TogglePreview` (no side-by-side). Each view group (split pane onto the same file) chooses its form independently and the choice is persisted per pane. Markdown renders in a centred reading column.
 
 **Onboarding.** A singleton workspace tab, never a modal; the workspace only hosts the view the shell supplies. Steps are registry contributions (`OnboardingStep`, namespaced ids, duplicates are errors) and write through existing owners. Progress is per installation in `<data_dir>/onboarding.json`, not a setting. The page opens while an applicable step is incomplete. The host import step never carries identity paths or credentials and masks address, port and user by default.
 

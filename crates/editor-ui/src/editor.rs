@@ -88,6 +88,7 @@ use labonair_ui_kit::{
     IconButtonShape, IconName, InputEvent, InputState, ListItem, MenuItem, Palette, Severity,
     SubmenuHoverSource, TextFieldState, Tooltip,
 };
+use preview::GroupPreview;
 
 mod chrome;
 mod command_invocations;
@@ -100,6 +101,7 @@ mod input;
 mod language_services;
 mod language_views;
 mod navigation;
+mod preview;
 mod prompts;
 mod scrollbars;
 mod scrolling;
@@ -155,13 +157,12 @@ pub struct EditorView {
     diagnostics_menu_anchor: Option<Point<Pixels>>,
     line_ending_menu_anchor: Option<Point<Pixels>>,
     encoding_menu_anchor: Option<Point<Pixels>>,
-    /// Source (text) or Preview content form of this tab.
-    view_mode: ViewMode,
-    preview: Option<Entity<PreviewView>>,
-    /// What the preview entity currently shows: path + buffer revision.
-    preview_synced: Option<(PathBuf, Revision)>,
-    /// The file was (re)loaded since the preview last synced.
-    preview_disk_dirty: bool,
+    /// Source/Preview mode and preview entity of each view group, so panes
+    /// onto one document choose their content form independently.
+    group_previews: HashMap<labonair_editor::EditorGroupId, GroupPreview>,
+    /// Bumped whenever the file is (re)loaded from disk; previews synced at an
+    /// older epoch refresh.
+    preview_epoch: u64,
     selection_drag: Option<EditorSelectionDrag>,
     text_drag: Option<EditorTextDrag>,
     outline_open: bool,
@@ -389,10 +390,8 @@ impl EditorView {
             diagnostics_menu_anchor: None,
             line_ending_menu_anchor: None,
             encoding_menu_anchor: None,
-            view_mode: ViewMode::Source,
-            preview: None,
-            preview_synced: None,
-            preview_disk_dirty: false,
+            group_previews: HashMap::new(),
+            preview_epoch: 0,
             selection_drag: None,
             text_drag: None,
             outline_open: false,
@@ -539,104 +538,6 @@ impl EditorView {
         self.doc.path.as_deref().and_then(preview_mode::classify)
     }
 
-    pub fn view_mode(&self) -> ViewMode {
-        self.view_mode
-    }
-
-    /// Whether the Preview content form is what this tab currently shows.
-    fn preview_active(&self) -> bool {
-        self.view_mode == ViewMode::Preview && self.preview_kind().is_some()
-    }
-
-    /// Switch between Source and Preview. Types without a preview, and
-    /// binary types without a text form, keep their only mode.
-    pub fn set_view_mode(&mut self, mode: ViewMode, cx: &mut Context<Self>) {
-        let Some(kind) = self.preview_kind() else {
-            notify_info(cx, "Preview", "This file type has no preview.");
-            return;
-        };
-        let mode = if kind.has_source_form() {
-            mode
-        } else {
-            ViewMode::Preview
-        };
-        if self.view_mode != mode {
-            self.view_mode = mode;
-            self.preview_synced = None;
-            cx.notify();
-        }
-    }
-
-    /// Image-viewer command (zoom in/out/fit/100%) for the active preview.
-    pub fn perform_preview_image_action(
-        &mut self,
-        action: crate::preview::PreviewImageAction,
-        viewport_width: f32,
-        viewport_height: f32,
-        cx: &mut Context<Self>,
-    ) {
-        if !self.preview_active() {
-            return;
-        }
-        if let Some(preview) = self.preview.clone() {
-            preview.update(cx, |p, cx| {
-                p.perform_image_action(action, viewport_width, viewport_height, cx)
-            });
-        }
-    }
-
-    /// Bring the preview entity in line with the file / buffer revision.
-    /// Called from render while Preview mode is active; cheap when in sync.
-    fn sync_preview(&mut self, cx: &mut Context<Self>) -> Option<Entity<PreviewView>> {
-        let path = self.doc.path.clone()?;
-        let kind = preview_mode::classify(&path)?;
-        let view = match &self.preview {
-            Some(view) => view.clone(),
-            None => {
-                let theme = self.theme.clone();
-                let view = cx.new(|cx| PreviewView::new(theme, cx).embedded());
-                self.preview = Some(view.clone());
-                view
-            }
-        };
-        if kind.follows_buffer() && matches!(self.doc.file_state(), FileState::Loading) {
-            return Some(view);
-        }
-        let revision = self.editor_revision();
-        let up_to_date = self
-            .preview_synced
-            .as_ref()
-            .is_some_and(|(p, r)| *p == path && (!kind.follows_buffer() || *r == revision));
-        if up_to_date && !self.preview_disk_dirty {
-            return Some(view);
-        }
-        let same_path = self
-            .preview_synced
-            .as_ref()
-            .is_some_and(|(p, _)| *p == path);
-        let snapshot = self.doc.snapshot();
-        let language = self.doc.language;
-        view.update(cx, |preview, cx| match kind {
-            PreviewKind::Markdown => {
-                preview.set_editor_source(Some(path.clone()), language, snapshot, cx)
-            }
-            PreviewKind::Svg => preview.set_editor_svg_source(Some(path.clone()), snapshot, cx),
-            PreviewKind::Tabular => {
-                preview.set_editor_tabular_source(Some(path.clone()), snapshot, cx)
-            }
-            PreviewKind::Image | PreviewKind::Pdf | PreviewKind::External => {
-                if same_path {
-                    preview.reload(cx);
-                } else {
-                    preview.set_url(path.to_string_lossy().into_owned(), cx);
-                }
-            }
-        });
-        self.preview_synced = Some((path, revision));
-        self.preview_disk_dirty = false;
-        Some(view)
-    }
-
     /// Execute a typed Editor command from the canonical command registry.
     /// Workspace supplies only the active view and never interprets the
     /// document or split-tree state itself.
@@ -739,7 +640,7 @@ impl EditorView {
                 cx.notify();
             }
             EditorCommandRoute::Ui(EditorUiCommand::TogglePreview) => {
-                let next = match self.view_mode {
+                let next = match self.view_mode() {
                     ViewMode::Source => ViewMode::Preview,
                     ViewMode::Preview => ViewMode::Source,
                 };
@@ -1034,6 +935,9 @@ impl EditorView {
         let font = theme.buffer_font();
         let font_px = self.effective_font_size(cx) as f32;
         let line_h = theme.line_height_px(FontRole::Editor, font_px);
+        if self.group_preview_active(group) {
+            return self.mirror_preview_element(group, cx);
+        }
         let snapshot = self.doc.snapshot();
         let line_count = snapshot.line_count();
         let first_line = self
@@ -2142,7 +2046,7 @@ impl Render for EditorView {
 
         let preview_active = self.preview_active();
         let preview_view = if preview_active {
-            self.sync_preview(cx)
+            self.sync_preview(self.active_group(), cx)
         } else {
             None
         };
@@ -2510,6 +2414,33 @@ mod tests {
 
                 view.doc = Document::from_file("main.rs".into(), "fn main() {}", 1);
                 assert!(!view.preview_active());
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn view_groups_choose_their_content_form_independently(cx: &mut TestAppContext) {
+        let view = setup(cx);
+        cx.update(|cx| {
+            view.update(cx, |view, cx| {
+                view.doc = Document::from_file("notes.md".into(), "# hi", 1);
+                let first = view.active_group();
+                let second = view.add_group(cx);
+                assert_eq!(view.group_view_mode(second), ViewMode::Source);
+
+                view.set_view_mode(ViewMode::Preview, cx);
+                assert!(view.group_preview_active(second));
+                assert!(!view.group_preview_active(first));
+
+                assert!(view.focus_group(first, cx));
+                assert_eq!(view.view_mode(), ViewMode::Source);
+                assert!(view.group_preview_active(second));
+
+                view.set_view_mode(ViewMode::Preview, cx);
+                assert!(view.focus_group(second, cx));
+                view.set_view_mode(ViewMode::Source, cx);
+                assert!(view.group_preview_active(first));
+                assert!(!view.group_preview_active(second));
             });
         });
     }
