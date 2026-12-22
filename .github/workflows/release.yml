@@ -5,9 +5,10 @@ name: Release
 # A manual run is a dry run: it builds and signs, and uploads the result as a
 # workflow artifact without creating a release. See docs/release.md.
 #
-# Three jobs keep the updater key away from build code: `check` and `build`
-# run the repository's scripts and dependencies without any secret; only `sign`
-# holds the key and runs nothing but minisign.
+# Two jobs keep the updater key away from build code: `build` is the only job
+# that needs a scarce macOS runner and runs the repository's scripts and
+# dependencies without any secret; `release` runs on Ubuntu, holds the key and
+# runs nothing but minisign, the release upload and git.
 
 on:
   push:
@@ -18,32 +19,10 @@ permissions:
   contents: read
 
 jobs:
-  check:
-    name: Full gate
-    runs-on: macos-15
-    timeout-minutes: 90
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@79536f047a033aa558f358128a1e991ee36b3583 # 1.95.0
-        with:
-          components: rustfmt, clippy
-
-      - name: Cache cargo build
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-
-      - name: Install cargo-machete
-        run: cargo install cargo-machete --version 0.9.2 --locked
-
-      - name: Run canonical verification
-        run: scripts/check.sh
-
   build:
-    name: macOS bundle (Apple Silicon)
-    needs: check
+    name: Gate and macOS bundle (Apple Silicon)
     runs-on: macos-15
-    timeout-minutes: 90
+    timeout-minutes: 150
     outputs:
       version: ${{ steps.meta.outputs.version }}
     steps:
@@ -64,12 +43,19 @@ jobs:
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@79536f047a033aa558f358128a1e991ee36b3583 # 1.95.0
+        with:
+          components: rustfmt, clippy
 
       - name: Cache cargo build
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
 
-      - name: Install packaging tools
-        run: cargo install --locked --version 0.9.3 --features cli cargo-about
+      - name: Install cargo tools
+        run: |
+          cargo install cargo-machete --version 0.9.2 --locked
+          cargo install cargo-about --version 0.9.3 --locked --features cli
+
+      - name: Run canonical verification
+        run: scripts/check.sh
 
       - name: Build and package
         env:
@@ -93,11 +79,13 @@ jobs:
           name: notes
           path: ${{ runner.temp }}/notes.md
 
-  sign:
-    name: Sign update artifact
+  release:
+    name: Sign, publish and update the cask
     needs: build
-    runs-on: macos-15
-    timeout-minutes: 15
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
@@ -107,7 +95,7 @@ jobs:
           path: bundle
 
       - name: Install minisign
-        run: brew install minisign
+        run: sudo apt-get update && sudo apt-get install -y minisign
 
       - name: Write updater signing key
         env:
@@ -134,6 +122,7 @@ jobs:
           done
 
       - name: Upload signed bundle
+        if: github.ref_type != 'tag'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: signed
@@ -143,58 +132,36 @@ jobs:
             bundle/*.app.tar.gz
             bundle/latest.json
 
-  publish:
-    name: Publish release
-    if: github.ref_type == 'tag'
-    needs: [build, sign]
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          name: signed
-          path: signed
-
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+      - name: Download release notes
+        if: github.ref_type == 'tag'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: notes
           path: notes
 
       - name: Create release
+        if: github.ref_type == 'tag'
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
           prerelease: ${{ contains(github.ref_name, '-') || startsWith(needs.build.outputs.version, '0.') }}
           body_path: notes/notes.md
           files: |
-            signed/*.dmg
-            signed/*.app.tar.gz
-            signed/latest.json
+            bundle/*.dmg
+            bundle/*.app.tar.gz
+            bundle/latest.json
           fail_on_unmatched_files: true
 
-  tap:
-    name: Update Homebrew cask
-    needs: [build, publish]
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          name: signed
-          path: signed
-
       - name: Render cask
+        if: github.ref_type == 'tag'
         env:
           VERSION: ${{ needs.build.outputs.version }}
         run: |
-          sha="$(sha256sum "signed/Labonair_${VERSION}_arm64.dmg" | cut -d' ' -f1)"
+          sha="$(sha256sum "bundle/Labonair_${VERSION}_arm64.dmg" | cut -d' ' -f1)"
           mkdir "$RUNNER_TEMP/cask"
           sed -e "s/@VERSION@/$VERSION/" -e "s/@SHA256@/$sha/" packaging/homebrew/labonair.rb.in > "$RUNNER_TEMP/cask/labonair.rb"
 
       - name: Push to the tap
+        if: github.ref_type == 'tag'
         env:
           TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
           VERSION: ${{ needs.build.outputs.version }}

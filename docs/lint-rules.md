@@ -42,7 +42,7 @@ Each rule exists because the problem happened once. When a fix introduces a new 
 | R23 | Hand-built dialogs with a destructive button instead of `labonair_ui_kit::confirm_dialog` ([ADR 0016](adr/0016-confirmation-dialog.md)) |
 | R24 | Wire types changing without a reviewed `API_REVISION` (`crates/terminal-host/api-revision.lock`; updating it needs a raised revision or `--no-wire-change`, [ADR 0006](adr/0006-session-host.md)) |
 | R25 | Text properties in a `.focus(..)` or `.active(..)` style: GPUI replaces the element's whole text style at layout, so a focused or pressed label jumps to the default size |
-| R26 | Release build not gated by `scripts/check.sh`, or the updater key readable outside the `sign` job (supply chain) |
+| R26 | Release bundle not gated by `scripts/check.sh` in job `build`, or the updater key readable outside the `release` job (supply chain) |
 
 `scripts/lint-repo.py --self-test` (in `scripts/check.sh`) feeds every pattern rule a bad sample, so a broken pattern cannot pass silently. A new rule needs samples there.
 
