@@ -127,6 +127,7 @@ pub mod theme {
     pub use labonair_theme::store::*;
 }
 
+use crate::cwd_breadcrumb::ActiveLocation;
 use crate::pane_kind::PaneKind;
 use std::collections::{HashMap, VecDeque};
 use std::path::Path;
@@ -1895,10 +1896,36 @@ impl Workspace {
     /// status-bar cwd breadcrumb.
     pub(crate) fn active_cwd(&self, cx: &App) -> Option<String> {
         let (_, pane) = self.active_pane(cx)?;
+        if let Some(sftp) = self.panes.sftp(pane) {
+            return Some(sftp.view.read(cx).active_location().path);
+        }
         self.panes
             .terminal(pane)
             .and_then(|entry| entry.view.read(cx).cwd())
             .or_else(|| self.panes.record(pane).and_then(|r| r.anchor.clone()))
+    }
+
+    /// What the status-bar breadcrumb shows for the active tab: the open
+    /// file, else the active SFTP side, else the shell's working directory.
+    pub(crate) fn active_location(&self, cx: &App) -> Option<ActiveLocation> {
+        if let Some(path) = self.active_file_path(cx) {
+            return Some(ActiveLocation::File(path));
+        }
+        let (_, pane) = self.active_pane(cx)?;
+        if let Some(sftp) = self.panes.sftp(pane) {
+            return Some(ActiveLocation::Sftp(sftp.view.read(cx).active_location()));
+        }
+        let cwd = self.active_cwd(cx)?;
+        Some(ActiveLocation::Terminal {
+            cwd,
+            remote: self.active_ssh_session_id(cx).is_some(),
+        })
+    }
+
+    /// The SFTP browser of the active tab, when the active tab is one.
+    pub(crate) fn active_sftp_view(&self, cx: &App) -> Option<Entity<labonair_sftp_ui::SftpView>> {
+        let (_, pane) = self.active_pane(cx)?;
+        self.panes.sftp(pane).map(|sftp| sftp.view.clone())
     }
 
     /// [`Self::active_cwd`], falling back to the last local one for focused
@@ -1906,7 +1933,8 @@ impl Workspace {
     /// are never remembered: the fallback feeds local-only surfaces.
     fn context_cwd(&self, cx: &App) -> Option<String> {
         let live = self.active_cwd(cx);
-        if live.is_some() && self.active_ssh_session_id(cx).is_none() {
+        let remote = self.active_remote_target(cx).is_some();
+        if live.is_some() && !remote {
             *self.cwd_sticky.borrow_mut() = live.clone();
         }
         live.or_else(|| self.cwd_sticky.borrow().clone())
@@ -2165,6 +2193,13 @@ impl Workspace {
     /// it's remote — lets remote capability adapters reuse that connection.
     pub fn active_remote_target(&self, cx: &App) -> Option<(String, String)> {
         let (_, pane) = self.active_pane(cx)?;
+        if let Some(sftp) = self.panes.sftp(pane) {
+            let view = sftp.view.read(cx);
+            return view
+                .active_location()
+                .remote
+                .then(|| (view.host_id().to_string(), sftp.session_id.clone()));
+        }
         let ssh = self.panes.ssh(pane)?;
         Some((ssh.host_id.clone(), ssh.ssh_id.clone()))
     }
@@ -4445,6 +4480,7 @@ impl Workspace {
                     view.update(cx, |view, cx| view.show_connection_log(log, cx));
                 }
             }
+            SftpEvent::LocationChanged(_) => cx.notify(),
             SftpEvent::ConnResult { session_id, error } => {
                 if error.is_none() {
                     if let Some(host_id) = self
