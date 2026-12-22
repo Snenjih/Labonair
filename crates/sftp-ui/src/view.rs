@@ -2739,6 +2739,7 @@ impl SftpView {
         let rr = RowRender {
             side,
             row_h,
+            pane_layout: self.theme.read(cx).metrics().pane_layout,
             pane_focused: self.active_pane == side,
             zebra: self.zebra,
             relative_times: self.relative_times,
@@ -3736,6 +3737,7 @@ mod tests {
         let rr = RowRender {
             side: Side::Local,
             row_h: gpui::px(24.0),
+            pane_layout: labonair_theme::PaneLayout::Comfortable,
             pane_focused: false,
             zebra: false,
             relative_times: false,

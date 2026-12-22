@@ -37,6 +37,7 @@ pub(super) fn dragging_side(cx: &App) -> Option<Side> {
 struct GhostItem {
     name: SharedString,
     glyph: SharedString,
+    color_icon: bool,
 }
 
 /// Drag preview for one or more rows.
@@ -63,6 +64,7 @@ impl RowDragGhost {
             .take(MAX_STACK)
             .map(|source| GhostItem {
                 name: source.file_name().to_owned().into(),
+                color_icon: store.icon_theme().color_icons,
                 glyph: icon_for_path(
                     store.icon_theme(),
                     if source.is_dir {
@@ -126,11 +128,19 @@ impl Render for RowDragGhost {
             .border_color(c.primary)
             .shadow(c.popover_shadow())
             .children(self.items.first().map(|item| {
-                gpui::svg()
-                    .path(item.glyph.clone())
-                    .size(px(20.0))
-                    .flex_none()
-                    .text_color(c.fg)
+                if item.color_icon {
+                    labonair_ui_kit::svg_artwork(item.glyph.clone())
+                        .size(px(20.0))
+                        .flex_none()
+                        .into_any_element()
+                } else {
+                    gpui::svg()
+                        .path(item.glyph.clone())
+                        .size(px(20.0))
+                        .flex_none()
+                        .text_color(c.fg)
+                        .into_any_element()
+                }
             }))
             .child(
                 div()

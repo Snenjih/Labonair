@@ -44,6 +44,8 @@ pub(super) enum ResizeKind {
 pub(super) struct RowRender {
     pub(super) side: Side,
     pub(super) row_h: gpui::Pixels,
+    /// Floating panes get rounded rows; flush panes get square, edge-to-edge rows.
+    pub(super) pane_layout: labonair_theme::PaneLayout,
     pub(super) pane_focused: bool,
     pub(super) zebra: bool,
     pub(super) relative_times: bool,
@@ -142,16 +144,19 @@ pub(super) fn sftp_row_element(
     let side = rr.side;
     let is_up = entry.is_parent_link;
 
-    let glyph: SharedString = if entry.is_symlink && !is_up {
-        IconName::Link.path().into()
+    let (glyph, color_icon): (SharedString, bool) = if entry.is_symlink && !is_up {
+        (IconName::Link.path().into(), false)
     } else {
         let store = view.read(cx).theme.read(cx);
-        // Same icon-theme resolution the sidebar Explorer uses.
-        icon_for_path(
-            store.icon_theme(),
-            if entry.is_dir { "" } else { &entry.name },
-            entry.is_dir,
-            false,
+        let icon_theme = store.icon_theme();
+        (
+            icon_for_path(
+                icon_theme,
+                if entry.is_dir { "" } else { &entry.name },
+                entry.is_dir,
+                false,
+            ),
+            icon_theme.color_icons,
         )
     };
     let id: SharedString = format!("row:{}:{}", side_key(side), entry.path).into();
@@ -237,6 +242,7 @@ pub(super) fn sftp_row_element(
     let drop_dest = entry.path.clone();
     let entry_is_dir = entry.is_dir;
     let rr_row_h = rr.row_h;
+    let rounded_rows = rr.pane_layout == labonair_theme::PaneLayout::Comfortable;
     let focused = rr.pane_focused;
 
     let cells_row = div()
@@ -288,13 +294,14 @@ pub(super) fn sftp_row_element(
 
     tree_row(id, c.palette, SharedString::from(entry.name.clone()))
         .icon_path(Some(glyph))
+        .color_icon(color_icon)
         .chevron(None)
         .trailing(cells_row)
         .when_some(label_tint, |row, tint| row.label_tint(tint))
         .on_click(on_click)
         .on_secondary_down(on_right_click)
         .extra(move |row| {
-            let mut row = row.h(rr_row_h).rounded_md();
+            let mut row = row.h(rr_row_h).when(rounded_rows, |row| row.rounded_md());
             if selected {
                 row = row.bg(if focused { c.sel_focused } else { c.sel_idle });
             } else if just_landed {
