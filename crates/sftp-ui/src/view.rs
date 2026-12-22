@@ -5,10 +5,11 @@
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    div, px, uniform_list, App, AppContext, ClickEvent, Context, Entity, EventEmitter, FocusHandle,
-    Focusable, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, ParentElement, Render, ScrollStrategy, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Timer, UniformListScrollHandle, Window,
+    div, px, uniform_list, App, AppContext, ClickEvent, Context, Entity, EventEmitter,
+    ExternalPaths, FocusHandle, Focusable, InteractiveElement, IntoElement, KeyDownEvent,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Render,
+    ScrollStrategy, SharedString, StatefulInteractiveElement, Styled, Subscription, Timer,
+    UniformListScrollHandle, Window,
 };
 use labonair_util::size::format_bytes;
 use tokio::runtime::Handle as TokioHandle;
@@ -41,7 +42,6 @@ use labonair_ui_kit::{
     button, caret, context_menu, dialog_surface, divider, icon_button_builder, icon_for_path,
     log_excerpt, modal_overlay_with_exit, state_screen, tree_row, Axis, BlinkCursor, ButtonSize,
     ButtonVariant, Density, IconName, MenuClick, MenuItem, Palette, Presence, Severity, Tooltip,
-    TreeRowState,
 };
 
 /// A menu action against the SFTP view (wrapped into a [`MenuClick`]).
@@ -216,8 +216,9 @@ fn sftp_browser_settings(cx: &App) -> BrowserPrefs {
 
 // ── data model ─────────────────────────────────────────────────────────────
 
+/// Which of the two panes a location or action belongs to.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum Side {
+pub enum Side {
     Local,
     Remote,
 }
@@ -405,6 +406,59 @@ pub(crate) fn rows_in_range(rows: &[(String, bool)], a: usize, b: usize) -> Vec<
         .collect()
 }
 
+/// What a click on a file row does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RowClick {
+    /// Replace the selection with this row (or focus `..`).
+    Select,
+    /// Cmd/Ctrl-click: toggle this row's membership.
+    Toggle,
+    /// Shift-click: extend the selection from the anchor.
+    Extend,
+    /// Double click: open the row.
+    Open,
+}
+
+/// The click decision for a row. `..` can only be focused or opened, never
+/// toggled into or ranged into a multi-selection.
+fn row_click_action(
+    click_count: usize,
+    toggle: bool,
+    extend: bool,
+    is_parent_link: bool,
+) -> RowClick {
+    if click_count >= 2 {
+        RowClick::Open
+    } else if is_parent_link {
+        RowClick::Select
+    } else if toggle {
+        RowClick::Toggle
+    } else if extend {
+        RowClick::Extend
+    } else {
+        RowClick::Select
+    }
+}
+
+/// A browsable location: one pane and the directory it shows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SftpLocation {
+    pub side: Side,
+    pub path: String,
+    /// `true` when `side` is the remote pane.
+    pub remote: bool,
+}
+
+impl SftpLocation {
+    fn new(side: Side, path: &str) -> Self {
+        Self {
+            side,
+            path: path.to_string(),
+            remote: side == Side::Remote,
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum EditKind {
     Rename,
@@ -434,6 +488,9 @@ struct Pane {
     show_hidden: bool,
     loading: bool,
     selected: std::collections::BTreeSet<String>,
+    /// The synthetic `..` row holds focus. It is never part of `selected`, so
+    /// no bulk operation can reach it.
+    up_focused: bool,
     /// Shift-click range base.
     anchor: Option<String>,
     /// In-progress marquee drag, if any.
@@ -460,6 +517,21 @@ struct Pane {
 }
 
 impl Pane {
+    /// Make `path` the only selected row.
+    fn select_only(&mut self, path: &str) {
+        self.up_focused = false;
+        self.selected.clear();
+        self.selected.insert(path.to_string());
+        self.anchor = Some(path.to_string());
+    }
+
+    /// Focus the `..` row and drop every real selection.
+    fn focus_up(&mut self) {
+        self.up_focused = true;
+        self.selected.clear();
+        self.anchor = None;
+    }
+
     fn new(path: String) -> Self {
         Self {
             path,
@@ -467,6 +539,7 @@ impl Pane {
             show_hidden: false,
             loading: false,
             selected: std::collections::BTreeSet::new(),
+            up_focused: false,
             anchor: None,
             marquee: None,
             generation: 0,
@@ -551,6 +624,8 @@ pub enum SftpEvent {
         session_id: String,
         error: Option<String>,
     },
+    /// The active pane or the directory it shows changed.
+    LocationChanged(SftpLocation),
 }
 
 /// Payload of a pointer-drag of one or more rows from one pane to the other.
@@ -621,6 +696,8 @@ pub struct SftpView {
     /// Which pane currently owns keyboard focus — drives the visible focus
     /// ring and which pane arrow/Enter/F2/Delete/Backspace act on.
     active_pane: Side,
+    /// Last location published through [`SftpEvent::LocationChanged`].
+    published_location: Option<SftpLocation>,
     local_focus: FocusHandle,
     remote_focus: FocusHandle,
     /// The pane a row-drag currently originates from, if any — dims that
@@ -737,6 +814,7 @@ impl SftpView {
             perm_fade: Presence::new(),
             props_fade: Presence::new(),
             active_pane: Side::Local,
+            published_location: None,
             local_focus: cx.focus_handle(),
             remote_focus: cx.focus_handle(),
             dragging_side: None,
@@ -773,6 +851,34 @@ impl SftpView {
 
     pub fn host_id(&self) -> &str {
         &self.host_id
+    }
+
+    /// The pane the user last focused and the directory it shows.
+    pub fn active_location(&self) -> SftpLocation {
+        let pane = match self.active_pane {
+            Side::Local => &self.local,
+            Side::Remote => &self.remote,
+        };
+        SftpLocation::new(self.active_pane, &pane.path)
+    }
+
+    /// Navigate `side` to `path` (a breadcrumb click elsewhere in the shell).
+    pub fn navigate_to(&mut self, side: Side, path: String, cx: &mut Context<Self>) {
+        self.set_active_pane(side, cx);
+        self.navigate(side, path, cx);
+    }
+
+    fn set_active_pane(&mut self, side: Side, cx: &mut Context<Self>) {
+        self.active_pane = side;
+        self.publish_location(cx);
+    }
+
+    fn publish_location(&mut self, cx: &mut Context<Self>) {
+        let location = self.active_location();
+        if self.published_location.as_ref() != Some(&location) {
+            self.published_location = Some(location.clone());
+            cx.emit(SftpEvent::LocationChanged(location));
+        }
     }
 
     pub fn host_label(&self) -> SharedString {
@@ -1065,8 +1171,10 @@ impl SftpView {
         pane.path = path;
         pane.selected.clear();
         pane.anchor = None;
+        pane.up_focused = false;
         pane.edit = None;
         pane.path_editing = false;
+        self.publish_location(cx);
         self.reload(side, cx);
     }
 
@@ -1105,11 +1213,28 @@ impl SftpView {
         if visible.is_empty() {
             return;
         }
+        if pane.up_focused {
+            if delta < 0 {
+                return;
+            }
+            let first = visible[0].clone();
+            pane.select_only(&first);
+            pane.scroll
+                .scroll_to_item(up_offset, ScrollStrategy::Center);
+            cx.notify();
+            return;
+        }
         let current = pane.selected.iter().next().cloned();
         let cur_idx = current.and_then(|p| visible.iter().position(|v| *v == p));
         let next_idx = match cur_idx {
             Some(i) => {
                 let n = i as isize + delta;
+                if n < 0 && up_offset == 1 {
+                    pane.focus_up();
+                    pane.scroll.scroll_to_item(0, ScrollStrategy::Center);
+                    cx.notify();
+                    return;
+                }
                 if n < 0 || n as usize >= visible.len() {
                     return;
                 }
@@ -1124,9 +1249,7 @@ impl SftpView {
             }
         };
         let path = visible[next_idx].clone();
-        pane.selected.clear();
-        pane.selected.insert(path.clone());
-        pane.anchor = Some(path);
+        pane.select_only(&path);
         pane.scroll
             .scroll_to_item(next_idx + up_offset, ScrollStrategy::Center);
         cx.notify();
@@ -1136,6 +1259,11 @@ impl SftpView {
     /// double-click.
     fn activate_selected(&mut self, side: Side, cx: &mut Context<Self>) {
         let pane = self.pane(side);
+        if pane.up_focused {
+            self.set_active_pane(side, cx);
+            self.go_up(side, cx);
+            return;
+        }
         let Some(path) = pane.selected.iter().next().cloned() else {
             return;
         };
@@ -1200,7 +1328,7 @@ impl SftpView {
                     Side::Local => Side::Remote,
                     Side::Remote => Side::Local,
                 };
-                self.active_pane = next;
+                self.set_active_pane(next, cx);
                 match next {
                     Side::Local => window.focus(&self.local_focus),
                     Side::Remote => window.focus(&self.remote_focus),
@@ -1311,11 +1439,17 @@ impl SftpView {
     }
 
     fn activate(&mut self, side: Side, entry: &Entry, dbl: bool, cx: &mut Context<Self>) {
-        self.active_pane = side;
-        let pane = self.pane(side);
-        pane.selected.clear();
-        pane.selected.insert(entry.path.clone());
-        pane.anchor = Some(entry.path.clone());
+        self.set_active_pane(side, cx);
+        if entry.is_parent_link {
+            if dbl {
+                self.go_up(side, cx);
+            } else {
+                self.pane(side).focus_up();
+                cx.notify();
+            }
+            return;
+        }
+        self.pane(side).select_only(&entry.path);
         if entry.is_dir {
             if dbl {
                 let target = entry
@@ -1346,7 +1480,7 @@ impl SftpView {
 
     fn start_edit(&mut self, side: Side, kind: EditKind, cx: &mut Context<Self>) {
         self.menu = None;
-        self.active_pane = side;
+        self.set_active_pane(side, cx);
         let (buffer, orig) = match kind {
             EditKind::Rename => {
                 let sel = self.pane(side).selected.iter().next().cloned();
@@ -1661,14 +1795,28 @@ impl SftpView {
         .detach();
     }
 
+    /// Current directory of the pane opposite `from`.
+    fn opposite_dir(&self, from: Side) -> String {
+        match from {
+            Side::Local => self.remote.path.clone(),
+            Side::Remote => self.local.path.clone(),
+        }
+    }
+
     /// Queue upload/download of `src_paths` (which live on the `from` side)
-    /// into the opposite pane's current directory. Folders transfer
-    /// recursively (handled by the backend worker).
-    fn enqueue(&mut self, from: Side, src_paths: Vec<String>, cx: &mut Context<Self>) {
+    /// into `dest_dir` on the opposite pane. Folders transfer recursively
+    /// (handled by the backend worker).
+    fn enqueue(
+        &mut self,
+        from: Side,
+        src_paths: Vec<String>,
+        dest_dir: String,
+        cx: &mut Context<Self>,
+    ) {
         self.menu = None;
-        let (dest_dir, command) = match from {
-            Side::Local => (self.remote.path.clone(), command_provider::UPLOAD),
-            Side::Remote => (self.local.path.clone(), command_provider::DOWNLOAD),
+        let command = match from {
+            Side::Local => command_provider::UPLOAD,
+            Side::Remote => command_provider::DOWNLOAD,
         };
         let target_side = match from {
             Side::Local => Side::Remote,
@@ -1704,6 +1852,62 @@ impl SftpView {
             .detach();
         }
         cx.notify();
+    }
+
+    /// Files dropped from the OS onto `side`: a local pane copies them into
+    /// `dest_dir`, the remote pane uploads them there.
+    fn drop_external(
+        &mut self,
+        side: Side,
+        sources: Vec<std::path::PathBuf>,
+        dest_dir: String,
+        cx: &mut Context<Self>,
+    ) {
+        self.set_active_pane(side, cx);
+        if sources.is_empty() {
+            return;
+        }
+        let paths: Vec<String> = sources
+            .iter()
+            .map(|p| p.to_string_lossy().to_string())
+            .collect();
+        match side {
+            Side::Remote => self.enqueue(Side::Local, paths, dest_dir, cx),
+            Side::Local => {
+                let dir = dest_dir.clone();
+                cx.spawn(async move |this, cx| {
+                    let result = cx
+                        .background_executor()
+                        .spawn(async move { mutate::copy_into_sync(&paths, &dir) })
+                        .await;
+                    this.update(cx, |this, cx| match result {
+                        Ok(landed) => {
+                            this.local.flashing.extend(landed.iter().cloned());
+                            this.reload(Side::Local, cx);
+                            cx.spawn(async move |this, cx| {
+                                Timer::after(std::time::Duration::from_millis(900)).await;
+                                this.update(cx, |this, cx| {
+                                    for p in &landed {
+                                        this.local.flashing.remove(p);
+                                    }
+                                    cx.notify();
+                                })
+                                .ok();
+                            })
+                            .detach();
+                        }
+                        Err(e) => this.notify_operation_error(
+                            "Copy failed",
+                            e,
+                            format!("sftp:local-drop:{dest_dir}"),
+                            cx,
+                        ),
+                    })
+                    .ok();
+                })
+                .detach();
+            }
+        }
     }
 
     /// Reload one pane after a transfer landed a file in it.
@@ -1880,10 +2084,22 @@ struct Colors {
     card: gpui::Hsla,
     bg: gpui::Hsla,
     err: gpui::Hsla,
-    /// Subtle alternating-row fill (zebra striping).
+    /// Neutral alternating-row fill (zebra striping).
     zebra: gpui::Hsla,
-    /// Directional drop-target tint.
+    /// Drop-target tint of a pane body or folder row.
     drop: gpui::Hsla,
+    /// Surface of the pane title strip.
+    header: gpui::Hsla,
+    /// Surface of the toolbar and path bar.
+    toolbar: gpui::Hsla,
+    /// Surface of the column header.
+    colhead: gpui::Hsla,
+    /// Hairline between the stacked surfaces.
+    line: gpui::Hsla,
+    /// Row selection while the pane holds focus.
+    sel_focused: gpui::Hsla,
+    /// Row selection while the pane is not the active one.
+    sel_idle: gpui::Hsla,
     /// The full token snapshot the ui-kit primitives (`button`, `banner`, …)
     /// are styled from.
     palette: Palette,
@@ -1933,7 +2149,7 @@ impl Render for SftpView {
                 &self.local_focus.clone(),
                 window,
                 |this, _w, cx| {
-                    this.active_pane = Side::Local;
+                    this.set_active_pane(Side::Local, cx);
                     cx.notify();
                 },
             ));
@@ -1941,13 +2157,14 @@ impl Render for SftpView {
                 &self.remote_focus.clone(),
                 window,
                 |this, _w, cx| {
-                    this.active_pane = Side::Remote;
+                    this.set_active_pane(Side::Remote, cx);
                     cx.notify();
                 },
             ));
         }
         let c = {
             let t = self.theme.read(cx);
+            let palette = Palette::from_theme(t);
             Colors {
                 fg: t.foreground(),
                 muted: t.muted_foreground(),
@@ -1956,17 +2173,15 @@ impl Render for SftpView {
                 card: t.card(),
                 bg: t.background(),
                 err: t.status_error(),
-                zebra: {
-                    let mut h = t.hover_fill();
-                    h.a *= 0.5;
-                    h
-                },
-                drop: {
-                    let mut a = t.accent();
-                    a.a = 0.12;
-                    a
-                },
-                palette: Palette::from_theme(t),
+                zebra: t.foreground().opacity(0.035),
+                drop: palette.primary.opacity(0.16),
+                header: palette.sidebar,
+                toolbar: palette.card,
+                colhead: palette.muted_bg.opacity(0.55),
+                line: palette.line_subtle,
+                sel_focused: palette.primary.opacity(0.30),
+                sel_idle: t.foreground().opacity(0.10),
+                palette,
             }
         };
 
@@ -2106,19 +2321,28 @@ impl SftpView {
             ),
         };
 
-        // Row 1: pane label + item count.
+        let is_active = self.active_pane == side;
+
+        // Row 1: pane label + item count; the top rule marks the active pane.
         let header = div()
             .flex()
             .flex_row()
             .items_center()
             .gap_2()
-            .px_2()
-            .h(px(22.0))
+            .px_3()
+            .h(px(24.0))
+            .bg(c.header)
+            .border_t_2()
+            .border_color(if is_active {
+                c.palette.primary
+            } else {
+                gpui::transparent_black()
+            })
             .child(
                 div()
                     .text_size(labonair_ui_kit::ui_text(cx, 10.5))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(c.fg)
+                    .text_color(if is_active { c.fg } else { c.muted })
                     .child(label),
             )
             .child(
@@ -2135,10 +2359,11 @@ impl SftpView {
             .items_center()
             .gap_1()
             .px_2()
-            .py_1()
             .h(px(30.0))
+            .bg(c.toolbar)
+            .border_t_1()
             .border_b_1()
-            .border_color(c.border)
+            .border_color(c.line)
             .child(self.tool_btn(
                 side,
                 "up",
@@ -2174,7 +2399,7 @@ impl SftpView {
                 c,
                 cx,
                 |this, side, cx| {
-                    this.active_pane = side;
+                    this.set_active_pane(side, cx);
                     this.dispatch_sftp_command(command_provider::REFRESH, Value::Null, cx)
                 },
             ))
@@ -2304,10 +2529,16 @@ impl SftpView {
                             style
                         }
                     })
+                    .drag_over::<ExternalPaths>(move |style, _drag, _w, _cx| style.bg(drop_fill))
                     .on_drop(cx.listener(move |this, d: &SftpDrag, _w, cx| {
                         if d.from != bhandler_side {
-                            this.enqueue(d.from, d.paths.clone(), cx);
+                            let dest = this.pane(bhandler_side).path.clone();
+                            this.enqueue(d.from, d.paths.clone(), dest, cx);
                         }
+                    }))
+                    .on_drop(cx.listener(move |this, d: &ExternalPaths, _w, cx| {
+                        let dest = this.pane(bhandler_side).path.clone();
+                        this.drop_external(bhandler_side, d.paths().to_vec(), dest, cx);
                     }))
                     .child(body)
                     .when_some(drop_hint, |el, (label, icon)| {
@@ -2594,6 +2825,7 @@ impl SftpView {
             Side::Remote => "sftp-list-remote",
         };
         let selected = pane.selected.clone();
+        let up_focused = pane.up_focused;
         let view = cx.entity();
 
         // SFTP (russh-sftp, SFTPv3) has no birth/creation-time attribute —
@@ -2607,8 +2839,11 @@ impl SftpView {
             .filter(|col| !(side == Side::Remote && **col == SftpColumn::Created))
             .map(|col| (*col, px(self.col_widths[column_ord(*col)])))
             .collect();
+        let row_h = Density::from_palette(&c.palette).tree_row_height() * 0.86;
         let rr = RowRender {
             side,
+            row_h,
+            pane_focused: self.active_pane == side,
             zebra: self.zebra,
             relative_times: self.relative_times,
             now: now_secs(),
@@ -2628,8 +2863,6 @@ impl SftpView {
                 .into_any_element();
         }
 
-        let is_active_pane = self.active_pane == side;
-
         // Marquee (rubber-band) selection: the virtualised list has no
         // per-row geometry to hit-test against, so a window-relative mouse Y
         // is converted to a row index via the list's own `ScrollHandle`
@@ -2640,21 +2873,24 @@ impl SftpView {
             .iter()
             .map(|e| (e.path.clone(), e.is_parent_link))
             .collect();
-        let row_h = f32::from(Density::from_palette(&c.palette).tree_row_height());
+        let row_h = f32::from(row_h);
         let scroll_handle = pane.scroll.clone();
 
         let list = uniform_list(list_id, entries.len(), move |range, _win, cx| {
             range
                 .map(|i| {
                     let entry = &entries[i];
-                    let row_selected = selected.contains(entry.path.as_str());
+                    let row_selected = if entry.is_parent_link {
+                        up_focused
+                    } else {
+                        selected.contains(entry.path.as_str())
+                    };
                     sftp_row_element(
                         entry,
                         &rr,
                         RowState {
                             index: i,
                             selected: row_selected,
-                            focused: is_active_pane && row_selected,
                         },
                         c,
                         &view,
@@ -2680,6 +2916,7 @@ impl SftpView {
                 } else {
                     std::collections::BTreeSet::new()
                 };
+                pane.up_focused = false;
                 pane.selected = base.clone();
                 pane.marquee = Some(MarqueeState {
                     start_index: start,
@@ -2732,7 +2969,16 @@ impl SftpView {
             .min_h_0()
             .when(editing, |d| d.child(self.render_inline_input(side, c, cx)))
             .child(self.render_col_header(side, &cols, c, cx))
-            .child(list)
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .px_1()
+                    .pt_px()
+                    .child(list),
+            )
             .into_any_element()
     }
 
@@ -2785,10 +3031,10 @@ impl SftpView {
             .items_center()
             .gap_2()
             .px_2()
-            .h(px(22.0))
+            .h(px(20.0))
             .border_b_1()
-            .border_color(c.border)
-            .bg(c.card)
+            .border_color(c.line)
+            .bg(c.colhead)
             // icon gutter + name column
             .child(div().w(px(20.0)).flex_shrink_0())
             .child(
@@ -3037,7 +3283,8 @@ impl SftpView {
                     .icon(IconName::Download)
                     .on_click(run(Box::new(move |this, cx| {
                         if let Some((s, e)) = this.menu_entry() {
-                            this.enqueue(s, vec![e.path], cx);
+                            let dest = this.opposite_dir(s);
+                            this.enqueue(s, vec![e.path], dest, cx);
                         }
                     }))),
             );
@@ -3143,7 +3390,7 @@ impl SftpView {
                 .icon(IconName::RotateCw)
                 .on_click(run(Box::new(move |this, cx| {
                     this.menu = None;
-                    this.active_pane = side;
+                    this.set_active_pane(side, cx);
                     this.dispatch_sftp_command(command_provider::REFRESH, Value::Null, cx);
                 }))),
         );
@@ -3386,6 +3633,8 @@ enum ResizeKind {
 #[derive(Clone)]
 struct RowRender {
     side: Side,
+    row_h: gpui::Pixels,
+    pane_focused: bool,
     zebra: bool,
     relative_times: bool,
     now: i64,
@@ -3399,7 +3648,6 @@ struct RowRender {
 struct RowState {
     index: usize,
     selected: bool,
-    focused: bool,
 }
 
 fn side_key(side: Side) -> &'static str {
@@ -3474,11 +3722,7 @@ fn sftp_row_element(
     all_selected: &std::collections::BTreeSet<String>,
     cx: &mut App,
 ) -> gpui::AnyElement {
-    let RowState {
-        index,
-        selected,
-        focused,
-    } = state;
+    let RowState { index, selected } = state;
     let side = rr.side;
     let is_up = entry.is_parent_link;
 
@@ -3506,35 +3750,36 @@ fn sftp_row_element(
         let v = view.clone();
         let entry = entry.clone();
         move |ev: &ClickEvent, _w: &mut Window, cx: &mut App| {
-            v.update(cx, |this, cx| {
-                // `..` navigates on a single click; a real double-click always
-                // opens — neither takes the Cmd/Shift multi-select branches.
-                let dbl = entry.is_parent_link || ev.click_count() >= 2;
-                if !dbl {
-                    let mods = ev.modifiers();
-                    if mods.secondary() {
-                        // Cmd (macOS) / Ctrl (elsewhere): toggle membership.
-                        let pane = this.pane(side);
-                        if !pane.selected.remove(&entry.path) {
-                            pane.selected.insert(entry.path.clone());
-                            pane.anchor = Some(entry.path.clone());
-                        }
-                        cx.notify();
-                        return;
+            let mods = ev.modifiers();
+            let action = row_click_action(
+                ev.click_count(),
+                mods.secondary(),
+                mods.shift,
+                entry.is_parent_link,
+            );
+            v.update(cx, |this, cx| match action {
+                RowClick::Toggle => {
+                    let pane = this.pane(side);
+                    pane.up_focused = false;
+                    if !pane.selected.remove(&entry.path) {
+                        pane.selected.insert(entry.path.clone());
+                        pane.anchor = Some(entry.path.clone());
                     }
-                    if mods.shift {
-                        let pane = this.pane(side);
-                        let anchor = pane.anchor.clone().unwrap_or_else(|| entry.path.clone());
-                        let visible: Vec<String> =
-                            pane.visible().into_iter().map(|e| e.path.clone()).collect();
-                        for p in path_range(&visible, &anchor, &entry.path) {
-                            pane.selected.insert(p);
-                        }
-                        cx.notify();
-                        return;
-                    }
+                    cx.notify();
                 }
-                this.activate(side, &entry, dbl, cx);
+                RowClick::Extend => {
+                    let pane = this.pane(side);
+                    pane.up_focused = false;
+                    let anchor = pane.anchor.clone().unwrap_or_else(|| entry.path.clone());
+                    let visible: Vec<String> =
+                        pane.visible().into_iter().map(|e| e.path.clone()).collect();
+                    for p in path_range(&visible, &anchor, &entry.path) {
+                        pane.selected.insert(p);
+                    }
+                    cx.notify();
+                }
+                RowClick::Select => this.activate(side, &entry, false, cx),
+                RowClick::Open => this.activate(side, &entry, true, cx),
             });
         }
     };
@@ -3574,6 +3819,11 @@ fn sftp_row_element(
     // `&Entity<SftpView>` parameter) so the `'static` `.extra()`/`.on_drag`
     // closures below can move it in without borrowing past this call.
     let drag_view = view.clone();
+    let drop_view = view.clone();
+    let drop_dest = entry.path.clone();
+    let entry_is_dir = entry.is_dir;
+    let rr_row_h = rr.row_h;
+    let focused = rr.pane_focused;
 
     let cells_row = div()
         .flex()
@@ -3627,19 +3877,48 @@ fn sftp_row_element(
         .chevron(None)
         .trailing(cells_row)
         .when_some(label_tint, |row, tint| row.label_tint(tint))
-        .state(TreeRowState {
-            selected,
-            focused,
-            ..Default::default()
-        })
         .on_click(on_click)
         .on_secondary_down(on_right_click)
         .extra(move |row| {
-            let mut row = row;
-            if let Some(fill) = zebra_fill {
-                row = row.bg(fill);
+            let mut row = row.h(rr_row_h).rounded_md();
+            if selected {
+                row = row.bg(if focused { c.sel_focused } else { c.sel_idle });
             } else if just_landed {
                 row = row.bg(c.palette.selected_accent.opacity(0.28));
+            } else if let Some(fill) = zebra_fill {
+                row = row.bg(fill);
+            }
+            if entry_is_dir {
+                let drop_fill = c.drop;
+                let ring = c.palette.primary.opacity(0.55);
+                let internal_view = drop_view.clone();
+                let external_view = drop_view;
+                let internal_dest = drop_dest.clone();
+                row = row
+                    .drag_over::<SftpDrag>(move |style, drag, _w, _cx| {
+                        if drag.from != side {
+                            style.bg(drop_fill).border_1().border_color(ring)
+                        } else {
+                            style
+                        }
+                    })
+                    .drag_over::<ExternalPaths>(move |style, _drag, _w, _cx| {
+                        style.bg(drop_fill).border_1().border_color(ring)
+                    })
+                    .on_drop(move |d: &SftpDrag, _w, cx| {
+                        if d.from != side {
+                            let (from, paths) = (d.from, d.paths.clone());
+                            let dest = internal_dest.clone();
+                            internal_view
+                                .update(cx, |this, cx| this.enqueue(from, paths, dest, cx));
+                        }
+                    })
+                    .on_drop(move |d: &ExternalPaths, _w, cx| {
+                        let sources = d.paths().to_vec();
+                        let dest = drop_dest.clone();
+                        external_view
+                            .update(cx, |this, cx| this.drop_external(side, sources, dest, cx));
+                    });
             }
             if is_hidden {
                 row = row.opacity(0.55);
@@ -3933,6 +4212,8 @@ mod tests {
     fn type_column_uses_extension() {
         let rr = RowRender {
             side: Side::Local,
+            row_h: gpui::px(24.0),
+            pane_focused: false,
             zebra: false,
             relative_times: false,
             now: 0,
@@ -3950,5 +4231,39 @@ mod tests {
         assert_eq!(column_cell_value(SftpColumn::Type, &e, &rr), "md");
         e.name = "README".to_string();
         assert_eq!(column_cell_value(SftpColumn::Type, &e, &rr), "\u{2014}");
+    }
+
+    #[test]
+    fn row_click_requires_double_click_to_open() {
+        assert_eq!(row_click_action(1, false, false, false), RowClick::Select);
+        assert_eq!(row_click_action(2, false, false, false), RowClick::Open);
+        assert_eq!(row_click_action(1, false, false, true), RowClick::Select);
+        assert_eq!(row_click_action(2, false, false, true), RowClick::Open);
+    }
+
+    #[test]
+    fn up_row_never_joins_a_multi_selection() {
+        assert_eq!(row_click_action(1, true, false, true), RowClick::Select);
+        assert_eq!(row_click_action(1, false, true, true), RowClick::Select);
+        assert_eq!(row_click_action(1, true, false, false), RowClick::Toggle);
+        assert_eq!(row_click_action(1, false, true, false), RowClick::Extend);
+    }
+
+    #[test]
+    fn focusing_up_row_clears_real_selection_and_selecting_clears_it() {
+        let mut pane = Pane::new("/a".to_string());
+        pane.select_only("/a/x");
+        pane.focus_up();
+        assert!(pane.up_focused && pane.selected.is_empty() && pane.anchor.is_none());
+        pane.select_only("/a/y");
+        assert!(!pane.up_focused);
+        assert_eq!(pane.selected.len(), 1);
+    }
+
+    #[test]
+    fn location_reports_side_and_remote_flag() {
+        let l = SftpLocation::new(Side::Remote, "/srv");
+        assert!(l.remote && l.side == Side::Remote && l.path == "/srv");
+        assert!(!SftpLocation::new(Side::Local, "/home").remote);
     }
 }

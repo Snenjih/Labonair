@@ -31,7 +31,7 @@ impl SftpView {
         cx: &mut Context<Self>,
     ) {
         self.menu = None;
-        self.active_pane = side;
+        self.set_active_pane(side, cx);
         self.confirm_delete = Some(PendingDelete { paths, reply });
         cx.notify();
     }

@@ -35,4 +35,7 @@ pub mod command_provider;
 pub mod problems;
 mod view;
 
-pub use view::{SftpCommandCallback, SftpCommandDispatch, SftpEvent, SftpServices, SftpView};
+pub use view::{
+    SftpCommandCallback, SftpCommandDispatch, SftpEvent, SftpLocation, SftpServices, SftpView,
+    Side as SftpSide,
+};
