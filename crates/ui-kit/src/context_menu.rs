@@ -457,6 +457,11 @@ impl Element for SubmenuFlyout {
 /// A fixed 16px centred box holding a 14px glyph — keeps every row's icon the
 /// same size and every label aligned to the same left edge regardless of the
 /// individual SVG's internal padding.
+/// Fixed flyout width: wide enough for a host name plus its address; the
+/// flyout origin clamp keeps it on screen in small windows.
+const SUBMENU_WIDTH: f32 = 560.0;
+const DETAIL_MAX_WIDTH: f32 = 240.0;
+
 fn icon_slot(icon: IconName, color: gpui::Hsla) -> impl IntoElement {
     div()
         .flex_none()
@@ -536,19 +541,12 @@ fn render_item(item: MenuItem, c: Palette, depth: usize, flyouts: &FlyoutBounds)
                     },
                     |d, glyph| d.child(icon_slot(glyph, text_color)),
                 )
-                .child(
-                    div()
-                        .when(depth == 0, |d| d.flex_1())
-                        .when(depth > 0, |d| d.flex_shrink())
-                        .when(depth == 0, |d| d.min_w_0())
-                        .truncate()
-                        .child(label),
-                )
+                .child(div().flex_1().min_w_0().truncate().child(label))
                 .when_some(detail, |d, text| {
                     d.child(
                         div()
-                            .min_w_0()
-                            .max_w(c.space(150.0))
+                            .flex_none()
+                            .max_w(c.space(DETAIL_MAX_WIDTH))
                             .truncate()
                             .ml_auto()
                             .pl(c.space(8.0))
@@ -609,8 +607,7 @@ fn render_item(item: MenuItem, c: Palette, depth: usize, flyouts: &FlyoutBounds)
                     .id(flyout_id.clone())
                     .flex()
                     .flex_col()
-                    .min_w(c.space(180.0))
-                    .max_w(c.space(800.0))
+                    .w(c.space(SUBMENU_WIDTH))
                     .max_h(c.space(320.0))
                     .overflow_y_scroll()
                     .p(c.space(4.0))
