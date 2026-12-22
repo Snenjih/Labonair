@@ -1,5 +1,6 @@
 // Modified by Labonair on 2026-11-20.
 mod app_menu;
+mod file_drag;
 mod keyboard;
 mod keystroke;
 
@@ -70,6 +71,7 @@ use strum::EnumIter;
 use uuid::Uuid;
 
 pub use app_menu::*;
+pub use file_drag::*;
 pub use keyboard::*;
 pub use keystroke::*;
 
@@ -535,6 +537,9 @@ pub(crate) trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     fn request_decorations(&self, _decorations: WindowDecorations) {}
     fn show_window_menu(&self, _position: Point<Pixels>) {}
     fn start_window_move(&self) {}
+    fn start_file_drag(&self, _request: FileDragRequest) -> Result<(), FileDragError> {
+        Err(FileDragError::Unsupported)
+    }
     fn start_window_resize(&self, _edge: ResizeEdge) {}
     fn window_decorations(&self) -> Decorations {
         Decorations::Server

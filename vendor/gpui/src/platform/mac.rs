@@ -3,6 +3,7 @@
 mod dispatcher;
 mod display;
 mod display_link;
+mod file_drag;
 mod events;
 mod keyboard;
 

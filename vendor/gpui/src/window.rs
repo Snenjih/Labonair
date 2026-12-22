@@ -1755,6 +1755,19 @@ impl Window {
         self.platform_window.start_window_move()
     }
 
+    /// Starts an OS drag session that drops the request's files into other applications.
+    ///
+    /// Call it while handling a mouse-down or mouse-drag event; the drag then
+    /// runs under OS control and the window receives no further mouse events
+    /// for it. Promise providers run on a worker thread when the drop target
+    /// asks for the file.
+    pub fn start_file_drag(
+        &self,
+        request: crate::FileDragRequest,
+    ) -> Result<(), crate::FileDragError> {
+        self.platform_window.start_file_drag(request)
+    }
+
     /// When using client side decorations, set this to the width of the invisible decorations (Wayland and X11)
     pub fn set_client_inset(&mut self, inset: Pixels) {
         self.client_inset = Some(inset);

@@ -112,3 +112,9 @@ Index: [GPUI](#gpui) · [Terminal and alacritty_terminal](#terminal-and-alacritt
 
 - **A ui-kit menu's dismiss backdrop does not block the window.** `context_menu` / `popover_menu` backdrops are laid out relative to the (possibly tiny) opener, and only the card occludes, so `on_mouse_move` on views elsewhere still fires while a menu is open. Code that must stand still then asks `labonair_ui_kit::take_popup_on_screen`: popups paint a marker whose `window.on_mouse_event` capture listener lives exactly as long as the popup and runs before bubble-phase `on_mouse_move` handlers.
 - **`Hitbox::is_hovered` honours `occlude`, and file drops arrive as `MouseMove` with `pressed_button: Some(Left)` plus an active drag** (`vendor/gpui/src/window.rs`).
+
+## Outgoing file drags
+
+- **`Window::start_file_drag` reads `[NSApp currentEvent]`:** AppKit needs a mouse-down/drag event, so call it from a mouse-down or mouse-move handler, not from a deferred task (`NoMouseEvent`). The window lock must not be held across `beginDraggingSessionWithItems`; the session may call back into the view.
+- **`NSFilePromiseProvider` holds its delegate weakly:** the delegate is kept alive through `userInfo`. Without a delegate-provided `NSOperationQueue` the write callback would run on the main queue and block the UI.
+- **`vendor/gpui` is outside the workspace, so `cargo test -p gpui` does not run;** the pure `file_drag.rs` tests compile standalone (needs only `thiserror`).
