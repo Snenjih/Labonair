@@ -619,6 +619,23 @@ impl transfers::TransferService for Inert {
     }
 }
 
+impl transfers::TransferEventSource for Inert {
+    fn subscribe(&self) -> Box<dyn transfers::TransferEventReceiver> {
+        Box::new(InertTransferEvents)
+    }
+}
+
+struct InertTransferEvents;
+
+impl transfers::TransferEventReceiver for InertTransferEvents {
+    fn recv<'a>(
+        &'a mut self,
+    ) -> transfers::BoxFuture<'a, Result<transfers::TransferEvent, transfers::TransferEventError>>
+    {
+        Box::pin(async { Err(transfers::TransferEventError::Closed) })
+    }
+}
+
 /// The real session server on `<data>/host`, on its own runtime thread.
 struct TestServer {
     handle: ServerHandle,
@@ -756,6 +773,7 @@ impl Fixture {
             git_graph_service: inert.clone(),
             ssh_event_source: inert.clone(),
             transfer_service: inert.clone(),
+            transfer_events: inert.clone(),
         };
         let shared = WorkspaceShared {
             theme,

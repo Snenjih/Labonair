@@ -432,7 +432,7 @@ pub(crate) fn bootstrap(
     let transfers = cx.new(|cx| {
         TransfersView::new(
             transfer_service.clone(),
-            transfer_events,
+            transfer_events.clone(),
             tokio.clone(),
             theme.clone(),
             cx,
@@ -463,6 +463,7 @@ pub(crate) fn bootstrap(
                 git_graph_service: git_graph_service.clone(),
                 ssh_event_source,
                 transfer_service,
+                transfer_events,
             },
             WorkspaceShared {
                 theme: theme.clone(),

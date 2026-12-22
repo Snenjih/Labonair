@@ -530,6 +530,25 @@ mod tests {
         }
     }
 
+    impl labonair_transfers::TransferEventSource for TestAdapters {
+        fn subscribe(&self) -> Box<dyn labonair_transfers::TransferEventReceiver> {
+            Box::new(ClosedEvents)
+        }
+    }
+
+    struct ClosedEvents;
+
+    impl labonair_transfers::TransferEventReceiver for ClosedEvents {
+        fn recv<'a>(
+            &'a mut self,
+        ) -> TransferFuture<
+            'a,
+            Result<labonair_transfers::TransferEvent, labonair_transfers::TransferEventError>,
+        > {
+            Box::pin(async { Err(labonair_transfers::TransferEventError::Closed) })
+        }
+    }
+
     struct TestHost {
         view: Entity<SftpView>,
     }
@@ -600,7 +619,8 @@ mod tests {
                         ssh_remote: adapters.clone(),
                         sftp_session: adapters.clone(),
                         sftp_browser: adapters.clone(),
-                        transfer_service: adapters,
+                        transfer_service: adapters.clone(),
+                        transfer_events: adapters,
                         commands: SftpCommandDispatch {
                             open_local_file: CommandId::new("editor::OpenFile"),
                             edit_host: CommandId::new("host::Edit"),

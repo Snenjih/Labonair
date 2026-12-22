@@ -27,13 +27,14 @@ use labonair_ssh::{
     SshConnectRequest, SshConnectionService, SshEventSink, SshRemoteCommandService,
     SshSessionEvent, SshSessionId,
 };
-use labonair_transfers::TransferService;
+use labonair_transfers::{TransferEventSource, TransferService};
 use labonair_util::time::now_secs;
 use serde_json::{json, Value};
 use std::rc::Rc;
 
 mod command_ops;
 mod delete_confirm;
+mod file_drag;
 
 use crate::command_provider;
 use crate::problems;
@@ -655,6 +656,7 @@ pub struct SftpView {
     session_id: String,
     commands: SftpCommandDispatch,
     transfer_service: std::sync::Arc<dyn TransferService>,
+    transfer_events: std::sync::Arc<dyn TransferEventSource>,
     host_id: String,
     host_label: SharedString,
     conn: Conn,
@@ -706,6 +708,9 @@ pub struct SftpView {
     /// left mouse-up, which GPUI guarantees fires whether the drag lands on
     /// a valid target, an invalid one, or empty space.
     dragging_side: Option<Side>,
+    /// The current row-drag already offered itself to the OS; set at the
+    /// drag's start, so the native hand-off is attempted once per drag.
+    native_drag_declined: bool,
     edit_focus: FocusHandle,
     dialog_focus: FocusHandle,
     /// Drives the caret blink for every hand-rolled field on this view (path
@@ -728,6 +733,7 @@ pub struct SftpServices {
     pub sftp_session: std::sync::Arc<dyn SftpSessionService>,
     pub sftp_browser: std::sync::Arc<dyn SftpBrowserService>,
     pub transfer_service: std::sync::Arc<dyn TransferService>,
+    pub transfer_events: std::sync::Arc<dyn TransferEventSource>,
     pub commands: SftpCommandDispatch,
 }
 
@@ -771,6 +777,7 @@ impl SftpView {
             sftp_session,
             sftp_browser,
             transfer_service,
+            transfer_events,
             commands,
         } = services;
         let home = dirs::home_dir()
@@ -793,6 +800,7 @@ impl SftpView {
             session_id,
             commands,
             transfer_service,
+            transfer_events,
             host_id,
             host_label: host_label.into(),
             conn: Conn::Connecting,
@@ -818,6 +826,7 @@ impl SftpView {
             local_focus: cx.focus_handle(),
             remote_focus: cx.focus_handle(),
             dragging_side: None,
+            native_drag_declined: false,
             edit_focus: cx.focus_handle(),
             dialog_focus: cx.focus_handle(),
             blink,
@@ -2223,6 +2232,16 @@ impl Render for SftpView {
             // mirrors the dock-resize precedent in `workspace.rs`, where
             // the handle only starts the drag and the ancestor computes
             // the new size from its own bounds.
+            .on_drag_move(
+                cx.listener(|this, ev: &gpui::DragMoveEvent<SftpDrag>, window, cx| {
+                    if this.native_drag_declined || ev.bounds.contains(&ev.event.position) {
+                        return;
+                    }
+                    let drag = ev.drag(cx);
+                    let (side, paths) = (drag.from, drag.paths.clone());
+                    this.start_native_drag(side, &paths, window, cx);
+                }),
+            )
             .on_drag_move(
                 cx.listener(|this, ev: &gpui::DragMoveEvent<SplitDrag>, _w, cx| {
                     let b = ev.bounds;
@@ -3932,6 +3951,7 @@ fn sftp_row_element(
                     move |_, _, _, cx| {
                         drag_view.update(cx, |this, cx| {
                             this.dragging_side = Some(side);
+                            this.native_drag_declined = false;
                             cx.notify();
                         });
                         cx.new(|_| DragGhost)

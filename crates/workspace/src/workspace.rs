@@ -154,7 +154,7 @@ use labonair_terminal::{
     TermDimensions, TerminalColors, TerminalColorsExt, TerminalRegistry,
 };
 use labonair_terminal_host::proxy::DaemonServices;
-use labonair_transfers::{TransferDirection, TransferService};
+use labonair_transfers::{TransferDirection, TransferEventSource, TransferService};
 use tokio::runtime::Handle as TokioHandle;
 
 use crate::dock::{position_slug, RESIZE_HANDLE_SIZE};
@@ -966,6 +966,7 @@ pub struct Workspace {
     /// Periodic session-snapshot writer — covers force-quit; the
     /// window-close hook in `AppShell` covers the normal path.
     pub(crate) transfer_service: Arc<dyn TransferService>,
+    pub(crate) transfer_events: Arc<dyn TransferEventSource>,
 
     /// Signature of the rejected project-settings keys already reported for
     /// the current explicit project transition. This is only notification
@@ -1026,6 +1027,7 @@ pub struct WorkspaceServices {
     pub git_graph_service: Arc<dyn GitGraphService>,
     pub ssh_event_source: Arc<dyn SshEventSource>,
     pub transfer_service: Arc<dyn TransferService>,
+    pub transfer_events: Arc<dyn TransferEventSource>,
     pub daemon_services: DaemonServices,
 }
 
@@ -1067,6 +1069,7 @@ impl Workspace {
             git_graph_service,
             ssh_event_source,
             transfer_service,
+            transfer_events,
             daemon_services,
         } = services;
         let WorkspaceShared {
@@ -1326,6 +1329,7 @@ impl Workspace {
             prompt_shown: false,
             _ssh_event_bridge: ssh_event_bridge,
             transfer_service,
+            transfer_events,
             last_project_settings_rejection_signature: None,
         };
         cx.on_app_quit(|this, cx| {
