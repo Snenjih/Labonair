@@ -32,7 +32,7 @@ use labonair_ssh::{
     SshRemoteCommandService, SshRemoteFileService,
 };
 use labonair_terminal::TerminalRegistry;
-use labonair_transfers::{TransferEventSource, TransferService};
+use labonair_transfers::{TransferEventSource, TransferHandle, TransferService};
 use labonair_transfers_ui::{TransferUiEvent, TransfersView};
 use tokio::runtime::Handle as TokioHandle;
 
@@ -429,10 +429,11 @@ pub(crate) fn bootstrap(
             composition.ssh().clone(),
             composition.events().clone(),
         ));
+    let transfer_handle = TransferHandle::new(transfer_service.clone(), transfer_events.clone());
     let transfers = cx.new(|cx| {
         TransfersView::new(
-            transfer_service.clone(),
-            transfer_events.clone(),
+            transfer_service,
+            transfer_events,
             tokio.clone(),
             theme.clone(),
             cx,
@@ -462,8 +463,7 @@ pub(crate) fn bootstrap(
                 git: git_service.clone(),
                 git_graph_service: git_graph_service.clone(),
                 ssh_event_source,
-                transfer_service,
-                transfer_events,
+                transfers: transfer_handle,
             },
             WorkspaceShared {
                 theme: theme.clone(),

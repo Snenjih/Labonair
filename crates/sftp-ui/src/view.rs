@@ -27,7 +27,7 @@ use labonair_ssh::{
     SshConnectRequest, SshConnectionService, SshEventSink, SshRemoteCommandService,
     SshSessionEvent, SshSessionId,
 };
-use labonair_transfers::{TransferEventSource, TransferService};
+use labonair_transfers::TransferHandle;
 use labonair_util::time::now_secs;
 use serde_json::{json, Value};
 use std::rc::Rc;
@@ -655,8 +655,7 @@ pub struct SftpView {
     /// The SSH/SFTP session id (shared registry key).
     session_id: String,
     commands: SftpCommandDispatch,
-    transfer_service: std::sync::Arc<dyn TransferService>,
-    transfer_events: std::sync::Arc<dyn TransferEventSource>,
+    transfers: TransferHandle,
     host_id: String,
     host_label: SharedString,
     conn: Conn,
@@ -732,8 +731,7 @@ pub struct SftpServices {
     pub ssh_remote: std::sync::Arc<dyn SshRemoteCommandService>,
     pub sftp_session: std::sync::Arc<dyn SftpSessionService>,
     pub sftp_browser: std::sync::Arc<dyn SftpBrowserService>,
-    pub transfer_service: std::sync::Arc<dyn TransferService>,
-    pub transfer_events: std::sync::Arc<dyn TransferEventSource>,
+    pub transfers: TransferHandle,
     pub commands: SftpCommandDispatch,
 }
 
@@ -776,8 +774,7 @@ impl SftpView {
             ssh_remote,
             sftp_session,
             sftp_browser,
-            transfer_service,
-            transfer_events,
+            transfers,
             commands,
         } = services;
         let home = dirs::home_dir()
@@ -799,8 +796,7 @@ impl SftpView {
             theme,
             session_id,
             commands,
-            transfer_service,
-            transfer_events,
+            transfers,
             host_id,
             host_label: host_label.into(),
             conn: Conn::Connecting,

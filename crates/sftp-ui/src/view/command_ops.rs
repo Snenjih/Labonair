@@ -6,9 +6,9 @@ use std::future::Future;
 use super::*;
 
 impl SftpView {
-    pub(crate) fn transfer_context(&self) -> Option<(String, std::sync::Arc<dyn TransferService>)> {
+    pub(crate) fn transfer_context(&self) -> Option<(String, TransferHandle)> {
         (matches!(self.conn, Conn::Ready) && self.sftp_handle.is_some())
-            .then(|| (self.session_id.clone(), self.transfer_service.clone()))
+            .then(|| (self.session_id.clone(), self.transfers.clone()))
     }
 
     pub(crate) fn ensure_side_available(

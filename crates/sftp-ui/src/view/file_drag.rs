@@ -11,10 +11,7 @@ use super::*;
 use gpui::{
     FileDragError, FileDragItem, FileDragRequest, FilePromise, FilePromiseKind, LocalFileDragItem,
 };
-use labonair_transfers::{
-    TransferDirection, TransferEvent, TransferEventError, TransferEventSource, TransferRequest,
-    TransferStatus,
-};
+use labonair_transfers::{TransferDirection, TransferRequest};
 
 /// A dragged row reduced to what building a drag item needs.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -56,34 +53,6 @@ pub(super) fn drag_sources(paths: &[String], entries: &[Entry]) -> Vec<DragSourc
                 })
         })
         .collect()
-}
-
-/// Downloads `request` through the transfer queue and resolves when the job
-/// reaches a terminal state.
-pub(super) async fn download_and_wait(
-    service: &dyn TransferService,
-    events: &dyn TransferEventSource,
-    request: TransferRequest,
-) -> Result<(), String> {
-    let mut receiver = events.subscribe();
-    let job_id = service.enqueue(request).await?;
-    loop {
-        match receiver.recv().await {
-            Ok(TransferEvent::Progress(job)) if job.id == job_id => match job.status {
-                TransferStatus::Completed => return Ok(()),
-                TransferStatus::Failed(error) => return Err(error),
-                TransferStatus::Cancelled => return Err("the transfer was cancelled".into()),
-                TransferStatus::Queued | TransferStatus::Running | TransferStatus::Paused => {}
-            },
-            Ok(_) => {}
-            Err(TransferEventError::Lagged(_)) => {
-                return Err("transfer progress events were lost".into())
-            }
-            Err(TransferEventError::Closed) => {
-                return Err("the transfer event stream closed".into())
-            }
-        }
-    }
 }
 
 impl SftpView {
@@ -128,7 +97,7 @@ impl SftpView {
         sources: &[DragSource],
         cx: &mut Context<Self>,
     ) -> Result<FileDragRequest, FileDragError> {
-        let Some((session_id, service)) = self.transfer_context() else {
+        let Some((session_id, transfers)) = self.transfer_context() else {
             return Err(FileDragError::Empty);
         };
         let items = sources
@@ -142,8 +111,7 @@ impl SftpView {
                     dest_path: String::new(),
                     direction: TransferDirection::Download,
                 };
-                let service = service.clone();
-                let events = self.transfer_events.clone();
+                let transfers = transfers.clone();
                 let runtime = self.tokio.clone();
                 let promise = FilePromise::new(
                     source.file_name(),
@@ -153,8 +121,7 @@ impl SftpView {
                             dest_path: destination.to_string_lossy().into_owned(),
                             ..request_base
                         };
-                        let downloaded =
-                            runtime.block_on(download_and_wait(&*service, &*events, request));
+                        let downloaded = runtime.block_on(transfers.enqueue_and_wait(request));
                         let _ = outcome.send(downloaded.clone());
                         downloaded
                     },
@@ -280,107 +247,5 @@ mod tests {
     #[test]
     fn empty_selection_is_rejected() {
         assert_eq!(local_request(&[]).err(), Some(FileDragError::Empty));
-    }
-
-    struct ScriptedTransfers {
-        events: Vec<TransferEvent>,
-    }
-
-    struct ScriptedReceiver(std::collections::VecDeque<TransferEvent>);
-
-    impl labonair_transfers::TransferEventReceiver for ScriptedReceiver {
-        fn recv<'a>(
-            &'a mut self,
-        ) -> labonair_transfers::BoxFuture<'a, Result<TransferEvent, TransferEventError>> {
-            let next = self.0.pop_front().ok_or(TransferEventError::Closed);
-            Box::pin(async move { next })
-        }
-    }
-
-    impl TransferEventSource for ScriptedTransfers {
-        fn subscribe(&self) -> Box<dyn labonair_transfers::TransferEventReceiver> {
-            Box::new(ScriptedReceiver(self.events.clone().into()))
-        }
-    }
-
-    impl TransferService for ScriptedTransfers {
-        fn enqueue<'a>(
-            &'a self,
-            _: TransferRequest,
-        ) -> labonair_transfers::BoxFuture<'a, Result<String, String>> {
-            Box::pin(async { Ok("job-1".to_string()) })
-        }
-
-        fn cancel<'a>(
-            &'a self,
-            _: String,
-        ) -> labonair_transfers::BoxFuture<'a, Result<(), String>> {
-            Box::pin(async { Ok(()) })
-        }
-
-        fn resolve<'a>(
-            &'a self,
-            _: String,
-            _: labonair_transfers::TransferResolution,
-        ) -> labonair_transfers::BoxFuture<'a, Result<(), String>> {
-            Box::pin(async { Ok(()) })
-        }
-    }
-
-    fn progress(id: &str, status: TransferStatus) -> TransferEvent {
-        TransferEvent::Progress(labonair_transfers::TransferJob {
-            id: id.into(),
-            session_id: "s".into(),
-            host_id: "h".into(),
-            src_path: "/a".into(),
-            dest_path: "/b".into(),
-            direction: TransferDirection::Download,
-            status,
-            bytes_total: 0,
-            bytes_transferred: 0,
-            speed_bps: 0.0,
-            skipped_count: 0,
-        })
-    }
-
-    fn download_outcome(events: Vec<TransferEvent>) -> Result<(), String> {
-        let transfers = ScriptedTransfers { events };
-        let request = TransferRequest {
-            session_id: "s".into(),
-            host_id: "h".into(),
-            src_path: "/a".into(),
-            dest_path: "/b".into(),
-            direction: TransferDirection::Download,
-        };
-        tokio::runtime::Builder::new_current_thread()
-            .build()
-            .expect("runtime")
-            .block_on(download_and_wait(&transfers, &transfers, request))
-    }
-
-    #[test]
-    fn download_waits_for_its_own_job_to_complete() {
-        let outcome = download_outcome(vec![
-            progress("other", TransferStatus::Failed("not mine".into())),
-            progress("job-1", TransferStatus::Running),
-            progress("job-1", TransferStatus::Completed),
-        ]);
-        assert_eq!(outcome, Ok(()));
-    }
-
-    #[test]
-    fn download_reports_failure_cancel_and_closed_stream() {
-        assert_eq!(
-            download_outcome(vec![progress(
-                "job-1",
-                TransferStatus::Failed("boom".into())
-            )]),
-            Err("boom".to_string())
-        );
-        assert!(
-            download_outcome(vec![progress("job-1", TransferStatus::Cancelled)])
-                .is_err_and(|e| e.contains("cancelled"))
-        );
-        assert!(download_outcome(Vec::new()).is_err_and(|e| e.contains("closed")));
     }
 }
