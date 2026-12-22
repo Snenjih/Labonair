@@ -7,7 +7,7 @@
 
 use super::*;
 
-use labonair_ui_kit::{dialog_surface, modal_overlay};
+use labonair_ui_kit::{choice_dialog, Choice, ChoiceDismiss, ChoicePrompt};
 
 pub(crate) struct ProjectTrust {
     folders: Vec<std::path::PathBuf>,
@@ -130,49 +130,41 @@ impl Workspace {
             window.focus(&self.project_trust.focus);
         }
         let c = Palette::from_theme(self.theme.read(cx));
-        let button = |id: &'static str, variant, label: &'static str| {
-            labonair_ui_kit::button(id, c, variant, ButtonSize::Sm).child(label)
+        let prompt = ChoicePrompt::new(
+            "Do you trust this project?",
+            "A project can contain harmful code. Language servers stay off for its files \
+             unless you trust it.",
+            vec![
+                Choice::new("Not Now", ButtonVariant::Filled),
+                Choice::new("Don't Trust", ButtonVariant::Filled),
+                Choice::new("Trust Project", ButtonVariant::Action),
+            ],
+        )
+        .detail(folder)
+        .width(440.0);
+        let this = cx.entity();
+        let dismiss = {
+            let this = this.clone();
+            ChoiceDismiss::new(&self.project_trust.focus, move |_, cx| {
+                this.update(cx, |this, cx| this.dismiss_project_trust(cx));
+            })
         };
-        let buttons = div()
-            .flex()
-            .gap_2()
-            .justify_end()
-            .child(
-                button("trust-later", ButtonVariant::Subtle, "Not Now").on_click(
-                    cx.listener(|this, _: &ClickEvent, _, cx| this.dismiss_project_trust(cx)),
-                ),
-            )
-            .child(
-                button("trust-no", ButtonVariant::Outlined, "Don't Trust").on_click(
-                    cx.listener(|this, _: &ClickEvent, _, cx| this.answer_project_trust(false, cx)),
-                ),
-            )
-            .child(
-                button("trust-yes", ButtonVariant::Action, "Trust Project").on_click(
-                    cx.listener(|this, _: &ClickEvent, _, cx| this.answer_project_trust(true, cx)),
-                ),
-            );
-        let card = dialog_surface("project-trust", c)
-            .track_focus(&self.project_trust.focus)
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
-                if event.keystroke.key == "escape" {
-                    this.dismiss_project_trust(cx);
-                    cx.stop_propagation();
-                }
-            }))
-            .max_w(px(460.0))
-            .child("Do you trust this project?")
-            .child(SharedString::from(folder))
-            .child(
-                "A project can contain harmful code. Language servers stay off \
-                 for its files unless you trust it.",
-            )
-            .child(buttons);
         Some(
-            modal_overlay("project-trust-overlay")
-                .occlude()
-                .child(card)
-                .into_any_element(),
+            choice_dialog(
+                "project-trust",
+                c,
+                false,
+                &prompt,
+                Some(dismiss),
+                move |index, _, _, cx| {
+                    this.update(cx, |this, cx| match index {
+                        0 => this.dismiss_project_trust(cx),
+                        _ => this.answer_project_trust(index == 2, cx),
+                    });
+                },
+                cx,
+            )
+            .into_any_element(),
         )
     }
 }

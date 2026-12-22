@@ -195,7 +195,11 @@ fn kill_session_is_unavailable_while_a_space_close_is_waiting(cx: &mut TestAppCo
         (workspace.public_pane_id(pane), handle)
     });
     fixture.workspace.update(cx, |workspace, cx| {
-        workspace.closing_space = Some(workspace.spaces.read(cx).active_id())
+        let (reply, _receiver) = labonair_commands::decision_channel();
+        workspace.pending_space_removal = Some(crate::close_commands::PendingSpaceRemoval::new(
+            workspace.spaces.read(cx).active_id(),
+            reply,
+        ));
     });
 
     let error = command_error(run(

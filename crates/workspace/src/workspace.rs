@@ -896,9 +896,11 @@ pub struct Workspace {
     /// Closes waiting for an answer. The front one owns the open close
     /// dialog; the others follow in order.
     pub(crate) pending_close: VecDeque<crate::close_commands::PendingClose>,
-    /// Set while `close_space` is confirming the tabs of that Space: accepted
-    /// tabs are not closed one by one, the Space is left as a whole afterwards.
-    pub(crate) closing_space: Option<SpaceId>,
+    /// The Space removal waiting in the confirm dialog.
+    pub(crate) pending_space_removal: Option<crate::close_commands::PendingSpaceRemoval>,
+    pub(crate) space_picker_focus: FocusHandle,
+    pub(crate) space_menu_focus: FocusHandle,
+    pub(crate) space_picker_refocus: bool,
     /// The open quit confirmation (`None` = not asking).
     pending_quit: Option<QuitKind>,
     /// A terminal host command waiting for the user's confirmation.
@@ -1291,7 +1293,10 @@ impl Workspace {
             pending_sftp: Vec::new(),
             pending_open: Vec::new(),
             pending_close: VecDeque::new(),
-            closing_space: None,
+            pending_space_removal: None,
+            space_picker_focus: cx.focus_handle(),
+            space_menu_focus: cx.focus_handle(),
+            space_picker_refocus: false,
             pending_quit: None,
             pending_host_confirmation: None,
             context_menu: MenuSlot::new(),
@@ -5217,22 +5222,6 @@ impl Workspace {
                 .map(|m| m.display_title().to_string())
                 .unwrap_or_default(),
         };
-        if let Some(space) = self.closing_space {
-            let name = self
-                .spaces
-                .read(cx)
-                .get(space)
-                .map(|s| s.name.clone())
-                .unwrap_or_default();
-            let n = self
-                .tabs
-                .read(cx)
-                .tabs_in_space(space)
-                .iter()
-                .filter(|t| self.close_requires_confirmation(t.id, cx))
-                .count();
-            return (CloseReason::CloseSpace(name, n.max(1)), label);
-        }
         let dirty = match target {
             CloseTarget::Tab(id) => self.tab_has_dirty_document(id, cx),
             CloseTarget::Pane(id) => !self.pane_close_ends_foreground_job(id, cx),
@@ -5689,6 +5678,13 @@ impl Render for Workspace {
             .is_some()
             .then(|| self.render_quit_confirm(cx).into_any_element());
         let host_confirm = self.render_host_confirmation(cx);
+        let space_removal = self.render_space_removal(cx);
+        if self.space_picker_refocus && self.space_actions_menu.mounted().is_none() {
+            self.space_picker_refocus = false;
+            if self.space_picker.is_open() {
+                window.focus(&self.space_picker_focus);
+            }
+        }
         let trust_prompt = self.render_project_trust(window, cx);
         self.tick_menus(window, cx);
         let context_menu = self
@@ -5781,6 +5777,7 @@ impl Render for Workspace {
             .children(confirm)
             .children(quit_confirm)
             .children(host_confirm)
+            .children(space_removal)
             .children(context_menu)
             .children(new_tab_menu)
             .children(tab_hover)
@@ -5795,6 +5792,9 @@ impl Workspace {
         let ks = &ev.keystroke;
         if self.pending_quit.is_some() && ks.key == "escape" {
             self.cancel_quit(window, cx);
+            cx.stop_propagation();
+        } else if self.pending_space_removal.is_some() && ks.key == "escape" {
+            self.cancel_space_removal(cx);
             cx.stop_propagation();
         } else if self.pending_host_confirmation.is_some() && ks.key == "escape" {
             self.cancel_host_confirmation(window, cx);

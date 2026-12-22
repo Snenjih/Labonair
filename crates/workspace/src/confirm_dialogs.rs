@@ -123,4 +123,50 @@ impl Workspace {
             cx,
         ))
     }
+
+    pub(crate) fn render_space_removal(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> Option<impl IntoElement> {
+        let id = self.pending_space_removal.as_ref()?.space;
+        let Some(space) = self.spaces.read(cx).get(id).cloned() else {
+            self.cancel_space_removal(cx);
+            return None;
+        };
+        let tabs = self.tabs.read(cx).tabs_in_space(id).len();
+        let c = Palette::from_theme(self.theme.read(cx));
+        let shared = if space.participants > 1 {
+            " Other windows in this Space are moved to another Space."
+        } else {
+            ""
+        };
+        let message = if tabs > 0 {
+            format!(
+                "Its {tabs} {} and their sessions end, and unsaved changes are discarded.{shared}",
+                if tabs == 1 { "tab" } else { "tabs" }
+            )
+        } else {
+            format!("The Space is deleted.{shared}")
+        };
+        let prompt = ConfirmPrompt::destructive(
+            format!("Remove Space \u{201c}{}\u{201d}?", space.name),
+            message,
+            "Remove Space",
+        );
+        let this = cx.entity();
+        let cancel = this.clone();
+        Some(confirm_dialog(
+            "space-removal-confirm",
+            c,
+            false,
+            &prompt,
+            move |_, _, cx| cancel.update(cx, |workspace, cx| workspace.cancel_space_removal(cx)),
+            move |_, window, cx| {
+                this.update(cx, |workspace, cx| {
+                    workspace.confirm_space_removal(window, cx)
+                })
+            },
+            cx,
+        ))
+    }
 }

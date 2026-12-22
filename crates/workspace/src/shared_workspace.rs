@@ -22,11 +22,10 @@ use labonair_settings::Settings as _;
 use labonair_terminal_host::client::ClientError;
 use labonair_terminal_host::protocol::ErrorKind;
 use labonair_workspace_storage::{
-    LeaveOutcome, SpaceId, SpaceSummary, StoredSpace, StoredTab, TabId, WorkspaceChange,
+    SpaceId, SpaceSummary, StoredSpace, StoredTab, TabId, WorkspaceChange,
 };
 
 use crate::resume::AutoRunGate;
-use crate::session_lifecycle::SpaceCloseAction;
 use crate::tab_intents::{meta_only_change, tab_meta, IntentQueue, TabIntent};
 use labonair_terminal::{SessionHandle, SessionId};
 
@@ -101,17 +100,13 @@ pub(crate) struct JoinState {
     pub space: StoredSpace,
     pub summaries: Vec<SpaceSummary>,
     pub rename_after_join: bool,
-    /// Set when this transition leaves a Space for good (ADR 0007).
+    /// Set when this transition removes a Space (ADR 0007).
     pub left: Option<LeftSpace>,
 }
 
-/// The Space a window left (Close Space).
+/// The Space a window removed; its tabs close under ADR 0008.
 pub(crate) struct LeftSpace {
     pub local_id: crate::spaces::SpaceId,
-    /// `true`: the Space no longer exists, so its tabs close under ADR 0008
-    /// (unreferenced sessions end). `false`: it survives for other
-    /// participants and its tabs only detach.
-    pub deleted: bool,
 }
 
 /// How a window changes the Space it holds.
@@ -125,8 +120,13 @@ enum Transition {
         name: String,
         identity: serde_json::Value,
     },
-    /// Close Space: leave the held Space, then claim another one.
-    Leave { local_id: crate::spaces::SpaceId },
+    /// Remove Space: claim another Space after the held one is gone.
+    /// `delete_held` deletes the held Space first; it is `false` when another
+    /// window already deleted it.
+    Remove {
+        local_id: crate::spaces::SpaceId,
+        delete_held: bool,
+    },
 }
 
 /// What this window last sent to the server, until the server's pushes have
@@ -521,6 +521,10 @@ impl crate::Workspace {
             Event::SpacesChanged => {
                 if self.shared_ready && !self.shared_transition_pending {
                     let summaries = self.server_workspace.read(cx).spaces().to_vec();
+                    if self.redirect_from_deleted_space(&summaries, cx) {
+                        cx.notify();
+                        return;
+                    }
                     self.spaces
                         .update(cx, |spaces, cx| spaces.sync_catalog(&summaries, cx));
                     self.space_read_cache
@@ -530,6 +534,50 @@ impl crate::Workspace {
             }
         }
         cx.notify();
+    }
+
+    /// The Space this window holds was deleted by another window: say so and
+    /// claim another Space. Returns whether it was.
+    fn redirect_from_deleted_space(
+        &mut self,
+        summaries: &[SpaceSummary],
+        cx: &mut gpui::Context<Self>,
+    ) -> bool {
+        let Some(held) = self.shared_base.as_ref().map(|base| base.id) else {
+            return false;
+        };
+        if summaries.iter().any(|summary| summary.id == held) {
+            return false;
+        }
+        let Some((local_id, name)) = self
+            .spaces
+            .read(cx)
+            .find_shared(held)
+            .map(|space| (space.id, space.name.clone()))
+        else {
+            return false;
+        };
+        labonair_notifications::notification_center(cx).update(cx, |center, cx| {
+            center.push(
+                labonair_notifications::Notification::info(
+                    "Space removed",
+                    format!("\u{201c}{name}\u{201d} was deleted in another window."),
+                )
+                .source("workspace")
+                .toast_for(Duration::from_secs(5)),
+                cx,
+            )
+        });
+        self.start_transition(
+            None,
+            Transition::Remove {
+                local_id,
+                delete_held: false,
+            },
+            "Could not move to another Space",
+            cx,
+        );
+        true
     }
 
     /// Read the remembered active tab off the UI thread, then bootstrap.
@@ -1440,23 +1488,25 @@ impl crate::Workspace {
                         }
                         (target_local_id, None, false)
                     }
-                    Transition::Leave { local_id } => {
-                        let outcome = server
-                            .update(cx, |server, cx| server.leave(cx))
-                            .map_err(|e| e.to_string())?
-                            .await?;
+                    Transition::Remove {
+                        local_id,
+                        delete_held,
+                    } => {
+                        if delete_held {
+                            let held = server
+                                .read_with(cx, |server, _| server.space().map(|s| s.id))
+                                .map_err(|e| e.to_string())?
+                                .ok_or("the server holds no Space for this window")?;
+                            server
+                                .update(cx, |server, cx| server.delete_space(held, cx))
+                                .map_err(|e| e.to_string())?
+                                .await?;
+                        }
                         server
                             .update(cx, |server, cx| server.claim_startup(cx))
                             .map_err(|e| e.to_string())?
                             .await?;
-                        (
-                            None,
-                            Some(LeftSpace {
-                                local_id,
-                                deleted: outcome == LeaveOutcome::Deleted,
-                            }),
-                            false,
-                        )
+                        (None, Some(LeftSpace { local_id }), false)
                     }
                 };
                 server
@@ -1584,8 +1634,7 @@ impl crate::Workspace {
         );
     }
 
-    /// Delete a Space this window has not joined (ADR 0007). The server
-    /// refuses a Space another window holds; that error is shown.
+    /// Delete a Space this window has not joined (ADR 0007).
     fn delete_unjoined_space(
         &mut self,
         id: crate::spaces::SpaceId,
@@ -1604,14 +1653,14 @@ impl crate::Workspace {
                         s.close(id, cx);
                     });
                 }
-                labonair_notifications::notify_err("Close Space", result, cx);
+                labonair_notifications::notify_err("Remove Space", result, cx);
             });
         })
         .detach();
     }
 
-    /// Last step of Close Space, after the dirty confirmation (ADR 0007):
-    /// leave the Space (and delete it when nobody else is in it).
+    /// Last step of Remove Space, after the confirmations (ADR 0007): delete
+    /// the Space for everyone.
     pub(crate) fn finish_close_space(
         &mut self,
         id: crate::spaces::SpaceId,
@@ -1647,7 +1696,7 @@ impl crate::Workspace {
         };
         if self.pending_shared_join.is_some() || self.shared_transition_pending {
             labonair_notifications::notify_err::<()>(
-                "Close Space",
+                "Remove Space",
                 Err("Another Space change is in progress. Try again in a moment.".into()),
                 cx,
             );
@@ -1656,8 +1705,11 @@ impl crate::Workspace {
         if space.loaded && space.shared_id == held {
             self.start_transition(
                 None,
-                Transition::Leave { local_id: id },
-                "Could not leave the Space",
+                Transition::Remove {
+                    local_id: id,
+                    delete_held: true,
+                },
+                "Could not remove the Space",
                 cx,
             );
         } else {
@@ -1754,18 +1806,12 @@ impl crate::Workspace {
             .left
             .as_ref()
             .map_or_else(|| self.spaces.read(cx).active_id(), |left| left.local_id);
-        let deleted =
-            SpaceCloseAction::from_deleted(join.left.as_ref().is_some_and(|left| left.deleted));
         let old_shared = self.spaces.read(cx).get(old_local_id).map(|s| s.shared_id);
         for tab in self
             .tabs
             .update(cx, |tabs, cx| tabs.close_by_space(old_local_id, cx))
         {
-            if deleted == SpaceCloseAction::LeaveAndDelete {
-                self.retire_closed_tab(&tab, cx);
-            } else {
-                self.retire_tab(&tab, cx);
-            }
+            self.retire_closed_tab(&tab, cx);
         }
         if join.left.is_some() {
             self.editor_diagnostics.remove(&old_local_id);

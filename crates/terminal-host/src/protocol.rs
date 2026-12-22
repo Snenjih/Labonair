@@ -33,7 +33,7 @@ use tokio::io::{AsyncRead, AsyncReadExt};
 
 /// Revision of the app <-> host API. Raise it for every change of a message,
 /// a wire type or their meaning; `scripts/lint-repo.py` enforces the review.
-pub const API_REVISION: u32 = 17;
+pub const API_REVISION: u32 = 18;
 
 /// Largest accepted frame payload. Bigger frames are a protocol error.
 pub const MAX_FRAME_LEN: usize = 32 * 1024 * 1024;
@@ -612,10 +612,9 @@ pub enum Message {
         req_id: u64,
         space_id: SpaceId,
     },
-    /// Delete a Space this connection does not hold. The connection must hold
-    /// some lease; a Space another connection holds is refused with
-    /// [`ErrorKind::WorkspaceSpaceOccupied`]. Answered by
-    /// [`Message::WorkspaceLeft`] with `Deleted`.
+    /// Delete a Space whoever holds it, this connection included; every
+    /// holder loses its lease. The connection must hold some lease. Answered
+    /// by [`Message::WorkspaceLeft`] with `Deleted`.
     WorkspaceDeleteSpace {
         req_id: u64,
         space_id: SpaceId,

@@ -10,8 +10,7 @@
 //! | | live, still referenced by another tab/Space (a move) | [`CloseAction::KeepReferenced`] |
 //! | | live, foreground job | [`CloseAction::EndSessionAfterConfirm`] |
 //! | | live, nothing else holds it | [`CloseAction::EndSession`] |
-//! | Close Space | another live lease remains | [`SpaceCloseAction::LeaveOnly`] (the Space keeps its panes) |
-//! | | no live lease remains | [`SpaceCloseAction::LeaveAndDelete`] (tabs close as above) |
+//! | Remove Space | any | the Space is deleted for every window; its tabs close as above |
 //! | Quit, crash, window close | | the app only disconnects; `general.serverLifetime` decides the server |
 //! | `Quit and Stop All Sessions` | | [`QuitAction::StopAll`] |
 //! | Restart for an update | as for Quit | same prompts; the app relaunches only if the quit goes through |
@@ -69,27 +68,6 @@ pub(crate) fn close_action(f: &CloseFacts) -> CloseAction {
     }
 }
 
-/// Close Space (ADR 0007): the window always leaves; the Space is deleted
-/// only when no other participant holds a live lease. The server decides
-/// atomically (`WorkspaceLeave`) and reports the outcome.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum SpaceCloseAction {
-    /// The Space survives for others; its panes and sessions stay.
-    LeaveOnly,
-    /// The Space is gone; its tabs close under [`close_action`].
-    LeaveAndDelete,
-}
-
-impl SpaceCloseAction {
-    pub(crate) fn from_deleted(deleted: bool) -> Self {
-        if deleted {
-            Self::LeaveAndDelete
-        } else {
-            Self::LeaveOnly
-        }
-    }
-}
-
 /// How the app ends (ADR 0008).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum QuitMode {
@@ -139,8 +117,6 @@ pub(crate) fn quit_needs_confirmation(
 pub(crate) enum CloseReason {
     DirtyEditor,
     RunningJob,
-    /// Space name and how many of its tabs ask for confirmation.
-    CloseSpace(String, usize),
 }
 
 /// Dialog message and confirm-button label for a pending close.
@@ -156,14 +132,6 @@ pub(crate) fn close_prompt(reason: &CloseReason, label: &str) -> labonair_ui_kit
             format!("End the process in \u{201c}{label}\u{201d}?"),
             "The running process is terminated and the session ends.",
             "End process",
-        ),
-        CloseReason::CloseSpace(name, n) => ConfirmPrompt::destructive(
-            format!("Close Space \u{201c}{name}\u{201d}?"),
-            format!(
-                "It is deleted when nobody else is in it; unsaved changes in {n} {} are discarded.",
-                if *n == 1 { "tab" } else { "tabs" }
-            ),
-            "Close Space",
         ),
     }
 }
@@ -392,15 +360,7 @@ mod tests {
     }
 
     #[test]
-    fn space_close_and_quit_tables() {
-        assert_eq!(
-            SpaceCloseAction::from_deleted(false),
-            SpaceCloseAction::LeaveOnly
-        );
-        assert_eq!(
-            SpaceCloseAction::from_deleted(true),
-            SpaceCloseAction::LeaveAndDelete
-        );
+    fn quit_table() {
         assert_eq!(quit_action(QuitMode::Normal), QuitAction::Disconnect);
         assert_eq!(quit_action(QuitMode::StopAllSessions), QuitAction::StopAll);
     }
@@ -433,10 +393,5 @@ mod prompt_tests {
         assert!(
             p.title.contains("process in \u{201c}zsh\u{201d}") && p.message.contains("terminated")
         );
-        let p = close_prompt(&CloseReason::CloseSpace("S".into(), 1), "x");
-        assert!(p.title.contains("Space \u{201c}S\u{201d}") && p.message.contains("1 tab are"));
-        assert_eq!(p.confirm_label.as_ref(), "Close Space");
-        let p = close_prompt(&CloseReason::CloseSpace("S".into(), 3), "x");
-        assert!(p.message.contains("3 tabs are"));
     }
 }

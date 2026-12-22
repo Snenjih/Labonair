@@ -16,8 +16,7 @@ use labonair_terminal_host::client::{ClientError, HostClient};
 use labonair_terminal_host::link::Link;
 use labonair_terminal_host::spawn::shared_client;
 use labonair_workspace_storage::{
-    ChangeBatch, LeaveOutcome, SpaceId, SpaceSummary, StoredSpace, TabId, WorkspaceChange,
-    WorkspaceInstanceId,
+    ChangeBatch, SpaceId, SpaceSummary, StoredSpace, TabId, WorkspaceChange, WorkspaceInstanceId,
 };
 use std::path::PathBuf;
 
@@ -688,8 +687,8 @@ impl ServerWorkspace {
         self.request(cx, move |c| c.workspace_read_space(space_id), |_, _, _| {})
     }
 
-    /// Delete a Space this window does not hold. The host refuses a Space
-    /// another window holds; the catalog update arrives as a push.
+    /// Delete a Space whoever holds it. Deleting the held Space drops the
+    /// held snapshot; the catalog update arrives as a push.
     pub(crate) fn delete_space(
         &mut self,
         space_id: SpaceId,
@@ -698,23 +697,14 @@ impl ServerWorkspace {
         let task = self.request(
             cx,
             move |c| c.workspace_delete_space(space_id),
-            |_, _, _| {},
+            move |this, _, _| {
+                if this.space.as_ref().is_some_and(|held| held.id == space_id) {
+                    this.space = None;
+                    this.generation = None;
+                }
+            },
         );
         cx.spawn(async move |_, _| task.await.map(|_| ()))
-    }
-
-    /// Release the lease; the held snapshot is dropped.
-    pub(crate) fn leave(&mut self, cx: &mut Context<Self>) -> Task<Result<LeaveOutcome, String>> {
-        self.request(
-            cx,
-            |c| c.workspace_leave(),
-            |this, _, cx| {
-                this.space = None;
-                this.generation = None;
-                cx.emit(ServerWorkspaceEvent::SpacesChanged);
-                cx.notify();
-            },
-        )
     }
 }
 

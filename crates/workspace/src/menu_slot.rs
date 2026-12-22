@@ -31,6 +31,7 @@ impl Workspace {
     pub(crate) fn close_space_actions_menu(&mut self, cx: &mut Context<Self>) {
         let motion = self.motion(cx);
         self.space_actions_menu.close(&motion);
+        self.space_picker_refocus = true;
         cx.notify();
     }
 
