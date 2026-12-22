@@ -23,7 +23,7 @@ Each rule exists because the problem happened once. When a fix introduces a new 
 | R3 | ADR history chatter (`Superseded`, `Amended`, `Update`), wrong title/status format |
 | R4 | Task ids, phases and deleted specs cited in comments (history belongs to git) |
 | R5 | `TODO`/`FIXME`/`XXX`/`HACK` markers; open work lives in `docs/tasks/` |
-| R6 | Legacy/compat/migration wording and code before the first release (ADR 0014) |
+| R6 | Legacy, deprecated and shim wording in comments (history belongs to git) |
 | R7 | Crate roots without a `//!` doc |
 | R8 | Backticked repo paths in docs that do not exist |
 | R9 | `docs/*.md` not indexed in `docs/README.md` |
@@ -42,6 +42,7 @@ Each rule exists because the problem happened once. When a fix introduces a new 
 | R23 | Hand-built dialogs with a destructive button instead of `labonair_ui_kit::confirm_dialog` ([ADR 0016](adr/0016-confirmation-dialog.md)) |
 | R24 | Wire types changing without a reviewed `API_REVISION` (`crates/terminal-host/api-revision.lock`; updating it needs a raised revision or `--no-wire-change`, [ADR 0006](adr/0006-session-host.md)) |
 | R25 | Text properties in a `.focus(..)` or `.active(..)` style: GPUI replaces the element's whole text style at layout, so a focused or pressed label jumps to the default size |
+| R26 | Release build not gated by `scripts/check.sh`, or the updater key readable outside the `sign` job (supply chain) |
 
 `scripts/lint-repo.py --self-test` (in `scripts/check.sh`) feeds every pattern rule a bad sample, so a broken pattern cannot pass silently. A new rule needs samples there.
 
@@ -55,6 +56,7 @@ Each rule exists because the problem happened once. When a fix introduces a new 
 | `settings-ui` field-placement, lifetime-row and host-card ordering tests | Background-host scrollback returning to the Session host group, lifetime choices separating from their explanation, or live sessions appearing above the lifetime setting |
 | `labonair-ui-kit` slider scale tests | Slider endpoints, equal stop spacing, or value selection drifting away from thumb positions |
 | `cargo machete` (pinned 0.9.2, in `scripts/check.sh`) | Cargo dependencies nothing uses |
+| `cargo deny check advisories` (pinned 0.18.9, `deny.toml`; CI job in `ci.yml` and weekly `advisories.yml`) | Dependencies with known vulnerabilities, unsound code or yanked releases; every ignore states its reason |
 | `scripts/check-crate-deps.sh` | Dependency-graph violations (`scripts/crate-graph.toml`) |
 | `crates/shell/tests/typography_guard.rs` | Hard-coded text sizes and font families outside ui-kit |
 | `crates/shell/tests/no_pictograph_icons.rs` | Emoji/pictograph icons in any crate |
@@ -95,3 +97,4 @@ Each rule exists because the problem happened once. When a fix introduces a new 
 | `the_handshake_stays_readable_across_revisions` in `crates/terminal-host/src/protocol.rs` | A required handshake field making peers of another revision unreadable instead of incompatible |
 | `cli_wait_method_is_a_registered_control_method` in `crates/shell/src/bootstrap.rs`, `wait_cli_uses_the_terminal_wait_method` and `run_wait_uses_the_terminal_wait_method` in `crates/cli/src/lib.rs` | A CLI subcommand calling a control method name the app never registered (`method_not_found`) |
 | `configure_overrides_inherited_color_environment` in `crates/terminal-core/src/shell_integration.rs`, `osc_color_queries_are_answered_from_the_palette` in `crates/terminal-core/src/engine.rs` | A terminal inheriting `TERM`/`NO_COLOR` from the app launch environment, or leaving OSC 10/11 color queries unanswered, so TUIs such as Codex render without color |
+| `filesystem::paths::tests::app_directories_are_private_and_a_broader_one_is_tightened`, `labonair-host` log test | App data/config directories or `host.log` readable by other users |

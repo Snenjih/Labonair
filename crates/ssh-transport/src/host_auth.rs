@@ -139,6 +139,18 @@ pub(crate) fn private_key_file(path: Option<&str>) -> Result<std::path::PathBuf,
     Ok(path)
 }
 
+/// Host certificates are not trusted, so only a plain host key can be checked against known_hosts.
+pub(crate) fn plain_host_key(
+    key: &russh::keys::PublicKeyOrCertificate,
+) -> Result<&russh::keys::PublicKey, String> {
+    match key {
+        russh::keys::PublicKeyOrCertificate::PublicKey { key, .. } => Ok(key),
+        russh::keys::PublicKeyOrCertificate::Certificate(_) => {
+            Err("host certificates are not supported".into())
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

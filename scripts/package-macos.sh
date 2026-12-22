@@ -16,15 +16,12 @@
 #                            "-" for ad-hoc). Unset → no signing.
 #   LABONAIR_NOTARY_PROFILE  `xcrun notarytool` keychain profile name. Set (with
 #                            a Developer ID signature) → notarize + staple.
-#   LABONAIR_UPDATER_KEY     path to a minisign secret key. Set → sign the
-#                            auto-update artifact (needs `minisign` on PATH).
-#   LABONAIR_UPDATER_KEY_PASSWORD  password for that key (empty for none).
 #
 # Auto-update artifacts (always produced): a `<name>.app.tar.gz` tarball of the
-# finished bundle and a legacy-compatible `latest.json` manifest next to the
-# dmg. The native updater has no Tauri runtime dependency.
-# The `signature` field is filled from `<tarball>.minisig` when the key is set,
-# and left empty otherwise (the in-app updater then refuses the update — safe).
+# finished bundle and a `latest.json` manifest next to the dmg. The manifest's
+# `signature` stays empty: this script never sees the updater key.
+# `scripts/sign-update.sh` signs the tarball and fills the field; until then the
+# in-app updater refuses the update.
 #
 # See docs/release.md for the full release procedure.
 set -euo pipefail
@@ -180,21 +177,6 @@ TARBALL="$OUT_DIR/Labonair_${VERSION}_${ARCH}.app.tar.gz"
 echo "==> update tarball: $TARBALL"
 tar -C "$OUT_DIR" -czf "$TARBALL" "Labonair.app"
 
-SIGNATURE=""
-if [[ -n "${LABONAIR_UPDATER_KEY:-}" ]]; then
-	if command -v minisign >/dev/null 2>&1; then
-		echo "==> minisign $TARBALL"
-		printf '%s\n' "${LABONAIR_UPDATER_KEY_PASSWORD:-}" | \
-			minisign -S -s "$LABONAIR_UPDATER_KEY" -m "$TARBALL" \
-			-t "Labonair $VERSION" -c "Labonair $VERSION update" >/dev/null
-		SIGNATURE="$(base64 < "$TARBALL.minisig" | tr -d '\n')"
-	else
-		echo "!! LABONAIR_UPDATER_KEY set but 'minisign' not on PATH — artifact left unsigned" >&2
-	fi
-else
-	echo "==> skipping update signing (LABONAIR_UPDATER_KEY unset)"
-fi
-
 PUB_DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 NOTES="See https://github.com/Snenjih/Labonair/releases/tag/v${VERSION}"
 cat > "$OUT_DIR/latest.json" <<JSON
@@ -205,7 +187,7 @@ cat > "$OUT_DIR/latest.json" <<JSON
   "platforms": {
     "${UPDATE_TARGET}": {
       "url": "https://github.com/Snenjih/Labonair/releases/download/v${VERSION}/$(basename "$TARBALL")",
-      "signature": "${SIGNATURE}"
+      "signature": ""
     }
   }
 }

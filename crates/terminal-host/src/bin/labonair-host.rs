@@ -54,6 +54,9 @@ fn main() -> std::process::ExitCode {
         return ExitCode::from(1);
     }
     rotate_log(&paths.log, labonair_terminal_host::server::MAX_LOG_BYTES);
+    if make_log_private(&paths.log).is_err() {
+        return ExitCode::from(1);
+    }
     redirect_stdio(&paths.log);
     let log = std::fs::OpenOptions::new()
         .create(true)
@@ -169,4 +172,35 @@ fn redirect_stdio(log: &std::path::Path) {
 #[cfg(not(unix))]
 fn main() {
     eprintln!("labonair-host is not supported on this platform");
+}
+
+#[cfg(unix)]
+/// The log can hold hostnames and user names, so it is created `0600` and an
+/// existing one (from an older run) is tightened.
+fn make_log_private(log: &std::path::Path) -> std::io::Result<()> {
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .mode(0o600)
+        .open(log)?;
+    std::fs::set_permissions(log, std::fs::Permissions::from_mode(0o600))
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn an_existing_world_readable_log_becomes_private() {
+        let dir = std::env::temp_dir().join(format!("labonair-host-log-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let log = dir.join("host.log");
+        std::fs::write(&log, "old").unwrap();
+        std::fs::set_permissions(&log, std::fs::Permissions::from_mode(0o644)).unwrap();
+        super::make_log_private(&log).unwrap();
+        let mode = std::fs::metadata(&log).unwrap().permissions().mode() & 0o777;
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(mode, 0o600);
+    }
 }
