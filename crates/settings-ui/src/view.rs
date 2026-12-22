@@ -1698,7 +1698,7 @@ impl SettingsView {
                         let view = view.clone();
                         move |element| {
                             element
-                                .pl(palette.control_space(38.0))
+                                .pl(palette.control_space(19.0))
                                 .min_h(palette.control_space(24.0))
                                 .text_color(palette.muted)
                                 .border_1()
@@ -1725,7 +1725,10 @@ impl SettingsView {
             Some(
                 v_stack()
                     .gap(c.space(1.0))
-                    .pb(c.space(4.0))
+                    .mb(c.space(4.0))
+                    .ml(palette.control_space(18.0))
+                    .border_l_1()
+                    .border_color(c.border)
                     .children(section_rows),
             )
         } else {
