@@ -65,6 +65,14 @@ behind Zed, with no Electron and no WebView.
 | Linux | Builds from source, no packaged release |
 | Windows | Not supported |
 
+**Homebrew** (signs the app for your Mac automatically):
+
+```sh
+brew install --cask snenjih/labonair/labonair
+```
+
+**Manual:**
+
 1. Download `Labonair_<version>_arm64.dmg` from the [releases page](https://github.com/Snenjih/Labonair/releases/latest).
 2. Open it and drag **Labonair** into **Applications**.
 3. Labonair is not notarized by Apple yet, so macOS blocks it on first launch.
