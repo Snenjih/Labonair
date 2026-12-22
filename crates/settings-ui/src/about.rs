@@ -2,8 +2,7 @@
 // Copyright (C) 2026 Snenjih
 
 //! The About card at the top of Settings › General: identity, version, update
-//! check, project links and the licence / attribution notice (GPL-3.0-or-later
-//! with the §7 terms in `ADDITIONAL-TERMS.md`).
+//! check and project links. The licence notice lives in the app menu.
 //!
 //! Part of `SettingsView` — see `crate::view`.
 
@@ -11,9 +10,6 @@ use crate::view::*;
 
 const WEBSITE: &str = "https://labonair.dev";
 const REPOSITORY: &str = "https://github.com/Snenjih/Labonair";
-const LICENSE_URL: &str = "https://github.com/Snenjih/Labonair/blob/main/LICENSE";
-const ADDITIONAL_TERMS_URL: &str =
-    "https://github.com/Snenjih/Labonair/blob/main/ADDITIONAL-TERMS.md";
 
 fn os_name() -> &'static str {
     match std::env::consts::OS {
@@ -87,8 +83,6 @@ impl SettingsView {
                 .on_click(move |_, _, cx| cx.open_url(&url))
         };
 
-        // Takes the leftover width, so the long legal notice wraps instead of
-        // pushing the link column out of the card.
         let mut identity = v_stack().flex_1().min_w_0().gap(c.space(12.0)).child(
             div()
                 .flex()
@@ -137,37 +131,6 @@ impl SettingsView {
             );
         }
 
-        let license_link = |id: &'static str, label: &'static str, url: &'static str| {
-            let url = url.to_owned();
-            button(id, *c, ButtonVariant::Link, ButtonSize::None)
-                .child(label)
-                .on_click(move |_, _, cx| cx.open_url(&url))
-        };
-        let notice = |text: &'static str| {
-            div()
-                .text_size(c.control_space(12.0))
-                .text_color(c.muted)
-                .child(text)
-        };
-        let legal = v_stack()
-            .gap(c.space(2.0))
-            .child(notice(
-                "Copyright \u{a9} 2026 Snenjih. GPL-3.0-or-later. No warranty; redistribution permitted under this license.",
-            ))
-            .child(notice("Based on Labonair by Snenjih \u{2014} labonair.dev"))
-            .child(
-                h_stack()
-                    .items_center()
-                    .gap(c.space(8.0))
-                    .child(license_link("about-license", "License", LICENSE_URL))
-                    .child(license_link(
-                        "about-additional-terms",
-                        "Additional terms",
-                        ADDITIONAL_TERMS_URL,
-                    )),
-            );
-        identity = identity.child(legal);
-
         let links = v_stack()
             .flex_shrink_0()
             .gap(c.space(4.0))
@@ -207,15 +170,5 @@ impl SettingsView {
                     .child(links),
             )
             .into_any_element()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn source_links_point_at_the_default_branch() {
-        for url in [super::LICENSE_URL, super::ADDITIONAL_TERMS_URL] {
-            assert!(url.contains("/blob/main/"), "{url}");
-        }
     }
 }

@@ -58,12 +58,18 @@ actions!(
         Minimize,
         ZoomWindow,
         About,
+        ShowLicense,
+        ShowAdditionalTerms,
         HideApp,
         HideOthers,
         ShowAll,
         Quit,
     ]
 );
+
+const LICENSE_URL: &str = "https://github.com/Snenjih/Labonair/blob/main/LICENSE";
+const ADDITIONAL_TERMS_URL: &str =
+    "https://github.com/Snenjih/Labonair/blob/main/ADDITIONAL-TERMS.md";
 
 /// Register app-global menu handlers, key bindings, the menu bar and the Dock
 /// menu. Call once, after the main window is open.
@@ -75,6 +81,8 @@ pub fn init(cx: &mut App) {
     cx.on_action(|_: &HideApp, cx: &mut App| cx.hide());
     cx.on_action(|_: &HideOthers, cx: &mut App| cx.hide_other_apps());
     cx.on_action(|_: &ShowAll, cx: &mut App| cx.unhide_other_apps());
+    cx.on_action(|_: &ShowLicense, cx: &mut App| cx.open_url(LICENSE_URL));
+    cx.on_action(|_: &ShowAdditionalTerms, cx: &mut App| cx.open_url(ADDITIONAL_TERMS_URL));
     cx.on_action(|_: &About, cx: &mut App| {
         notify(
             cx,
@@ -390,6 +398,8 @@ fn app_menus() -> Vec<Menu> {
             name: "Labonair".into(),
             items: vec![
                 MenuItem::action("About Labonair", About),
+                MenuItem::action("License\u{2026}", ShowLicense),
+                MenuItem::action("Additional Terms\u{2026}", ShowAdditionalTerms),
                 command_menu_item(
                     "Settings\u{2026}",
                     labonair_settings::command_provider::OPEN,
@@ -522,6 +532,13 @@ mod tests {
         CommandTarget, Scope,
     };
     use serde_json::json;
+
+    #[test]
+    fn legal_links_point_at_the_default_branch() {
+        for url in [LICENSE_URL, ADDITIONAL_TERMS_URL] {
+            assert!(url.contains("/blob/main/"), "{url}");
+        }
+    }
     use std::{cell::RefCell, rc::Rc};
 
     /// Every default-keymap binding either resolves to a concrete `Action`
@@ -830,6 +847,8 @@ mod tests {
 
     fn is_native_menu_action(action: &dyn Action) -> bool {
         action.as_any().is::<About>()
+            || action.as_any().is::<ShowLicense>()
+            || action.as_any().is::<ShowAdditionalTerms>()
             || action.as_any().is::<HideApp>()
             || action.as_any().is::<HideOthers>()
             || action.as_any().is::<ShowAll>()
