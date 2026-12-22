@@ -755,7 +755,10 @@ impl Fixture {
             git: inert.clone(),
             git_graph_service: inert.clone(),
             ssh_event_source: inert.clone(),
-            transfer_service: inert.clone(),
+            transfers: transfers::TransferHandle::new(
+                inert.clone(),
+                Arc::new(transfers::ClosedTransferEvents),
+            ),
         };
         let shared = WorkspaceShared {
             theme,

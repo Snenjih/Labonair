@@ -98,7 +98,7 @@ impl Workspace {
                 labonair_commands::dispatch_user_to(cx, id, args, target.clone())
             }),
         };
-        let transfer_service = self.transfer_service.clone();
+        let transfers = self.transfers.clone();
         let view = cx.new(|cx| {
             SftpView::new(
                 SftpServices {
@@ -106,7 +106,7 @@ impl Workspace {
                     ssh_remote: self.ssh_remote.clone(),
                     sftp_session: self.sftp_session.clone(),
                     sftp_browser: self.sftp_browser.clone(),
-                    transfer_service,
+                    transfers,
                     commands,
                 },
                 self.tokio.clone(),

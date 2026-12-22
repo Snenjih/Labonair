@@ -127,6 +127,7 @@ pub mod theme {
     pub use labonair_theme::store::*;
 }
 
+use crate::cwd_breadcrumb::ActiveLocation;
 use crate::pane_kind::PaneKind;
 use std::collections::{HashMap, VecDeque};
 use std::path::Path;
@@ -153,7 +154,7 @@ use labonair_terminal::{
     TermDimensions, TerminalColors, TerminalColorsExt, TerminalRegistry,
 };
 use labonair_terminal_host::proxy::DaemonServices;
-use labonair_transfers::{TransferDirection, TransferService};
+use labonair_transfers::{TransferDirection, TransferHandle};
 use tokio::runtime::Handle as TokioHandle;
 
 use crate::dock::{position_slug, RESIZE_HANDLE_SIZE};
@@ -964,7 +965,7 @@ pub struct Workspace {
     pub(crate) _ssh_event_bridge: Entity<SshEventBridge>,
     /// Periodic session-snapshot writer — covers force-quit; the
     /// window-close hook in `AppShell` covers the normal path.
-    pub(crate) transfer_service: Arc<dyn TransferService>,
+    pub(crate) transfers: TransferHandle,
 
     /// Signature of the rejected project-settings keys already reported for
     /// the current explicit project transition. This is only notification
@@ -1024,7 +1025,7 @@ pub struct WorkspaceServices {
     pub git: Arc<dyn GitService>,
     pub git_graph_service: Arc<dyn GitGraphService>,
     pub ssh_event_source: Arc<dyn SshEventSource>,
-    pub transfer_service: Arc<dyn TransferService>,
+    pub transfers: TransferHandle,
     pub daemon_services: DaemonServices,
 }
 
@@ -1065,7 +1066,7 @@ impl Workspace {
             git,
             git_graph_service,
             ssh_event_source,
-            transfer_service,
+            transfers,
             daemon_services,
         } = services;
         let WorkspaceShared {
@@ -1324,7 +1325,7 @@ impl Workspace {
             pending_connect: Vec::new(),
             prompt_shown: false,
             _ssh_event_bridge: ssh_event_bridge,
-            transfer_service,
+            transfers,
             last_project_settings_rejection_signature: None,
         };
         cx.on_app_quit(|this, cx| {
@@ -1894,11 +1895,49 @@ impl Workspace {
     /// The working directory of the active pane's shell, if known — feeds the
     /// status-bar cwd breadcrumb.
     pub(crate) fn active_cwd(&self, cx: &App) -> Option<String> {
+        self.active_pane_location(cx).map(|location| location.dir())
+    }
+
+    /// What the status-bar breadcrumb shows for the active tab: the open
+    /// file, else the location of the active pane.
+    pub(crate) fn active_location(&self, cx: &App) -> Option<ActiveLocation> {
+        self.active_file_path(cx)
+            .map(ActiveLocation::File)
+            .or_else(|| self.active_pane_location(cx))
+    }
+
+    /// The active SFTP side, else the shell's working directory (live, or the
+    /// pane's anchor).
+    fn active_pane_location(&self, cx: &App) -> Option<ActiveLocation> {
         let (_, pane) = self.active_pane(cx)?;
-        self.panes
+        if let Some(sftp) = self.panes.sftp(pane) {
+            return Some(ActiveLocation::Sftp(sftp.view.read(cx).active_location()));
+        }
+        let cwd = self
+            .panes
             .terminal(pane)
             .and_then(|entry| entry.view.read(cx).cwd())
-            .or_else(|| self.panes.record(pane).and_then(|r| r.anchor.clone()))
+            .or_else(|| self.panes.record(pane).and_then(|r| r.anchor.clone()))?;
+        Some(ActiveLocation::Terminal {
+            cwd,
+            remote: self.active_ssh_session_id(cx).is_some(),
+        })
+    }
+
+    /// Navigates what the breadcrumb describes: the active SFTP side, else
+    /// the active terminal via `cd`.
+    pub(crate) fn navigate_active_location(&self, path: String, cx: &mut Context<Self>) {
+        let sftp = self
+            .active_pane(cx)
+            .and_then(|(_, pane)| self.panes.sftp(pane))
+            .map(|sftp| sftp.view.clone());
+        match sftp {
+            Some(view) => view.update(cx, |view, cx| {
+                let side = view.active_location().side;
+                view.navigate_to(side, path, cx);
+            }),
+            None => crate::cwd_status_item::dispatch_cd(&path, cx),
+        }
     }
 
     /// [`Self::active_cwd`], falling back to the last local one for focused
@@ -1906,7 +1945,8 @@ impl Workspace {
     /// are never remembered: the fallback feeds local-only surfaces.
     fn context_cwd(&self, cx: &App) -> Option<String> {
         let live = self.active_cwd(cx);
-        if live.is_some() && self.active_ssh_session_id(cx).is_none() {
+        let remote = self.active_remote_target(cx).is_some();
+        if live.is_some() && !remote {
             *self.cwd_sticky.borrow_mut() = live.clone();
         }
         live.or_else(|| self.cwd_sticky.borrow().clone())
@@ -2165,6 +2205,13 @@ impl Workspace {
     /// it's remote — lets remote capability adapters reuse that connection.
     pub fn active_remote_target(&self, cx: &App) -> Option<(String, String)> {
         let (_, pane) = self.active_pane(cx)?;
+        if let Some(sftp) = self.panes.sftp(pane) {
+            let view = sftp.view.read(cx);
+            return view
+                .active_location()
+                .remote()
+                .then(|| (view.host_id().to_string(), sftp.session_id.clone()));
+        }
         let ssh = self.panes.ssh(pane)?;
         Some((ssh.host_id.clone(), ssh.ssh_id.clone()))
     }
@@ -4445,6 +4492,7 @@ impl Workspace {
                     view.update(cx, |view, cx| view.show_connection_log(log, cx));
                 }
             }
+            SftpEvent::LocationChanged(_) => cx.notify(),
             SftpEvent::ConnResult { session_id, error } => {
                 if error.is_none() {
                     if let Some(host_id) = self

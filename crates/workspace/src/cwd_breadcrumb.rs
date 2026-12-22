@@ -6,6 +6,49 @@
 //! The interactive rendering lives in the Workspace-owned statusbar view;
 //! everything testable is kept as pure helpers here.
 
+/// What the breadcrumb describes for the active tab.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ActiveLocation {
+    File(String),
+    Terminal { cwd: String, remote: bool },
+    Sftp(labonair_sftp_ui::SftpLocation),
+}
+
+impl ActiveLocation {
+    /// The directory the breadcrumb segments lead to.
+    pub fn dir(&self) -> String {
+        match self {
+            Self::File(path) => dirname(path),
+            Self::Terminal { cwd, .. } => cwd.clone(),
+            Self::Sftp(location) => location.path.clone(),
+        }
+    }
+
+    /// The trailing non-navigable file name, for file locations.
+    pub fn leaf(&self) -> Option<String> {
+        match self {
+            Self::File(path) => Some(basename(path).to_string()),
+            _ => None,
+        }
+    }
+
+    /// Whether paths live on a remote host (no local home collapse, no local
+    /// directory listing).
+    pub fn is_remote(&self) -> bool {
+        match self {
+            Self::File(_) => false,
+            Self::Terminal { remote, .. } => *remote,
+            Self::Sftp(location) => location.remote(),
+        }
+    }
+
+    /// Segments for [`Self::dir`], collapsing `local_home` only for local paths.
+    pub fn segments(&self, local_home: Option<&str>) -> Vec<Segment> {
+        let home = if self.is_remote() { None } else { local_home };
+        segments_from_cwd(&self.dir(), home)
+    }
+}
+
 /// One breadcrumb segment.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Segment {
@@ -160,6 +203,36 @@ mod tests {
         let s = segments_from_cwd("/", None);
         assert_eq!(s.len(), 1);
         assert_eq!(s[0].label, "/");
+    }
+
+    #[test]
+    fn sftp_remote_location_skips_home_collapse() {
+        use labonair_sftp_ui::{SftpLocation, SftpSide};
+        let remote = ActiveLocation::Sftp(SftpLocation {
+            side: SftpSide::Remote,
+            path: "/home/nik/dev".into(),
+        });
+        let segments = remote.segments(Some("/home/nik"));
+        assert_eq!(segments[0].label, "/");
+        assert_eq!(segments.last().unwrap().full_path, "/home/nik/dev");
+        assert!(remote.is_remote());
+        let local = ActiveLocation::Sftp(SftpLocation {
+            side: SftpSide::Local,
+            path: "/home/nik/dev".into(),
+        });
+        assert!(local.segments(Some("/home/nik"))[0].is_home);
+    }
+
+    #[test]
+    fn file_location_splits_dir_and_leaf() {
+        let file = ActiveLocation::File("/a/b/c.txt".into());
+        assert_eq!(file.dir(), "/a/b");
+        assert_eq!(file.leaf().as_deref(), Some("c.txt"));
+        let term = ActiveLocation::Terminal {
+            cwd: "/x".into(),
+            remote: true,
+        };
+        assert_eq!(term.leaf(), None);
     }
 
     #[test]

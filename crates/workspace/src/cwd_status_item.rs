@@ -50,10 +50,6 @@ impl CwdStatusItem {
     fn open_subdir_menu(&mut self, dir: String, position: Point<Pixels>, cx: &mut Context<Self>) {
         self.subdir_menu = Some((dir.clone(), position, None));
         cx.notify();
-        if self.workspace.read(cx).active_remote_target(cx).is_some() {
-            self.subdir_menu = Some((dir, position, Some(Vec::new())));
-            return;
-        }
         let read_dir = dir.clone();
         cx.spawn(async move |view, cx| {
             let result =
@@ -87,32 +83,32 @@ impl CwdStatusItem {
         .detach();
     }
 
+    fn navigate_active(&self, path: String, cx: &mut Context<Self>) {
+        self.workspace.update(cx, |workspace, cx| {
+            workspace.navigate_active_location(path, cx)
+        });
+    }
+
     fn render_breadcrumb(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let cwd = self.workspace.read(cx).active_cwd(cx);
-        let file_path = self.workspace.read(cx).active_file_path(cx);
+        let location = self.workspace.read(cx).active_location(cx);
         let home = Self::home_dir();
         let (foreground, muted) = {
             let theme = self.theme.read(cx);
             (theme.foreground(), theme.muted_foreground())
         };
         let text_size = 11.0_f32;
-        let (dir, leaf) = match &file_path {
-            Some(path) => (bc::dirname(path), Some(bc::basename(path).to_string())),
-            None => match &cwd {
-                Some(path) => (path.clone(), None),
-                None => {
-                    return div()
-                        .id("crumb-empty")
-                        .text_size(px(text_size))
-                        .text_color(muted.opacity(0.7))
-                        .child("no directory")
-                        .into_any_element();
-                }
-            },
+        let Some(location) = location else {
+            return div()
+                .id("crumb-empty")
+                .text_size(px(text_size))
+                .text_color(muted.opacity(0.7))
+                .child("no directory")
+                .into_any_element();
         };
-        let segments = bc::segments_from_cwd(&dir, home.as_deref());
+        let leaf = location.leaf();
+        let segments = location.segments(home.as_deref());
         let last_index = segments.len().saturating_sub(1);
-        let current_is_dropdown = leaf.is_none();
+        let current_is_dropdown = leaf.is_none() && !location.is_remote();
         let parent_count = if current_is_dropdown {
             last_index
         } else {
@@ -205,7 +201,7 @@ impl CwdStatusItem {
                 this.open_subdir_menu(clicked.full_path.clone(), event.position(), cx);
             } else {
                 let path = clicked.full_path.clone();
-                dispatch_cd(&path, cx);
+                this.navigate_active(path, cx);
             }
         }));
         crumb
@@ -244,7 +240,7 @@ impl CwdStatusItem {
                         .on_click(move |_, _, cx| {
                             let full = full.clone();
                             view.update(cx, |this, cx| {
-                                dispatch_cd(&full, cx);
+                                this.navigate_active(full, cx);
                                 this.subdir_menu = None;
                                 cx.notify();
                             });
@@ -289,33 +285,40 @@ impl StatusItem for CwdStatusItem {
     }
 
     fn status_menu_entries(&mut self, cx: &mut Context<Self>) -> Vec<StatusMenuEntry> {
-        let Some(cwd) = self.workspace.read(cx).active_cwd(cx) else {
+        let Some(location) = self.workspace.read(cx).active_location(cx) else {
             return Vec::new();
         };
-        let copy = cwd.clone();
-        let current = cwd.clone();
-        let new_terminal = cwd.clone();
-        vec![
-            StatusMenuEntry::action("cwd-copy-path", "Copy path", move |_, cx| {
+        let dir = location.dir();
+        let copy = dir.clone();
+        let mut entries = vec![StatusMenuEntry::action(
+            "cwd-copy-path",
+            "Copy path",
+            move |_, cx| {
                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(copy.clone()));
-            }),
-            StatusMenuEntry::action("cwd-open-terminal", "Open in current terminal", {
-                move |_, cx| {
-                    dispatch_cd(&current, cx);
-                }
-            }),
-            StatusMenuEntry::action(
+            },
+        )];
+        if matches!(location, bc::ActiveLocation::Terminal { .. }) {
+            let current = dir.clone();
+            entries.push(StatusMenuEntry::action(
+                "cwd-open-terminal",
+                "Open in current terminal",
+                move |_, cx| dispatch_cd(&current, cx),
+            ));
+        }
+        if !location.is_remote() {
+            entries.push(StatusMenuEntry::action(
                 "cwd-open-new-terminal",
                 "Open in new terminal",
                 move |_, cx| {
                     labonair_commands::dispatch_user(
                         cx,
                         crate::command_ids::TAB_NEW_TERMINAL,
-                        serde_json::json!({"cwd": new_terminal}),
+                        serde_json::json!({"cwd": dir}),
                     );
                 },
-            ),
-        ]
+            ));
+        }
+        entries
     }
 
     fn render_status(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -329,7 +332,7 @@ impl StatusItem for CwdStatusItem {
     }
 }
 
-fn dispatch_cd(path: &str, cx: &mut App) {
+pub(crate) fn dispatch_cd(path: &str, cx: &mut App) {
     let command = format!("cd {}\n", crate::shell_quote(path));
     labonair_commands::dispatch_user(
         cx,

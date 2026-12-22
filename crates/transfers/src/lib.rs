@@ -138,6 +138,84 @@ pub trait TransferService: Send + Sync {
     }
 }
 
+/// A transfer queue together with its lifecycle events. Consumers that must
+/// observe a job to its end use this instead of wiring both halves themselves.
+#[derive(Clone)]
+pub struct TransferHandle {
+    service: Arc<dyn TransferService>,
+    events: Arc<dyn TransferEventSource>,
+}
+
+impl TransferHandle {
+    pub fn new(service: Arc<dyn TransferService>, events: Arc<dyn TransferEventSource>) -> Self {
+        Self { service, events }
+    }
+
+    pub fn service(&self) -> &Arc<dyn TransferService> {
+        &self.service
+    }
+
+    pub fn events(&self) -> &Arc<dyn TransferEventSource> {
+        &self.events
+    }
+
+    /// Enqueues `request` and resolves when its job reaches a terminal state.
+    /// Subscribes before enqueueing so the terminal event cannot be missed.
+    pub async fn enqueue_and_wait(&self, request: TransferRequest) -> Result<(), String> {
+        let mut receiver = self.events.subscribe();
+        let job_id = self.service.enqueue(request).await?;
+        loop {
+            match receiver.recv().await {
+                Ok(TransferEvent::Progress(job)) if job.id == job_id => match job.status {
+                    TransferStatus::Completed => return Ok(()),
+                    TransferStatus::Failed(error) => return Err(error),
+                    TransferStatus::Cancelled => return Err("the transfer was cancelled".into()),
+                    TransferStatus::Queued | TransferStatus::Running | TransferStatus::Paused => {}
+                },
+                Ok(_) => {}
+                Err(TransferEventError::Lagged(_)) => {
+                    return Err("transfer progress events were lost".into())
+                }
+                Err(TransferEventError::Closed) => {
+                    return Err("the transfer event stream closed".into())
+                }
+            }
+        }
+    }
+}
+
+impl TransferService for TransferHandle {
+    fn enqueue<'a>(&'a self, request: TransferRequest) -> BoxFuture<'a, Result<String, String>> {
+        self.service.enqueue(request)
+    }
+
+    fn cancel<'a>(&'a self, job_id: String) -> BoxFuture<'a, Result<(), String>> {
+        self.service.cancel(job_id)
+    }
+
+    fn resolve<'a>(
+        &'a self,
+        job_id: String,
+        resolution: TransferResolution,
+    ) -> BoxFuture<'a, Result<(), String>> {
+        self.service.resolve(job_id, resolution)
+    }
+
+    fn recover_conflict<'a>(&'a self, job_id: String) -> BoxFuture<'a, Result<(), String>> {
+        self.service.recover_conflict(job_id)
+    }
+
+    fn resolve_prompt<'a>(
+        &'a self,
+        job_id: String,
+        resolution: TransferResolution,
+        prompt_request_id: Option<TransferPromptId>,
+    ) -> BoxFuture<'a, Result<(), String>> {
+        self.service
+            .resolve_prompt(job_id, resolution, prompt_request_id)
+    }
+}
+
 /// Messages sent to a transport-backed transfer worker.
 #[derive(Debug)]
 pub enum WorkerMessage {
@@ -200,6 +278,22 @@ pub trait TransferEventSource: Send + Sync {
 
 pub trait TransferEventReceiver: Send {
     fn recv<'a>(&'a mut self) -> BoxFuture<'a, Result<TransferEvent, TransferEventError>>;
+}
+
+/// An event source whose stream is already closed, for consumers that run
+/// without a transfer backend.
+pub struct ClosedTransferEvents;
+
+impl TransferEventSource for ClosedTransferEvents {
+    fn subscribe(&self) -> Box<dyn TransferEventReceiver> {
+        Box::new(ClosedTransferEvents)
+    }
+}
+
+impl TransferEventReceiver for ClosedTransferEvents {
+    fn recv<'a>(&'a mut self) -> BoxFuture<'a, Result<TransferEvent, TransferEventError>> {
+        Box::pin(async { Err(TransferEventError::Closed) })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -673,5 +767,85 @@ mod tests {
             panic!("expected conflict resolution request");
         };
         assert_eq!(requests[0].prompt_request_id, Some(request_id));
+    }
+
+    struct ScriptedTransfers {
+        events: Vec<TransferEvent>,
+    }
+
+    struct ScriptedReceiver(std::collections::VecDeque<TransferEvent>);
+
+    impl TransferEventReceiver for ScriptedReceiver {
+        fn recv<'a>(&'a mut self) -> BoxFuture<'a, Result<TransferEvent, TransferEventError>> {
+            let next = self.0.pop_front().ok_or(TransferEventError::Closed);
+            Box::pin(async move { next })
+        }
+    }
+
+    impl TransferEventSource for ScriptedTransfers {
+        fn subscribe(&self) -> Box<dyn TransferEventReceiver> {
+            Box::new(ScriptedReceiver(self.events.clone().into()))
+        }
+    }
+
+    impl TransferService for ScriptedTransfers {
+        fn enqueue<'a>(&'a self, _: TransferRequest) -> BoxFuture<'a, Result<String, String>> {
+            Box::pin(async { Ok("job-1".to_string()) })
+        }
+
+        fn cancel<'a>(&'a self, _: String) -> BoxFuture<'a, Result<(), String>> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn resolve<'a>(
+            &'a self,
+            _: String,
+            _: TransferResolution,
+        ) -> BoxFuture<'a, Result<(), String>> {
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    fn enqueue_and_wait_outcome(events: Vec<TransferEvent>) -> Result<(), String> {
+        let transfers = Arc::new(ScriptedTransfers { events });
+        let handle = TransferHandle::new(transfers.clone(), transfers);
+        let request = TransferRequest {
+            session_id: "session".into(),
+            host_id: "host-1".into(),
+            src_path: "/a".into(),
+            dest_path: "/b".into(),
+            direction: TransferDirection::Download,
+        };
+        tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("runtime")
+            .block_on(handle.enqueue_and_wait(request))
+    }
+
+    #[test]
+    fn enqueue_and_wait_waits_for_its_own_job_to_complete() {
+        let outcome = enqueue_and_wait_outcome(vec![
+            TransferEvent::Progress(job("other", TransferStatus::Failed("not mine".into()))),
+            TransferEvent::Progress(job("job-1", TransferStatus::Running)),
+            TransferEvent::Progress(job("job-1", TransferStatus::Completed)),
+        ]);
+        assert_eq!(outcome, Ok(()));
+    }
+
+    #[test]
+    fn enqueue_and_wait_reports_failure_cancel_and_closed_stream() {
+        assert_eq!(
+            enqueue_and_wait_outcome(vec![TransferEvent::Progress(job(
+                "job-1",
+                TransferStatus::Failed("boom".into())
+            ))]),
+            Err("boom".to_string())
+        );
+        assert!(enqueue_and_wait_outcome(vec![TransferEvent::Progress(job(
+            "job-1",
+            TransferStatus::Cancelled
+        ))])
+        .is_err_and(|e| e.contains("cancelled")));
+        assert!(enqueue_and_wait_outcome(Vec::new()).is_err_and(|e| e.contains("closed")));
     }
 }

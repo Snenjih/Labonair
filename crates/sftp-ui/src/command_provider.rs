@@ -9,7 +9,7 @@ use labonair_commands_core::{
     Access, Actor, ArgKind, ArgSpec, CommandContext, CommandDescriptor, CommandError, CommandIcon,
     CommandId, CommandRegistryError, CommandResult, ResultSchema, Scope,
 };
-use labonair_transfers::{TransferDirection, TransferRequest};
+use labonair_transfers::{TransferDirection, TransferRequest, TransferService};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::rc::Rc;
@@ -600,7 +600,10 @@ mod tests {
                         ssh_remote: adapters.clone(),
                         sftp_session: adapters.clone(),
                         sftp_browser: adapters.clone(),
-                        transfer_service: adapters,
+                        transfers: labonair_transfers::TransferHandle::new(
+                            adapters,
+                            std::sync::Arc::new(labonair_transfers::ClosedTransferEvents),
+                        ),
                         commands: SftpCommandDispatch {
                             open_local_file: CommandId::new("editor::OpenFile"),
                             edit_host: CommandId::new("host::Edit"),

@@ -1016,6 +1016,12 @@ impl PlatformWindow for MacWindow {
         }
     }
 
+    fn start_file_drag(&self, request: crate::FileDragRequest) -> Result<(), crate::FileDragError> {
+        // Released before beginning the session: AppKit may re-enter the view synchronously.
+        let view = self.0.lock().native_view.as_ptr();
+        unsafe { super::file_drag::start(view, request) }
+    }
+
     fn toggle_window_tab_overview(&self) {
         let native_window = self.0.lock().native_window;
         unsafe {
