@@ -5,7 +5,7 @@
 
 use super::*;
 
-/// Minimal drag preview — the cursor + drop-target highlighting do the work.
+/// Minimal preview of the resize and reorder drags — the cursor does the work.
 pub(super) struct DragGhost;
 
 impl Render for DragGhost {
@@ -52,6 +52,8 @@ pub(super) struct RowRender {
     /// Destination paths of a just-completed drop — rendered with a brief
     /// landing highlight.
     pub(super) flashing: std::collections::BTreeSet<String>,
+    /// Rows of this pane held by the live row drag.
+    pub(super) lifted: std::collections::BTreeSet<String>,
 }
 
 /// Position and selection state of one rendered row.
@@ -159,6 +161,7 @@ pub(super) fn sftp_row_element(
     // A row whose path just received a dropped transfer gets a
     // brief landing highlight (cleared by `enqueue`'s spawned timer).
     let just_landed = !selected && rr.flashing.contains(&entry.path);
+    let is_lifted = rr.lifted.contains(&entry.path);
 
     let on_click = {
         let v = view.clone();
@@ -317,12 +320,10 @@ pub(super) fn sftp_row_element(
                         style.bg(drop_fill).border_1().border_color(ring)
                     })
                     .on_drop(move |d: &SftpDrag, _w, cx| {
-                        if d.from != side {
-                            let (from, paths) = (d.from, d.paths.clone());
-                            let dest = internal_dest.clone();
-                            internal_view
-                                .update(cx, |this, cx| this.enqueue(from, paths, dest, cx));
-                        }
+                        let (from, paths) = (d.from, d.paths.clone());
+                        let dest = internal_dest.clone();
+                        internal_view
+                            .update(cx, |this, cx| this.drop_rows(side, from, paths, dest, cx));
                     })
                     .on_drop(move |d: &ExternalPaths, _w, cx| {
                         let sources = d.paths().to_vec();
@@ -331,7 +332,9 @@ pub(super) fn sftp_row_element(
                             .update(cx, |this, cx| this.drop_external(side, sources, dest, cx));
                     });
             }
-            if is_hidden {
+            if is_lifted {
+                row = row.opacity(0.4);
+            } else if is_hidden {
                 row = row.opacity(0.55);
             }
             if !is_up {
@@ -340,13 +343,24 @@ pub(super) fn sftp_row_element(
                         from: side,
                         paths: drag_paths,
                     },
-                    move |_, _, _, cx| {
+                    move |drag, offset, _, cx| {
+                        let view = drag_view.read(cx);
+                        let entries = match side {
+                            Side::Local => &view.local.entries,
+                            Side::Remote => &view.remote.entries,
+                        };
+                        let ghost = RowDragGhost::new(
+                            &drag.paths,
+                            entries,
+                            offset,
+                            view.theme.read(cx),
+                            Palette::from_theme(view.theme.read(cx)),
+                        );
                         drag_view.update(cx, |this, cx| {
-                            this.dragging_side = Some(side);
                             this.native_drag_declined = false;
                             cx.notify();
                         });
-                        cx.new(|_| DragGhost)
+                        cx.new(|_| ghost)
                     },
                 );
             }

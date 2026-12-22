@@ -34,10 +34,12 @@ use std::rc::Rc;
 
 mod command_ops;
 mod delete_confirm;
+mod drag_ghost;
 mod external_drop;
 mod file_drag;
 mod rows;
 
+use drag_ghost::*;
 use rows::*;
 
 use crate::command_provider;
@@ -711,7 +713,6 @@ pub struct SftpView {
     /// `on_drag` constructor (GPUI's drag-start hook); cleared on the next
     /// left mouse-up, which GPUI guarantees fires whether the drag lands on
     /// a valid target, an invalid one, or empty space.
-    dragging_side: Option<Side>,
     /// The current row-drag already offered itself to the OS; set at the
     /// drag's start, so the native hand-off is attempted once per drag.
     native_drag_declined: bool,
@@ -826,7 +827,6 @@ impl SftpView {
             published_location: None,
             local_focus: cx.focus_handle(),
             remote_focus: cx.focus_handle(),
-            dragging_side: None,
             native_drag_declined: false,
             edit_focus: cx.focus_handle(),
             dialog_focus: cx.focus_handle(),
@@ -1293,6 +1293,10 @@ impl SftpView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if ev.keystroke.key == "escape" && active_row_drag(cx).is_some() {
+            cx.stop_active_drag(window);
+            return;
+        }
         if self.menu.is_some()
             || self.perm.is_some()
             || self.props.is_some()
@@ -2099,24 +2103,14 @@ impl Render for SftpView {
             .flex_row()
             .bg(c.bg)
             .text_color(c.fg)
-            // GPUI clears `cx.active_drag` on every left mouse-up while a
-            // drag is live, whether it lands on a valid target, an invalid
-            // one, or empty space — mirroring that here reliably clears the
-            // source-pane dim in all three cases, not just a successful
-            // drop, and doubles as the "drag end" signal for the debounced
-            // column-width/split-ratio settings persist (see
-            // `SftpView::persist_resize` — writing on every `on_drag_move`
-            // frame would mean a synchronous settings-file rewrite tens of
-            // times a second while a resize is in progress).
+            // Marks the end of a resize drag: the debounced column-width and
+            // split-ratio settings persist once here instead of on every
+            // `on_drag_move` frame.
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, _: &MouseUpEvent, _w, cx| {
-                    let mut changed = this.dragging_side.take().is_some();
                     if this.resizing.is_some() {
                         this.persist_resize(cx);
-                        changed = true;
-                    }
-                    if changed {
                         cx.notify();
                     }
                 }),
@@ -2375,14 +2369,12 @@ impl SftpView {
             Side::Local => &self.local_focus,
             Side::Remote => &self.remote_focus,
         };
-        // Drag feedback: the pane a row-drag originates from dims
-        // slightly; the *other* pane (the only valid drop target) shows a
-        // persistent "Upload/Download here" hint for the whole drag, not
-        // just on pixel-precise hover — `drag_over` below still supplies the
-        // extra hover tint on top of this for the exact target feedback.
-        let is_drag_source = self.dragging_side == Some(side);
-        let drop_hint = match self.dragging_side {
-            Some(from) if from != side => Some(match side {
+        // Drag feedback derives from GPUI's live drag: the other pane (the
+        // only valid drop target) shows an "Upload/Download here" hint for
+        // the whole drag, on top of the hover tint from `drag_over`.
+        let accepts_drops = side == Side::Local || matches!(self.conn, Conn::Ready);
+        let drop_hint = match dragging_side(cx) {
+            Some(from) if from != side && accepts_drops => Some(match side {
                 Side::Remote => ("Upload here", IconName::ArrowUp),
                 Side::Local => ("Download here", IconName::Download),
             }),
@@ -2392,7 +2384,6 @@ impl SftpView {
             .flex()
             .flex_col()
             .size_full()
-            .when(is_drag_source, |d| d.opacity(0.6))
             .child(toolbar)
             .child(
                 div()
@@ -2438,10 +2429,8 @@ impl SftpView {
                     })
                     .drag_over::<ExternalPaths>(move |style, _drag, _w, _cx| style.bg(drop_fill))
                     .on_drop(cx.listener(move |this, d: &SftpDrag, _w, cx| {
-                        if d.from != bhandler_side {
-                            let dest = this.pane(bhandler_side).path.clone();
-                            this.enqueue(d.from, d.paths.clone(), dest, cx);
-                        }
+                        let dest = this.pane(bhandler_side).path.clone();
+                        this.drop_rows(bhandler_side, d.from, d.paths.clone(), dest, cx);
                     }))
                     .on_drop(cx.listener(move |this, d: &ExternalPaths, _w, cx| {
                         let dest = this.pane(bhandler_side).path.clone();
@@ -2756,6 +2745,7 @@ impl SftpView {
             now: now_secs(),
             columns: cols.clone(),
             flashing: pane.flashing.clone(),
+            lifted: lifted_paths(side, cx),
         };
 
         if entries.is_empty() {
@@ -3752,6 +3742,7 @@ mod tests {
             now: 0,
             columns: vec![],
             flashing: std::collections::BTreeSet::new(),
+            lifted: std::collections::BTreeSet::new(),
         };
         let mut e = Entry::parent_link("/".to_string());
         assert_eq!(column_cell_value(SftpColumn::Type, &e, &rr), "");

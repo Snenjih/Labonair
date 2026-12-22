@@ -79,7 +79,6 @@ impl SftpView {
         match result {
             Ok(()) => {
                 cx.stop_active_drag(window);
-                self.dragging_side = None;
                 cx.notify();
             }
             Err(FileDragError::Unsupported) => {}
