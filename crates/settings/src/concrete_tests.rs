@@ -695,6 +695,18 @@ fn editor_selections_menu_defaults_on_and_can_be_hidden() {
 }
 
 #[test]
+fn sftp_pane_layout_defaults_to_both() {
+    use labonair_settings_content::file_manager::SftpPaneLayout;
+    let base = SftpBrowserSettings::from_settings(&SettingsContent::default());
+    assert_eq!(base.pane_layout(), SftpPaneLayout::Both);
+
+    let mut content = SettingsContent::default();
+    content.file_manager.sftp_pane_layout = Some(SftpPaneLayout::Remote);
+    let s = SftpBrowserSettings::from_settings(&content);
+    assert_eq!(s.pane_layout(), SftpPaneLayout::Remote);
+}
+
+#[test]
 fn sftp_split_ratio_defaults_and_clamps() {
     let base = SftpBrowserSettings::from_settings(&SettingsContent::default());
     assert_eq!(base.split_ratio(), 0.5, "50/50 when never dragged");

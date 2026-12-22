@@ -24,6 +24,27 @@ impl MergeFrom for SftpColumn {
     }
 }
 
+/// Which SFTP panes the file manager shows.
+#[derive(
+    Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema,
+)]
+#[serde(rename_all = "kebab-case")]
+pub enum SftpPaneLayout {
+    /// Local and remote side by side (draggable split).
+    #[default]
+    Both,
+    /// Only the local pane, full width.
+    Local,
+    /// Only the remote pane, full width.
+    Remote,
+}
+
+impl MergeFrom for SftpPaneLayout {
+    fn merge_from(&mut self, other: &Self) {
+        *self = *other;
+    }
+}
+
 impl SftpColumn {
     /// Every column in the canonical default order — the order a fresh install
     /// (or a `sftpColumns` value that omits some columns) falls back to.
@@ -121,6 +142,8 @@ pub struct FileManagerContent {
     /// Local-pane fraction (`0.0..1.0`) of the draggable split between the
     /// local and remote SFTP panes. Absent means the default 50/50 split.
     pub sftp_split_ratio: Option<f32>,
+    /// Which panes the SFTP browser shows: both, only local, or only remote.
+    pub sftp_pane_layout: Option<SftpPaneLayout>,
     /// Per-column pixel widths, keyed by [`SftpColumn::token`]. A column with
     /// no entry falls back to its built-in default width.
     pub sftp_column_widths: Option<std::collections::BTreeMap<String, f32>>,
@@ -142,6 +165,7 @@ impl FileManagerContent {
             sftp_relative_times: Some(true),
             sftp_columns: Some(default_sftp_columns()),
             sftp_split_ratio: Some(0.5),
+            sftp_pane_layout: Some(SftpPaneLayout::Both),
             sftp_column_widths: Some(std::collections::BTreeMap::new()),
         }
     }

@@ -272,6 +272,7 @@
     "sftpRelativeTimes": true,
     "sftpColumns": ["size", "modified", "permissions"],
     "sftpSplitRatio": 0.5,
+    "sftpPaneLayout": "both",
     "sftpColumnWidths": {}
   },
 

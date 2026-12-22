@@ -34,7 +34,7 @@ pub use concrete::{
     ExplorerSettings, GeneralSettings, ScmSettings, SftpBrowserSettings, TerminalSettings,
     ThemeSettings, WorkspaceSettings,
 };
-pub use labonair_settings_content::file_manager::SftpColumn;
+pub use labonair_settings_content::file_manager::{SftpColumn, SftpPaneLayout};
 pub use labonair_settings_content::workspace::{NotificationDelivery, ToastPosition};
 pub use project::{ensure_project_settings_file, PROJECT_SETTINGS_WHITELIST};
 pub use registry::{register_all, RegisteredSetting};

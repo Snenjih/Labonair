@@ -18,7 +18,7 @@ use labonair_settings_content::{
         EditorMinimapThumbBorder, EditorMinimapVisibility, EditorModalMode,
         EditorScrollbarVisibility, MultiCursorModifier, SearchSeedBehavior, VimCursorShape,
     },
-    file_manager::{FileManagerContent, SftpColumn},
+    file_manager::{FileManagerContent, SftpColumn, SftpPaneLayout},
     general::{ControlSocketSetting, GeneralContent, ServerLifetime, StartupTab, ThemePref},
     terminal::{CursorStyle, FastScrollModifier, TerminalContent},
     typography::FontConfig,
@@ -1410,6 +1410,11 @@ impl SftpBrowserSettings {
     /// remote SFTP panes. `0.5` (50/50) when never dragged.
     pub fn split_ratio(&self) -> f32 {
         self.0.sftp_split_ratio.unwrap_or_default().clamp(0.2, 0.8)
+    }
+
+    /// Which SFTP panes are shown; both when never switched.
+    pub fn pane_layout(&self) -> SftpPaneLayout {
+        self.0.sftp_pane_layout.unwrap_or_default()
     }
 
     /// Persisted pixel width for `col`, if the user has resized it.
