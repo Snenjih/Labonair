@@ -446,8 +446,6 @@ fn row_click_action(
 pub struct SftpLocation {
     pub side: Side,
     pub path: String,
-    /// `true` when `side` is the remote pane.
-    pub remote: bool,
 }
 
 impl SftpLocation {
@@ -455,8 +453,11 @@ impl SftpLocation {
         Self {
             side,
             path: path.to_string(),
-            remote: side == Side::Remote,
         }
+    }
+
+    pub fn remote(&self) -> bool {
+        self.side == Side::Remote
     }
 }
 
@@ -4279,7 +4280,7 @@ mod tests {
     #[test]
     fn location_reports_side_and_remote_flag() {
         let l = SftpLocation::new(Side::Remote, "/srv");
-        assert!(l.remote && l.side == Side::Remote && l.path == "/srv");
-        assert!(!SftpLocation::new(Side::Local, "/home").remote);
+        assert!(l.remote() && l.side == Side::Remote && l.path == "/srv");
+        assert!(!SftpLocation::new(Side::Local, "/home").remote());
     }
 }

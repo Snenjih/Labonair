@@ -1895,37 +1895,49 @@ impl Workspace {
     /// The working directory of the active pane's shell, if known — feeds the
     /// status-bar cwd breadcrumb.
     pub(crate) fn active_cwd(&self, cx: &App) -> Option<String> {
-        let (_, pane) = self.active_pane(cx)?;
-        if let Some(sftp) = self.panes.sftp(pane) {
-            return Some(sftp.view.read(cx).active_location().path);
-        }
-        self.panes
-            .terminal(pane)
-            .and_then(|entry| entry.view.read(cx).cwd())
-            .or_else(|| self.panes.record(pane).and_then(|r| r.anchor.clone()))
+        self.active_pane_location(cx).map(|location| location.dir())
     }
 
     /// What the status-bar breadcrumb shows for the active tab: the open
-    /// file, else the active SFTP side, else the shell's working directory.
+    /// file, else the location of the active pane.
     pub(crate) fn active_location(&self, cx: &App) -> Option<ActiveLocation> {
-        if let Some(path) = self.active_file_path(cx) {
-            return Some(ActiveLocation::File(path));
-        }
+        self.active_file_path(cx)
+            .map(ActiveLocation::File)
+            .or_else(|| self.active_pane_location(cx))
+    }
+
+    /// The active SFTP side, else the shell's working directory (live, or the
+    /// pane's anchor).
+    fn active_pane_location(&self, cx: &App) -> Option<ActiveLocation> {
         let (_, pane) = self.active_pane(cx)?;
         if let Some(sftp) = self.panes.sftp(pane) {
             return Some(ActiveLocation::Sftp(sftp.view.read(cx).active_location()));
         }
-        let cwd = self.active_cwd(cx)?;
+        let cwd = self
+            .panes
+            .terminal(pane)
+            .and_then(|entry| entry.view.read(cx).cwd())
+            .or_else(|| self.panes.record(pane).and_then(|r| r.anchor.clone()))?;
         Some(ActiveLocation::Terminal {
             cwd,
             remote: self.active_ssh_session_id(cx).is_some(),
         })
     }
 
-    /// The SFTP browser of the active tab, when the active tab is one.
-    pub(crate) fn active_sftp_view(&self, cx: &App) -> Option<Entity<labonair_sftp_ui::SftpView>> {
-        let (_, pane) = self.active_pane(cx)?;
-        self.panes.sftp(pane).map(|sftp| sftp.view.clone())
+    /// Navigates what the breadcrumb describes: the active SFTP side, else
+    /// the active terminal via `cd`.
+    pub(crate) fn navigate_active_location(&self, path: String, cx: &mut Context<Self>) {
+        let sftp = self
+            .active_pane(cx)
+            .and_then(|(_, pane)| self.panes.sftp(pane))
+            .map(|sftp| sftp.view.clone());
+        match sftp {
+            Some(view) => view.update(cx, |view, cx| {
+                let side = view.active_location().side;
+                view.navigate_to(side, path, cx);
+            }),
+            None => crate::cwd_status_item::dispatch_cd(&path, cx),
+        }
     }
 
     /// [`Self::active_cwd`], falling back to the last local one for focused
@@ -2197,7 +2209,7 @@ impl Workspace {
             let view = sftp.view.read(cx);
             return view
                 .active_location()
-                .remote
+                .remote()
                 .then(|| (view.host_id().to_string(), sftp.session_id.clone()));
         }
         let ssh = self.panes.ssh(pane)?;

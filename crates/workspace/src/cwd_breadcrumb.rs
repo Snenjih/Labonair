@@ -38,7 +38,7 @@ impl ActiveLocation {
         match self {
             Self::File(_) => false,
             Self::Terminal { remote, .. } => *remote,
-            Self::Sftp(location) => location.remote,
+            Self::Sftp(location) => location.remote(),
         }
     }
 
@@ -211,7 +211,6 @@ mod tests {
         let remote = ActiveLocation::Sftp(SftpLocation {
             side: SftpSide::Remote,
             path: "/home/nik/dev".into(),
-            remote: true,
         });
         let segments = remote.segments(Some("/home/nik"));
         assert_eq!(segments[0].label, "/");
@@ -220,7 +219,6 @@ mod tests {
         let local = ActiveLocation::Sftp(SftpLocation {
             side: SftpSide::Local,
             path: "/home/nik/dev".into(),
-            remote: false,
         });
         assert!(local.segments(Some("/home/nik"))[0].is_home);
     }

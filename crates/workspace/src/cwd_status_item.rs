@@ -83,14 +83,10 @@ impl CwdStatusItem {
         .detach();
     }
 
-    fn navigate(&mut self, path: String, cx: &mut Context<Self>) {
-        match self.workspace.read(cx).active_sftp_view(cx) {
-            Some(view) => view.update(cx, |view, cx| {
-                let side = view.active_location().side;
-                view.navigate_to(side, path, cx);
-            }),
-            None => dispatch_cd(&path, cx),
-        }
+    fn navigate_active(&self, path: String, cx: &mut Context<Self>) {
+        self.workspace.update(cx, |workspace, cx| {
+            workspace.navigate_active_location(path, cx)
+        });
     }
 
     fn render_breadcrumb(&mut self, cx: &mut Context<Self>) -> AnyElement {
@@ -205,7 +201,7 @@ impl CwdStatusItem {
                 this.open_subdir_menu(clicked.full_path.clone(), event.position(), cx);
             } else {
                 let path = clicked.full_path.clone();
-                this.navigate(path, cx);
+                this.navigate_active(path, cx);
             }
         }));
         crumb
@@ -244,7 +240,7 @@ impl CwdStatusItem {
                         .on_click(move |_, _, cx| {
                             let full = full.clone();
                             view.update(cx, |this, cx| {
-                                this.navigate(full, cx);
+                                this.navigate_active(full, cx);
                                 this.subdir_menu = None;
                                 cx.notify();
                             });
@@ -336,7 +332,7 @@ impl StatusItem for CwdStatusItem {
     }
 }
 
-fn dispatch_cd(path: &str, cx: &mut App) {
+pub(crate) fn dispatch_cd(path: &str, cx: &mut App) {
     let command = format!("cd {}\n", crate::shell_quote(path));
     labonair_commands::dispatch_user(
         cx,
