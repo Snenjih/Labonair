@@ -50,6 +50,7 @@ Custom minimal updater, not Sparkle; it reuses a Tauri-compatible `latest.json` 
 
 - `.github/workflows/ci.yml`: macOS job runs `scripts/check.sh` (fmt, check, clippy `-D warnings`, test, `scripts/check-crate-deps.sh`); Linux job is `cargo check --workspace --all-targets`, informational.
 - `.github/workflows/release.yml`: on `v*` tags, on an Apple Silicon runner: checks that the tag matches the workspace version and has a changelog section, runs `scripts/check.sh` (job `check`), builds with ad-hoc signing ([ADR 0020](adr/0020-release-distribution.md)) in a job without secrets (`build`), then signs the update tarball in a separate job (`sign`) that only installs minisign and runs `scripts/sign-update.sh` with secret `LABONAIR_UPDATER_PRIVATE_KEY` (and `LABONAIR_UPDATER_KEY_PASSWORD` if the key has one), verifies that signature against `UPDATE_PUBLIC_KEY`, and attaches `*.dmg`, `*.app.tar.gz`, `latest.json` to a draft release. A manual run is a dry run that uploads the same files as a workflow artifact.
+- `.github/workflows/homebrew-tap.yml`: when a release is published, downloads the arm64 dmg, renders `packaging/homebrew/labonair.rb.in` with version and sha256 and pushes `Casks/labonair.rb` to `Snenjih/homebrew-labonair` using secret `HOMEBREW_TAP_TOKEN` (fine-grained PAT, contents write on the tap only). The cask's `postflight` clears quarantine and ad-hoc signs the installed app.
 
 ## 6. Verifying a release
 

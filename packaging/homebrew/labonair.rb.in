@@ -1,0 +1,20 @@
+cask "labonair" do
+  version "@VERSION@"
+  sha256 "@SHA256@"
+
+  url "https://github.com/Snenjih/Labonair/releases/download/v#{version}/Labonair_#{version}_arm64.dmg"
+  name "Labonair"
+  desc "Keyboard-first native Dev-Op workspace: terminal, SSH, SFTP, editor, Git"
+  homepage "https://github.com/Snenjih/Labonair"
+
+  depends_on arch: :arm64
+  depends_on macos: :ventura
+
+  app "Labonair.app"
+  binary "#{appdir}/Labonair.app/Contents/Resources/bin/labonair"
+
+  postflight_steps do
+    run "/usr/bin/xattr", args: ["-cr", "Labonair.app"], base: :appdir
+    run "/usr/bin/codesign", args: ["--force", "--deep", "--sign", "-", "Labonair.app"], base: :appdir
+  end
+end
