@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Signs the update tarball built by scripts/package-macos.sh and writes the
 # signature into latest.json. This is the only script that reads the updater
-# key; it runs in its own CI job and builds nothing.
+# key; it runs in the Ubuntu `release` job, apart from the build, and builds nothing.
 #
 # Usage: scripts/sign-update.sh <bundle-dir>
 #
