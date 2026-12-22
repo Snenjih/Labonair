@@ -21,6 +21,7 @@ use labonair_filesystem::{mutate, tree};
 use labonair_notifications::{notification_center, Notification};
 use labonair_settings::{
     enqueue_user_settings_write, Settings as _, SettingsStore, SftpBrowserSettings, SftpColumn,
+    SftpPaneLayout,
 };
 use labonair_sftp::{RemoteEntry, SftpBrowserService, SftpSessionHandle, SftpSessionService};
 use labonair_ssh::{
@@ -37,6 +38,7 @@ mod delete_confirm;
 mod drag_ghost;
 mod external_drop;
 mod file_drag;
+mod pane_layout;
 mod rows;
 
 use drag_ghost::*;
@@ -195,6 +197,7 @@ struct BrowserPrefs {
     show_hidden: bool,
     /// Draggable-split local-pane fraction, persisted from the last drag.
     split_ratio: f32,
+    pane_layout: SftpPaneLayout,
     /// Per-column pixel width, indexed by [`column_ord`] — persisted values
     /// where set, [`default_column_width`] otherwise.
     col_widths: [f32; 5],
@@ -213,6 +216,7 @@ fn sftp_browser_settings(cx: &App) -> BrowserPrefs {
         relative_times: s.relative_times(),
         show_hidden: s.show_hidden_files(),
         split_ratio: s.split_ratio(),
+        pane_layout: s.pane_layout(),
         col_widths: std::array::from_fn(|i| {
             let col = SftpColumn::ALL[i];
             s.column_width(col)
@@ -681,6 +685,8 @@ pub struct SftpView {
     /// local and remote panes. Persisted to `fileManager.sftpSplitRatio`
     /// once a split-drag ends.
     split_ratio: f32,
+    /// Panes shown; persisted to `fileManager.sftpPaneLayout` on change.
+    pane_layout: SftpPaneLayout,
     /// Which resize gesture (if any) is currently in progress — set at the
     /// drag's `on_drag` start, read and cleared by the shared left
     /// mouse-up handler, which persists the final value exactly once
@@ -813,6 +819,7 @@ impl SftpView {
             columns: s.columns,
             col_widths: s.col_widths,
             split_ratio: s.split_ratio,
+            pane_layout: s.pane_layout,
             resizing: None,
             zebra: s.zebra,
             show_up_folder: s.show_up_folder,
@@ -823,7 +830,7 @@ impl SftpView {
             props: None,
             perm_fade: Presence::new(),
             props_fade: Presence::new(),
-            active_pane: Side::Local,
+            active_pane: pane_layout::coerce_active(s.pane_layout, Side::Local),
             published_location: None,
             local_focus: cx.focus_handle(),
             remote_focus: cx.focus_handle(),
@@ -1338,15 +1345,9 @@ impl SftpView {
                 );
             }
             "tab" => {
-                let next = match side {
-                    Side::Local => Side::Remote,
-                    Side::Remote => Side::Local,
-                };
+                let next = pane_layout::tab_target(self.pane_layout, side);
                 self.set_active_pane(next, cx);
-                match next {
-                    Side::Local => window.focus(&self.local_focus),
-                    Side::Remote => window.focus(&self.remote_focus),
-                }
+                window.focus(&self.focus_for(next));
                 cx.notify();
             }
             _ => return,
@@ -2092,8 +2093,11 @@ impl Render for SftpView {
             }
         };
 
-        let local = self.render_pane(Side::Local, c, window, cx);
-        let remote = self.render_pane(Side::Remote, c, window, cx);
+        let layout = self.pane_layout;
+        let local = pane_layout::shows(layout, Side::Local)
+            .then(|| self.render_pane(Side::Local, c, window, cx));
+        let remote = pane_layout::shows(layout, Side::Remote)
+            .then(|| self.render_pane(Side::Remote, c, window, cx));
 
         let mut root = div()
             .id("sftp")
@@ -2133,23 +2137,18 @@ impl Render for SftpView {
                     this.resize_split(split_ratio_from_drag(x, width), cx);
                 }),
             )
-            .child(
-                div()
-                    .w(gpui::relative(self.split_ratio))
-                    .flex_shrink_0()
-                    .min_w_0()
-                    .h_full()
-                    .child(local),
-            )
-            .child(self.render_split_grip(c))
-            .child(
-                div()
-                    .w(gpui::relative(1.0 - self.split_ratio))
-                    .flex_shrink_0()
-                    .min_w_0()
-                    .h_full()
-                    .child(remote),
-            );
+            .children(match (local, remote) {
+                (Some(local), Some(remote)) => vec![
+                    pane_layout::pane_slot(self.split_ratio, local),
+                    self.render_split_grip(c),
+                    pane_layout::pane_slot(1.0 - self.split_ratio, remote),
+                ],
+                (single_local, single_remote) => single_local
+                    .or(single_remote)
+                    .map(|pane| pane_layout::pane_slot(1.0, pane))
+                    .into_iter()
+                    .collect(),
+            });
 
         if matches!(self.conn, Conn::Error) {
             root = root.child(self.render_conn_error(c, cx));
@@ -2171,31 +2170,6 @@ impl Render for SftpView {
 }
 
 impl SftpView {
-    /// Thin draggable grip between the two panes. The drag itself only
-    /// starts here; the ratio math runs on the outer `root` container in
-    /// `render()` (see the `on_drag_move` comment there).
-    fn render_split_grip(&self, c: Colors) -> gpui::AnyElement {
-        div()
-            .relative()
-            .w(px(1.0))
-            .h_full()
-            .flex_shrink_0()
-            .child(divider(Axis::Vertical, c.border))
-            .child(
-                div()
-                    .id("sftp-split-grip")
-                    .absolute()
-                    .top_0()
-                    .bottom_0()
-                    .left(px(-3.0))
-                    .w(px(6.0))
-                    .cursor_col_resize()
-                    .hover(|s| s.bg(c.accent))
-                    .on_drag(SplitDrag, |_, _, _, cx| cx.new(|_| DragGhost)),
-            )
-            .into_any_element()
-    }
-
     fn render_pane(
         &self,
         side: Side,
@@ -2251,7 +2225,11 @@ impl SftpView {
                     .text_size(labonair_ui_kit::ui_text(cx, 10.5))
                     .text_color(c.muted)
                     .child(SharedString::from(count_label)),
-            );
+            )
+            .when(side == pane_layout::first_visible(self.pane_layout), |h| {
+                h.child(div().flex_1())
+                    .child(self.render_layout_toggle(c, cx))
+            });
 
         // Row 2: up · path · search · refresh · hidden · (remote) term.
         let mut toolbar = div()

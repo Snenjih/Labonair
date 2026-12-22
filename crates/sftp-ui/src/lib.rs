@@ -18,7 +18,10 @@
 //! * Rows are virtualised with GPUI's [`uniform_list`]. The inline rename /
 //!   new-file / new-folder text field is a pinned row above the list; during a
 //!   rename the edited entry is hidden from the list so it isn't shown twice.
-//! * The two panes are a draggable split (`split_ratio`, persisted);
+//! * The two panes are a draggable split (`split_ratio`, persisted); a header
+//!   toggle shows both, only local or only remote (`sftpPaneLayout`,
+//!   persisted). A hidden pane is not rendered but keeps its path, so
+//!   context-menu transfers still target it;
 //!   multi-select uses Cmd/Shift-click plus an index-based marquee, since only
 //!   the on-screen row window is ever materialised.
 //! * The `Created` column has no SFTP equivalent: SFTPv3 (what `russh-sftp`
