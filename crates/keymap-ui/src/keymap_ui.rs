@@ -17,15 +17,16 @@ pub mod status_item;
 
 use std::{
     cell::RefCell,
+    collections::HashSet,
     rc::Rc,
     time::{Duration, Instant},
 };
 
 use gpui::{
-    div, prelude::FluentBuilder, px, AnyElement, App, AppContext, ClickEvent, Context, Entity,
-    FocusHandle, Focusable, InteractiveElement, IntoElement, Keystroke, MouseButton, ParentElement,
-    Pixels, Point, Render, SharedString, StatefulInteractiveElement, Styled, Subscription,
-    WeakEntity, Window,
+    div, list, prelude::FluentBuilder, px, AnyElement, App, AppContext, ClickEvent, Context,
+    Entity, FocusHandle, Focusable, InteractiveElement, IntoElement, Keystroke, ListAlignment,
+    ListState, MouseButton, ParentElement, Pixels, Point, Render, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, WeakEntity, Window,
 };
 
 use labonair_commands::Commands;
@@ -128,6 +129,7 @@ pub struct KeymapManagementView {
     // Browsing / filtering.
     filter: String,
     row_filter: RowFilter,
+    listing: Listing,
     search: Entity<InputState>,
     _search_subscription: Subscription,
 
@@ -141,6 +143,76 @@ pub struct KeymapManagementView {
     last_self_write: Option<Instant>,
 
     focus: FocusHandle,
+}
+
+/// One virtualized list entry. Section headers and command rows are separate
+/// entries so only the visible ones are built each frame.
+#[derive(Debug, PartialEq, Eq)]
+enum ListEntry {
+    Header { name: String, first: bool },
+    Row { row: usize, first: bool, last: bool },
+    Mode { mode: usize },
+}
+
+/// The filtered, flattened content of the list. Rebuilt only when the
+/// snapshot or a filter changes, never per frame.
+struct Listing {
+    dirty: bool,
+    rows: Vec<KeymapCommandRow>,
+    conflicts: HashSet<CommandId>,
+    entries: Vec<ListEntry>,
+    state: ListState,
+}
+
+impl Listing {
+    fn new() -> Self {
+        Self {
+            dirty: true,
+            rows: Vec::new(),
+            conflicts: HashSet::new(),
+            entries: Vec::new(),
+            state: ListState::new(0, ListAlignment::Top, px(240.0)),
+        }
+    }
+
+    fn rebuild(&mut self, snapshot: &KeymapManagementSnapshot, query: &str, filter: RowFilter) {
+        self.rows = snapshot
+            .search_filtered(query, filter)
+            .into_iter()
+            .cloned()
+            .collect();
+        self.conflicts = snapshot.conflict_commands();
+        let sections: Vec<String> = self.rows.iter().map(|row| row.section.clone()).collect();
+        let modes = if filter == RowFilter::All {
+            matching_modes(&snapshot.modes, query)
+        } else {
+            Vec::new()
+        };
+        self.entries = build_entries(&sections, &modes);
+        self.state.reset(self.entries.len());
+        self.dirty = false;
+    }
+}
+
+/// Flatten grouped rows and matching modes into list entries.
+fn build_entries(sections: &[String], modes: &[usize]) -> Vec<ListEntry> {
+    let mut entries = Vec::with_capacity(sections.len() + modes.len() + 8);
+    for (group, (name, indices)) in group_sections(sections).into_iter().enumerate() {
+        entries.push(ListEntry::Header {
+            name,
+            first: group == 0,
+        });
+        let count = indices.len();
+        for (position, row) in indices.into_iter().enumerate() {
+            entries.push(ListEntry::Row {
+                row,
+                first: position == 0,
+                last: position + 1 == count,
+            });
+        }
+    }
+    entries.extend(modes.iter().map(|&mode| ListEntry::Mode { mode }));
+    entries
 }
 
 /// Right-click menu target: a command and, when a pill was hit, its index.
@@ -207,6 +279,7 @@ impl KeymapManagementView {
         let subscription = cx.subscribe(&search, |view, input, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 view.filter = input.read(cx).value().to_string();
+                view.listing.dirty = true;
                 cx.notify();
             }
         });
@@ -218,6 +291,7 @@ impl KeymapManagementView {
             open_raw: Some(open_raw),
             filter: String::new(),
             row_filter: RowFilter::All,
+            listing: Listing::new(),
             search,
             _search_subscription: subscription,
             editor: None,
@@ -252,6 +326,7 @@ impl KeymapManagementView {
                 let _ = entity.update(cx, |view, cx| {
                     view.publish_diagnostics(&snapshot, cx);
                     view.snapshot = Some(snapshot);
+                    view.listing.dirty = true;
                     view.load_error = None;
                     view.external_change_pending = false;
                     cx.notify();
@@ -846,6 +921,56 @@ impl KeymapManagementView {
             .into_any_element()
     }
 
+    fn render_entry(&self, index: usize, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
+        let gutter = palette.control_space(24.0);
+        let content = match self.listing.entries.get(index) {
+            None => return div().into_any_element(),
+            Some(ListEntry::Header { name, first }) => div()
+                .px(palette.control_space(4.0))
+                .pb(palette.control_space(6.0))
+                .when(!first, |header| header.pt(palette.control_space(20.0)))
+                .text_size(labonair_ui_kit::ui_text(cx, 11.0))
+                .text_color(palette.muted)
+                .child(SharedString::from(name.clone()))
+                .into_any_element(),
+            Some(ListEntry::Row { row, first, last }) => {
+                let row = &self.listing.rows[*row];
+                let conflicted = self.listing.conflicts.contains(&row.command);
+                let radius = px(palette.radius.lg);
+                div()
+                    .border_x_1()
+                    .border_color(palette.border)
+                    .overflow_hidden()
+                    .when(*first, |card| card.border_t_1().rounded_t(radius))
+                    .when(*last, |card| card.border_b_1().rounded_b(radius))
+                    .child(self.render_row(row, *first, conflicted, palette, cx))
+                    .into_any_element()
+            }
+            Some(ListEntry::Mode { mode }) => {
+                let mode = self.snapshot.as_ref().and_then(|s| s.modes.get(*mode));
+                let Some(mode) = mode else {
+                    return div().into_any_element();
+                };
+                div()
+                    .pt(palette.control_space(20.0))
+                    .child(render_mode(mode, palette, cx))
+                    .into_any_element()
+            }
+        };
+        div()
+            .w_full()
+            .flex()
+            .justify_center()
+            .px(gutter)
+            .child(
+                div()
+                    .w_full()
+                    .max_w(palette.control_space(760.0))
+                    .child(content),
+            )
+            .into_any_element()
+    }
+
     fn render_menu(&self, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
         let menu = self.menu.as_ref()?;
         let row = self
@@ -998,6 +1123,7 @@ impl Render for KeymapManagementView {
                 "unbound" => RowFilter::Unbound,
                 _ => RowFilter::All,
             };
+            this.listing.dirty = true;
             cx.notify();
         }));
         let toolbar = div()
@@ -1081,20 +1207,12 @@ impl Render for KeymapManagementView {
 
         root = root.child(toolbar);
 
-        let body = if let Some(snapshot) = self.snapshot.clone() {
-            let conflicts = snapshot.conflict_commands();
-            let matched: Vec<KeymapCommandRow> = snapshot
-                .search_filtered(&self.filter, self.row_filter)
-                .into_iter()
-                .cloned()
-                .collect();
-            let sections: Vec<String> = matched.iter().map(|row| row.section.clone()).collect();
-            let modes = if self.row_filter == RowFilter::All {
-                matching_modes(&snapshot.modes, &self.filter)
-            } else {
-                Vec::new()
-            };
-            if matched.is_empty() && modes.is_empty() {
+        let body = if let Some(snapshot) = self.snapshot.as_ref() {
+            if self.listing.dirty {
+                self.listing
+                    .rebuild(snapshot, &self.filter, self.row_filter);
+            }
+            if self.listing.entries.is_empty() {
                 div()
                     .flex()
                     .flex_1()
@@ -1105,64 +1223,13 @@ impl Render for KeymapManagementView {
                     .child(SharedString::from(empty_message(self.row_filter)))
                     .into_any_element()
             } else {
-                let mut column = div()
-                    .flex()
-                    .flex_col()
-                    .gap(palette.control_space(20.0))
-                    .w_full()
-                    .max_w(palette.control_space(760.0));
-                for (name, indices) in group_sections(&sections) {
-                    let rows: Vec<AnyElement> = indices
-                        .iter()
-                        .enumerate()
-                        .map(|(position, index)| {
-                            let row = &matched[*index];
-                            self.render_row(
-                                row,
-                                position == 0,
-                                conflicts.contains(&row.command),
-                                palette,
-                                cx,
-                            )
-                        })
-                        .collect();
-                    column = column.child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(palette.control_space(6.0))
-                            .child(
-                                div()
-                                    .px(palette.control_space(4.0))
-                                    .text_size(labonair_ui_kit::ui_text(cx, 11.0))
-                                    .text_color(palette.muted)
-                                    .child(SharedString::from(name)),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .rounded(px(palette.radius.lg))
-                                    .border_1()
-                                    .border_color(palette.border)
-                                    .overflow_hidden()
-                                    .children(rows),
-                            ),
-                    );
-                }
-                for mode in modes {
-                    column = column.child(render_mode(mode, palette, cx));
-                }
-                div()
-                    .id("keymap-scroll")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .px(palette.control_space(24.0))
-                    .pb(palette.control_space(24.0))
-                    .items_center()
-                    .child(column)
-                    .into_any_element()
+                let view = cx.entity();
+                list(self.listing.state.clone(), move |index, _window, app| {
+                    view.update(app, |this, cx| this.render_entry(index, palette, cx))
+                })
+                .flex_1()
+                .min_h_0()
+                .into_any_element()
             }
         } else if self.load_error.is_none() {
             div()
@@ -1183,20 +1250,19 @@ impl Render for KeymapManagementView {
 }
 
 /// Modes whose name, or one of whose bindings, matches the search text.
-fn matching_modes<'a>(
-    modes: &'a [management::KeymapMode],
-    query: &str,
-) -> Vec<&'a management::KeymapMode> {
+fn matching_modes(modes: &[management::KeymapMode], query: &str) -> Vec<usize> {
     let query = query.trim().to_lowercase();
     modes
         .iter()
-        .filter(|mode| {
+        .enumerate()
+        .filter(|(_, mode)| {
             mode.name.contains(&query)
                 || mode.bindings.iter().any(|binding| {
                     binding.keystrokes.to_lowercase().contains(&query)
                         || binding.label.to_lowercase().contains(&query)
                 })
         })
+        .map(|(index, _)| index)
         .collect()
 }
 
@@ -1316,6 +1382,41 @@ mod tests {
                 ("Edit".to_string(), vec![1])
             ]
         );
+    }
+
+    #[test]
+    fn entries_flatten_sections_rows_and_modes() {
+        let sections: Vec<String> = ["File", "Edit", "File"].map(String::from).to_vec();
+        assert_eq!(
+            build_entries(&sections, &[3]),
+            vec![
+                ListEntry::Header {
+                    name: "File".into(),
+                    first: true
+                },
+                ListEntry::Row {
+                    row: 0,
+                    first: true,
+                    last: false
+                },
+                ListEntry::Row {
+                    row: 2,
+                    first: false,
+                    last: true
+                },
+                ListEntry::Header {
+                    name: "Edit".into(),
+                    first: false
+                },
+                ListEntry::Row {
+                    row: 1,
+                    first: true,
+                    last: true
+                },
+                ListEntry::Mode { mode: 3 },
+            ]
+        );
+        assert!(build_entries(&[], &[]).is_empty());
     }
 
     #[test]
