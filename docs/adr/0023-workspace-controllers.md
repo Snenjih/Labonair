@@ -26,6 +26,7 @@ Accepted
    - `render`: window content, docks, empty and server-stopped surfaces, overlay layer, escape handling of prompts.
    - `space_transitions`: retargeting the active Space, switching and creating Spaces, the folder-picker requests.
    - `search_control`: which surface the search overlay drives, and the buffer, scrollback and project search operations forwarded to it.
+   - `terminal_sessions`: opening terminal tabs, spawning and adopting sessions, terminal views, respawning panes, snippets.
 10. `scripts/lint-repo.py` (`SIZE_BASELINE`) holds `workspace.rs` at its current length; the entry is lowered with every extraction.
 
 ## Consequences
