@@ -375,7 +375,6 @@ SIZE_LIMIT = 2000
 # Files already over the limit may not grow; lower an entry when its file shrinks.
 SIZE_BASELINE = {
     "crates/workspace/src/workspace.rs": 6815,
-    "crates/panel-scm/src/panel_scm.rs": 5031,
     "crates/panel-explorer/src/panel_explorer.rs": 4068,
     "crates/sftp-ui/src/view.rs": 3773,
     "crates/hosts-ui/src/hosts.rs": 3566,
