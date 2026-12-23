@@ -112,14 +112,16 @@ fn replace_known_host(
     host_address: &str,
     port: u16,
     pubkey: &russh::keys::PublicKey,
-) {
+) -> Result<(), String> {
     let name = if port == 22 {
         host_address.to_string()
     } else {
         format!("[{host_address}]:{port}")
     };
-    drop_known_host_entry(path, &name);
-    let _ = russh::keys::known_hosts::learn_known_hosts_path(host_address, port, pubkey, path);
+    let failed = |e: String| format!("cannot update known_hosts {}: {e}", path.display());
+    drop_known_host_entry(path, &name).map_err(|e| failed(e.to_string()))?;
+    russh::keys::known_hosts::learn_known_hosts_path(host_address, port, pubkey, path)
+        .map_err(|e| failed(e.to_string()))
 }
 
 /// MD5 hex-colon fingerprint over a public key's encoded wire bytes, the
@@ -263,7 +265,8 @@ impl russh::client::Handler for ClientHandler {
                     &self.host_address,
                     port,
                     server_public_key,
-                );
+                )
+                .map_err(ClientHandlerError::Other)?;
                 log_step!(
                     self.events,
                     self.session_id,
@@ -293,12 +296,18 @@ impl russh::client::Handler for ClientHandler {
                         .to_string(),
                     ));
                 }
-                let _ = russh::keys::known_hosts::learn_known_hosts_path(
+                russh::keys::known_hosts::learn_known_hosts_path(
                     &self.host_address,
                     port,
                     server_public_key,
                     &known_hosts_path,
-                );
+                )
+                .map_err(|e| {
+                    ClientHandlerError::Other(format!(
+                        "cannot update known_hosts {}: {e}",
+                        known_hosts_path.display()
+                    ))
+                })?;
                 log_step!(
                     self.events,
                     self.session_id,
@@ -1690,10 +1699,12 @@ async fn try_agent_auth(
 }
 
 /// Removes `name` from every `known_hosts` line, dropping lines left without
-/// a host name.
-fn drop_known_host_entry(path: &std::path::Path, name: &str) {
-    let Ok(content) = std::fs::read_to_string(path) else {
-        return;
+/// a host name. The rewrite is atomic, so a failure leaves the file intact.
+fn drop_known_host_entry(path: &std::path::Path, name: &str) -> std::io::Result<()> {
+    let content = match std::fs::read_to_string(path) {
+        Ok(content) => content,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
     };
     let kept: Vec<String> = content
         .lines()
@@ -1712,7 +1723,7 @@ fn drop_known_host_entry(path: &std::path::Path, name: &str) {
             (!others.is_empty()).then(|| format!("{} {rest}", others.join(",")))
         })
         .collect();
-    let _ = std::fs::write(path, kept.join("\n") + "\n");
+    labonair_util::fs::atomic_write(path, (kept.join("\n") + "\n").as_bytes(), None)
 }
 
 pub async fn ssh_disconnect(session_id: String, state: &super::SshState) -> Result<(), String> {
@@ -1799,7 +1810,7 @@ mod tests {
     fn replacing_a_port_specific_key_keeps_the_port_22_entry() {
         let rsa = russh::keys::PublicKey::from_openssh(RSA).unwrap();
         let path = known_hosts_file(&format!("h {PUB}\n[h]:2222,alias {PUB}\n"));
-        replace_known_host(&path, "h", 2222, &rsa);
+        replace_known_host(&path, "h", 2222, &rsa).unwrap();
         let content = std::fs::read_to_string(&path).unwrap();
         assert!(content.starts_with(&format!("h {PUB}\nalias {PUB}\n")));
         assert_eq!(
@@ -1807,6 +1818,27 @@ mod tests {
             Ok(KnownHostStatus::Match)
         );
         std::fs::remove_file(path).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn failed_known_hosts_rewrite_is_an_error_and_keeps_the_file() {
+        use std::os::unix::fs::PermissionsExt;
+        let rsa = russh::keys::PublicKey::from_openssh(RSA).unwrap();
+        let dir = std::env::temp_dir().join(format!("labonair-kh-dir-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("known_hosts");
+        let original = format!("h {PUB}\n[h]:2222 {PUB}\n");
+        std::fs::write(&path, &original).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+        let result = replace_known_host(&path, "h", 2222, &rsa);
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let content = std::fs::read_to_string(&path).unwrap();
+        let leftovers = std::fs::read_dir(&dir).unwrap().count();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(result.is_err());
+        assert_eq!(content, original);
+        assert_eq!(leftovers, 1);
     }
 
     #[test]
