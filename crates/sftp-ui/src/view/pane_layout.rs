@@ -2,14 +2,14 @@
 // Copyright (C) 2026 Snenjih
 
 //! Which panes the SFTP view shows (both, local only, remote only): the pure
-//! visibility rules and the header toggle.
+//! visibility rules and the pane-bar toggle.
 //!
 //! Context-menu transfers keep targeting the hidden side's current directory
 //! (`opposite_dir`): hiding a pane only hides it, its path stays live.
 
 use super::*;
 use labonair_settings::SftpPaneLayout;
-use labonair_ui_kit::{segmented_control, SegmentSize};
+use labonair_ui_kit::{HeaderAction, HeaderContribution};
 
 /// Whether `side` is rendered under `layout`.
 pub(super) fn shows(layout: SftpPaneLayout, side: Side) -> bool {
@@ -46,14 +46,6 @@ pub(super) fn tab_target(layout: SftpPaneLayout, from: Side) -> Side {
     }
 }
 
-/// The leftmost rendered pane — it carries the layout toggle in its header.
-pub(super) fn first_visible(layout: SftpPaneLayout) -> Side {
-    match layout {
-        SftpPaneLayout::Remote => Side::Remote,
-        SftpPaneLayout::Both | SftpPaneLayout::Local => Side::Local,
-    }
-}
-
 /// A pane wrapper taking `fraction` of the view width.
 pub(super) fn pane_slot(fraction: f32, pane: gpui::AnyElement) -> gpui::AnyElement {
     div()
@@ -63,24 +55,6 @@ pub(super) fn pane_slot(fraction: f32, pane: gpui::AnyElement) -> gpui::AnyEleme
         .h_full()
         .child(pane)
         .into_any_element()
-}
-
-fn key(layout: SftpPaneLayout) -> &'static str {
-    match layout {
-        SftpPaneLayout::Both => "both",
-        SftpPaneLayout::Local => "local",
-        SftpPaneLayout::Remote => "remote",
-    }
-}
-
-fn from_key(key: &str) -> Option<SftpPaneLayout> {
-    [
-        SftpPaneLayout::Both,
-        SftpPaneLayout::Local,
-        SftpPaneLayout::Remote,
-    ]
-    .into_iter()
-    .find(|l| self::key(*l) == key)
 }
 
 impl SftpView {
@@ -112,23 +86,29 @@ impl SftpView {
         }
     }
 
-    /// Both / Local / Remote switch for the pane header.
-    pub(super) fn render_layout_toggle(
-        &self,
-        c: Colors,
-        cx: &mut Context<Self>,
-    ) -> gpui::AnyElement {
-        segmented_control("sftp-pane-layout", c.palette, key(self.pane_layout))
-            .size(SegmentSize::Xs)
-            .segment("both", "Both")
-            .segment("local", "Local")
-            .segment("remote", "Remote")
-            .on_select(cx.listener(|this, k: &SharedString, window, cx| {
-                if let Some(layout) = from_key(k) {
-                    this.set_pane_layout(layout, window, cx);
-                }
-            }))
-            .into_any_element()
+    /// Both / Local / Remote switch for the pane bar.
+    pub fn pane_header(&mut self, cx: &mut Context<Self>) -> HeaderContribution {
+        let mut header = HeaderContribution::default();
+        let entries: [(&'static str, &'static str, SftpPaneLayout); 3] = [
+            ("sftp-layout-both", "Both", SftpPaneLayout::Both),
+            ("sftp-layout-local", "Local", SftpPaneLayout::Local),
+            ("sftp-layout-remote", "Remote", SftpPaneLayout::Remote),
+        ];
+        for (key, label, layout) in entries {
+            let view = cx.entity();
+            header.action(
+                HeaderAction::label(
+                    key,
+                    label,
+                    format!("Show {label}"),
+                    move |_, window, app| {
+                        view.update(app, |this, cx| this.set_pane_layout(layout, window, cx));
+                    },
+                )
+                .selected(self.pane_layout == layout),
+            );
+        }
+        header
     }
 }
 
@@ -203,17 +183,5 @@ mod tests {
             tab_target(SftpPaneLayout::Remote, Side::Remote),
             Side::Remote
         );
-    }
-
-    #[test]
-    fn keys_round_trip() {
-        for l in [
-            SftpPaneLayout::Both,
-            SftpPaneLayout::Local,
-            SftpPaneLayout::Remote,
-        ] {
-            assert_eq!(from_key(key(l)), Some(l));
-        }
-        assert_eq!(from_key("x"), None);
     }
 }
