@@ -26,6 +26,7 @@
 //! forwards transfer requests from SFTP views to the injected service.
 
 mod active_location;
+mod agent_attention;
 pub(crate) mod agent_integration;
 pub mod bell;
 mod close_commands;
@@ -147,7 +148,7 @@ use crate::pane_kind::PaneKind;
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use crate::ssh_event_bridge::SshEventBridge;
 use gpui::prelude::FluentBuilder;
@@ -517,17 +518,8 @@ pub struct Workspace {
     pub(crate) pane_icon_recency: HashMap<u64, Vec<PaneId>>,
     /// Everything each pane owns, by pane id (pane ids are process-unique).
     pub(crate) panes: Panes,
-    pub(crate) agent_keep_awake: labonair_power::KeepAwakeController,
-    pub(crate) agent_dock_badge: labonair_notifications::DockBadge,
-    pub(crate) agent_keep_awake_until: Option<Instant>,
-    pub(crate) agent_notification_targets: HashMap<u64, PaneId>,
-    /// Last Explorer target a following pane reported, kept for panes that
-    /// have no live cwd (editors).
-    explorer_sticky: std::cell::RefCell<Option<context::ExplorerTarget>>,
-    /// Last local cwd/anchor seen, for focused panes that have neither
-    /// (SFTP): Git and file surfaces keep their root instead of
-    /// going blank.
-    cwd_sticky: std::cell::RefCell<Option<String>>,
+    pub(crate) agent_attention: crate::agent_attention::AgentAttention,
+    pub(crate) sticky_roots: crate::active_location::StickyRoots,
     /// Per-tab zoom overlay (runtime only).
     pub(crate) zoom: crate::zoom::ZoomState,
     /// The pane created by the last split: the only one that fades in (the
@@ -600,7 +592,6 @@ pub struct Workspace {
     /// most once per metadata refresh rather than twice per statusbar pass.
     pub(crate) preview_url_cache: Option<Option<String>>,
     pub(crate) _meta_sync: Task<()>,
-    pub(crate) _agent_sync: Task<()>,
     /// Panes whose lost session is resumed on the next render (needs a window).
     pub(crate) pending_resume: Vec<PaneId>,
     /// A server reconnect was requested for the pending resumes.
@@ -717,7 +708,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(pane_id) = self.agent_notification_targets.remove(&notification_id) else {
+        let Some(pane_id) = self.agent_attention.take_target(notification_id) else {
             return;
         };
         self.focus_pane_tab(pane_id, window, cx);

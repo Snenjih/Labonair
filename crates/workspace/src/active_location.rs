@@ -6,6 +6,33 @@
 
 use super::*;
 
+/// The roots last seen for focused panes that report none of their own
+/// (editors, SFTP), so Git and file surfaces keep their root instead of
+/// going blank.
+#[derive(Default)]
+pub(crate) struct StickyRoots {
+    explorer: std::cell::RefCell<Option<context::ExplorerTarget>>,
+    cwd: std::cell::RefCell<Option<String>>,
+}
+
+impl StickyRoots {
+    fn explorer(&self) -> Option<context::ExplorerTarget> {
+        self.explorer.borrow().clone()
+    }
+
+    fn remember_explorer(&self, target: labonair_explorer_host::ExplorerRootTarget) {
+        *self.explorer.borrow_mut() = Some(target);
+    }
+
+    fn cwd(&self) -> Option<String> {
+        self.cwd.borrow().clone()
+    }
+
+    fn remember_cwd(&self, cwd: String) {
+        *self.cwd.borrow_mut() = Some(cwd);
+    }
+}
+
 impl Workspace {
     /// Return the filesystem root for workspace-owned file surfaces.
     ///
@@ -70,11 +97,11 @@ impl Workspace {
                 .project_root()
                 .map(std::path::Path::to_path_buf),
             live.clone(),
-            self.explorer_sticky.borrow().clone(),
+            self.sticky_roots.explorer(),
             dirs::home_dir(),
         );
-        if follows && live.is_some() {
-            *self.explorer_sticky.borrow_mut() = live;
+        if let (true, Some(live)) = (follows, live) {
+            self.sticky_roots.remember_explorer(live);
         }
         (target, follows)
     }
@@ -163,10 +190,10 @@ impl Workspace {
     fn context_cwd(&self, cx: &App) -> Option<String> {
         let live = self.active_cwd(cx);
         let remote = self.active_remote_target(cx).is_some();
-        if live.is_some() && !remote {
-            *self.cwd_sticky.borrow_mut() = live.clone();
+        if let (Some(cwd), false) = (&live, remote) {
+            self.sticky_roots.remember_cwd(cwd.clone());
         }
-        live.or_else(|| self.cwd_sticky.borrow().clone())
+        live.or_else(|| self.sticky_roots.cwd())
     }
 
     /// The directory a pane opened right now is anchored to: the current

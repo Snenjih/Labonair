@@ -4,7 +4,7 @@
 //! Agent integrations: per-pane CLI recognition, status polling, tab badges
 //! and completion notifications. Heuristics live in `labonair_terminal::agent`.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use gpui::{AnyElement, Context};
 use labonair_notifications::{AlertSound, SystemNotificationTarget};
@@ -402,7 +402,7 @@ impl Workspace {
                     .is_some_and(|s| s.agent_activity(*status).dock_badge)
             })
             .count();
-        self.agent_dock_badge.set(badged);
+        self.agent_attention.set_badge(badged);
         if changed {
             cx.notify();
         }
@@ -458,41 +458,18 @@ impl Workspace {
     }
 
     fn sync_agent_keep_awake(&mut self, settings: Option<&WorkspaceSettings>) {
-        let enabled = settings.is_some_and(|settings| settings.agent_keep_awake());
-        if !enabled {
-            self.agent_keep_awake.set_active(false);
-            self.agent_keep_awake_until = None;
-            return;
-        }
-
-        let active = self
+        let cooldown = settings
+            .filter(|settings| settings.agent_keep_awake())
+            .map(|settings| {
+                Duration::from_secs(u64::from(settings.agent_keep_awake_cooldown_minutes()) * 60)
+            });
+        let agent_working = self
             .panes
             .records()
             .filter_map(|(_, r)| r.agent.as_ref())
             .any(|agent| agent.status != Some(AgentStatus::Done));
-        let now = Instant::now();
-        if active {
-            self.agent_keep_awake_until = None;
-            self.agent_keep_awake.set_active(true);
-            return;
-        }
-
-        if !self.agent_keep_awake.is_active() {
-            self.agent_keep_awake_until = None;
-            return;
-        }
-        let cooldown = settings
-            .map(|settings| {
-                Duration::from_secs(u64::from(settings.agent_keep_awake_cooldown_minutes()) * 60)
-            })
-            .unwrap_or_default();
-        let deadline = *self
-            .agent_keep_awake_until
-            .get_or_insert_with(|| now + cooldown);
-        if now >= deadline {
-            self.agent_keep_awake.set_active(false);
-            self.agent_keep_awake_until = None;
-        }
+        self.agent_attention
+            .sync_keep_awake(cooldown, agent_working);
     }
 }
 

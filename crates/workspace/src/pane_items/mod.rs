@@ -343,7 +343,7 @@ impl Workspace {
         self.retire_terminal_pane(record.terminal, record.ssh, cx);
         self.retire_editor_pane(pane, record.alias, cx);
         self.retire_sftp_pane(record.sftp, cx);
-        self.agent_notification_targets.retain(|_, p| *p != pane);
+        self.agent_attention.forget_pane(pane);
         if let Some(ends) = ends {
             self.end_hosted_session(ends, cx);
         }
