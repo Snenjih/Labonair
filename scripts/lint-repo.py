@@ -376,7 +376,6 @@ SIZE_LIMIT = 2000
 SIZE_BASELINE = {
     "crates/workspace/src/workspace.rs": 6815,
     "crates/panel-explorer/src/panel_explorer.rs": 4068,
-    "crates/hosts-ui/src/hosts.rs": 3566,
     "crates/editor/src/lsp_process.rs": 2401,
     "crates/editor/src/editing.rs": 2929,
     "crates/panel-snippets/src/panel_snippets.rs": 2817,
