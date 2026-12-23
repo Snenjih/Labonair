@@ -548,7 +548,9 @@ impl BackgroundStore {
                 self.image = None;
                 self.key = None;
                 self.settings.background_image.clear();
-                let _ = background_settings_save(&self.settings);
+                if let Err(err) = background_settings_save(&self.settings) {
+                    tracing::warn!(error = %err, "cannot persist cleared background image");
+                }
             }
         }
     }
