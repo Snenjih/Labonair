@@ -30,7 +30,8 @@ use std::path::Path;
 const ALLOWED: &[(&str, usize)] = &[
     ("command-palette/src/palette.rs", 1),
     ("editor-ui/src/editor/scrollbars.rs", 2),
-    ("hosts-ui/src/hosts/page.rs", 3),
+    ("hosts-ui/src/hosts/page/cred_detail.rs", 1),
+    ("hosts-ui/src/hosts/page/lists.rs", 2),
     ("settings-ui/src/panes/generic.rs", 1),
     ("panel-git-graph/src/panel_git_graph.rs", 1),
     ("panel-scm/src/git_change_row.rs", 1),
