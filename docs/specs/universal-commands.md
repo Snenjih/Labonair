@@ -360,7 +360,7 @@ Unverändert für Nutzer: Palette (`cmd-p`), Tastatur (`keymap.json`, Argumente 
 | `…::{CommandDescriptor, DefaultBinding, CommandContext, CommandIcon, CommandRegistry, CommandRegistryError, ArgKind, ArgSemantics, ArgSpec, ArgSchema}` | `commands-core` |
 | `…::{CommandInvocation, CommandTarget, CommandOrigin, CommandError, CommandErrorCode, CommandResult}` | `commands-core` (`CommandInvocation`/`CommandOrigin` entfallen in UC-33) |
 | `…::keystroke_tokens` | `commands-core` |
-| `…::{CommandSubmenu, SubmenuDescriptor, SubmenuItem, SubmenuAction, SubmenuSecondary, SubmenuSnapshot, SubmenuProvider, SubmenuRegistry, PaletteAction}` | bleibt in `command-palette-core` |
+| `…::{CommandSubmenu, SubmenuDescriptor, SubmenuItem, SubmenuAction, SubmenuSecondary, SubmenuSnapshot, SubmenuRegistry, PaletteAction}` | bleibt in `command-palette-core` |
 | `command-palette-runtime::{CommandHandlerRegistry, PreparedCall, RuntimeCommands, register_*_runtime*, LogDuplicate}` | `commands` (umgebaut in UC-3a bis UC-3c) |
 | `…::{PaletteActionHandlerRegistry}` | `commands` bis UC-31a, dann gelöscht |
 | `…::{PaletteWorkspace, PaletteTabRow, KeybindDisplay}` | `command-palette-core` |
