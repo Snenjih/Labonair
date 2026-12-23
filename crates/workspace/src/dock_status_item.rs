@@ -143,7 +143,7 @@ impl DockPanelButtons {
                     SharedString::from(format!("dock-move-{}", label(destination))),
                     label(destination),
                 )
-                .toggled(is_current)
+                .checked(is_current)
                 .on_click(move |_, _, cx| {
                     if !is_current {
                         dispatch_panel_move(move_name.as_ref(), destination, cx);

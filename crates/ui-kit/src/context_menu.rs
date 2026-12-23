@@ -82,10 +82,9 @@ enum Kind {
         detail: Option<SharedString>,
         destructive: bool,
         disabled: bool,
-        checked: bool,
-        /// Zed-style toggle: a check column is always reserved (so labels stay
-        /// aligned) and a plain primary-coloured check marks the `true` state.
-        toggled: Option<bool>,
+        /// `Some` marks a selectable row: a right-aligned check column is
+        /// reserved on it and a primary-coloured check shows for `Some(true)`.
+        checked: Option<bool>,
         /// Right-aligned keybinding hint (`["\u{2318}", "K"]`), rendered as
         /// [`crate::kbd`] chips — radix `ContextMenuShortcut`.
         keybind: Vec<SharedString>,
@@ -124,8 +123,7 @@ impl MenuItem {
                 detail: None,
                 destructive: false,
                 disabled: false,
-                checked: false,
-                toggled: None,
+                checked: None,
                 keybind: Vec::new(),
                 handler: None,
             },
@@ -227,19 +225,11 @@ impl MenuItem {
         self
     }
 
-    /// Show a leading check mark (radio / checkbox item).
+    /// Mark the row selectable: a check column sits at the right edge and
+    /// shows a check when `checked` (radio / checkbox / toggle item).
     pub fn checked(mut self, checked: bool) -> Self {
         if let Kind::Action { checked: c, .. } = &mut self.kind {
-            *c = checked;
-        }
-        self
-    }
-
-    /// Zed-style toggle row: reserves the check column on every row and shows a
-    /// plain check when `on`. Prefer over [`Self::checked`] for on/off settings.
-    pub fn toggled(mut self, on: bool) -> Self {
-        if let Kind::Action { toggled, .. } = &mut self.kind {
-            *toggled = Some(on);
+            *c = Some(checked);
         }
         self
     }
@@ -496,7 +486,6 @@ fn render_item(item: MenuItem, c: Palette, depth: usize, flyouts: &FlyoutBounds)
             destructive,
             disabled,
             checked,
-            toggled,
             keybind,
             handler,
         } => {
@@ -518,29 +507,7 @@ fn render_item(item: MenuItem, c: Palette, depth: usize, flyouts: &FlyoutBounds)
                 .rounded(px(c.radius.md))
                 .text_size(c.control_space(13.0))
                 .text_color(text_color)
-                .when_some(toggled, |d, on| {
-                    d.child(
-                        div()
-                            .flex_none()
-                            .size(px(16.0))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .when(on, |s| {
-                                s.child(IconName::Check.svg(c.primary).size(px(14.0)))
-                            }),
-                    )
-                })
-                .when_some(
-                    if toggled.is_some() {
-                        None
-                    } else if checked {
-                        Some(IconName::CircleCheck)
-                    } else {
-                        icon
-                    },
-                    |d, glyph| d.child(icon_slot(glyph, text_color)),
-                )
+                .when_some(icon, |d, glyph| d.child(icon_slot(glyph, text_color)))
                 .child(div().flex_1().min_w_0().truncate().child(label))
                 .when_some(detail, |d, text| {
                     d.child(
@@ -557,6 +524,19 @@ fn render_item(item: MenuItem, c: Palette, depth: usize, flyouts: &FlyoutBounds)
                 })
                 .when(!keybind.is_empty(), |d| {
                     d.child(div().ml_auto().child(kbd_row(keybind.clone(), c)))
+                })
+                .when_some(checked, |d, on| {
+                    d.child(
+                        div()
+                            .flex_none()
+                            .size(px(16.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .when(on, |s| {
+                                s.child(IconName::Check.svg(c.primary).size(px(14.0)))
+                            }),
+                    )
                 });
             if disabled {
                 row = row.opacity(super::DISABLED_OPACITY);
@@ -936,7 +916,14 @@ pub fn popover_menu_with_exit(
 mod tests {
     use super::*;
 
-    type ActionView<'a> = (&'a SharedString, bool, bool, bool, bool, &'a [SharedString]);
+    type ActionView<'a> = (
+        &'a SharedString,
+        bool,
+        bool,
+        Option<bool>,
+        bool,
+        &'a [SharedString],
+    );
 
     fn action(item: &MenuItem) -> ActionView<'_> {
         match &item.kind {
@@ -965,7 +952,7 @@ mod tests {
         let plain = MenuItem::new("id", "Plain");
         let (label, destr, dis, chk, has_handler, keys) = action(&plain);
         assert_eq!(label.as_ref(), "Plain");
-        assert!(!destr && !dis && !chk && !has_handler);
+        assert!(!destr && !dis && chk.is_none() && !has_handler);
         assert!(keys.is_empty());
 
         let styled = MenuItem::new("id", "Danger")
@@ -976,7 +963,7 @@ mod tests {
             .keybind(["\u{2318}", "\u{232B}"])
             .on_click(|_, _, _| {});
         let (_, destr, dis, chk, has_handler, keys) = action(&styled);
-        assert!(destr && dis && chk && has_handler);
+        assert!(destr && dis && chk == Some(true) && has_handler);
         assert_eq!(keys.len(), 2);
 
         assert!(matches!(MenuItem::separator().kind, Kind::Separator));

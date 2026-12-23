@@ -1186,7 +1186,7 @@ impl EditorView {
             last_group = Some(control.group());
             items.push(
                 MenuItem::new(control.id(), control.label())
-                    .toggled(self.editor_control_enabled(control))
+                    .checked(self.editor_control_enabled(control))
                     .on_click(move |_, _window, app| {
                         editor.update(app, |this, cx| {
                             this.editor_controls_anchor = None;
