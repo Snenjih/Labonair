@@ -137,6 +137,9 @@ pub struct TerminalView {
     /// A left press was reported to the program (mouse mode) and its release
     /// has not been reported yet — lets us synthesize a lost release.
     report_down: bool,
+    /// Fractional wheel lines not yet turned into whole lines, so slow
+    /// pixel-precise scrolling accumulates instead of being rounded away.
+    wheel_remainder: f32,
     /// Pixel size of this view's content area, captured each paint. Preferred
     /// over the whole window's viewport so a terminal hosted in a split pane
     /// sizes its grid to the pane, not the window.
@@ -336,6 +339,7 @@ impl TerminalView {
             drag_anchor: None,
             last_selection: None,
             report_down: false,
+            wheel_remainder: 0.0,
             measured: None,
             content_origin: Point::default(),
             menu: None,
@@ -1347,7 +1351,7 @@ impl Render for TerminalView {
                         ScrollDelta::Lines(p) => p.y,
                         ScrollDelta::Pixels(p) => f32::from(p.y) / cell_h,
                     };
-                    let step = lines.round() as i32;
+                    let step = take_whole_lines(&mut this.wheel_remainder, lines);
                     if step == 0 {
                         return;
                     }
@@ -1665,6 +1669,19 @@ fn copy_on_select(cx: &App) -> bool {
         .unwrap_or(false)
 }
 
+/// Adds `delta` lines to `remainder` and returns the whole lines (truncated
+/// toward zero) now due, keeping the fraction for the next event. A direction
+/// change drops the stale remainder.
+fn take_whole_lines(remainder: &mut f32, delta: f32) -> i32 {
+    if delta != 0.0 && remainder.signum() != delta.signum() {
+        *remainder = 0.0;
+    }
+    *remainder += delta;
+    let whole = remainder.trunc();
+    *remainder -= whole;
+    whole as i32
+}
+
 /// Whether the configured `terminalFastScrollModifier` is currently held.
 fn fast_scroll_held(
     mods: &gpui::Modifiers,
@@ -1807,6 +1824,17 @@ fn shared_pill_text(status: &HostedAttachmentStatus) -> (String, bool) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn small_wheel_deltas_accumulate_into_whole_lines() {
+        let mut rem = 0.0;
+        let total: i32 = (0..10)
+            .map(|_| super::take_whole_lines(&mut rem, 0.3))
+            .sum();
+        assert_eq!(total, 3);
+        assert_eq!(super::take_whole_lines(&mut rem, -0.4), 0);
+        assert_eq!(super::take_whole_lines(&mut rem, -0.7), -1);
+    }
+
     #[test]
     fn only_a_reconnecting_screen_waits_out_the_grace_period() {
         use super::*;
