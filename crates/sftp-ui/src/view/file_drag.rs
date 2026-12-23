@@ -7,6 +7,7 @@
 //! promises: the drop target picks the destination and the provider downloads
 //! through the transfer queue, so progress shows up in the transfers UI.
 
+use super::entries::Entry;
 use super::*;
 use gpui::{
     FileDragError, FileDragItem, FileDragRequest, FilePromise, FilePromiseKind, LocalFileDragItem,

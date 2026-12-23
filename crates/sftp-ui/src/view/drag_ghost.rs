@@ -4,6 +4,7 @@
 //! The card that follows the cursor while rows are dragged between the panes,
 //! and the accessors that read the live drag from GPUI.
 
+use super::entries::Entry;
 use super::file_drag::drag_sources;
 use super::*;
 use gpui::{Pixels, Point};

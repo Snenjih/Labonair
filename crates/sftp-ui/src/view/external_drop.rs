@@ -4,7 +4,9 @@
 //! Transfers started by dropping rows or OS files onto a pane, and the brief
 //! landing highlight on the destination rows.
 
+use super::entries::Entry;
 use super::file_drag::drag_sources;
+use super::paths::join_path;
 use super::*;
 
 const LANDING_FLASH: std::time::Duration = std::time::Duration::from_millis(900);

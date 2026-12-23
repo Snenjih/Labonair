@@ -3,6 +3,7 @@
 
 //! The SFTP delete command's confirmation surface.
 
+use super::pane_view::PaneColors;
 use super::*;
 
 impl SftpView {

@@ -7,6 +7,7 @@
 //! Context-menu transfers keep targeting the hidden side's current directory
 //! (`opposite_dir`): hiding a pane only hides it, its path stays live.
 
+use super::pane_view::PaneColors;
 use super::*;
 use labonair_settings::SftpPaneLayout;
 use labonair_ui_kit::{HeaderAction, HeaderContribution};

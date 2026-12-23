@@ -376,7 +376,6 @@ SIZE_LIMIT = 2000
 SIZE_BASELINE = {
     "crates/workspace/src/workspace.rs": 6815,
     "crates/panel-explorer/src/panel_explorer.rs": 4068,
-    "crates/sftp-ui/src/view.rs": 3773,
     "crates/hosts-ui/src/hosts.rs": 3566,
     "crates/editor/src/lsp_process.rs": 2401,
     "crates/editor/src/editing.rs": 2929,
@@ -433,7 +432,7 @@ SETTINGS_REF_BASELINE = {
     "settings": 8,
     "settings-macros": 6,
     "settings-ui": 28,
-    "sftp-ui": 5,
+    "sftp-ui": 4,
     "shell": 25,
     "terminal": 2,
     "theme-ui": 21,
