@@ -3,7 +3,6 @@
 
 use labonair_events::EventBus;
 use labonair_ssh_transport::net_error::is_network_error;
-use labonair_ssh_transport::shell::shell_quote;
 use labonair_ssh_transport::SshState;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -148,7 +147,7 @@ impl GitExecutor {
                 ssh_state,
                 events,
             } => {
-                let script = format!("cd {} && {}", shell_quote(cwd), script);
+                let script = format!("cd {} && {}", labonair_util::shell::quote(cwd), script);
                 run_remote_script(ssh_state, events, session_id, &script)
                     .await
                     .map(|(stdout, _stderr, exit_code)| (stdout, exit_code))
@@ -179,10 +178,10 @@ impl GitExecutor {
             } => {
                 let quoted_args: String = args
                     .iter()
-                    .map(|a| shell_quote(a))
+                    .map(|a| labonair_util::shell::quote(a))
                     .collect::<Vec<_>>()
                     .join(" ");
-                let cwd_quoted = shell_quote(cwd);
+                let cwd_quoted = labonair_util::shell::quote(cwd);
                 let script =
                     format!("LC_ALL=C GIT_TERMINAL_PROMPT=0 git -C {cwd_quoted} {quoted_args}");
                 let (_stdout, stderr, exit_code) = run_remote_script_with_stdin(
@@ -215,10 +214,10 @@ impl GitExecutor {
         };
         let quoted_args: String = args
             .iter()
-            .map(|a| shell_quote(a))
+            .map(|a| labonair_util::shell::quote(a))
             .collect::<Vec<_>>()
             .join(" ");
-        let cwd_quoted = shell_quote(cwd);
+        let cwd_quoted = labonair_util::shell::quote(cwd);
         let build_script = |git_bin: &str| {
             format!("LC_ALL=C GIT_TERMINAL_PROMPT=0 {git_bin} -C {cwd_quoted} {quoted_args}")
         };
@@ -503,7 +502,7 @@ async fn run_remote_script(
     // the end first can stall once the other fills its flow-control window.
     let exec_via = |shell: &'static str, flag: &'static str| {
         let session = session.clone();
-        let cmd = format!("{shell} {flag} {}", shell_quote(script));
+        let cmd = format!("{shell} {flag} {}", labonair_util::shell::quote(script));
         async move {
             let mut channel = session
                 .handle
@@ -610,7 +609,7 @@ async fn run_remote_script_with_stdin(
 
     let exec_via = |shell: &'static str, flag: &'static str| {
         let session = session.clone();
-        let cmd = format!("{shell} {flag} {}", shell_quote(script));
+        let cmd = format!("{shell} {flag} {}", labonair_util::shell::quote(script));
         async move {
             let mut channel = session
                 .handle
@@ -671,7 +670,8 @@ async fn run_hosted_script(
     script: &str,
     stdin: Option<Vec<u8>>,
 ) -> Option<Result<(Vec<u8>, Vec<u8>, i32), String>> {
-    let via = |shell: &str, flag: &str| format!("{shell} {flag} {}", shell_quote(script));
+    let via =
+        |shell: &str, flag: &str| format!("{shell} {flag} {}", labonair_util::shell::quote(script));
     let attempt = match labonair_ssh_transport::hosted::try_exec(
         state,
         session_id,

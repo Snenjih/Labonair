@@ -106,7 +106,7 @@ pub async fn open_shell_channel(
     // matches the local `Shell::Other` behavior of degrading gracefully
     // rather than failing the connection.
     let bootstrap = super::shell_integration::build_bootstrap_script(blocks);
-    let cmd = format!("/bin/sh -c {}", super::shell::shell_quote(&bootstrap));
+    let cmd = format!("/bin/sh -c {}", labonair_util::shell::quote(&bootstrap));
     if channel.exec(true, cmd).await.is_err() {
         channel
             .request_shell(true)

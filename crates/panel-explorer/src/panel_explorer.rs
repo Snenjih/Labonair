@@ -84,10 +84,10 @@ const DRAIN_INTERVAL: Duration = Duration::from_millis(400);
 const SEARCH_MAX_DEPTH: usize = 8;
 const SEARCH_MAX_VISITS: usize = 4000;
 
-/// `DraggedPaths` / `shell_quote` / `quote_paths` live in the shared
+/// `DraggedPaths` / `quote_paths` live in the shared
 /// `labonair-explorer-host` value crate so the terminal view can
 /// accept explorer-row drops without either module depending on the other.
-pub use labonair_explorer_host::{quote_paths, shell_quote, DraggedPaths};
+pub use labonair_explorer_host::{quote_paths, DraggedPaths};
 
 fn path_argument(path: &Path) -> String {
     path.to_string_lossy().into_owned()

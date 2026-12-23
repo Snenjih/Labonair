@@ -1237,10 +1237,7 @@ mod tests {
     }
 
     fn cd_line(dir: &str) -> String {
-        format!(
-            "cd {}\n",
-            labonair_explorer_host::shell_quote(std::path::Path::new(dir))
-        )
+        format!("cd {}\n", labonair_util::shell::quote(dir))
     }
 
     #[gpui::test]

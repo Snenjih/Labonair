@@ -128,16 +128,7 @@ fn can_drop_into_rejects_noop_and_self_and_descendant() {
 }
 
 #[test]
-fn shell_quote_wraps_only_when_needed() {
-    assert_eq!(
-        shell_quote(Path::new("/home/me/file.txt")),
-        "/home/me/file.txt"
-    );
-    assert_eq!(
-        shell_quote(Path::new("/home/me/my file.txt")),
-        "'/home/me/my file.txt'"
-    );
-    assert_eq!(shell_quote(Path::new("/a/it's")), "'/a/it'\\''s'");
+fn quote_paths_joins_and_wraps() {
     assert_eq!(
         quote_paths(&[PathBuf::from("/a/b"), PathBuf::from("/c d")]),
         "/a/b '/c d'"

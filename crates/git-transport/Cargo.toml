@@ -12,6 +12,7 @@ path = "src/mod.rs"
 labonair-events = { path = "../events" }
 labonair-git = { path = "../git" }
 labonair-ssh-transport = { path = "../ssh-transport" }
+labonair-util = { path = "../util" }
 russh = { version = "0.65.1", default-features = false, features = ["ring", "flate2", "rsa"] }
 serde_json = { workspace = true }
 tokio = { workspace = true }

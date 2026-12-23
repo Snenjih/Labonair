@@ -3,11 +3,11 @@
 
 use crate::net_error::is_network_error;
 use crate::remote_files::{upload_edit, EditStamp, EditUpload};
-use crate::shell::shell_quote;
 use crate::SshState;
 use labonair_errors::LabonairError;
 use labonair_events::EventBus;
 use labonair_ssh::SshRemoteSave;
+use labonair_util::shell;
 use std::sync::Arc;
 use tokio::io::AsyncReadExt;
 
@@ -250,7 +250,7 @@ pub async fn sftp_calculate_size(
             .await
             .map_err(|e| e.to_string())?;
         channel
-            .exec(true, format!("du -sh {}", shell_quote(&path)))
+            .exec(true, format!("du -sh {}", shell::quote(&path)))
             .await
             .map_err(|e| e.to_string())?;
 
@@ -287,9 +287,9 @@ pub async fn sftp_chown(
 ) -> Result<(), LabonairError> {
     let spec = match (owner.is_empty(), group.is_empty()) {
         (true, true) => return Ok(()),
-        (false, false) => format!("{}:{}", shell_quote(&owner), shell_quote(&group)),
-        (false, true) => format!("{}:", shell_quote(&owner)),
-        (true, false) => format!(":{}", shell_quote(&group)),
+        (false, false) => format!("{}:{}", shell::quote(&owner), shell::quote(&group)),
+        (false, true) => format!("{}:", shell::quote(&owner)),
+        (true, false) => format!(":{}", shell::quote(&group)),
     };
     async {
         let session = crate::get_session_arc!(state, &session_id);
@@ -298,7 +298,7 @@ pub async fn sftp_chown(
             .channel_open_session()
             .await
             .map_err(|e| e.to_string())?;
-        let cmd = format!("chown {} {}", spec, shell_quote(&path));
+        let cmd = format!("chown {} {}", spec, shell::quote(&path));
         channel.exec(true, cmd).await.map_err(|e| e.to_string())?;
 
         let mut stderr_bytes: Vec<u8> = Vec::new();

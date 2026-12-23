@@ -7,7 +7,6 @@ mod executor;
 use executor::{resolve_executor, GitExecutor, GIT_NOT_INSTALLED};
 use labonair_events::EventBus;
 use labonair_ssh_transport::net_error::is_network_error;
-use labonair_ssh_transport::shell::shell_quote;
 use labonair_ssh_transport::SshState;
 
 pub use adapter::{GitGraphTransportService, GitTransportService};
@@ -1726,11 +1725,11 @@ pub async fn git_get_workspace_state(
 /// — `GitExecutor::run_shell_script` already handles arbitrary shell scripts
 /// via `bash -lc`/`sh -c`, so no raw SFTP write code is needed here.
 fn build_gitignore_append_script(rel_file: &str, entry: &str, dedup_against: &[&str]) -> String {
-    let f_quoted = shell_quote(rel_file);
-    let entry_quoted = shell_quote(entry);
+    let f_quoted = labonair_util::shell::quote(rel_file);
+    let entry_quoted = labonair_util::shell::quote(entry);
     let dedup_checks: Vec<String> = dedup_against
         .iter()
-        .map(|d| format!("grep -qxF -- {} \"$f\"", shell_quote(d)))
+        .map(|d| format!("grep -qxF -- {} \"$f\"", labonair_util::shell::quote(d)))
         .collect();
     format!(
         "f={f_quoted}; if [ -f \"$f\" ] && {{ {dedup}; }}; then exit 0; fi; \

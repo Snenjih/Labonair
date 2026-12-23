@@ -2551,7 +2551,7 @@ impl Workspace {
     ) -> Result<(), String> {
         if let Some(pane) = self.connected_ssh_terminal(host_id, cx) {
             if self.focus_pane_tab(pane, window, cx) {
-                let quoted = labonair_explorer_host::shell_quote(std::path::Path::new(dir));
+                let quoted = labonair_util::shell::quote(dir);
                 let terminal = self
                     .panes
                     .terminal(pane)
@@ -2573,7 +2573,7 @@ impl Workspace {
 
     /// Change the shell of `ssh_id` into `dir` once it is connected.
     pub(crate) fn queue_remote_cd(&mut self, ssh_id: &str, dir: &str, cx: &mut Context<Self>) {
-        let quoted = labonair_explorer_host::shell_quote(std::path::Path::new(dir));
+        let quoted = labonair_util::shell::quote(dir);
         self.ssh_connect.update(cx, |c, _| {
             c.run_when_connected(ssh_id, format!("cd {quoted}"))
         });
@@ -5824,11 +5824,6 @@ impl Workspace {
     }
 }
 
-/// POSIX single-quote a path for a `cd` command (breadcrumb navigation).
-pub(crate) fn shell_quote(s: &str) -> String {
-    format!("'{}'", s.replace('\'', "'\\''"))
-}
-
 /// The command context a pane of `kind` offers.
 fn command_context(kind: PaneKind, is_ssh: bool) -> Option<labonair_commands_core::CommandContext> {
     use labonair_commands_core::CommandContext as Context;
@@ -5934,8 +5929,8 @@ mod tests {
 
     use super::{
         decode_local_file_uri, editor_tab_diagnostic_status, editor_tab_git_status,
-        is_supported_external_document_link, relative_path_under_root, shell_quote,
-        ssh_route_title, TabDiagnosticStatus, TabGitStatus,
+        is_supported_external_document_link, relative_path_under_root, ssh_route_title,
+        TabDiagnosticStatus, TabGitStatus,
     };
     use labonair_editor::language_services::{
         Diagnostic, DiagnosticSeverity, LanguageServerId, LspPosition, LspRange,
@@ -6065,12 +6060,6 @@ mod tests {
         assert!(!is_supported_external_document_link(
             "https://example.test/a b"
         ));
-    }
-
-    #[test]
-    fn shell_quote_wraps_and_escapes() {
-        assert_eq!(shell_quote("/a/b"), "'/a/b'");
-        assert_eq!(shell_quote("/it's here"), "'/it'\\''s here'");
     }
 
     #[test]

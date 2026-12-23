@@ -44,6 +44,7 @@ Each rule exists because the problem happened once. When a fix introduces a new 
 | R25 | Text properties in a `.focus(..)` or `.active(..)` style: GPUI replaces the element's whole text style at layout, so a focused or pressed label jumps to the default size |
 | R26 | Release bundle not gated by `scripts/check.sh` in job `build`, or the updater key readable outside the `release` job (supply chain) |
 | R27 | Days-to-civil date conversion copied outside `labonair_util::time`, with formats drifting apart |
+| R28 | Shell quoting reimplemented outside `labonair_util::shell`, with always-quote and quote-when-needed variants drifting apart |
 
 `scripts/lint-repo.py --self-test` (in `scripts/check.sh`) feeds every pattern rule a bad sample, so a broken pattern cannot pass silently. A new rule needs samples there.
 

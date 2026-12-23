@@ -3990,6 +3990,7 @@ name = "labonair-explorer-host"
 version = "0.1.1"
 dependencies = [
  "gpui",
+ "labonair-util",
 ]
 
 [[package]]
@@ -4052,6 +4053,7 @@ dependencies = [
  "labonair-events",
  "labonair-git",
  "labonair-ssh-transport",
+ "labonair-util",
  "russh",
  "serde_json",
  "tokio",
