@@ -27,7 +27,8 @@ Accepted
    - `space_transitions`: retargeting the active Space, switching and creating Spaces, the folder-picker requests.
    - `search_control`: which surface the search overlay drives, and the buffer, scrollback and project search operations forwarded to it.
    - `terminal_sessions`: opening terminal tabs, spawning and adopting sessions, terminal views, respawning panes, snippets.
-10. `scripts/lint-repo.py` (`SIZE_BASELINE`) holds `workspace.rs` at its current length; the entry is lowered with every extraction.
+   - `active_location`: the active pane's location, cwd and anchor, and the filesystem, Git and Explorer roots derived from them.
+10. `workspace.rs` stays under the repo-wide file size limit enforced by `scripts/lint-repo.py`; new behavior goes into the owning controller or behavior module.
 
 ## Consequences
 
