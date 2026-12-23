@@ -13,7 +13,7 @@ use crate::buffer::{
 };
 use crate::document::{Document, Motion};
 use crate::language::Language;
-use crate::search::{find_all, SearchQuery};
+use crate::search::{find_all, is_word_char, SearchQuery};
 use crate::symbols::{larger_syntax_ranges, smaller_syntax_ranges};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1437,7 +1437,7 @@ fn word_delete_boundary(text: &str, offset: usize, forward: bool, subword: bool)
     let characters = text.char_indices().collect::<Vec<_>>();
     let mut index = characters.partition_point(|(start, _)| *start < offset);
     if forward {
-        while index < characters.len() && !is_word_character(characters[index].1) {
+        while index < characters.len() && !is_word_char(characters[index].1) {
             index += 1;
         }
         if index == characters.len() {
@@ -1445,7 +1445,7 @@ fn word_delete_boundary(text: &str, offset: usize, forward: bool, subword: bool)
         }
         index += 1;
         while index < characters.len()
-            && is_word_character(characters[index].1)
+            && is_word_char(characters[index].1)
             && (!subword || !is_subword_boundary(&characters, index))
         {
             index += 1;
@@ -1454,11 +1454,11 @@ fn word_delete_boundary(text: &str, offset: usize, forward: bool, subword: bool)
             .get(index)
             .map_or(text.len(), |(start, _)| *start)
     } else {
-        while index > 0 && !is_word_character(characters[index - 1].1) {
+        while index > 0 && !is_word_char(characters[index - 1].1) {
             index -= 1;
         }
         while index > 0
-            && is_word_character(characters[index - 1].1)
+            && is_word_char(characters[index - 1].1)
             && (!subword || !is_subword_boundary(&characters, index))
         {
             index -= 1;
@@ -1482,10 +1482,6 @@ fn merge_ranges(mut ranges: Vec<TextRange>) -> Vec<TextRange> {
     merged
 }
 
-fn is_word_character(character: char) -> bool {
-    character.is_alphanumeric() || character == '_'
-}
-
 fn is_subword_boundary(characters: &[(usize, char)], index: usize) -> bool {
     let Some((_, right)) = characters.get(index) else {
         return false;
@@ -1493,7 +1489,7 @@ fn is_subword_boundary(characters: &[(usize, char)], index: usize) -> bool {
     let Some((_, left)) = index.checked_sub(1).and_then(|index| characters.get(index)) else {
         return false;
     };
-    if !is_word_character(*left) || !is_word_character(*right) || *left == '_' || *right == '_' {
+    if !is_word_char(*left) || !is_word_char(*right) || *left == '_' || *right == '_' {
         return true;
     }
     if left.is_numeric() != right.is_numeric() || (left.is_lowercase() && right.is_uppercase()) {
@@ -1690,22 +1686,21 @@ fn next_char_position(snapshot: &BufferSnapshot, position: Position) -> Position
 
 fn word_position(snapshot: &BufferSnapshot, position: Position, forward: bool) -> Position {
     let chars = snapshot.line(position.line).chars().collect::<Vec<_>>();
-    let is_word = |ch: char| ch.is_alphanumeric() || ch == '_';
     if forward {
         let mut column = position.column;
-        while column < chars.len() && !is_word(chars[column]) {
+        while column < chars.len() && !is_word_char(chars[column]) {
             column += 1;
         }
-        while column < chars.len() && is_word(chars[column]) {
+        while column < chars.len() && is_word_char(chars[column]) {
             column += 1;
         }
         Position::new(position.line, column)
     } else {
         let mut column = position.column;
-        while column > 0 && !is_word(chars[column - 1]) {
+        while column > 0 && !is_word_char(chars[column - 1]) {
             column -= 1;
         }
-        while column > 0 && is_word(chars[column - 1]) {
+        while column > 0 && is_word_char(chars[column - 1]) {
             column -= 1;
         }
         Position::new(position.line, column)
@@ -1713,47 +1708,22 @@ fn word_position(snapshot: &BufferSnapshot, position: Position, forward: bool) -
 }
 
 fn word_at(snapshot: &BufferSnapshot, at: usize) -> Option<String> {
-    let text = snapshot.text();
-    let position = snapshot.byte_to_position(at);
-    let chars = snapshot.line(position.line).chars().collect::<Vec<_>>();
-    if position.column >= chars.len()
-        || !(chars[position.column].is_alphanumeric() || chars[position.column] == '_')
-    {
-        return None;
-    }
-    let mut start = position.column;
-    let mut end = position.column + 1;
-    while start > 0 && (chars[start - 1].is_alphanumeric() || chars[start - 1] == '_') {
-        start -= 1;
-    }
-    while end < chars.len() && (chars[end].is_alphanumeric() || chars[end] == '_') {
-        end += 1;
-    }
-    let line_start = snapshot.line_start_byte(position.line);
-    Some(
-        text[line_start..]
-            .chars()
-            .skip(start)
-            .take(end - start)
-            .collect(),
-    )
+    word_range(snapshot, at).map(|range| snapshot.text_range(range))
 }
 
 fn word_range(snapshot: &BufferSnapshot, at: usize) -> Option<TextRange> {
     let position = snapshot.byte_to_position(at);
     let line = snapshot.line(position.line);
     let chars = line.chars().collect::<Vec<_>>();
-    if position.column >= chars.len()
-        || !(chars[position.column].is_alphanumeric() || chars[position.column] == '_')
-    {
+    if position.column >= chars.len() || !is_word_char(chars[position.column]) {
         return None;
     }
     let mut start = position.column;
     let mut end = position.column + 1;
-    while start > 0 && (chars[start - 1].is_alphanumeric() || chars[start - 1] == '_') {
+    while start > 0 && is_word_char(chars[start - 1]) {
         start -= 1;
     }
-    while end < chars.len() && (chars[end].is_alphanumeric() || chars[end] == '_') {
+    while end < chars.len() && is_word_char(chars[end]) {
         end += 1;
     }
     let base = snapshot.line_start_byte(position.line);

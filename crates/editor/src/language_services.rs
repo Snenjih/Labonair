@@ -22,6 +22,7 @@ use serde_json::Value;
 
 use crate::buffer::{BufferSnapshot, Edit, Position, Revision, TextRange};
 use crate::language::Language;
+use crate::search::is_word_char as is_word;
 use crate::symbols::{document_symbols, DocumentSymbol};
 use crate::syntax::{HighlightKind, SyntaxHighlighter};
 
@@ -1614,10 +1615,6 @@ impl LocalLanguageService for SyntaxLanguageService {
             }
         }
     }
-}
-
-fn is_word(ch: char) -> bool {
-    ch == '_' || ch.is_alphanumeric()
 }
 
 /// Build the local syntax providers shipped by the editor.  Unsupported

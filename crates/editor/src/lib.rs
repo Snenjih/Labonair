@@ -115,9 +115,9 @@ pub use runtime::{
     LanguageServiceRuntimeStatus,
 };
 pub use search::{
-    find, find_all, map_range_through_edits, next_match, next_match_with_wrap, replace_all,
-    replace_all_checked, replace_one, replace_project_all_checked, word_at_cursor, Match,
-    ProjectSearchHit, ProjectSearchOptions, ProjectSearchQuery, ProjectSearchRequest,
+    find, find_all, is_word_char, map_range_through_edits, next_match, next_match_with_wrap,
+    replace_all, replace_all_checked, replace_one, replace_project_all_checked, word_at_cursor,
+    Match, ProjectSearchHit, ProjectSearchOptions, ProjectSearchQuery, ProjectSearchRequest,
     ProjectSearchResult, ProjectSearchSession, ProjectSearchSnapshot, ProjectSearchStatus,
     SearchCaseMode, SearchError, SearchOptions, SearchQuery, SearchResult, SearchScope,
 };

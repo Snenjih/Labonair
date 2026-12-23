@@ -271,40 +271,7 @@ pub(super) fn symbol_at_position(
     snapshot: &labonair_editor::BufferSnapshot,
     position: Position,
 ) -> Option<String> {
-    let line = snapshot.line(position.line);
-    let chars = line.chars().collect::<Vec<_>>();
-    let is_symbol = |ch: char| ch.is_alphanumeric() || ch == '_';
-    let column = if chars.get(position.column).is_some_and(|ch| is_symbol(*ch)) {
-        position.column
-    } else if position.column > 0
-        && chars
-            .get(position.column - 1)
-            .is_some_and(|ch| is_symbol(*ch))
-    {
-        position.column - 1
-    } else {
-        return None;
-    };
-    let mut start = column;
-    let mut end = column + 1;
-    while start > 0 && is_symbol(chars[start - 1]) {
-        start -= 1;
-    }
-    while end < chars.len() && is_symbol(chars[end]) {
-        end += 1;
-    }
-    let line_start = snapshot.line_start_byte(position.line);
-    let text_start = line_start
-        + line
-            .char_indices()
-            .nth(start)
-            .map_or(line.len(), |(byte, _)| byte);
-    let text_end = line_start
-        + line
-            .char_indices()
-            .nth(end)
-            .map_or(line.len(), |(byte, _)| byte);
-    Some(snapshot.text_range(TextRange::new(text_start, text_end)))
+    labonair_editor::word_at_cursor(&snapshot.line(position.line), position.column)
 }
 
 pub(super) fn find_scrollbar_marker_offsets(

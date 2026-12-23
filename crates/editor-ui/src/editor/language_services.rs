@@ -1522,7 +1522,7 @@ impl EditorView {
         let end = self.doc.cursor.column.min(chars.len());
         let start = chars[..end]
             .iter()
-            .rposition(|ch| !(ch.is_alphanumeric() || *ch == '_'))
+            .rposition(|ch| !labonair_editor::is_word_char(*ch))
             .map_or(0, |index| index + 1);
         TextRange::new(
             snapshot.position_to_byte(Position::new(self.doc.cursor.line, start)),

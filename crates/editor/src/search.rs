@@ -66,31 +66,36 @@ impl SearchOptions {
     }
 }
 
+/// Identifier characters: letters, numbers, and underscore. Shared by every
+/// word motion, word lookup, and whole-word match so they agree on boundaries.
+pub fn is_word_char(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
 /// Return the identifier-style word at or immediately before a Unicode
 /// scalar column. Letters, numbers, and underscores form words.
 pub fn word_at_cursor(line: &str, column: usize) -> Option<String> {
     let characters = line.chars().collect::<Vec<_>>();
     let column = column.min(characters.len());
-    let is_word = |character: char| character.is_alphanumeric() || character == '_';
     let index = if characters
         .get(column)
-        .is_some_and(|character| is_word(*character))
+        .is_some_and(|character| is_word_char(*character))
     {
         column
     } else {
         column.checked_sub(1).filter(|index| {
             characters
                 .get(*index)
-                .is_some_and(|character| is_word(*character))
+                .is_some_and(|character| is_word_char(*character))
         })?
     };
 
     let mut start = index;
-    while start > 0 && is_word(characters[start - 1]) {
+    while start > 0 && is_word_char(characters[start - 1]) {
         start -= 1;
     }
     let mut end = index + 1;
-    while end < characters.len() && is_word(characters[end]) {
+    while end < characters.len() && is_word_char(characters[end]) {
         end += 1;
     }
     Some(characters[start..end].iter().collect())
@@ -599,10 +604,6 @@ impl std::fmt::Display for SearchError {
 
 impl std::error::Error for SearchError {}
 
-fn is_word_char(c: char) -> bool {
-    c.is_alphanumeric() || c == '_'
-}
-
 /// Find all matches, returning inline-validation errors for invalid regexes.
 pub fn find(snapshot: &BufferSnapshot, query: &SearchQuery) -> Result<SearchResult, SearchError> {
     if query.text.is_empty() {
@@ -840,6 +841,16 @@ mod tests {
         assert_eq!(word_at_cursor("café_2 λ", 3).as_deref(), Some("café_2"));
         assert_eq!(word_at_cursor("...", 2), None);
         assert_eq!(word_at_cursor("", 0), None);
+    }
+
+    #[test]
+    fn word_char_is_unicode_alphanumeric_or_underscore() {
+        for c in ['a', 'Z', '5', '_', 'é', 'λ', '漢'] {
+            assert!(is_word_char(c), "{c}");
+        }
+        for c in [' ', '-', '$', ':', '.', '\n'] {
+            assert!(!is_word_char(c), "{c:?}");
+        }
     }
 
     #[test]
