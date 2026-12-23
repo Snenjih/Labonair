@@ -19,15 +19,12 @@ gallery = ["labonair-shell/gallery"]
 gpui = { workspace = true }
 gpui-component = { workspace = true }
 labonair-automation-core = { path = "../automation-core" }
-labonair-commands = { path = "../commands" }
-labonair-commands-core = { path = "../commands-core" }
 labonair-shell = { path = "../shell" }
-labonair-scripting = { path = "../scripting" }
+labonair-scripting-ui = { path = "../scripting-ui" }
 tokio = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 labonair-filesystem = { path = "../filesystem" }
-serde_json = { workspace = true }
 
 # macOS dock / cmd-tab icon shim (`src/dock_icon.rs`). GPUI 0.2.2 exposes no
 # runtime app-icon API, and an un-bundled `cargo run` binary otherwise shows the
@@ -51,7 +48,6 @@ objc2-foundation = { version = "0.3", default-features = false, features = [
 gpui = { workspace = true, features = ["test-support"] }
 labonair-terminal = { path = "../terminal" }
 labonair-theme = { path = "../theme" }
-serde_json = { workspace = true }
 
 # ── macOS .app bundle (`cargo bundle`) ──────────────────────────────────────
 # Mirrors the reference `src-tauri/tauri.conf.json` `bundle` block. `cargo run`

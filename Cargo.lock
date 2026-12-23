@@ -3728,17 +3728,14 @@ dependencies = [
  "gpui",
  "gpui-component",
  "labonair-automation-core",
- "labonair-commands",
- "labonair-commands-core",
  "labonair-filesystem",
- "labonair-scripting",
+ "labonair-scripting-ui",
  "labonair-shell",
  "labonair-terminal",
  "labonair-theme",
  "objc2",
  "objc2-app-kit",
  "objc2-foundation",
- "serde_json",
  "tokio",
  "tracing",
  "tracing-subscriber",
@@ -4335,6 +4332,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "labonair-scripting-ui"
+version = "0.1.1"
+dependencies = [
+ "futures",
+ "gpui",
+ "labonair-automation-core",
+ "labonair-commands",
+ "labonair-commands-core",
+ "labonair-filesystem",
+ "labonair-scripting",
+ "labonair-settings-content",
+ "serde_json",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "labonair-secrets"
 version = "0.1.1"
 dependencies = [
@@ -4511,6 +4525,7 @@ dependencies = [
  "labonair-persistence",
  "labonair-problems",
  "labonair-scripting",
+ "labonair-scripting-ui",
  "labonair-secrets",
  "labonair-settings",
  "labonair-settings-ui",

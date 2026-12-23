@@ -1,0 +1,28 @@
+[package]
+name = "labonair-scripting-ui"
+version.workspace = true
+edition = "2021"
+license = "GPL-3.0-or-later"
+
+[lib]
+name = "labonair_scripting_ui"
+path = "src/lib.rs"
+
+[dependencies]
+futures = "0.3"
+gpui = { workspace = true }
+labonair-automation-core = { path = "../automation-core" }
+labonair-commands = { path = "../commands" }
+labonair-commands-core = { path = "../commands-core" }
+labonair-filesystem = { path = "../filesystem" }
+labonair-scripting = { path = "../scripting" }
+labonair-settings-content = { path = "../settings-content" }
+serde_json = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }
+tokio = { workspace = true }
+
+[lints]
+workspace = true

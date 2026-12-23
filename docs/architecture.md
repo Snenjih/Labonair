@@ -94,6 +94,7 @@ The workspace has the crates below (verify with `ls crates/` and `scripts/crate-
 | `labonair-control` | Same-user Unix control protocol and framed client/server transport ([ADR 0011](adr/0011-automation-control.md)); dispatches only through typed owner handlers. Per-process socket naming is defined by [ADR 0011](adr/0011-automation-control.md). |
 | `labonair-cli` | Headless-capable CLI parser, presentation, and confirmed PATH-link operation and the separate `labonair-cli` executable bundled next to the app ([ADR 0011](adr/0011-automation-control.md)); it starts the app when run without arguments. Per-instance discovery is defined by [ADR 0011](adr/0011-automation-control.md). |
 | `labonair-scripting` | User-only Luau worker, staged contributions, and typed host-call protocol ([ADR 0012](adr/0012-luau-scripting.md)); no GPUI or shell dependency. |
+| `labonair-scripting-ui` | GPUI runtime of scripting: startup load, command sync, event and host-call pumps, reload ([ADR 0012](adr/0012-luau-scripting.md)); the composition root supplies the `ScriptSink` for settings, keymap, notifications and file watching. |
 | `labonair-util` | Std-only, dependency-free leaf with tiny shared primitives: poison-tolerant `sync::lock`, `hash::fnv1a`, unix-epoch `time` helpers, `fs::atomic_write` and `fs::create_private_dir_all` (ADR 0001). No product logic. |
 | `labonair-secrets` | Keychain and secret references. |
 | `labonair-persistence` | Shared SQLite connection and schema lifecycle; feature modules own their stores and queries. |

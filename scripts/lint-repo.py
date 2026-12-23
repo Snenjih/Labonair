@@ -409,7 +409,7 @@ def file_size():
         if n > allowed:
             yield f"{rel(f)}: {n} lines, allowed {allowed}; move code into a module"
 
-APP_SRC_LINES = 1209
+APP_SRC_LINES = 252
 
 
 @rule("R30", f"`crates/app/src` is a composition root: at most {APP_SRC_LINES} lines in total, only shrinking")

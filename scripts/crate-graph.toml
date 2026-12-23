@@ -127,6 +127,12 @@ role = "capability"
 layer = "product"
 
 [[crate]]
+name = "labonair-scripting-ui"
+owner = "scripting"
+role = "presentation"
+layer = "product"
+
+[[crate]]
 name = "labonair-background"
 owner = "backgrounds"
 role = "capability"
@@ -523,11 +529,12 @@ role = "service"
 layer = "product"
 
 [allowed_edges]
-"labonair" = ["labonair-automation-core", "labonair-commands", "labonair-commands-core", "labonair-filesystem", "labonair-scripting", "labonair-shell", "labonair-terminal", "labonair-theme"]
+"labonair" = ["labonair-automation-core", "labonair-filesystem", "labonair-scripting-ui", "labonair-shell", "labonair-terminal", "labonair-theme"]
 "labonair-automation-core" = []
 "labonair-control" = ["labonair-commands-core", "labonair-automation-core", "labonair-util"]
 "labonair-cli" = ["labonair-settings-json", "labonair-filesystem", "labonair-commands-core", "labonair-control", "labonair-settings-content", "labonair-terminal-core"]
 "labonair-scripting" = ["labonair-commands-core", "labonair-automation-core", "labonair-settings-content"]
+"labonair-scripting-ui" = ["labonair-automation-core", "labonair-commands", "labonair-commands-core", "labonair-filesystem", "labonair-scripting", "labonair-settings-content"]
 "labonair-activity" = []
 "labonair-activity-ui" = ["labonair-activity", "labonair-panel", "labonair-theme", "labonair-ui-kit"]
 "labonair-ai" = ["labonair-filesystem", "labonair-util"]
@@ -574,7 +581,7 @@ layer = "product"
 "labonair-sftp-ssh" = ["labonair-errors", "labonair-events", "labonair-sftp", "labonair-ssh", "labonair-ssh-transport", "labonair-util"]
 "labonair-sftp-ui" = ["labonair-activity-ui", "labonair-commands", "labonair-commands-core", "labonair-filesystem", "labonair-notifications", "labonair-problems", "labonair-settings", "labonair-sftp", "labonair-ssh", "labonair-theme", "labonair-transfers", "labonair-ui-kit", "labonair-util"]
 # Test-only dependency: Shell inventories the Scripting-owned static command descriptor.
-"labonair-shell" = ["labonair-activity-ui", "labonair-automation-core", "labonair-background", "labonair-cli", "labonair-command-palette", "labonair-command-palette-core", "labonair-commands", "labonair-commands-core", "labonair-control", "labonair-editor", "labonair-editor-ui", "labonair-errors", "labonair-events", "labonair-explorer-host", "labonair-filesystem", "labonair-forwards", "labonair-forwards-ui", "labonair-git", "labonair-git-transport", "labonair-hosts", "labonair-hosts-host", "labonair-hosts-ui", "labonair-keymap", "labonair-keymap-ui", "labonair-notifications", "labonair-onboarding", "labonair-panel", "labonair-panel-explorer", "labonair-panel-git-graph", "labonair-panel-scm", "labonair-panel-snippets", "labonair-persistence", "labonair-problems", "labonair-scripting", "labonair-secrets", "labonair-settings", "labonair-settings-ui", "labonair-sftp", "labonair-snippets", "labonair-snippets-host", "labonair-snippets-ssh", "labonair-ssh", "labonair-ssh-transport", "labonair-terminal", "labonair-terminal-host", "labonair-theme", "labonair-theme-ui", "labonair-transfers", "labonair-transfers-ssh", "labonair-transfers-ui", "labonair-ui-kit", "labonair-updater", "labonair-updater-ui", "labonair-workspace"]
+"labonair-shell" = ["labonair-activity-ui", "labonair-automation-core", "labonair-background", "labonair-cli", "labonair-command-palette", "labonair-command-palette-core", "labonair-commands", "labonair-commands-core", "labonair-control", "labonair-editor", "labonair-editor-ui", "labonair-errors", "labonair-events", "labonair-explorer-host", "labonair-filesystem", "labonair-forwards", "labonair-forwards-ui", "labonair-git", "labonair-git-transport", "labonair-hosts", "labonair-hosts-host", "labonair-hosts-ui", "labonair-keymap", "labonair-keymap-ui", "labonair-notifications", "labonair-onboarding", "labonair-panel", "labonair-panel-explorer", "labonair-panel-git-graph", "labonair-panel-scm", "labonair-panel-snippets", "labonair-persistence", "labonair-problems", "labonair-scripting", "labonair-scripting-ui", "labonair-secrets", "labonair-settings", "labonair-settings-ui", "labonair-sftp", "labonair-snippets", "labonair-snippets-host", "labonair-snippets-ssh", "labonair-ssh", "labonair-ssh-transport", "labonair-terminal", "labonair-terminal-host", "labonair-theme", "labonair-theme-ui", "labonair-transfers", "labonair-transfers-ssh", "labonair-transfers-ui", "labonair-ui-kit", "labonair-updater", "labonair-updater-ui", "labonair-workspace"]
 "labonair-snippets" = ["labonair-command-palette-core", "labonair-commands-core", "labonair-errors", "labonair-persistence", "labonair-util"]
 "labonair-snippets-host" = []
 "labonair-snippets-ssh" = ["labonair-snippets", "labonair-ssh-transport"]
