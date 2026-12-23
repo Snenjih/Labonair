@@ -6,6 +6,7 @@
 //! markers derived from editor state.
 
 use super::*;
+use crate::git_diff_commands::working_tree_diff_request;
 
 fn editor_tab_git_status(
     snapshot: &GitGutterSnapshot,
