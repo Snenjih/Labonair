@@ -22,6 +22,8 @@ scripts/package-macos.sh --target <triple>    # explicit cross-target (aarch64-/
 
 The script: builds `labonair`, `labonair-cli` (ADR 0011) and `labonair-host` (package `labonair-terminal-host`, the detached session host, ADR 0006) in release mode; creates `Labonair.app/Contents/{MacOS,Resources}`; copies the three binaries, links `Resources/bin/labonair` to the CLI, `AppIcon.icns`, `LICENSE`, `ADDITIONAL-TERMS.md`, asset/vendor license texts (`Resources/Licenses/{Fonts,GPUI,Icons}`) and a `cargo-about` generated `THIRD-PARTY-LICENSES.txt`; writes a version-substituted `Info.plist` and `PkgInfo` and lints the plist; then runs the optional steps below and always emits the update tarball and `latest.json`. Fonts and Tree-sitter grammars are compiled into the binary. `packaging/macos/Info.plist` registers the `labonair` URL scheme (Settings field links); keep it aligned with the open-URL handler in `crates/app` ([settings.md](settings.md)). Bundle identifier: `com.labonair.rust`.
 
+The app icon is generated from the raw artwork: `uv run --with pillow --with numpy python scripts/gen-app-icon.py packaging/macos/icon.png out.png` masks it to the macOS squircle (824 px on a 1024 px canvas, with shadow); `AppIcon.icns` and `crates/app/assets/app-icon/` are the resized results.
+
 Run the native app locally with `scripts/dev.sh` (it also builds the session server) or the absolute bundle path `target/release/bundle/macos/Labonair.app/Contents/MacOS/labonair`. Never `open -a Labonair`: the legacy Tauri app has the same display name. Visual-verification rules: [testing.md](testing.md).
 
 ## 3. Signing and notarization (conditional)
@@ -50,7 +52,7 @@ Custom minimal updater, not Sparkle; it reuses a Tauri-compatible `latest.json` 
 
 - `.github/workflows/ci.yml`: macOS job runs `scripts/check.sh` (fmt, check, clippy `-D warnings`, test, `scripts/check-crate-deps.sh`); Linux job is `cargo check --workspace --all-targets`, informational.
 - `.github/workflows/release.yml`: two jobs, so only one scarce macOS runner is needed. On `v*` tags, job `build` (Apple Silicon, no secrets) checks that the tag matches the workspace version and has a changelog section, runs `scripts/check.sh`, then builds with ad-hoc signing ([ADR 0020](adr/0020-release-distribution.md)). Job `release` (Ubuntu) signs the update tarball with `scripts/sign-update.sh` using secret `LABONAIR_UPDATER_PRIVATE_KEY` (and `LABONAIR_UPDATER_KEY_PASSWORD` if the key has one), verifies that signature against `UPDATE_PUBLIC_KEY`, attaches `*.dmg`, `*.app.tar.gz`, `latest.json` to the release and updates the cask. A manual run is a dry run that uploads the same files as a workflow artifact.
-- The cask step of job `release`: renders `packaging/homebrew/labonair.rb.in` with version and sha256 of the arm64 dmg and pushes `Casks/labonair.rb` to `Snenjih/homebrew-labonair` using secret `HOMEBREW_TAP_TOKEN` (fine-grained PAT, contents write on the tap only). The cask's `postflight_steps` clear quarantine and ad-hoc sign the installed app.
+- The cask step of job `release`: renders `packaging/homebrew/labonair.rb.in` with version and sha256 of the arm64 dmg and pushes `Casks/labonair.rb` to `Snenjih/homebrew-labonair` using secret `HOMEBREW_TAP_TOKEN` (fine-grained PAT, contents write on the tap only). The cask's `postflight` block clears quarantine and ad-hoc sign the installed app.
 
 ## 6. Verifying a release
 

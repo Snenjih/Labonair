@@ -13,8 +13,8 @@ cask "labonair" do
   app "Labonair.app"
   binary "#{appdir}/Labonair.app/Contents/Resources/bin/labonair"
 
-  postflight_steps do
-    run "/usr/bin/xattr", args: ["-cr", "Labonair.app"], base: :appdir
-    run "/usr/bin/codesign", args: ["--force", "--deep", "--sign", "-", "Labonair.app"], base: :appdir
+  postflight do
+    system_command "/usr/bin/xattr", args: ["-cr", "#{appdir}/Labonair.app"]
+    system_command "/usr/bin/codesign", args: ["--force", "--deep", "--sign", "-", "#{appdir}/Labonair.app"]
   end
 end
