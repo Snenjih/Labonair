@@ -28,6 +28,7 @@ pub type HostPicker = Rc<dyn Fn(bool, &mut Window, &mut App)>;
 #[derive(Deserialize)]
 struct HostOpenArgs {
     host: Option<String>,
+    cwd: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -102,6 +103,17 @@ pub fn register_host_commands(
                     labonair_hosts::HostOpenRequest::sftp(host_id)
                 } else {
                     labonair_hosts::HostOpenRequest::ssh(host_id)
+                };
+                let request = match args.cwd {
+                    Some(cwd) if !sftp => {
+                        if !cwd.starts_with('/') {
+                            return Task::ready(Err(CommandError::bad_args(
+                                "`cwd` must be an absolute remote path",
+                            )));
+                        }
+                        request.in_dir(cwd)
+                    }
+                    _ => request,
                 };
                 let Some(window) = call.window else {
                     return Task::ready(Err(CommandError::unavailable("no window available")));

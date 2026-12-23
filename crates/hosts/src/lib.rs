@@ -27,6 +27,8 @@ pub struct HostOpenRequest {
     /// One-off jump route (outermost hop first) replacing the host's stored
     /// chain for this connection only. Never persisted (ADR 0009).
     pub route_override: Option<Vec<String>>,
+    /// Remote directory an SSH tab starts in once connected.
+    pub cwd: Option<String>,
 }
 
 impl HostOpenRequest {
@@ -35,6 +37,7 @@ impl HostOpenRequest {
             host_id: host_id.into(),
             mode: HostOpenMode::Ssh,
             route_override: None,
+            cwd: None,
         }
     }
 
@@ -43,6 +46,15 @@ impl HostOpenRequest {
             host_id: host_id.into(),
             mode: HostOpenMode::Sftp,
             route_override: None,
+            cwd: None,
+        }
+    }
+
+    /// Start the SSH tab in the remote directory `cwd`.
+    pub fn in_dir(self, cwd: impl Into<String>) -> Self {
+        Self {
+            cwd: Some(cwd.into()),
+            ..self
         }
     }
 
@@ -180,6 +192,7 @@ mod tests {
                 host_id: "prod".to_string(),
                 mode: HostOpenMode::Ssh,
                 route_override: None,
+                cwd: None,
             }
         );
         assert_eq!(
@@ -192,6 +205,7 @@ mod tests {
                 host_id: "prod".to_string(),
                 mode: HostOpenMode::Sftp,
                 route_override: None,
+                cwd: None,
             }
         );
     }

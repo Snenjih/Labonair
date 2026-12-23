@@ -3218,48 +3218,48 @@ impl SftpView {
                 );
             }
         }
+        // The target is the right-clicked entry, or — for a background
+        // right-click — the pane's current directory (`menu.path`).
+        let reveal_path = entry
+            .as_ref()
+            .map_or_else(|| menu.path.clone(), |e| e.path.clone());
+        let cwd = match &entry {
+            Some(e) if !e.is_dir => std::path::Path::new(&e.path)
+                .parent()
+                .map_or_else(|| menu.path.clone(), |p| p.to_string_lossy().to_string()),
+            _ => reveal_path.clone(),
+        };
+        items.push(MenuItem::separator());
         if !is_remote {
-            // The target is the right-clicked entry, or — for a background
-            // right-click (`!has_entry`) — the pane's current directory
-            // itself (`menu.path`, set to `pane.path` in that case).
-            let reveal_path = entry
-                .as_ref()
-                .map(|e| e.path.clone())
-                .unwrap_or_else(|| menu.path.clone());
-            let cwd = match &entry {
-                Some(e) if e.is_dir => e.path.clone(),
-                Some(e) => std::path::Path::new(&e.path)
-                    .parent()
-                    .map(|p| p.to_string_lossy().to_string())
-                    .unwrap_or_else(|| menu.path.clone()),
-                None => menu.path.clone(),
-            };
-            items.push(MenuItem::separator());
-            {
-                let v = view.clone();
-                items.push(
-                    MenuItem::new("sftp-cm-reveal", "Reveal in Finder")
-                        .icon(IconName::FolderOpen)
-                        .on_click(move |_ev, _w, cx| {
-                            cx.reveal_path(std::path::Path::new(&reveal_path));
-                            v.update(cx, |this, cx| {
-                                this.menu = None;
-                                cx.notify();
-                            });
-                        }),
-                );
-            }
+            let v = view.clone();
             items.push(
-                MenuItem::new("sftp-cm-terminal", "Open Terminal Here")
-                    .icon(IconName::Terminal)
-                    .on_click(run(Box::new(move |this, cx| {
-                        this.menu = None;
-                        let id = this.commands.new_terminal;
-                        (this.commands.dispatch_app)(id, json!({ "cwd": cwd.clone() }), cx);
-                        cx.notify();
-                    }))),
+                MenuItem::new("sftp-cm-reveal", "Reveal in Finder")
+                    .icon(IconName::FolderOpen)
+                    .on_click(move |_ev, _w, cx| {
+                        cx.reveal_path(std::path::Path::new(&reveal_path));
+                        v.update(cx, |this, cx| {
+                            this.menu = None;
+                            cx.notify();
+                        });
+                    }),
             );
         }
+        items.push(
+            MenuItem::new("sftp-cm-terminal", "Open Terminal Here")
+                .icon(IconName::Terminal)
+                .on_click(run(Box::new(move |this, cx| {
+                    this.menu = None;
+                    if is_remote {
+                        let id = this.commands.new_ssh;
+                        let args = json!({ "host": this.host_id.clone(), "cwd": cwd.clone() });
+                        (this.commands.dispatch_app)(id, args, cx);
+                    } else {
+                        let id = this.commands.new_terminal;
+                        (this.commands.dispatch_app)(id, json!({ "cwd": cwd.clone() }), cx);
+                    }
+                    cx.notify();
+                }))),
+        );
         items.push(MenuItem::separator());
         items.push(
             MenuItem::new("sftp-cm-refresh", "Refresh")

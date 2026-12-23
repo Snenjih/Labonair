@@ -644,7 +644,8 @@ fn remote_view(
             |_| None,
             remote,
         )
-        .with_remote_session(|host, _| (host == "host-1").then(|| "ssh-1".to_string()));
+        .with_remote_session(|host, _| (host == "host-1").then(|| "ssh-1".to_string()))
+        .with_remote_terminal(|_, _, _, _| Ok(()), |host, _| host == "terminal-host");
         let handle = rt.handle().clone();
         let view = cx.new(|cx| ExplorerView::new(theme, host, handle, cx));
         view.update(cx, |v, cx| {
@@ -726,6 +727,30 @@ fn settle(cx: &mut gpui::TestAppContext) {
         std::thread::sleep(std::time::Duration::from_millis(10));
         cx.run_until_parked();
     }
+}
+
+#[gpui::test]
+fn open_in_terminal_reveals_only_when_the_host_has_a_connected_terminal(
+    cx: &mut gpui::TestAppContext,
+) {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let view = remote_view(cx, Arc::new(FakeRemote::default()), &rt);
+    cx.read(|cx| assert!(!view.read(cx).reveals_existing_terminal(cx)));
+    cx.update(|cx| {
+        view.update(cx, |v, cx| {
+            v.set_root(
+                Some(ExplorerRootTarget {
+                    path: "/srv".into(),
+                    remote: Some(RemoteExplorerTarget {
+                        host_id: "terminal-host".into(),
+                        session_id: "sftp-1".into(),
+                    }),
+                }),
+                cx,
+            )
+        });
+    });
+    cx.read(|cx| assert!(view.read(cx).reveals_existing_terminal(cx)));
 }
 
 #[gpui::test]

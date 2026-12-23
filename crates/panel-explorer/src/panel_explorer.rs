@@ -1144,6 +1144,16 @@ impl ExplorerView {
         self.model.remote_target.is_some()
     }
 
+    /// Whether "Open in Terminal" lands in a terminal that already exists
+    /// (remote root with a connected SSH terminal of its host) rather than
+    /// opening a new one.
+    fn reveals_existing_terminal(&self, cx: &App) -> bool {
+        self.model
+            .remote_target
+            .as_ref()
+            .is_some_and(|target| self.host.has_remote_terminal(&target.host_id, cx))
+    }
+
     fn remote_session_id(&self) -> Option<String> {
         self.model
             .remote_target
@@ -2545,11 +2555,12 @@ impl ExplorerView {
         _c: Colors,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let is_remote = self.is_remote();
         let is_dir = matches!(
             self.model.nodes.get(&target),
             Some(NodeState::Loaded { .. })
         ) || self.model.expanded.contains(&target)
-            || target.is_dir();
+            || (!is_remote && target.is_dir());
         let dir_for_ops = if is_dir {
             target.clone()
         } else {
@@ -2562,7 +2573,6 @@ impl ExplorerView {
             .file_name()
             .map(|n| n.to_string_lossy().to_string())
             .unwrap_or_default();
-        let is_remote = self.is_remote();
         let can_preview = !is_remote
             && !is_dir
             && labonair_explorer_host::is_previewable(&target.to_string_lossy());
@@ -2649,8 +2659,13 @@ impl ExplorerView {
                 )),
         );
         let d = dir_for_ops.clone();
+        let terminal_label = if self.reveals_existing_terminal(cx) {
+            "Reveal in Terminal"
+        } else {
+            "Open in Terminal"
+        };
         items.push(
-            MenuItem::new("cm-terminal", "Reveal in Terminal")
+            MenuItem::new("cm-terminal", terminal_label)
                 .icon(IconName::Terminal)
                 .on_click(win(
                     &view,

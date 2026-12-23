@@ -1066,16 +1066,14 @@ fn open_terminal_handler(
                 .update(|cx| {
                     cx.update_window(window, move |_, window, cx| {
                         view.update(cx, |view, cx| {
-                            if view
-                                .host
-                                .open_remote_terminal(remote.session_id, path, window, cx)
-                            {
-                                Ok(())
-                            } else {
-                                Err(CommandError::unavailable(
-                                    "remote terminal opening is not available",
-                                ))
-                            }
+                            view.host
+                                .open_remote_terminal(remote.host_id, path, window, cx)
+                                .ok_or_else(|| {
+                                    CommandError::unavailable(
+                                        "remote terminal opening is not available",
+                                    )
+                                })?
+                                .map_err(CommandError::failed)
                         })
                     })
                     .map_err(|_| CommandError::unavailable("the window is gone"))

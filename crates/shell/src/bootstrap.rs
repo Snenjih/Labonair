@@ -854,12 +854,20 @@ pub(crate) fn bootstrap(
                 ws.update(cx, |w, cx| w.open_remote_file(ssh_id, path, cx));
             }
         })
-        .with_open_remote_terminal({
-            let ws = ws.clone();
-            move |ssh_id, dir, window, cx| {
-                ws.update(cx, |w, cx| w.cd_ssh_terminal(&ssh_id, &dir, window, cx));
-            }
-        })
+        .with_remote_terminal(
+            {
+                let ws = ws.clone();
+                move |host_id, dir, window, cx| {
+                    ws.update(cx, |w, cx| {
+                        w.open_ssh_terminal_in(&host_id, &dir, window, cx)
+                    })
+                }
+            },
+            {
+                let ws = ws.clone();
+                move |host_id, cx| ws.read(cx).connected_ssh_terminal(host_id, cx).is_some()
+            },
+        )
         .with_remote_session({
             let ws = ws.clone();
             move |host_id, cx| ws.read(cx).ssh_session_for_host(&host_id)

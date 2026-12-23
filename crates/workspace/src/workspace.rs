@@ -2517,41 +2517,58 @@ impl Workspace {
             .map_err(|error| error.to_string())
     }
 
-    /// Execute `command` in the active terminal (appends a newline). If no
-    /// terminal is focused, opens a new local tab in the active cwd and runs it
-    /// there. Used by `cd_ssh_terminal` to change the active remote directory.
-    pub(crate) fn run_in_active_terminal(
-        &mut self,
-        command: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let cmd = command.trim_end().to_string();
-        if cmd.is_empty() {
-            return;
-        }
-        if let Some(view) = self.active_pane_view(cx) {
-            let _ = view.read(cx).handle().write(format!("{cmd}\n").as_bytes());
-            self.focus_active(window, cx);
-        } else {
-            let cwd = self.terminal_spawn_cwd(cx);
-            self.run_snippet_local(cwd, cmd, window, cx);
-        }
+    /// The pane of a connected SSH terminal for `host_id`, if one is open.
+    pub fn connected_ssh_terminal(&self, host_id: &str, cx: &App) -> Option<PaneId> {
+        let store = self.ssh_connect.read(cx).store();
+        let store = store.read(cx);
+        self.panes
+            .ssh_links()
+            .filter(|link| link.host_id == host_id)
+            .find(|link| {
+                store
+                    .get(&link.ssh_id)
+                    .is_some_and(|entry| entry.state == ConnectionState::Connected)
+            })
+            .map(|link| link.pane_id)
     }
 
-    /// Explorer "Open terminal here" for a remote root: `cd` the active SSH
-    /// terminal into `dir`. Only when that terminal belongs to `ssh_id`.
-    pub fn cd_ssh_terminal(
+    /// Make a shell on `host_id` sit in `dir`: focus a connected SSH terminal
+    /// of that host and `cd` it, or open a new SSH tab that changes into `dir`
+    /// once connected.
+    pub fn open_ssh_terminal_in(
         &mut self,
-        ssh_id: &str,
+        host_id: &str,
         dir: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
-        if self.active_ssh_session_id(cx).as_deref() == Some(ssh_id) {
-            let quoted = labonair_explorer_host::shell_quote(std::path::Path::new(dir));
-            self.run_in_active_terminal(format!("cd {quoted}"), window, cx);
+    ) -> Result<(), String> {
+        if let Some(pane) = self.connected_ssh_terminal(host_id, cx) {
+            if self.focus_pane_tab(pane, window, cx) {
+                let quoted = labonair_explorer_host::shell_quote(std::path::Path::new(dir));
+                if let Some(terminal) = self.panes.terminal(pane) {
+                    terminal
+                        .view
+                        .read(cx)
+                        .handle()
+                        .write(format!("cd {quoted}\n").as_bytes())
+                        .map_err(|error| error.to_string())?;
+                }
+                return Ok(());
+            }
         }
+        let ssh_id = self
+            .connect_host(host_id.to_string(), window, cx)
+            .ok_or_else(|| "the SSH tab could not be opened".to_string())?;
+        self.queue_remote_cd(&ssh_id, dir, cx);
+        Ok(())
+    }
+
+    /// Change the shell of `ssh_id` into `dir` once it is connected.
+    pub(crate) fn queue_remote_cd(&mut self, ssh_id: &str, dir: &str, cx: &mut Context<Self>) {
+        let quoted = labonair_explorer_host::shell_quote(std::path::Path::new(dir));
+        self.ssh_connect.update(cx, |c, _| {
+            c.run_when_connected(ssh_id, format!("cd {quoted}"))
+        });
     }
 
     /// Open a new local terminal tab in `cwd` and run `command` in it —

@@ -1228,6 +1228,92 @@ mod tests {
         });
     }
 
+    fn queued_input(fixture: &Fixture, cx: &mut gpui::VisualTestContext) -> Vec<String> {
+        fixture.workspace.update(cx, |ws, cx| {
+            let ssh_id = ws.panes.ssh_links().next().unwrap().ssh_id.clone();
+            ws.ssh_connect
+                .update(cx, |connect, _| connect.take_queued_input(&ssh_id))
+        })
+    }
+
+    fn cd_line(dir: &str) -> String {
+        format!(
+            "cd {}\n",
+            labonair_explorer_host::shell_quote(std::path::Path::new(dir))
+        )
+    }
+
+    #[gpui::test]
+    fn tab_new_ssh_with_a_cwd_changes_into_it_once_connected(cx: &mut TestAppContext) {
+        let (fixture, cx) = Fixture::new(cx);
+        install(&fixture, cx, &["free"], &[]);
+        set_known_hosts(&fixture, cx, &["free"]);
+        run(
+            cx,
+            labonair_hosts::command_ids::NEW_SSH_TAB,
+            json!({"host": "free", "cwd": "/srv/it's here"}),
+            Actor::Automation,
+            CommandTarget::default(),
+        )
+        .unwrap();
+        assert_eq!(queued_input(&fixture, cx), [cd_line("/srv/it's here")]);
+    }
+
+    #[gpui::test]
+    fn tab_new_ssh_with_a_relative_cwd_is_bad_args(cx: &mut TestAppContext) {
+        let (fixture, cx) = Fixture::new(cx);
+        install(&fixture, cx, &["free"], &[]);
+        set_known_hosts(&fixture, cx, &["free"]);
+        let error = run(
+            cx,
+            labonair_hosts::command_ids::NEW_SSH_TAB,
+            json!({"host": "free", "cwd": "srv"}),
+            Actor::Automation,
+            CommandTarget::default(),
+        )
+        .unwrap_err();
+        assert_eq!(error.code, CommandErrorCode::BadArgs);
+        assert!(tabs(&fixture, cx).is_empty());
+    }
+
+    #[gpui::test]
+    fn open_ssh_terminal_in_without_a_connected_terminal_opens_a_tab(cx: &mut TestAppContext) {
+        let (fixture, cx) = Fixture::new(cx);
+        install(&fixture, cx, &["free"], &[]);
+        set_known_hosts(&fixture, cx, &["free"]);
+        fixture.workspace.update_in(cx, |ws, window, cx| {
+            assert!(ws.connected_ssh_terminal("free", cx).is_none());
+            ws.open_ssh_terminal_in("free", "/srv", window, cx).unwrap();
+        });
+        assert_eq!(queued_input(&fixture, cx), [cd_line("/srv")]);
+    }
+
+    #[gpui::test]
+    fn open_ssh_terminal_in_reuses_a_connected_terminal(cx: &mut TestAppContext) {
+        let (fixture, cx) = Fixture::new(cx);
+        install(&fixture, cx, &["free"], &[]);
+        set_known_hosts(&fixture, cx, &["free"]);
+        open_ssh(&fixture, cx, "free");
+        fixture.workspace.update_in(cx, |ws, window, cx| {
+            let ssh_id = ws.panes.ssh_links().next().unwrap().ssh_id.clone();
+            ws.ssh_connect.read(cx).store().update(cx, |store, cx| {
+                store.set_state(
+                    &ssh_id,
+                    crate::ssh_connection::ConnectionState::Connected,
+                    cx,
+                )
+            });
+            assert!(ws.connected_ssh_terminal("free", cx).is_some());
+            ws.open_ssh_terminal_in("free", "/srv", window, cx).unwrap();
+        });
+        assert_eq!(
+            fixture
+                .workspace
+                .read_with(cx, |ws, _| ws.panes.ssh_links().count()),
+            1
+        );
+    }
+
     #[gpui::test]
     fn tab_new_ssh_without_a_host_is_bad_args_for_automation(cx: &mut TestAppContext) {
         let (fixture, cx) = Fixture::new(cx);

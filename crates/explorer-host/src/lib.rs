@@ -30,7 +30,8 @@ type OpenFileFn = Rc<dyn Fn(String, bool, &mut Window, &mut App)>;
 type OpenTerminalFn = Rc<dyn Fn(String, &mut Window, &mut App)>;
 type OpenPreviewFn = Rc<dyn Fn(String, &mut Window, &mut App)>;
 type OpenRemoteFileFn = Rc<dyn Fn(String, String, &mut Window, &mut App)>;
-type RemoteTerminalFn = Rc<dyn Fn(String, String, &mut Window, &mut App)>;
+type RemoteTerminalFn = Rc<dyn Fn(String, String, &mut Window, &mut App) -> Result<(), String>>;
+type RemoteTerminalOpenFn = Rc<dyn Fn(&str, &App) -> bool>;
 type ActiveFilePathFn = Rc<dyn Fn(&App) -> Option<String>>;
 type FollowStateFn = Rc<dyn Fn(&App) -> bool>;
 type ToggleFollowFn = Rc<dyn Fn(&mut App)>;
@@ -135,7 +136,7 @@ pub struct ExplorerHost {
     active_file_path: ActiveFilePathFn,
     remote: Arc<dyn RemoteExplorerService>,
     open_remote_file: Option<OpenRemoteFileFn>,
-    open_remote_terminal: Option<RemoteTerminalFn>,
+    remote_terminal: Option<(RemoteTerminalFn, RemoteTerminalOpenFn)>,
     remote_session: Option<RemoteSessionFn>,
     follow: Option<(FollowStateFn, ToggleFollowFn)>,
 }
@@ -174,7 +175,7 @@ impl ExplorerHost {
             active_file_path: Rc::new(active_file_path),
             remote,
             open_remote_file: None,
-            open_remote_terminal: None,
+            remote_terminal: None,
             remote_session: None,
             follow: None,
         }
@@ -208,12 +209,15 @@ impl ExplorerHost {
         }
     }
 
-    /// Wire "open a terminal here" for a remote root: `(ssh id, remote dir)`.
-    pub fn with_open_remote_terminal(
+    /// Wire "open a terminal here" for a remote root: `open(host id, remote
+    /// dir)` and `is_open(host id)`, whether a connected terminal of that host
+    /// exists (the action then reveals it instead of opening a new one).
+    pub fn with_remote_terminal(
         mut self,
-        open: impl Fn(String, String, &mut Window, &mut App) + 'static,
+        open: impl Fn(String, String, &mut Window, &mut App) -> Result<(), String> + 'static,
+        is_open: impl Fn(&str, &App) -> bool + 'static,
     ) -> Self {
-        self.open_remote_terminal = Some(Rc::new(open));
+        self.remote_terminal = Some((Rc::new(open), Rc::new(is_open)));
         self
     }
 
@@ -231,21 +235,24 @@ impl ExplorerHost {
             .and_then(|resolve| resolve(host_id.to_string(), cx))
     }
 
-    /// Returns `false` when the host has no remote-terminal wiring.
+    /// Whether a connected terminal of `host_id` already exists.
+    pub fn has_remote_terminal(&self, host_id: &str, cx: &App) -> bool {
+        self.remote_terminal
+            .as_ref()
+            .is_some_and(|(_, is_open)| is_open(host_id, cx))
+    }
+
+    /// Put a shell of `host_id` into `dir`. `None` when the host has no
+    /// remote-terminal wiring.
     pub fn open_remote_terminal(
         &self,
-        ssh_id: String,
+        host_id: String,
         dir: String,
         window: &mut Window,
         cx: &mut App,
-    ) -> bool {
-        match &self.open_remote_terminal {
-            Some(open) => {
-                open(ssh_id, dir, window, cx);
-                true
-            }
-            None => false,
-        }
+    ) -> Option<Result<(), String>> {
+        let (open, _) = self.remote_terminal.as_ref()?;
+        Some(open(host_id, dir, window, cx))
     }
 
     /// Wire the per-pane "follow the pane's cwd" switch shown in the toolbar.
