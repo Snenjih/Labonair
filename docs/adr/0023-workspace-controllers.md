@@ -25,6 +25,7 @@ Accepted
    - `construct`: `Workspace::new` as named steps (store observers, sync tasks, SSH surfaces, name inputs, editor runtime, startup restore).
    - `render`: window content, docks, empty and server-stopped surfaces, overlay layer, escape handling of prompts.
    - `space_transitions`: retargeting the active Space, switching and creating Spaces, the folder-picker requests.
+   - `search_control`: which surface the search overlay drives, and the buffer, scrollback and project search operations forwarded to it.
 10. `scripts/lint-repo.py` (`SIZE_BASELINE`) holds `workspace.rs` at its current length; the entry is lowered with every extraction.
 
 ## Consequences
