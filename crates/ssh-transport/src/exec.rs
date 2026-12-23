@@ -41,11 +41,44 @@ pub async fn exec_collect(
     command: String,
     stdin: Option<&[u8]>,
 ) -> Result<labonair_ssh::SshExecOutput, String> {
-    let mut channel = session
-        .handle
+    exec_on(&session.handle, command, stdin).await
+}
+
+/// Closes its channel when dropped before the exec finished: russh does not
+/// close a plain `Channel` on drop, so a cancelled exec would leave the remote
+/// command running on the long-lived session.
+struct CloseOnDrop {
+    channel: Option<russh::Channel<russh::client::Msg>>,
+    finished: bool,
+}
+
+impl Drop for CloseOnDrop {
+    fn drop(&mut self) {
+        let Some(channel) = self.channel.take().filter(|_| !self.finished) else {
+            return;
+        };
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            runtime.spawn(async move {
+                let _ = channel.close().await;
+            });
+        }
+    }
+}
+
+async fn exec_on<H: russh::client::Handler>(
+    handle: &russh::client::Handle<H>,
+    command: String,
+    stdin: Option<&[u8]>,
+) -> Result<labonair_ssh::SshExecOutput, String> {
+    let channel = handle
         .channel_open_session()
         .await
         .map_err(|e| e.to_string())?;
+    let mut guard = CloseOnDrop {
+        channel: Some(channel),
+        finished: false,
+    };
+    let channel = guard.channel.as_mut().ok_or("exec channel missing")?;
     channel
         .exec(true, command)
         .await
@@ -62,6 +95,7 @@ pub async fn exec_collect(
     while let Some(msg) = channel.wait().await {
         collector.push(msg);
     }
+    guard.finished = true;
     Ok(collector.0)
 }
 
@@ -168,5 +202,105 @@ mod tests {
         assert!(remove_if_current(&mut map, "s", &fresh));
         assert!(map.is_empty());
         assert!(!remove_if_current(&mut map, "s", &fresh));
+    }
+
+    const KEY: &str = "-----BEGIN OPENSSH PRIVATE KEY-----
+b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZW
+QyNTUxOQAAACDbhcyamaOujP62H7gMPhlYvLGCfCK1XBik1q6gE2GniwAAAIiQPpnakD6Z
+2gAAAAtzc2gtZWQyNTUxOQAAACDbhcyamaOujP62H7gMPhlYvLGCfCK1XBik1q6gE2Gniw
+AAAED7po+PGsCIyGPQWCHROWB9g1kCU2QuapYNlZnUyvOqMduFzJqZo66M/rYfuAw+GVi8
+sYJ8IrVcGKTWrqATYaeLAAAAAAECAwQF
+-----END OPENSSH PRIVATE KEY-----
+";
+
+    /// Server whose exec requests never finish; reports channel teardown.
+    struct HangingServer {
+        closed: tokio::sync::mpsc::UnboundedSender<&'static str>,
+    }
+
+    impl russh::server::Handler for HangingServer {
+        type Error = russh::Error;
+
+        async fn auth_none(&mut self, _user: &str) -> Result<russh::server::Auth, Self::Error> {
+            Ok(russh::server::Auth::Accept)
+        }
+
+        async fn channel_open_session(
+            &mut self,
+            _channel: russh::Channel<russh::server::Msg>,
+            reply: russh::server::ChannelOpenHandle,
+            _session: &mut russh::server::Session,
+        ) -> Result<(), Self::Error> {
+            reply.accept().await;
+            Ok(())
+        }
+
+        async fn channel_eof(
+            &mut self,
+            _channel: russh::ChannelId,
+            _session: &mut russh::server::Session,
+        ) -> Result<(), Self::Error> {
+            let _ = self.closed.send("eof");
+            Ok(())
+        }
+
+        async fn channel_close(
+            &mut self,
+            _channel: russh::ChannelId,
+            _session: &mut russh::server::Session,
+        ) -> Result<(), Self::Error> {
+            let _ = self.closed.send("close");
+            Ok(())
+        }
+    }
+
+    struct Client;
+
+    impl russh::client::Handler for Client {
+        type Error = russh::Error;
+
+        async fn check_server_key(
+            &mut self,
+            _key: &russh::keys::PublicKeyOrCertificate,
+        ) -> Result<bool, Self::Error> {
+            Ok(true)
+        }
+    }
+
+    #[tokio::test]
+    async fn dropped_exec_closes_its_channel_and_keeps_the_session() {
+        let (client_io, server_io) = tokio::io::duplex(64 * 1024);
+        let (closed_tx, mut closed_rx) = tokio::sync::mpsc::unbounded_channel();
+        let config = Arc::new(russh::server::Config {
+            keys: vec![russh::keys::PrivateKey::from_openssh(KEY).expect("test key")],
+            ..Default::default()
+        });
+        let (server, client) = tokio::join!(
+            russh::server::run_stream(config, server_io, HangingServer { closed: closed_tx }),
+            russh::client::connect_stream(
+                Arc::new(russh::client::Config::default()),
+                client_io,
+                Client,
+            ),
+        );
+        tokio::spawn(server.expect("server handshake"));
+        let mut handle = client.expect("client handshake");
+        assert!(handle.authenticate_none("u").await.expect("auth").success());
+
+        let cancelled = tokio::time::timeout(
+            std::time::Duration::from_millis(300),
+            exec_on(&handle, "sleep 1000".into(), None),
+        )
+        .await;
+        assert!(cancelled.is_err(), "exec must still be pending");
+
+        let teardown = tokio::time::timeout(std::time::Duration::from_secs(2), closed_rx.recv())
+            .await
+            .expect("server saw no channel teardown after the exec future was dropped");
+        assert!(teardown.is_some());
+        assert!(
+            !handle.is_closed(),
+            "dropping one exec must keep the session"
+        );
     }
 }
