@@ -29,6 +29,7 @@ mod active_location;
 pub(crate) mod agent_integration;
 pub mod bell;
 mod close_commands;
+mod closing;
 pub mod command_args;
 mod command_exec;
 pub mod command_ids;
@@ -143,7 +144,7 @@ pub mod theme {
 
 use crate::cwd_breadcrumb::ActiveLocation;
 use crate::pane_kind::PaneKind;
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -487,14 +488,6 @@ pub enum QuitKind {
     Restart,
 }
 
-#[derive(Clone)]
-struct ClosedTab {
-    kind: PaneKind,
-    data: TabData,
-    custom_title: Option<String>,
-    pinned: bool,
-}
-
 /// The tabbed, split-pane workspace shell.
 pub struct Workspace {
     daemon_services: DaemonServices,
@@ -502,7 +495,7 @@ pub struct Workspace {
     pub(crate) registry: Arc<TerminalRegistry>,
     automation_events: labonair_automation_core::EventHub,
     pub(crate) tabs: Entity<TabStore>,
-    closed_tabs: VecDeque<ClosedTab>,
+    pub(crate) closing: crate::closing::Closing,
     /// Named, switchable groups of tabs. Exactly one is
     /// visible in the tab strip at a time; the others' tabs are simply not
     /// the ones `TabStore` currently reports — their sessions/views stay
@@ -582,11 +575,6 @@ pub struct Workspace {
     pub(crate) pending_sftp: Vec<String>,
     /// File-open requests queued by SFTP views, drained in `render`.
     pub(crate) pending_open: Vec<PendingOpen>,
-    /// Closes waiting for an answer. The front one owns the open close
-    /// dialog; the others follow in order.
-    pub(crate) pending_close: VecDeque<crate::close_commands::PendingClose>,
-    /// The open quit confirmation (`None` = not asking).
-    pending_quit: Option<QuitKind>,
     /// A terminal host command waiting for the user's confirmation.
     pub(crate) pending_host_confirmation: Option<host_sessions::PendingHostConfirmation>,
     /// Open tab context menu: `(tab id, anchor position)`.
@@ -1268,20 +1256,20 @@ impl Workspace {
         if !sessions_end && self.unsent_remote_edits(cx).is_empty() {
             return false;
         }
-        self.pending_quit = Some(kind);
+        self.closing.ask_quit(kind);
         window.focus(&self.focus_handle);
         cx.notify();
         true
     }
 
     fn cancel_quit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.pending_quit = None;
+        self.closing.cancel_quit();
         self.focus_active(window, cx);
         cx.notify();
     }
 
     fn confirm_quit(&mut self, cx: &mut Context<Self>) {
-        if let Some(kind) = self.pending_quit.take() {
+        if let Some(kind) = self.closing.take_quit() {
             cx.emit(WorkspaceEvent::QuitConfirmed(kind));
         }
         cx.notify();
@@ -1304,18 +1292,17 @@ impl Workspace {
     }
 
     pub(crate) fn do_close(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
-        let waited = self.forget_pending_close(crate::close_commands::CloseTarget::Tab(id));
+        let waited = self
+            .closing
+            .resolve(crate::close_commands::CloseTarget::Tab(id));
         if let Some(tab) = self.tabs.read(cx).get(id) {
             if matches!(tab.kind, PaneKind::Editor | PaneKind::Terminal) {
-                self.closed_tabs.push_back(ClosedTab {
+                self.closing.remember_closed(crate::closing::ClosedTab {
                     kind: tab.kind,
                     data: tab.data.clone(),
                     custom_title: tab.custom_title.clone(),
                     pinned: tab.pinned,
                 });
-                while self.closed_tabs.len() > 20 {
-                    self.closed_tabs.pop_front();
-                }
             }
         }
         self.close_tab_now(id, window, cx);

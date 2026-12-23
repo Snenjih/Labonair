@@ -630,8 +630,8 @@ impl Workspace {
 
     fn reopen_last_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) -> CommandResult {
         let closed = self
-            .closed_tabs
-            .back()
+            .closing
+            .last_closed()
             .cloned()
             .ok_or_else(|| CommandError::no_target("no recently closed tab"))?;
         let reopened = match closed.kind {
@@ -663,7 +663,7 @@ impl Workspace {
         if closed.pinned {
             self.set_tab_pinned(reopened, true, cx);
         }
-        self.closed_tabs.pop_back();
+        self.closing.forget_last_closed();
         Ok(self.tab_result(reopened, cx))
     }
 

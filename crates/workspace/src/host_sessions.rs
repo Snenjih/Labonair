@@ -520,10 +520,7 @@ impl Workspace {
         pending: PendingHostConfirmation,
         cx: &mut Context<Self>,
     ) -> CommandResult {
-        if self.pending_host_confirmation.is_some()
-            || self.pending_quit.is_some()
-            || !self.pending_close.is_empty()
-        {
+        if self.pending_host_confirmation.is_some() || self.closing.is_asking() {
             return Err(CommandError::unavailable(
                 "another confirmation is already waiting for an answer",
             ));

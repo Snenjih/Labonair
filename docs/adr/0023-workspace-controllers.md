@@ -18,7 +18,8 @@ Accepted
 6. **StatusItems controller.** `status_items_state::StatusItems` owns the status-bar item registry and its persisted placements (`hidden`, `reload_placements`, `set_placement`, `show`); `set_panel_toggle_visible` is the single write path for panel-toggle visibility. Both bump `StatusBarLayoutTick` after the write lands.
 7. **SpacesUi controller.** `spaces_state::SpacesUi` owns the interaction state shared by the Spaces popover and the Tabs sidebar: the picker and actions-menu surfaces and their focus handles, collapsed spaces, the inline rename target, the new-space search field, the Recent Projects MRU (`record_recent`, `filtered_recent`) and the Space removal awaiting confirmation. The Space catalog stays in `SpaceStore`.
 8. **SharedState controller.** `shared_state::SharedState` holds this window's reconciliation state with the session server's Workspace API (held-Space base, `SharedSync`, per-tab pane sync, saved-tab reads, bootstrap/join/transition flags) the pane intents awaiting the server's push (`pane_focus_after_push`, `awaited_pane_splits`, `resize_pending`) and the background-host session lists of the restore pass. Behavior stays in `shared_workspace`.
-9. **Behavior modules.** Behavior that coordinates several controllers and Workspace's panes and tabs stays in `impl Workspace` blocks, one module per responsibility, so no controller needs a handle on `Workspace`. Behavior modules own no state: for example the `editors` map is read by many modules by tab id, so it stays a `Workspace` field. Controllers (rules 5-8) and behavior modules are two distinct patterns. The modules:
+9. **Closing controller.** `closing::Closing` owns the closes waiting for the close dialog (`queue`, `prompt`, `resolve`, `cancel_all`), the open quit confirmation and the recently closed tabs offered for reopening. Behavior that closes panes and tabs stays in `close_commands` and `tab_commands`.
+10. **Behavior modules.** Behavior that coordinates several controllers and Workspace's panes and tabs stays in `impl Workspace` blocks, one module per responsibility, so no controller needs a handle on `Workspace`. Behavior modules own no state: for example the `editors` map is read by many modules by tab id, so it stays a `Workspace` field. Controllers (rules 5-8) and behavior modules are two distinct patterns. The modules:
    - `sftp_remote`: SFTP events, remote-file opening and the editor tabs on remote-edit copies.
    - `ssh_attach`: SSH connection events, connecting a host, attaching and reconnecting SSH terminal panes.
    - `editor_views`: opening files and document links, building and watching `EditorView`s, editor Git review actions, unsaved markers.
@@ -28,7 +29,7 @@ Accepted
    - `search_control`: which surface the search overlay drives, and the buffer, scrollback and project search operations forwarded to it.
    - `terminal_sessions`: opening terminal tabs, spawning and adopting sessions, terminal views, respawning panes, snippets.
    - `active_location`: the active pane's location, cwd and anchor, and the filesystem, Git and Explorer roots derived from them.
-10. `workspace.rs` stays under the repo-wide file size limit enforced by `scripts/lint-repo.py`; new behavior goes into the owning controller or behavior module.
+11. `workspace.rs` stays under the repo-wide file size limit enforced by `scripts/lint-repo.py`; new behavior goes into the owning controller or behavior module.
 
 ## Consequences
 

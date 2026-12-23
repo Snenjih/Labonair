@@ -86,7 +86,7 @@ impl Workspace {
             window_active: window.is_window_active(),
             overlay_open: popup_open
                 || self.close_prompt().is_some()
-                || self.pending_quit.is_some()
+                || self.closing.quit_pending()
                 || self.ssh_connect.read(cx).has_prompt()
                 || self.rename_tab.is_some()
                 || self.spaces_ui.rename.is_some()

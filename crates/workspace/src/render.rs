@@ -379,8 +379,8 @@ impl Render for Workspace {
             .close_prompt()
             .map(|target| self.render_confirm(target, cx).into_any_element());
         let quit_confirm = self
-            .pending_quit
-            .is_some()
+            .closing
+            .quit_pending()
             .then(|| self.render_quit_confirm(cx).into_any_element());
         let host_confirm = self.render_host_confirmation(cx);
         let space_removal = self.render_space_removal(cx);
@@ -497,7 +497,7 @@ impl Render for Workspace {
 impl Workspace {
     fn on_key_down(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let ks = &ev.keystroke;
-        if self.pending_quit.is_some() && ks.key == "escape" {
+        if self.closing.quit_pending() && ks.key == "escape" {
             self.cancel_quit(window, cx);
             cx.stop_propagation();
         } else if self.spaces_ui.pending_removal.is_some() && ks.key == "escape" {

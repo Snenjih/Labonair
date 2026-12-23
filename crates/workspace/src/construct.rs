@@ -105,7 +105,7 @@ impl Workspace {
             spaces,
             server_workspace,
             shared: crate::shared_state::SharedState::default(),
-            closed_tabs: VecDeque::new(),
+            closing: crate::closing::Closing::default(),
             attaching_sessions: Default::default(),
             spaces_ui: crate::spaces_state::SpacesUi::new(
                 recent_projects::load(&data_dir),
@@ -150,8 +150,6 @@ impl Workspace {
             remote_edits,
             pending_sftp: Vec::new(),
             pending_open: Vec::new(),
-            pending_close: VecDeque::new(),
-            pending_quit: None,
             pending_host_confirmation: None,
             context_menu: MenuSlot::new(),
             new_tab_menu: MenuSlot::new(),

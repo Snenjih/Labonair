@@ -393,7 +393,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let waited = self.forget_pending_close(crate::close_commands::CloseTarget::Pane(pane));
+        let waited = self
+            .closing
+            .resolve(crate::close_commands::CloseTarget::Pane(pane));
         self.close_pane_now(pane, window, cx);
         if waited {
             self.advance_pending_close(window, cx);

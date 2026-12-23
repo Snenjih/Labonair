@@ -745,7 +745,8 @@ impl Workspace {
         self.layouts.remove(&tab);
         self.pane_icon_recency.remove(&tab);
         self.zoom.clear(tab);
-        self.forget_pending_close(crate::close_commands::CloseTarget::Tab(tab));
+        self.closing
+            .resolve(crate::close_commands::CloseTarget::Tab(tab));
         if self.rename_tab == Some(tab) {
             self.rename_tab = None;
         }
