@@ -35,8 +35,16 @@ impl Workspace {
         match request.mode {
             HostOpenMode::Ssh => {
                 let ssh_id = self
-                    .connect_host_with(request.host_id, request.route_override, window, cx)
+                    .connect_host_with(
+                        request.host_id.clone(),
+                        request.route_override.clone(),
+                        window,
+                        cx,
+                    )
                     .ok_or_else(|| CommandError::failed("the SSH tab could not be opened"))?;
+                if let Some(dir) = &request.cwd {
+                    self.queue_remote_cd(&ssh_id, dir, cx);
+                }
                 let (tab, pane) = self
                     .panes
                     .ssh_by_id(&ssh_id)

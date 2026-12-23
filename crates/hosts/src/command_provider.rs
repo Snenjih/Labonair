@@ -154,6 +154,11 @@ pub fn delete_credential_descriptor() -> CommandDescriptor {
 pub fn new_ssh_descriptor() -> CommandDescriptor {
     CommandDescriptor::new(command_ids::NEW_SSH_TAB, "New SSH Tab", "Connections")
         .with_arg(host_arg())
+        .with_arg(ArgSpec::optional(
+            "cwd",
+            ArgKind::String,
+            "Absolute remote directory the shell changes into once connected",
+        ))
         .with_search_terms(&["connect ssh", "remote terminal"])
         .with_icon(CommandIcon::Terminal)
         .without_palette_row()
