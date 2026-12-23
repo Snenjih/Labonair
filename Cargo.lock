@@ -4051,7 +4051,6 @@ dependencies = [
  "labonair-git",
  "labonair-ssh-transport",
  "labonair-util",
- "russh",
  "serde_json",
  "tokio",
 ]
@@ -4766,7 +4765,6 @@ dependencies = [
  "labonair-transfers",
  "labonair-util",
  "md5",
- "russh",
  "russh-sftp",
  "serde_json",
  "tokio",
