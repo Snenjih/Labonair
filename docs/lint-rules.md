@@ -47,11 +47,7 @@ Each rule exists because the problem happened once. When a fix introduces a new 
 | R28 | Shell quoting reimplemented outside `labonair_util::shell`, with always-quote and quote-when-needed variants drifting apart |
 | R29 | `crates/settings` referencing `labonair-commands`, which would make the value service register commands for features it does not own |
 | R30 | Feature logic accumulating in `crates/app/src` (composition root; total line cap that only shrinks) |
-<<<<<<< Updated upstream
-
-=======
 | R31 | Crates reading `labonair_settings::` directly more and more (per-crate reference baseline that only shrinks; crates outside the baseline have none) |
->>>>>>> Stashed changes
 
 `scripts/lint-repo.py --self-test` (in `scripts/check.sh`) feeds every pattern rule a bad sample, so a broken pattern cannot pass silently. A new rule needs samples there.
 
