@@ -194,8 +194,8 @@ fn dock_layout_saves_the_last_change_and_flushes_on_quit(cx: &mut TestAppContext
     let saved = || crate::layout::load_from(&path).map(|s| s.primary_position());
     let change = |cx: &mut gpui::VisualTestContext, position| {
         fixture.workspace.update(cx, |ws, cx| {
-            ws.primary_dock_position = position;
-            ws.persist_docks(cx);
+            ws.docks.set_primary(position);
+            ws.docks.persist(cx);
         });
     };
 

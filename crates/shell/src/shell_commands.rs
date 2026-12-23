@@ -93,14 +93,17 @@ fn register_debug(
                     descriptor,
                     Rc::new(move |_, cx| {
                         workspace.update(cx, |workspace, cx| {
-                            let position = workspace.primary_dock();
-                            let Some(name) =
-                                workspace.dock(position).active_name().map(str::to_owned)
+                            let position = workspace.docks.primary();
+                            let Some(name) = workspace
+                                .docks
+                                .dock(position)
+                                .active_name()
+                                .map(str::to_owned)
                             else {
                                 return;
                             };
-                            if workspace.move_panel(&name, position.next(), cx) {
-                                workspace.persist_docks(cx);
+                            if workspace.docks.move_panel(&name, position.next(), cx) {
+                                workspace.docks.persist(cx);
                             }
                         });
                         Task::ready(Ok(Value::Null))
@@ -114,10 +117,10 @@ fn register_debug(
                     descriptor,
                     Rc::new(move |_, cx| {
                         workspace.update(cx, |workspace, cx| {
-                            let position = workspace.primary_dock();
-                            let zoomed = workspace.dock(position).is_zoomed();
-                            workspace.dock_mut(position).set_zoomed(!zoomed);
-                            workspace.persist_docks(cx);
+                            let position = workspace.docks.primary();
+                            let zoomed = workspace.docks.dock(position).is_zoomed();
+                            workspace.docks.dock_mut(position).set_zoomed(!zoomed);
+                            workspace.docks.persist(cx);
                             cx.notify();
                         });
                         Task::ready(Ok(Value::Null))

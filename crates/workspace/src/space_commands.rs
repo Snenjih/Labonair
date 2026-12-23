@@ -245,7 +245,7 @@ pub(crate) fn register_commands(
     commands.register(
         labonair_git::command_provider::focus_source_control_descriptor(),
         workspace_handler(workspace, |workspace, _, cx| {
-            workspace.open_panel("source-control", cx);
+            workspace.docks.open_panel("source-control", cx);
             Ok(Value::Null)
         }),
     )

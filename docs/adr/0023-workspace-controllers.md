@@ -1,0 +1,23 @@
+# ADR 0023: Workspace composes owned controllers
+
+## Status
+
+Accepted
+
+## Context
+
+`Workspace` (`crates/workspace/src/workspace.rs`) had grown to over 6000 lines and more than 110 fields: docks, Spaces, SSH attach, SFTP events, remote edits and editor views were all fields and methods of one type, so every change touched one file and every method could reach all state.
+
+## Decision
+
+1. **One responsibility, one controller.** `Workspace` is the composition and render root of the window. A responsibility that owns state and behavior of its own is a controller struct in its own module; `Workspace` holds it in one field and keeps no copy of its state.
+2. **Controllers are plain structs owned by `Workspace`.** Operations that need the window (notify, spawn, emit) take `&mut Context<Workspace>`; they read other `Workspace` state only through arguments, never through a stored back-pointer.
+3. **Callers address the controller.** Call sites use `workspace.docks.…`; `Workspace` has no forwarding method for an operation a controller owns.
+4. **Cross-controller reactions** go through the typed `WorkspaceEvent`s or an explicit argument, not through shared fields.
+5. **Docks controller.** `docks::Docks` owns the three `Dock`s, the `PanelRegistry`, the primary edge, the Tabs sidebar panel handle, the open/close reveal state and the debounced layout persistence (`layout`).
+6. `scripts/lint-repo.py` (`SIZE_BASELINE`) holds `workspace.rs` at its current length; the entry is lowered with every extraction.
+
+## Consequences
+
+- A change to docks no longer touches `workspace.rs`; the file shrinks with each controller.
+- Controller methods that spawn tasks are typed to `Context<Workspace>`, so a controller cannot be used without a `Workspace`; this is accepted until a second host exists.

@@ -67,7 +67,7 @@ impl Workspace {
                 self.pane_view_focus(p, cx)
                     .is_some_and(|handle| handle.is_focused(window))
             })
-            || self.docks().iter().any(|dock| {
+            || self.docks.all().iter().any(|dock| {
                 dock.active_panel()
                     .is_some_and(|panel| panel.focus_handle(cx).is_focused(window))
             });

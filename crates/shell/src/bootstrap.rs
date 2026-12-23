@@ -809,8 +809,9 @@ pub(crate) fn bootstrap(
         window,
         |this, _, event: &ExplorerEvent, _window, cx| match event {
             ExplorerEvent::OpenDestination => {
-                this.workspace
-                    .update(cx, |workspace, cx| workspace.open_panel("explorer", cx));
+                this.workspace.update(cx, |workspace, cx| {
+                    workspace.docks.open_panel("explorer", cx)
+                });
             }
         },
     )
@@ -907,7 +908,7 @@ pub(crate) fn bootstrap(
         labonair_workspace::tabs_panel::tabs_panel_registration(&tabs_panel, cx),
     ];
     workspace.update(cx, |workspace, _cx| {
-        let registry = workspace.panel_registry_mut();
+        let registry = workspace.docks.registry_mut();
         for contribution in panel_contributions {
             registry.register(contribution);
         }
@@ -916,10 +917,10 @@ pub(crate) fn bootstrap(
     // Build the three docks from the workspace-owned layout file.
     let layout = labonair_workspace::layout::load();
     workspace.update(cx, |w, cx| {
-        w.set_primary_dock(layout.primary_position());
-        w.init_docks(&layout.docks_json(), window, cx);
+        w.docks.set_primary(layout.primary_position());
+        w.docks.init(&layout.docks_json(), window, cx);
         // Place / remove the Tabs panel to match `tabsLocation`.
-        w.sync_tabs_in_sidebar(cx);
+        w.docks.sync_tabs_in_sidebar(cx);
     });
 
     // Keep the Tabs panel's dock membership in sync when `tabsLocation`
@@ -935,7 +936,7 @@ pub(crate) fn bootstrap(
         sync_control_server(&composition, &tokio, control_command_tx.clone(), cx);
         cx.observe_global::<labonair_settings::SettingsStore>(move |_, cx| {
             workspace_for_settings.update(cx, |w, cx| {
-                w.sync_tabs_in_sidebar(cx);
+                w.docks.sync_tabs_in_sidebar(cx);
                 w.reapply_terminal_settings(cx);
                 cx.notify();
             });

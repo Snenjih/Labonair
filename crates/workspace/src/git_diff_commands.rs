@@ -289,7 +289,7 @@ impl Workspace {
                     });
                     view.set_on_commit(move |_window, cx| {
                         workspace
-                            .update(cx, |ws, cx| ws.open_panel("source-control", cx))
+                            .update(cx, |ws, cx| ws.docks.open_panel("source-control", cx))
                             .ok();
                     });
                 });

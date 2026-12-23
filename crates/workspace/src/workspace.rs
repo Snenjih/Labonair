@@ -40,6 +40,7 @@ pub mod cwd_status_item;
 pub mod dock;
 pub mod dock_reveal;
 pub mod dock_status_item;
+pub mod docks;
 mod editor_commands;
 pub mod editor_git_bridge;
 pub mod file_finder;
@@ -861,28 +862,11 @@ pub struct Workspace {
     project_diff_target: Option<crate::git_diff_commands::GitCommandTarget>,
     /// File marked by "Select for Compare" (absolute path).
     diff_compare_mark: Option<String>,
-    /// Panel-type registry — populated once by
-    /// the shell. The shell's dock rendering
-    /// and status-bar toggles read it instead of a hard-coded `enum`.
-    pub(crate) panel_registry: labonair_panel::PanelRegistry,
     /// Status-bar item registry — populated once by
     /// `labonair_shell::register_builtin_status_items`. The `StatusBar`
     /// component reads it instead of a hard-coded `render_bar_item` match.
     pub(crate) status_item_registry: labonair_panel::StatusItemRegistry,
-    /// Pending trailing write of [`Workspace::persist_docks`].
-    pub(crate) dock_save: Option<gpui::Task<()>>,
-    /// Primary dock edge used when a panel has no current membership.
-    pub(crate) primary_dock_position: labonair_panel::DockPosition,
-    /// The three edge docks. Empty at construction; populated by
-    /// [`Workspace::init_docks`] once the shell has registered the builtin
-    /// panels.
-    pub(crate) left_dock: crate::dock::Dock,
-    pub(crate) right_dock: crate::dock::Dock,
-    pub(crate) bottom_dock: crate::dock::Dock,
-    /// Handle to the Tabs sidebar panel, kept so [`Workspace::sync_tabs_in_sidebar`]
-    /// can add it back to a dock at runtime when `tabsLocation` flips to
-    /// `"sidebar"`. Set once by [`Workspace::init_docks`].
-    pub(crate) tabs_panel: Option<labonair_panel::AnyPanelHandle>,
+    pub docks: crate::docks::Docks,
     /// Global menu and window-drag behavior lent by the composition root for
     /// no-titlebar layouts (ADR 0002).
     pub(crate) window_chrome: Option<crate::window_corner::WindowChrome>,
@@ -912,8 +896,6 @@ pub struct Workspace {
     pub(crate) new_tab_menu: MenuSlot<gpui::Point<gpui::Pixels>>,
     /// Strip scroll handles and the tab drag-over marker.
     pub(crate) tab_strip: crate::tab_strip::TabStripState,
-    /// Open/close reveal state of the left, right and bottom docks.
-    pub(crate) dock_reveal: [crate::dock_reveal::DockReveal; 3],
     /// Open/move/close transition state of each tab's panes.
     pub(crate) pane_motion: HashMap<u64, crate::pane_motion::PaneMotion>,
     /// Which of the new-tab dropdown's `SSH ▸` / `SFTP ▸` submenus is open.
@@ -1278,15 +1260,9 @@ impl Workspace {
             port_forwards,
             ssh_connect,
             project_search: ProjectSearch::new(search_tokio),
-            panel_registry: labonair_panel::PanelRegistry::new(),
             status_item_registry: labonair_panel::StatusItemRegistry::new(),
             context: context::WorkspaceContext::standalone(),
-            dock_save: None,
-            primary_dock_position: labonair_panel::DockPosition::Left,
-            left_dock: crate::dock::Dock::new(labonair_panel::DockPosition::Left),
-            right_dock: crate::dock::Dock::new(labonair_panel::DockPosition::Right),
-            bottom_dock: crate::dock::Dock::new(labonair_panel::DockPosition::Bottom),
-            tabs_panel: None,
+            docks: crate::docks::Docks::new(),
             window_chrome: None,
             pane_registry: Default::default(),
             corner: None,
@@ -1303,7 +1279,6 @@ impl Workspace {
             context_menu: MenuSlot::new(),
             new_tab_menu: MenuSlot::new(),
             tab_strip: Default::default(),
-            dock_reveal: Default::default(),
             pane_motion: Default::default(),
             new_tab_submenu: None,
             rename_tab: None,
@@ -1335,7 +1310,7 @@ impl Workspace {
             last_project_settings_rejection_signature: None,
         };
         cx.on_app_quit(|this, cx| {
-            this.flush_docks(cx);
+            this.docks.flush(cx);
             let servers = this.language_servers.shutdown_all();
             async move {
                 let _ = servers.await;
@@ -3928,19 +3903,6 @@ impl Workspace {
         view
     }
 
-    /// The app's [`PanelRegistry`](labonair_panel::PanelRegistry). Populated
-    /// once by the shell right after the
-    /// `Workspace` is constructed; read by the shell's dock rendering and
-    /// status-bar toggles so adding a panel never touches a `match`.
-    pub(crate) fn panel_registry(&self) -> &labonair_panel::PanelRegistry {
-        &self.panel_registry
-    }
-
-    /// Mutable access, for the one-time builtin-panel registration in the shell.
-    pub fn panel_registry_mut(&mut self) -> &mut labonair_panel::PanelRegistry {
-        &mut self.panel_registry
-    }
-
     /// The app's [`StatusItemRegistry`](labonair_panel::StatusItemRegistry).
     /// Populated once by `labonair_shell::register_builtin_status_items`; read
     /// by the [`StatusBar`](crate::status_bar::StatusBar) component.
@@ -4046,237 +4008,6 @@ impl Workspace {
             });
         })
         .detach();
-    }
-
-    /// Set the primary edge restored from the workspace-owned layout file.
-    pub fn set_primary_dock(&mut self, position: labonair_panel::DockPosition) {
-        self.primary_dock_position = position;
-    }
-
-    /// The primary edge restored from workspace layout state.
-    pub fn primary_dock(&self) -> labonair_panel::DockPosition {
-        self.primary_dock_position
-    }
-
-    /// Which dock hosts `name` — live membership, falling back to the primary
-    /// edge when the panel is somehow unregistered.
-    pub(crate) fn dock_for_panel(&self, name: &str) -> labonair_panel::DockPosition {
-        self.dock_of_panel(name)
-            .unwrap_or_else(|| self.primary_dock())
-    }
-
-    pub(crate) fn set_dock_visible(&mut self, name: &str, visible: bool, cx: &mut Context<Self>) {
-        let Some(position) = self.dock_of_panel(name) else {
-            return;
-        };
-        let dock = self.dock_mut(position);
-        if visible {
-            dock.activate_panel(name);
-            dock.set_open(true);
-        } else if dock.active_name() == Some(name) {
-            dock.set_open(false);
-        }
-        self.persist_docks(cx);
-        cx.notify();
-    }
-
-    /// "show me X" — never closes the dock (palette / menu intent).
-    pub fn open_panel(&mut self, name: &str, cx: &mut Context<Self>) {
-        let pos = self.dock_for_panel(name);
-        {
-            let dock = self.dock_mut(pos);
-            dock.activate_panel(name);
-            dock.set_open(true);
-        }
-        self.persist_docks(cx);
-        cx.notify();
-    }
-
-    /// Reconcile the Tabs sidebar panel's dock membership with the
-    /// `tabsLocation` setting. When it is `"sidebar"` the panel is added to the
-    /// primary dock (activated + opened); otherwise it is removed from every
-    /// dock. A no-op when membership already matches the setting, so it is
-    /// cheap to call from the `SettingsStore` observer on every change.
-    pub fn sync_tabs_in_sidebar(&mut self, cx: &mut Context<Self>) {
-        let want = labonair_settings::ThemeSettings::try_get(cx)
-            .map(|s| s.tabs_location() == "sidebar")
-            .unwrap_or(false);
-        let present = self.dock_of_panel("tabs").is_some();
-        if want == present {
-            return;
-        }
-
-        if want {
-            let Some(handle) = self.tabs_panel.clone() else {
-                return;
-            };
-            let pos = self.primary_dock();
-            let dock = self.dock_mut(pos);
-            dock.add_panel(handle);
-            dock.activate_panel("tabs");
-            dock.set_open(true);
-        } else {
-            for pos in labonair_panel::DockPosition::ALL {
-                let dock = self.dock_mut(pos);
-                if dock.remove_panel("tabs").is_some() && dock.is_empty() {
-                    dock.set_open(false);
-                }
-            }
-        }
-
-        self.persist_docks(cx);
-        cx.notify();
-    }
-
-    /// Trailing-debounced write of the full dock layout through the
-    /// workspace-owned persistence file.
-    pub fn persist_docks(&mut self, cx: &mut Context<Self>) {
-        self.dock_save = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor()
-                .timer(Duration::from_millis(300))
-                .await;
-            let Ok(snapshot) = this.update(cx, |this, _| {
-                this.dock_save = None;
-                this.layout_snapshot()
-            }) else {
-                return;
-            };
-            let Ok(config_dir) = cx.update(|cx| WorkspaceDirs::config(cx)) else {
-                return;
-            };
-            cx.background_executor()
-                .spawn(async move { crate::layout::save(&config_dir, &snapshot) })
-                .detach();
-        }));
-    }
-
-    /// Write a still pending dock layout now (app quit).
-    fn flush_docks(&mut self, cx: &App) {
-        if self.dock_save.take().is_some() {
-            crate::layout::save(&WorkspaceDirs::config(cx), &self.layout_snapshot());
-        }
-    }
-
-    fn layout_snapshot(&self) -> crate::layout::WorkspaceLayoutSnapshot {
-        let data: Vec<crate::dock::DockData> = self.docks().iter().map(|d| d.to_data()).collect();
-        crate::layout::WorkspaceLayoutSnapshot::new(self.primary_dock(), data)
-    }
-
-    /// One of the three edge docks.
-    pub fn dock(&self, position: labonair_panel::DockPosition) -> &crate::dock::Dock {
-        use labonair_panel::DockPosition::*;
-        match position {
-            Left => &self.left_dock,
-            Right => &self.right_dock,
-            Bottom => &self.bottom_dock,
-        }
-    }
-
-    /// Mutable access to one of the three edge docks.
-    pub fn dock_mut(&mut self, position: labonair_panel::DockPosition) -> &mut crate::dock::Dock {
-        use labonair_panel::DockPosition::*;
-        match position {
-            Left => &mut self.left_dock,
-            Right => &mut self.right_dock,
-            Bottom => &mut self.bottom_dock,
-        }
-    }
-
-    /// `[left, right, bottom]`, for read-only iteration (status-bar toggles,
-    /// persistence).
-    pub(crate) fn docks(&self) -> [&crate::dock::Dock; 3] {
-        [&self.left_dock, &self.right_dock, &self.bottom_dock]
-    }
-
-    /// Which dock currently holds the panel named `name`, if any.
-    pub(crate) fn dock_of_panel(&self, name: &str) -> Option<labonair_panel::DockPosition> {
-        labonair_panel::DockPosition::ALL
-            .into_iter()
-            .find(|p| self.dock(*p).has_panel(name))
-    }
-
-    /// Populate the docks from the [`PanelRegistry`](labonair_panel::PanelRegistry)
-    /// and an optional persisted layout (`layout_json` is a JSON array of
-    /// [`dock::DockData`](crate::dock::DockData); empty / invalid = first run).
-    ///
-    /// Each registered panel is built once here and placed in the dock its
-    /// persisted `panel_order` names, else its registry `default_position`.
-    pub fn init_docks(&mut self, layout_json: &str, window: &mut Window, cx: &mut App) {
-        use crate::dock::{position_from_slug, DockData};
-
-        let parsed: Vec<DockData> = serde_json::from_str(layout_json).unwrap_or_default();
-
-        let regs: Vec<(
-            &'static str,
-            labonair_panel::DockPosition,
-            labonair_panel::PanelConstructor,
-        )> = self
-            .panel_registry
-            .iter()
-            .map(|r| (r.persistent_name, r.default_position, r.build.clone()))
-            .collect();
-
-        for (name, default_pos, build) in regs {
-            let handle = build(window, cx);
-            let persisted = parsed
-                .iter()
-                .find(|d| d.panel_order.iter().any(|n| n == name))
-                .and_then(|d| position_from_slug(&d.position))
-                .filter(|pos| handle.position_is_valid(*pos, cx));
-            // The Tabs panel is only docked when `tabsLocation == "sidebar"`;
-            // its presence is driven by `sync_tabs_in_sidebar`, called right
-            // after `init_docks` and on every settings change. Keep the handle
-            // so it can be re-added at runtime, and only auto-place it here if
-            // a persisted layout already had it in a dock.
-            if name == "tabs" {
-                self.tabs_panel = Some(handle.clone());
-                if let Some(pos) = persisted {
-                    self.dock_mut(pos).add_panel(handle);
-                }
-                continue;
-            }
-            let target = persisted.unwrap_or(default_pos);
-            self.dock_mut(target).add_panel(handle);
-        }
-
-        for pos in labonair_panel::DockPosition::ALL {
-            if let Some(data) = parsed
-                .iter()
-                .find(|d| position_from_slug(&d.position) == Some(pos))
-            {
-                let dock = self.dock_mut(pos);
-                dock.apply_order(&data.panel_order);
-                dock.apply_scalars(data);
-            }
-        }
-
-        // First run (no persisted layout at all): open the left dock so the
-        // explorer is visible.
-        if parsed.is_empty() {
-            self.left_dock.set_open(true);
-        }
-    }
-
-    /// Move the panel `name` to the dock at `to`, if the panel allows that
-    /// position. Returns `true` when the move happened. A debug shortcut exercises it.
-    pub fn move_panel(&mut self, name: &str, to: labonair_panel::DockPosition, cx: &App) -> bool {
-        let Some(from) = self.dock_of_panel(name) else {
-            return false;
-        };
-        if from == to {
-            return true;
-        }
-        if !self.dock(from).panel_allows(name, to, cx) {
-            return false;
-        }
-        let Some(handle) = self.dock_mut(from).remove_panel(name) else {
-            return false;
-        };
-        let dest = self.dock_mut(to);
-        dest.add_panel(handle);
-        dest.activate_panel(name);
-        dest.set_open(true);
-        true
     }
 
     pub(crate) fn open_git_graph_tab(&mut self, cx: &mut Context<Self>) {
@@ -5432,43 +5163,6 @@ impl Focusable for Workspace {
 struct DockResize(labonair_panel::DockPosition);
 
 impl Workspace {
-    /// Resize the dock at `pos`, clamped by the active panel's `min_size` and
-    /// the dock's own bounds, then persist.
-    fn set_dock_size(
-        &mut self,
-        pos: labonair_panel::DockPosition,
-        size: f32,
-        cx: &mut Context<Self>,
-    ) {
-        let floor = self.dock(pos).active_panel().and_then(|p| p.min_size(cx));
-        let changed = {
-            let dock = self.dock_mut(pos);
-            let before = dock.size();
-            dock.set_size(px(size), floor);
-            (f32::from(dock.size()) - f32::from(before)).abs() > 0.5
-        };
-        if changed {
-            self.persist_docks(cx);
-            cx.notify();
-        }
-    }
-
-    /// Reset the dock at `pos` to its default size.
-    fn reset_dock_size(&mut self, pos: labonair_panel::DockPosition, cx: &mut Context<Self>) {
-        let floor = self.dock(pos).active_panel().and_then(|p| p.min_size(cx));
-        let default = crate::dock::default_size(pos);
-        let changed = {
-            let dock = self.dock_mut(pos);
-            let before = dock.size();
-            dock.set_size(default, floor);
-            (f32::from(dock.size()) - f32::from(before)).abs() > 0.5
-        };
-        if changed {
-            self.persist_docks(cx);
-            cx.notify();
-        }
-    }
-
     /// Render one edge dock: the active panel's body filling the dock,
     /// a 1px structural border on the workspace-facing edge, and an *overlaid*
     /// resize hit target straddling that border (no generic title/move header —
@@ -5512,11 +5206,11 @@ impl Workspace {
         let card = Palette::from_theme(self.theme.read(cx));
         let is_bottom = pos == DockPosition::Bottom;
         let integrated = Self::tabs_in_sidebar(cx)
-            && self.dock(pos).active_name() == Some("tabs")
+            && self.docks.dock(pos).active_name() == Some("tabs")
             && labonair_settings::ThemeSettings::try_get(cx)
                 .is_some_and(|s| s.sidebar_style() == "integrated");
         let (size, zoomed, body) = {
-            let dock = self.dock(pos);
+            let dock = self.docks.dock(pos);
             let body: Option<gpui::AnyElement> = dock
                 .active_panel()
                 .map(|handle| handle.to_any().into_any_element());
@@ -5552,7 +5246,7 @@ impl Workspace {
                     MouseButton::Left,
                     cx.listener(move |this, ev: &MouseDownEvent, _w, cx| {
                         if ev.click_count >= 2 {
-                            this.reset_dock_size(pos, cx);
+                            this.docks.reset_size(pos, cx);
                         }
                         cx.stop_propagation();
                     }),
@@ -5779,7 +5473,7 @@ impl Render for Workspace {
                             f32::from(b.origin.y + b.size.height - p.y) - dock_gap
                         }
                     };
-                    this.set_dock_size(pos, size, cx);
+                    this.docks.set_size(pos, size, cx);
                 }),
             );
 

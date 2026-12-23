@@ -264,9 +264,9 @@ pub(crate) fn register_commands(
     commands.register(
         sidebar_toggle_descriptor(),
         workspace_handler(workspace, |workspace, _, cx| {
-            let position = workspace.primary_dock();
-            workspace.dock_mut(position).toggle_open();
-            workspace.persist_docks(cx);
+            let position = workspace.docks.primary();
+            workspace.docks.dock_mut(position).toggle_open();
+            workspace.docks.persist(cx);
             cx.notify();
             Ok(Value::Null)
         }),
@@ -274,7 +274,7 @@ pub(crate) fn register_commands(
     commands.register(
         snippets_panel_descriptor(),
         workspace_handler(workspace, |workspace, _, cx| {
-            workspace.open_panel("snippets", cx);
+            workspace.docks.open_panel("snippets", cx);
             Ok(Value::Null)
         }),
     )?;
@@ -419,12 +419,12 @@ fn set_dock_visible(
         .get("visible")
         .and_then(Value::as_bool)
         .ok_or_else(|| CommandError::bad_args("`visible` is required"))?;
-    if workspace.dock_of_panel(dock).is_none() {
+    if workspace.docks.dock_of_panel(dock).is_none() {
         return Err(CommandError::no_target(format!(
             "dock panel not found: {dock}"
         )));
     }
-    workspace.set_dock_visible(dock, visible, cx);
+    workspace.docks.set_visible(dock, visible, cx);
     Ok(Value::Null)
 }
 
@@ -445,18 +445,18 @@ fn move_dock_panel(
         .ok_or_else(|| CommandError::bad_args("`position` is required"))?;
     let position = crate::dock::position_from_slug(position_slug)
         .ok_or_else(|| CommandError::bad_args("`position` must be left, right, or bottom"))?;
-    if workspace.dock_of_panel(dock).is_none() {
+    if workspace.docks.dock_of_panel(dock).is_none() {
         return Err(CommandError::no_target(format!(
             "dock panel not found: {dock}"
         )));
     }
-    if !workspace.move_panel(dock, position, cx) {
+    if !workspace.docks.move_panel(dock, position, cx) {
         return Err(CommandError::no_target(format!(
             "dock panel cannot move to {}",
             crate::dock::position_slug(position)
         )));
     }
-    workspace.persist_docks(cx);
+    workspace.docks.persist(cx);
     cx.notify();
     Ok(Value::Null)
 }
@@ -476,7 +476,7 @@ fn set_dock_toggle_visible(
         .get("visible")
         .and_then(Value::as_bool)
         .ok_or_else(|| CommandError::bad_args("`visible` is required"))?;
-    if workspace.dock_of_panel(dock).is_none() {
+    if workspace.docks.dock_of_panel(dock).is_none() {
         return Err(CommandError::no_target(format!(
             "dock panel not found: {dock}"
         )));

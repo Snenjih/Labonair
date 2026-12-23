@@ -155,8 +155,8 @@ impl Workspace {
 
     /// Whether the Tabs panel (and with it the sidebar footer) is on screen.
     pub(crate) fn tabs_panel_visible(&self) -> bool {
-        self.dock_of_panel("tabs").is_some_and(|position| {
-            let dock = self.dock(position);
+        self.docks.dock_of_panel("tabs").is_some_and(|position| {
+            let dock = self.docks.dock(position);
             dock.is_open() && dock.active_name() == Some("tabs")
         })
     }
@@ -167,7 +167,7 @@ impl Workspace {
             .then(|| {
                 let platform = Platform::current();
                 let open = |position| {
-                    let dock = self.dock(position);
+                    let dock = self.docks.dock(position);
                     dock.is_open() && !dock.is_empty()
                 };
                 let (side, owner) = window_corner(
