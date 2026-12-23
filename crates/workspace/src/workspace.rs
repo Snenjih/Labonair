@@ -2521,14 +2521,16 @@ impl Workspace {
     pub fn connected_ssh_terminal(&self, host_id: &str, cx: &App) -> Option<PaneId> {
         let store = self.ssh_connect.read(cx).store();
         let store = store.read(cx);
+        let active = self.active_pane(cx).map(|(_, pane)| pane);
         self.panes
             .ssh_links()
             .filter(|link| link.host_id == host_id)
-            .find(|link| {
+            .filter(|link| {
                 store
                     .get(&link.ssh_id)
                     .is_some_and(|entry| entry.state == ConnectionState::Connected)
             })
+            .min_by_key(|link| Some(link.pane_id) != active)
             .map(|link| link.pane_id)
     }
 
@@ -2545,15 +2547,16 @@ impl Workspace {
         if let Some(pane) = self.connected_ssh_terminal(host_id, cx) {
             if self.focus_pane_tab(pane, window, cx) {
                 let quoted = labonair_explorer_host::shell_quote(std::path::Path::new(dir));
-                if let Some(terminal) = self.panes.terminal(pane) {
-                    terminal
-                        .view
-                        .read(cx)
-                        .handle()
-                        .write(format!("cd {quoted}\n").as_bytes())
-                        .map_err(|error| error.to_string())?;
-                }
-                return Ok(());
+                let terminal = self
+                    .panes
+                    .terminal(pane)
+                    .ok_or_else(|| "the SSH terminal pane is gone".to_string())?;
+                return terminal
+                    .view
+                    .read(cx)
+                    .handle()
+                    .write(format!("cd {quoted}\n").as_bytes())
+                    .map_err(|error| error.to_string());
             }
         }
         let ssh_id = self
