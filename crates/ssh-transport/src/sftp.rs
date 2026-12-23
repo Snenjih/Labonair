@@ -293,34 +293,9 @@ pub async fn sftp_chown(
     };
     async {
         let session = crate::get_session_arc!(state, &session_id);
-        let mut channel = session
-            .handle
-            .channel_open_session()
-            .await
-            .map_err(|e| e.to_string())?;
         let cmd = format!("chown {} {}", spec, shell::quote(&path));
-        channel.exec(true, cmd).await.map_err(|e| e.to_string())?;
-
-        let mut stderr_bytes: Vec<u8> = Vec::new();
-        let mut exit_code: i32 = -1;
-        while let Some(msg) = channel.wait().await {
-            match msg {
-                russh::ChannelMsg::ExtendedData { data, ext: 1 } => {
-                    stderr_bytes.extend_from_slice(&data)
-                }
-                russh::ChannelMsg::ExtendedData { .. } => {}
-                russh::ChannelMsg::Data { .. } => {}
-                // `ExitStatus` arrives *after* `Eof` (and before `Close`), so
-                // breaking on Eof/Close here would discard it and leave
-                // `exit_code` stuck at -1 forever, making this command always
-                // look like it failed — matches russh's own
-                // client_exec_simple.rs example. `channel.wait()` returns
-                // `None` on its own once the channel is fully closed, ending
-                // the loop naturally.
-                russh::ChannelMsg::ExitStatus { exit_status } => exit_code = exit_status as i32,
-                _ => {}
-            }
-        }
+        let out = crate::exec::exec_collect(&session, cmd, None).await?;
+        let (exit_code, stderr_bytes) = (out.exit_code, out.stderr);
         let stderr_buf = String::from_utf8_lossy(&stderr_bytes).into_owned();
         if exit_code != 0 && !stderr_buf.is_empty() {
             return Err(stderr_buf.trim().to_string());
