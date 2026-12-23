@@ -116,13 +116,13 @@ impl SftpView {
     /// Thin draggable grip between the two panes. The drag itself only
     /// starts here; the ratio math runs on the outer `root` container in
     /// `render()` (see the `on_drag_move` comment there).
-    pub(super) fn render_split_grip(&self, c: Colors) -> gpui::AnyElement {
+    pub(super) fn render_split_grip(&self, c: PaneColors) -> gpui::AnyElement {
         div()
             .relative()
             .w(px(1.0))
             .h_full()
             .flex_shrink_0()
-            .child(divider(Axis::Vertical, c.border))
+            .child(divider(Axis::Vertical, c.palette.border))
             .child(
                 div()
                     .id("sftp-split-grip")
@@ -132,7 +132,7 @@ impl SftpView {
                     .left(px(-3.0))
                     .w(px(6.0))
                     .cursor_col_resize()
-                    .hover(|s| s.bg(c.accent))
+                    .hover(|s| s.bg(c.palette.accent))
                     .on_drag(SplitDrag, |_, _, _, cx| cx.new(|_| DragGhost)),
             )
             .into_any_element()

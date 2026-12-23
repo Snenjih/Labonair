@@ -128,22 +128,8 @@ pub fn resolve_selection(files: &[ProjectDiffFile], requested: Option<&str>) -> 
         .or_else(|| files.first().map(|f| f.path.clone()))
 }
 
-#[derive(Clone, Copy)]
-struct Colors {
-    bg: Hsla,
-    fg: Hsla,
-    muted: Hsla,
-    border: Hsla,
-    card: Hsla,
-    accent: Hsla,
-    success: Hsla,
-    error: Hsla,
-    warning: Hsla,
-}
-
 /// Everything a row needs to paint, shared by reference across the frame.
 struct RowCtx {
-    c: Colors,
     palette: Palette,
     syntax: EditorPalette,
     diff: labonair_theme::DiffHunkColors,
@@ -1008,21 +994,6 @@ impl ProjectDiffView {
         );
     }
 
-    fn colors(&self, cx: &App) -> Colors {
-        let t = self.theme.read(cx);
-        Colors {
-            bg: t.background(),
-            fg: t.foreground(),
-            muted: t.muted_foreground(),
-            border: t.border(),
-            card: t.card(),
-            accent: t.accent(),
-            success: t.status_success(),
-            error: t.status_error(),
-            warning: t.status_warning(),
-        }
-    }
-
     fn header_title(&self) -> String {
         match &self.source {
             DiffSource::Commit { hash, subject } | DiffSource::Stash { hash, subject } => {
@@ -1236,7 +1207,6 @@ impl Render for ProjectDiffView {
             files = self.doc.files.len()
         )
         .entered();
-        let c = self.colors(cx);
         let theme = self.theme.read(cx);
         let font = theme.buffer_font();
         let palette = Palette::from_theme(theme);
@@ -1254,10 +1224,9 @@ impl Render for ProjectDiffView {
 
         let mut sticky: Option<gpui::AnyElement> = None;
         let body: gpui::AnyElement = if self.rows.is_empty() {
-            self.render_empty(c, palette, cx).into_any_element()
+            self.render_empty(palette, cx).into_any_element()
         } else {
             let ctx = Rc::new(RowCtx {
-                c,
                 palette,
                 syntax,
                 diff,
@@ -1358,9 +1327,9 @@ impl Render for ProjectDiffView {
             .flex_col()
             .size_full()
             .bg(surface.code)
-            .text_color(c.fg)
+            .text_color(palette.fg)
             .children(self.render_base_menu(palette, cx))
-            .children(self.render_commit_header(c, palette))
+            .children(self.render_commit_header(palette))
             .child(
                 div()
                     .relative()
@@ -1375,7 +1344,7 @@ impl Render for ProjectDiffView {
 
 impl ProjectDiffView {
     /// Author, date, SHA copy button and the message.
-    fn render_commit_header(&self, c: Colors, palette: Palette) -> Option<gpui::Div> {
+    fn render_commit_header(&self, palette: Palette) -> Option<gpui::Div> {
         let header = self.commit_header.as_ref()?;
         let (subject, body) = header
             .message
@@ -1399,8 +1368,8 @@ impl ProjectDiffView {
                 .px(px(12.0))
                 .py(px(8.0))
                 .border_b_1()
-                .border_color(c.border)
-                .bg(c.card)
+                .border_color(palette.border)
+                .bg(palette.card)
                 .child(
                     div()
                         .flex()
@@ -1431,7 +1400,7 @@ impl ProjectDiffView {
                 .child(
                     div()
                         .text_size(palette.text(11.0))
-                        .text_color(c.muted)
+                        .text_color(palette.muted)
                         .child(SharedString::from(format!(
                             "{} <{}> \u{b7} {when}",
                             header.author_name, header.author_email
@@ -1483,12 +1452,7 @@ impl ProjectDiffView {
         ))
     }
 
-    fn render_empty(
-        &self,
-        c: Colors,
-        palette: Palette,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    fn render_empty(&self, palette: Palette, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .size_full()
             .flex()
@@ -1497,11 +1461,11 @@ impl ProjectDiffView {
             .justify_center()
             .gap(px(8.0))
             .text_size(labonair_ui_kit::ui_text(cx, 13.0))
-            .text_color(c.muted)
+            .text_color(palette.muted)
             .when(self.loading, |d| {
                 d.child(
                     IconName::LoadCircle
-                        .svg(c.accent)
+                        .svg(palette.accent)
                         .size(px(20.0))
                         .with_animation(
                             "pd-loading-spinner",
@@ -1535,7 +1499,7 @@ impl ProjectDiffView {
 
     /// The diff's entries in its pane header.
     pub fn pane_header(&mut self, cx: &mut Context<Self>) -> HeaderContribution {
-        let c = self.colors(cx);
+        let c = Palette::from_theme(self.theme.read(cx));
         let (added, removed) = self.doc.totals();
         let has_hunks = !self.doc.hunk_ids().is_empty();
         let can_stage = self.supports_staging();
@@ -1719,7 +1683,7 @@ impl ProjectDiffView {
     }
 }
 
-fn diff_stat(added: u32, removed: u32, c: Colors) -> gpui::Div {
+fn diff_stat(added: u32, removed: u32, c: Palette) -> gpui::Div {
     div()
         .flex()
         .items_center()
@@ -1764,7 +1728,11 @@ fn render_row(ctx: &Rc<RowCtx>, ix: usize, cx: &mut App) -> gpui::AnyElement {
                 })
                 .cloned()
                 .unwrap_or_default();
-            let tint = if *ours { ctx.c.success } else { ctx.c.warning };
+            let tint = if *ours {
+                ctx.palette.success
+            } else {
+                ctx.palette.warning
+            };
             div()
                 .flex()
                 .h(px(ctx.line_h))
@@ -1778,7 +1746,7 @@ fn render_row(ctx: &Rc<RowCtx>, ix: usize, cx: &mut App) -> gpui::AnyElement {
                         .flex()
                         .justify_end()
                         .text_size(labonair_ui_kit::ui_text(cx, 10.0))
-                        .text_color(ctx.c.muted)
+                        .text_color(ctx.palette.muted)
                         .child(SharedString::from(if *ours { "ours" } else { "theirs" })),
                 )
                 .child(
@@ -1886,9 +1854,9 @@ fn render_row(ctx: &Rc<RowCtx>, ix: usize, cx: &mut App) -> gpui::AnyElement {
                 .cloned()
                 .unwrap_or_default();
             let color = match text.chars().next() {
-                Some('+') => ctx.c.success,
-                Some('-') => ctx.c.error,
-                _ => ctx.c.fg,
+                Some('+') => ctx.palette.success,
+                Some('-') => ctx.palette.error,
+                _ => ctx.palette.fg,
             };
             div()
                 .h(px(ctx.line_h))
@@ -2228,7 +2196,7 @@ fn hunk_controls(ctx: &Rc<RowCtx>, id: HunkId, ix: usize, group: SharedString) -
 
 /// A syntax color that would be hard to read on the diff background (some
 /// app-theme roles are neutral fills) falls back to the foreground.
-fn readable(color: Hsla, c: Colors) -> Hsla {
+fn readable(color: Hsla, c: Palette) -> Hsla {
     const MIN_CONTRAST: f64 = 3.0;
     if labonair_theme::contrast::contrast_ratio(color, c.bg) < MIN_CONTRAST {
         c.fg
@@ -2260,7 +2228,7 @@ fn code_text(ctx: &RowCtx, line: &DiffLine) -> gpui::Div {
             (
                 shift(range.start)..shift(range.end),
                 HighlightStyle {
-                    color: Some(readable(ctx.syntax.color(*kind), ctx.c)),
+                    color: Some(readable(ctx.syntax.color(*kind), ctx.palette)),
                     ..Default::default()
                 },
             )
@@ -2337,7 +2305,7 @@ fn render_conflict_header(
     let Some(conflict) = ctx.doc.files.get(file).and_then(|f| f.conflicts.get(block)) else {
         return div().into_any_element();
     };
-    let c = ctx.c;
+    let c = ctx.palette;
     let choice = |id: &'static str, label: &'static str, resolution: Resolution| {
         let view = ctx.view.clone();
         button(
@@ -2422,7 +2390,7 @@ fn render_file_header(
     let Some(file) = ctx.doc.files.get(file_ix) else {
         return div().into_any_element();
     };
-    let c = ctx.c;
+    let c = ctx.palette;
     let folded = ctx.folded.contains(&file.path);
     let (dir, name) = match file.path.rsplit_once('/') {
         Some((dir, name)) => (Some(format!("{dir}/")), name.to_string()),

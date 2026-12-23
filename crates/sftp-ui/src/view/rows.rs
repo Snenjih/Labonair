@@ -135,7 +135,7 @@ pub(super) fn sftp_row_element(
     entry: &Entry,
     rr: &RowRender,
     state: RowState,
-    c: Colors,
+    c: PaneColors,
     view: &Entity<SftpView>,
     all_selected: &std::collections::BTreeSet<String>,
     cx: &mut App,
@@ -262,7 +262,7 @@ pub(super) fn sftp_row_element(
                 .flex_shrink_0()
                 .w(*width)
                 .text_size(labonair_ui_kit::ui_text(cx, 12.0))
-                .text_color(c.muted);
+                .text_color(c.palette.muted);
             if *col == SftpColumn::Permissions {
                 cell = cell.font(labonair_ui_kit::code_font(cx));
             }
@@ -286,7 +286,7 @@ pub(super) fn sftp_row_element(
     // `TreeRow` only carries a single label colour (no italic channel) — the
     // symlink/`..` muted tint is kept; the italic styling
     // is not (accepted as a minor visual regression).
-    let label_tint = (entry.is_symlink || is_up).then_some(c.muted);
+    let label_tint = (entry.is_symlink || is_up).then_some(c.palette.muted);
     // Dotfiles are only ever rendered when "show hidden" is on — dim the
     // whole row so they stay visually marked as hidden instead of blending
     // in with regular entries.
@@ -391,7 +391,7 @@ pub(super) fn text_center(msg: &str, color: gpui::Hsla, cx: &App) -> gpui::AnyEl
 pub(super) fn dialog_btn(
     id: &'static str,
     label: &'static str,
-    c: Colors,
+    c: PaneColors,
     primary: bool,
 ) -> gpui::Stateful<gpui::Div> {
     let variant = if primary {

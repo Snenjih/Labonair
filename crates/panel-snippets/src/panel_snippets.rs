@@ -431,18 +431,6 @@ struct PendingConfirmation {
     reply: DecisionSender,
 }
 
-#[derive(Clone)]
-struct Colors {
-    bg: gpui::Hsla,
-    fg: gpui::Hsla,
-    muted: gpui::Hsla,
-    border: gpui::Hsla,
-    card: gpui::Hsla,
-    accent: gpui::Hsla,
-    error: gpui::Hsla,
-    palette: Palette,
-}
-
 /// Backend → view snippet-run events, forwarded off the broadcast bus.
 enum RunEvent {
     Output {
@@ -1043,20 +1031,6 @@ impl SnippetsView {
 
     // ── rendering ─────────────────────────────────────────────────────────
 
-    fn colors(&self, cx: &App) -> Colors {
-        let t = self.theme.read(cx);
-        Colors {
-            bg: t.sidebar_bg(),
-            fg: t.sidebar_fg(),
-            muted: t.muted_foreground(),
-            border: t.sidebar_border(),
-            card: t.card(),
-            accent: t.accent(),
-            error: t.status_error(),
-            palette: Palette::from_theme(t),
-        }
-    }
-
     /// Text editing is still routed by the view-level `on_key` handler, keyed
     /// by `Field`; the UI kit owns the shared field surface and compact size.
     fn text_field(
@@ -1065,7 +1039,7 @@ impl SnippetsView {
         field: Field,
         value: &str,
         placeholder: &'static str,
-        c: &Colors,
+        c: Palette,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let active = self.active_field == Some(field);
@@ -1073,7 +1047,7 @@ impl SnippetsView {
         let show_caret = active && self.blink.read(cx).visible();
         text_field_surface_sized(
             id,
-            c.palette,
+            c,
             if active {
                 TextFieldState::Focused
             } else {
@@ -1086,14 +1060,16 @@ impl SnippetsView {
                 .flex()
                 .items_center()
                 .text_size(labonair_ui_kit::ui_text(cx, 11.0))
-                .text_color(if empty { c.muted } else { c.fg })
+                .text_color(if empty { c.muted } else { c.sidebar_fg })
                 .whitespace_normal()
                 .child(SharedString::from(if empty {
                     placeholder.to_string()
                 } else {
                     value.to_string()
                 }))
-                .when(show_caret, |d| d.child(labonair_ui_kit::caret(c.fg, 12.0))),
+                .when(show_caret, |d| {
+                    d.child(labonair_ui_kit::caret(c.sidebar_fg, 12.0))
+                }),
         )
         .on_click(cx.listener(move |this, _: &ClickEvent, w, cx| {
             cx.stop_propagation();
@@ -1104,7 +1080,7 @@ impl SnippetsView {
         }))
     }
 
-    fn form_text_field(&self, id: &'static str, field: Field, c: &Colors) -> gpui::AnyElement {
+    fn form_text_field(&self, id: &'static str, field: Field, c: Palette) -> gpui::AnyElement {
         let Some(input) = self.form_inputs.get(&field) else {
             return div().into_any_element();
         };
@@ -1113,11 +1089,11 @@ impl SnippetsView {
         } else {
             TextFieldState::Normal
         };
-        let editor = text_input(input, c.palette);
+        let editor = text_input(input, c);
         if field == Field::Command {
-            text_area_surface(id, c.palette, state, editor).into_any_element()
+            text_area_surface(id, c, state, editor).into_any_element()
         } else {
-            text_field_surface_sized(id, c.palette, state, TextFieldSize::Compact, editor)
+            text_field_surface_sized(id, c, state, TextFieldSize::Compact, editor)
                 .into_any_element()
         }
     }
@@ -1170,7 +1146,7 @@ impl SnippetsView {
         v
     }
 
-    fn render_list(&mut self, c: &Colors, cx: &mut Context<Self>) -> gpui::AnyElement {
+    fn render_list(&mut self, c: Palette, cx: &mut Context<Self>) -> gpui::AnyElement {
         let p = Palette::from_theme(self.theme.read(cx));
         let filtered = self.filtered();
         let mut groups = self.groups.clone();
@@ -1240,7 +1216,7 @@ impl SnippetsView {
                             g.name.to_uppercase(),
                             collapsed,
                             c.muted,
-                            c.fg,
+                            c.sidebar_fg,
                         )
                         .flex_1()
                         .child(SharedString::from(format!("({})", items.len())))
@@ -1329,7 +1305,7 @@ impl SnippetsView {
     fn render_row(
         &self,
         s: &CommandSnippet,
-        c: &Colors,
+        c: Palette,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let is_ssh = s.target == "ssh";
@@ -1362,7 +1338,7 @@ impl SnippetsView {
         let s_up = s.id.clone();
         let s_down = s.id.clone();
         let s_menu_id = s.id.clone();
-        let (border, card) = (c.border, c.card);
+        let (border, card) = (c.sidebar_border, c.card);
 
         // Right-click listener is built up front (needs `cx`) so it can move
         // into the `'static` `.extra()` closure below, mirroring the
@@ -1386,7 +1362,7 @@ impl SnippetsView {
                         div()
                             .flex_1()
                             .text_size(labonair_ui_kit::ui_text(cx, 12.0))
-                            .text_color(c.fg)
+                            .text_color(c.sidebar_fg)
                             .child(SharedString::from(s.name.clone())),
                     )
                     .when(is_ssh, |d| {
@@ -1525,7 +1501,7 @@ impl SnippetsView {
         // `selected_fill` == the row's own resting background so `ListItem`'s
         // built-in hover tint is a no-op — this card never had a row-level
         // hover affordance, only its individual buttons did.
-        ListItem::new(SharedString::from(format!("snip-row-{}", s.id)), c.palette)
+        ListItem::new(SharedString::from(format!("snip-row-{}", s.id)), c)
             .child(body)
             .extra(move |row| {
                 row.flex_col()
@@ -1542,7 +1518,7 @@ impl SnippetsView {
             .into_any_element()
     }
 
-    fn render_form(&mut self, c: &Colors, cx: &mut Context<Self>) -> gpui::AnyElement {
+    fn render_form(&mut self, c: Palette, cx: &mut Context<Self>) -> gpui::AnyElement {
         let p = Palette::from_theme(self.theme.read(cx));
         let Some(form) = self.form.clone() else {
             return div().into_any_element();
@@ -1563,7 +1539,7 @@ impl SnippetsView {
             .child(
                 div()
                     .text_size(labonair_ui_kit::ui_text(cx, 12.0))
-                    .text_color(c.fg)
+                    .text_color(c.sidebar_fg)
                     .child(SharedString::from(if is_new {
                         "New Snippet"
                     } else {
@@ -1641,10 +1617,10 @@ impl SnippetsView {
                         .items_center()
                         .rounded_sm()
                         .border_1()
-                        .border_color(if selected { c.accent } else { c.border })
+                        .border_color(if selected { c.accent } else { c.sidebar_border })
                         .when(selected, |d| d.bg(c.accent))
                         .text_size(labonair_ui_kit::ui_text(cx, 10.0))
-                        .text_color(c.fg)
+                        .text_color(c.sidebar_fg)
                         .child(SharedString::from(h.name.clone()))
                         .on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
                             if let Some(f) = this.form.as_mut() {
@@ -1685,7 +1661,7 @@ impl SnippetsView {
             .gap(px(6.0))
             .p(px(8.0))
             .border_t_1()
-            .border_color(c.border)
+            .border_color(c.sidebar_border)
             .child(self.btn(
                 "snip-f-cancel".into(),
                 "Cancel",
@@ -1723,7 +1699,7 @@ impl SnippetsView {
         id: impl Into<gpui::ElementId>,
         text: &str,
         selected: bool,
-        c: &Colors,
+        c: Palette,
         cx: &mut Context<Self>,
         group_id: String,
     ) -> gpui::AnyElement {
@@ -1735,10 +1711,10 @@ impl SnippetsView {
             .items_center()
             .rounded_sm()
             .border_1()
-            .border_color(if selected { c.accent } else { c.border })
+            .border_color(if selected { c.accent } else { c.sidebar_border })
             .when(selected, |d| d.bg(c.accent))
             .text_size(labonair_ui_kit::ui_text(cx, 10.0))
-            .text_color(c.fg)
+            .text_color(c.sidebar_fg)
             .child(SharedString::from(text.to_string()))
             .on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
                 if let Some(f) = this.form.as_mut() {
@@ -1749,7 +1725,7 @@ impl SnippetsView {
             .into_any_element()
     }
 
-    fn render_var_prompt(&self, c: &Colors, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+    fn render_var_prompt(&self, c: Palette, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         let p = self.var_prompt.as_ref()?;
         let name = p.pending.snippet.name.clone();
         let mut rows = div().flex().flex_col().gap(px(6.0));
@@ -1778,16 +1754,22 @@ impl SnippetsView {
                             .items_center()
                             .rounded_sm()
                             .border_1()
-                            .border_color(if active { c.accent } else { c.border })
-                            .bg(c.bg)
+                            .border_color(if active { c.accent } else { c.sidebar_border })
+                            .bg(c.sidebar)
                             .text_size(labonair_ui_kit::ui_text(cx, 11.0))
-                            .text_color(if val.is_empty() { c.muted } else { c.fg })
+                            .text_color(if val.is_empty() {
+                                c.muted
+                            } else {
+                                c.sidebar_fg
+                            })
                             .child(SharedString::from(if val.is_empty() {
                                 v.default_value.clone().unwrap_or_default()
                             } else {
                                 val
                             }))
-                            .when(show_caret, |d| d.child(labonair_ui_kit::caret(c.fg, 12.0)))
+                            .when(show_caret, |d| {
+                                d.child(labonair_ui_kit::caret(c.sidebar_fg, 12.0))
+                            })
                             .on_click(cx.listener(move |this, _: &ClickEvent, w, cx| {
                                 cx.stop_propagation();
                                 if let Some(p) = this.var_prompt.as_mut() {
@@ -1821,7 +1803,7 @@ impl SnippetsView {
         ))
     }
 
-    fn render_host_picker(&self, c: &Colors, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+    fn render_host_picker(&self, c: Palette, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         let hp = self.host_picker.as_ref()?;
         let name = hp.pending.snippet.name.clone();
         let selected = hp.selected.clone();
@@ -1838,7 +1820,7 @@ impl SnippetsView {
             let hid = h.id.clone();
             let is_sel = selected == h.id;
             rows = rows.child(
-                ListItem::new(SharedString::from(format!("snip-hp-{}", h.id)), c.palette)
+                ListItem::new(SharedString::from(format!("snip-hp-{}", h.id)), c)
                     .selected(is_sel)
                     .on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
                         if let Some(hp) = this.host_picker.as_mut() {
@@ -1898,7 +1880,7 @@ impl SnippetsView {
 
     fn modal(
         &self,
-        c: &Colors,
+        c: Palette,
         text: ModalText<'_>,
         body: gpui::AnyElement,
         cx: &mut Context<Self>,
@@ -1912,12 +1894,12 @@ impl SnippetsView {
         } = text;
         modal_overlay("snippet-modal-overlay")
             .child(
-                dialog_surface("snippet-modal", c.palette)
+                dialog_surface("snippet-modal", c)
                     .w(px(280.0))
                     .child(
                         div()
                             .text_size(labonair_ui_kit::ui_text(cx, 12.0))
-                            .text_color(c.fg)
+                            .text_color(c.sidebar_fg)
                             .child(SharedString::from(title.to_string())),
                     )
                     .child(
@@ -1951,7 +1933,7 @@ impl SnippetsView {
             .into_any_element()
     }
 
-    fn render_log_drawer(&self, c: &Colors, cx: &mut Context<Self>) -> gpui::AnyElement {
+    fn render_log_drawer(&self, c: Palette, cx: &mut Context<Self>) -> gpui::AnyElement {
         if !self.log_open {
             return div().into_any_element();
         }
@@ -1971,7 +1953,7 @@ impl SnippetsView {
             .gap(px(1.0))
             .p(px(3.0))
             .border_r_1()
-            .border_color(c.border)
+            .border_color(c.sidebar_border)
             .overflow_y_scroll();
         for l in &self.run_logs {
             let rid = l.run_id.clone();
@@ -1983,23 +1965,20 @@ impl SnippetsView {
                 RunStatus::Error => "\u{25B2}",
             };
             tabs = tabs.child(
-                ListItem::new(
-                    SharedString::from(format!("snip-log-tab-{}", l.run_id)),
-                    c.palette,
-                )
-                .selected(active)
-                .on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
-                    this.selected_run = Some(rid.clone());
-                    cx.notify();
-                }))
-                .child(SharedString::from(glyph))
-                .child(
-                    div()
-                        .flex_1()
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .child(SharedString::from(l.snippet_name.clone())),
-                ),
+                ListItem::new(SharedString::from(format!("snip-log-tab-{}", l.run_id)), c)
+                    .selected(active)
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
+                        this.selected_run = Some(rid.clone());
+                        cx.notify();
+                    }))
+                    .child(SharedString::from(glyph))
+                    .child(
+                        div()
+                            .flex_1()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .child(SharedString::from(l.snippet_name.clone())),
+                    ),
             );
         }
 
@@ -2029,7 +2008,7 @@ impl SnippetsView {
                     pre = pre.child(
                         div()
                             .whitespace_normal()
-                            .text_color(if line.is_err { c.error } else { c.fg })
+                            .text_color(if line.is_err { c.error } else { c.sidebar_fg })
                             .child(SharedString::from(line.data.clone())),
                     );
                 }
@@ -2056,7 +2035,7 @@ impl SnippetsView {
             .flex()
             .flex_col()
             .border_t_1()
-            .border_color(c.border)
+            .border_color(c.sidebar_border)
             .bg(c.card)
             .child(
                 div()
@@ -2066,7 +2045,7 @@ impl SnippetsView {
                     .px(px(6.0))
                     .py(px(3.0))
                     .border_b_1()
-                    .border_color(c.border)
+                    .border_color(c.sidebar_border)
                     .child(
                         div()
                             .text_size(labonair_ui_kit::ui_text(cx, 10.0))
@@ -2134,9 +2113,9 @@ impl SnippetsView {
     }
 }
 
-fn label(c: &Colors, text: &'static str) -> gpui::AnyElement {
+fn label(c: Palette, text: &'static str) -> gpui::AnyElement {
     div()
-        .text_size(c.palette.text(9.0))
+        .text_size(c.text(9.0))
         .text_color(c.muted)
         .child(text)
         .into_any_element()
@@ -2191,7 +2170,7 @@ impl Render for SnippetsView {
                     this.blink.update(cx, |b, cx| b.stop(cx));
                 }));
         }
-        let c = self.colors(cx);
+        let c = Palette::from_theme(self.theme.read(cx));
         self.ensure_form_inputs(window, cx);
         let p = Palette::from_theme(self.theme.read(cx));
 
@@ -2202,12 +2181,12 @@ impl Render for SnippetsView {
             .h(px(28.0))
             .px(px(6.0))
             .border_b_1()
-            .border_color(c.border)
+            .border_color(c.sidebar_border)
             .child(
                 div()
                     .flex_1()
                     .text_size(labonair_ui_kit::ui_text(cx, 11.0))
-                    .text_color(c.fg)
+                    .text_color(c.sidebar_fg)
                     .child("Snippets"),
             )
             .child(
@@ -2253,20 +2232,20 @@ impl Render for SnippetsView {
                 Field::Search,
                 &self.query.clone(),
                 "Search snippets\u{2026}",
-                &c,
+                c,
                 cx,
             )
         });
 
         let main: gpui::AnyElement = if self.form.is_some() {
-            self.render_form(&c, cx)
+            self.render_form(c, cx)
         } else {
-            self.render_list(&c, cx)
+            self.render_list(c, cx)
         };
 
-        let var_prompt = self.render_var_prompt(&c, cx);
-        let host_picker = self.render_host_picker(&c, cx);
-        let log_drawer = self.render_log_drawer(&c, cx);
+        let var_prompt = self.render_var_prompt(c, cx);
+        let host_picker = self.render_host_picker(c, cx);
+        let log_drawer = self.render_log_drawer(c, cx);
 
         div()
             .key_context("SnippetsPanel")
@@ -2280,9 +2259,9 @@ impl Render for SnippetsView {
             .when(
                 self.theme.read(cx).metrics().pane_layout
                     != labonair_theme::PaneLayout::Comfortable,
-                |el| el.bg(c.bg),
+                |el| el.bg(c.sidebar),
             )
-            .text_color(c.fg)
+            .text_color(c.sidebar_fg)
             .child(header)
             .when_some(search_bar, |d, sb| d.child(div().p(px(6.0)).child(sb)))
             .child(main)

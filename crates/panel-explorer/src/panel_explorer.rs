@@ -783,11 +783,11 @@ pub(crate) fn with_ancestor_status(map: HashMap<PathBuf, char>) -> HashMap<PathB
 }
 
 /// The label tint for a Git status char.
-fn git_tint(ch: char, c: &Colors) -> Hsla {
+fn git_tint(ch: char, c: &Palette) -> Hsla {
     match ch {
-        'M' | 'T' => c.palette.warning,
-        'A' | '?' => c.palette.success,
-        'D' | 'U' => c.err,
+        'M' | 'T' => c.warning,
+        'A' | '?' => c.success,
+        'D' | 'U' => c.error,
         'R' | 'C' => c.accent,
         _ => c.muted,
     }
@@ -1794,36 +1794,13 @@ impl Focusable for ExplorerView {
     }
 }
 
-#[derive(Clone, Copy)]
-struct Colors {
-    fg: Hsla,
-    muted: Hsla,
-    accent: Hsla,
-    border: Hsla,
-    card: Hsla,
-    err: Hsla,
-    palette: Palette,
-}
-
 impl Render for ExplorerView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let _span =
             tracing::trace_span!(target: "labonair::perf", "render", view = "explorer_panel")
                 .entered();
-        let motion = Palette::from_theme(self.theme.read(cx)).motion;
-        self.confirm_delete.tick(&motion);
-        let c = {
-            let t = self.theme.read(cx);
-            Colors {
-                fg: t.foreground(),
-                muted: t.muted_foreground(),
-                accent: t.accent(),
-                border: t.border(),
-                card: t.card(),
-                err: t.status_error(),
-                palette: Palette::from_theme(t),
-            }
-        };
+        let c = Palette::from_theme(self.theme.read(cx));
+        self.confirm_delete.tick(&c.motion);
 
         let Some(root) = self.model.root.clone() else {
             return div()
@@ -1889,7 +1866,7 @@ impl Render for ExplorerView {
                     ),
             )
             .child(
-                icon_button_builder("search", c.palette, IconName::MagnifyingGlass)
+                icon_button_builder("search", c, IconName::MagnifyingGlass)
                     .size(ButtonSize::IconXs)
                     .tooltip("Search")
                     .render()
@@ -1900,7 +1877,7 @@ impl Render for ExplorerView {
         if let Some(follows) = self.host.follows(cx) {
             toolbar =
                 toolbar.child(
-                    icon_button_builder("explorer-follow", c.palette, IconName::Link)
+                    icon_button_builder("explorer-follow", c, IconName::Link)
                         .size(ButtonSize::IconXs)
                         .selected(follows)
                         .tooltip(if follows {
@@ -1922,7 +1899,7 @@ impl Render for ExplorerView {
             let show_hidden = self.model.show_hidden;
             toolbar = toolbar
                 .child(
-                    icon_button_builder("explorer-new-file", c.palette, IconName::File)
+                    icon_button_builder("explorer-new-file", c, IconName::File)
                         .size(ButtonSize::IconXs)
                         .tooltip("New File")
                         .render()
@@ -1935,7 +1912,7 @@ impl Render for ExplorerView {
                         })),
                 )
                 .child(
-                    icon_button_builder("explorer-new-folder", c.palette, IconName::Folder)
+                    icon_button_builder("explorer-new-folder", c, IconName::Folder)
                         .size(ButtonSize::IconXs)
                         .tooltip("New Folder")
                         .render()
@@ -1948,7 +1925,7 @@ impl Render for ExplorerView {
                         })),
                 )
                 .child(
-                    icon_button_builder("explorer-refresh", c.palette, IconName::RotateCw)
+                    icon_button_builder("explorer-refresh", c, IconName::RotateCw)
                         .size(ButtonSize::IconXs)
                         .tooltip("Refresh")
                         .render()
@@ -1963,7 +1940,7 @@ impl Render for ExplorerView {
                 .child(
                     icon_button_builder(
                         "explorer-toggle-hidden",
-                        c.palette,
+                        c,
                         if show_hidden {
                             IconName::EyeOff
                         } else {
@@ -1979,7 +1956,7 @@ impl Render for ExplorerView {
                 );
         } else {
             toolbar = toolbar.child(
-                icon_button_builder("explorer-overflow", c.palette, IconName::Ellipsis)
+                icon_button_builder("explorer-overflow", c, IconName::Ellipsis)
                     .size(ButtonSize::IconXs)
                     .tooltip("More")
                     .render()
@@ -2049,7 +2026,7 @@ impl Render for ExplorerView {
         // above the virtual list. Independent computation over `data`.
         let indent_guides = settings.indent_guides();
         let sticky: Vec<gpui::AnyElement> = if settings.sticky_ancestors() && !empty_search {
-            let row_h: f32 = c.palette.density_tokens().tree_row_height().into();
+            let row_h: f32 = c.density_tokens().tree_row_height().into();
             let first_visible = if row_h > 0.0 {
                 (f32::from(-self.scroll.0.borrow().base_handle.offset().y) / row_h).floor() as usize
             } else {
@@ -2128,7 +2105,7 @@ impl Render for ExplorerView {
             div()
                 .flex()
                 .flex_col()
-                .bg(c.palette.bg)
+                .bg(c.bg)
                 .border_b_1()
                 .border_color(c.border)
                 .children(sticky)
@@ -2215,7 +2192,7 @@ impl ExplorerView {
     /// not turn a toolbar gesture into filesystem I/O.
     fn render_search(
         &self,
-        c: Colors,
+        c: Palette,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<gpui::AnyElement> {
@@ -2227,7 +2204,7 @@ impl ExplorerView {
         let clear = has_query.then(|| {
             search_clear_button(
                 "clear-search",
-                c.palette,
+                c,
                 cx.listener(|this, _: &ClickEvent, window, cx| this.clear_search(window, cx)),
             )
             .into_any_element()
@@ -2237,9 +2214,9 @@ impl ExplorerView {
         Some(
             search_field(
                 "explorer-search",
-                c.palette,
+                c,
                 focused,
-                search_input(&field, c.palette),
+                search_input(&field, c),
                 clear,
             )
             .w_full()
@@ -2492,7 +2469,7 @@ impl ExplorerView {
         self.model.root.clone()
     }
 
-    fn render_clip_banner(&self, c: Colors, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+    fn render_clip_banner(&self, c: Palette, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         let clip = self.clipboard.as_ref()?;
         let verb = match clip.op {
             ClipOp::Copy => "copied",
@@ -2522,7 +2499,7 @@ impl ExplorerView {
                         .child(SharedString::from(text)),
                 )
                 .child(
-                    button("clip-paste", c.palette, ButtonVariant::Link, ButtonSize::Xs)
+                    button("clip-paste", c, ButtonVariant::Link, ButtonSize::Xs)
                         .child("Paste")
                         .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
                             if let Some(dir) = this.paste_dir() {
@@ -2535,14 +2512,9 @@ impl ExplorerView {
                         })),
                 )
                 .child(
-                    button(
-                        "clip-clear",
-                        c.palette,
-                        ButtonVariant::Subtle,
-                        ButtonSize::Xs,
-                    )
-                    .child("Clear")
-                    .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| this.clip_clear(cx))),
+                    button("clip-clear", c, ButtonVariant::Subtle, ButtonSize::Xs)
+                        .child("Clear")
+                        .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| this.clip_clear(cx))),
                 )
                 .into_any_element(),
         )
@@ -2552,7 +2524,7 @@ impl ExplorerView {
         &self,
         target: PathBuf,
         pos: Point<Pixels>,
-        _c: Colors,
+        _c: Palette,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let is_remote = self.is_remote();
@@ -2807,7 +2779,7 @@ impl ExplorerView {
         &self,
         targets: Vec<PathBuf>,
         closing: bool,
-        c: Colors,
+        c: Palette,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let label = if targets.len() == 1 {
@@ -2827,7 +2799,7 @@ impl ExplorerView {
         let cancel = this.clone();
         labonair_ui_kit::confirm_dialog(
             "explorer-delete",
-            c.palette,
+            c,
             closing,
             &prompt,
             move |_, _, cx| cancel.update(cx, |v, cx| v.close_delete_confirm(cx)),
@@ -2931,26 +2903,18 @@ fn inline_input_row(
 /// &mut App`); every handler goes through `view.update(..)`.
 fn explorer_row_element(
     data: &ExplorerRowData,
-    c: Colors,
+    c: Palette,
     indent_guides: bool,
     view: &Entity<ExplorerView>,
     theme: &Entity<ThemeStore>,
     edit_field: &Option<Entity<InputState>>,
     cx: &mut App,
 ) -> gpui::AnyElement {
-    let row_h = c.palette.density_tokens().tree_row_height();
+    let row_h = c.density_tokens().tree_row_height();
     match data {
         ExplorerRowData::PendingCreate { depth, is_dir } => {
             let (glyph, color_icons) = inline_row_icon("", *is_dir, theme, cx);
-            inline_input_row(
-                depth + 1,
-                row_h,
-                c.palette,
-                glyph,
-                color_icons,
-                view,
-                edit_field,
-            )
+            inline_input_row(depth + 1, row_h, c, glyph, color_icons, view, edit_field)
         }
         ExplorerRowData::Rename {
             depth,
@@ -2959,15 +2923,7 @@ fn explorer_row_element(
             ..
         } => {
             let (glyph, color_icons) = inline_row_icon(name, *is_dir, theme, cx);
-            inline_input_row(
-                *depth,
-                row_h,
-                c.palette,
-                glyph,
-                color_icons,
-                view,
-                edit_field,
-            )
+            inline_input_row(*depth, row_h, c, glyph, color_icons, view, edit_field)
         }
         ExplorerRowData::Loading { depth } => {
             text_row(*depth, row_h, "Loading\u{2026}", c.muted, cx)
@@ -2976,7 +2932,7 @@ fn explorer_row_element(
             let id: SharedString = format!("more:{}", parent.display()).into();
             let v = view.clone();
             let p = parent.clone();
-            button(id, c.palette, ButtonVariant::Link, ButtonSize::Xs)
+            button(id, c, ButtonVariant::Link, ButtonSize::Xs)
                 .h(row_h)
                 .pl(px(8.0 + (*depth as f32 + 1.0) * INDENT))
                 .justify_start()
@@ -3058,7 +3014,7 @@ fn explorer_row_element(
             let ext_v = view.clone();
             let ext_p = path.clone();
 
-            let mut tr = tree_row(id, c.palette, SharedString::from(name.clone()))
+            let mut tr = tree_row(id, c, SharedString::from(name.clone()))
                 .depth(*depth)
                 .indent_step(INDENT)
                 .indent_guides(indent_guides)
@@ -3100,7 +3056,7 @@ fn explorer_row_element(
                 row = row.on_drag(DraggedPaths { paths }, move |_, _, _, cx| {
                     cx.new(|_| DragPreview {
                         label: drag_label.clone(),
-                        palette: c.palette,
+                        palette: c,
                     })
                 });
                 if is_dir {

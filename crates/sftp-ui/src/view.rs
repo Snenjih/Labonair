@@ -1968,34 +1968,20 @@ fn printable(ks: &gpui::Keystroke, key: &str) -> Option<String> {
 
 // ── rendering ──────────────────────────────────────────────────────────────
 
+/// The ui-kit [`Palette`] plus the translucent fills the panes derive from it.
 #[derive(Clone, Copy)]
-struct Colors {
-    fg: gpui::Hsla,
-    muted: gpui::Hsla,
-    accent: gpui::Hsla,
-    border: gpui::Hsla,
-    card: gpui::Hsla,
-    bg: gpui::Hsla,
-    err: gpui::Hsla,
+struct PaneColors {
+    palette: Palette,
     /// Neutral alternating-row fill (zebra striping).
     zebra: gpui::Hsla,
     /// Drop-target tint of a pane body or folder row.
     drop: gpui::Hsla,
-    /// Surface of the pane title strip.
-    header: gpui::Hsla,
-    /// Surface of the toolbar and path bar.
-    toolbar: gpui::Hsla,
     /// Surface of the column header.
     colhead: gpui::Hsla,
-    /// Hairline between the stacked surfaces.
-    line: gpui::Hsla,
     /// Row selection while the pane holds focus.
     sel_focused: gpui::Hsla,
     /// Row selection while the pane is not the active one.
     sel_idle: gpui::Hsla,
-    /// The full token snapshot the ui-kit primitives (`button`, `banner`, …)
-    /// are styled from.
-    palette: Palette,
 }
 
 impl Render for SftpView {
@@ -2056,24 +2042,13 @@ impl Render for SftpView {
             ));
         }
         let c = {
-            let t = self.theme.read(cx);
-            let palette = Palette::from_theme(t);
-            Colors {
-                fg: t.foreground(),
-                muted: t.muted_foreground(),
-                accent: t.accent(),
-                border: t.border(),
-                card: t.card(),
-                bg: t.background(),
-                err: t.status_error(),
-                zebra: t.foreground().opacity(0.035),
+            let palette = Palette::from_theme(self.theme.read(cx));
+            PaneColors {
+                zebra: palette.fg.opacity(0.035),
                 drop: palette.primary.opacity(0.16),
-                header: palette.sidebar,
-                toolbar: palette.card,
                 colhead: palette.muted_bg.opacity(0.55),
-                line: palette.line_subtle,
                 sel_focused: palette.primary.opacity(0.30),
-                sel_idle: t.foreground().opacity(0.10),
+                sel_idle: palette.fg.opacity(0.10),
                 palette,
             }
         };
@@ -2090,8 +2065,8 @@ impl Render for SftpView {
             .size_full()
             .flex()
             .flex_row()
-            .bg(c.bg)
-            .text_color(c.fg)
+            .bg(c.palette.bg)
+            .text_color(c.palette.fg)
             // Marks the end of a resize drag: the debounced column-width and
             // split-ratio settings persist once here instead of on every
             // `on_drag_move` frame.
@@ -2158,7 +2133,7 @@ impl SftpView {
     fn render_pane(
         &self,
         side: Side,
-        c: Colors,
+        c: PaneColors,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
@@ -2191,7 +2166,7 @@ impl SftpView {
             .gap_2()
             .px_3()
             .h(px(24.0))
-            .bg(c.header)
+            .bg(c.palette.sidebar)
             .border_t_2()
             .border_color(if is_active {
                 c.palette.primary
@@ -2202,13 +2177,17 @@ impl SftpView {
                 div()
                     .text_size(labonair_ui_kit::ui_text(cx, 10.5))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(if is_active { c.fg } else { c.muted })
+                    .text_color(if is_active {
+                        c.palette.fg
+                    } else {
+                        c.palette.muted
+                    })
                     .child(label),
             )
             .child(
                 div()
                     .text_size(labonair_ui_kit::ui_text(cx, 10.5))
-                    .text_color(c.muted)
+                    .text_color(c.palette.muted)
                     .child(SharedString::from(count_label)),
             );
 
@@ -2220,14 +2199,14 @@ impl SftpView {
             .gap_1()
             .px_2()
             .h(px(30.0))
-            .bg(c.toolbar)
+            .bg(c.palette.card)
             .border_t_1()
             .border_b_1()
-            .border_color(c.line)
+            .border_color(c.palette.line_subtle)
             .child(self.tool_btn(
                 side,
                 "up",
-                IconName::ArrowUp.svg(c.muted),
+                IconName::ArrowUp.svg(c.palette.muted),
                 c,
                 cx,
                 |this, side, cx| this.go_up(side, cx),
@@ -2255,7 +2234,7 @@ impl SftpView {
             .child(self.tool_btn(
                 side,
                 "reload",
-                IconName::RotateCw.svg(c.muted),
+                IconName::RotateCw.svg(c.palette.muted),
                 c,
                 cx,
                 |this, side, cx| {
@@ -2292,7 +2271,7 @@ impl SftpView {
                     ButtonVariant::Subtle,
                     ButtonSize::Xs,
                 )
-                .child(IconName::Terminal.svg(c.muted).size(px(13.0)))
+                .child(IconName::Terminal.svg(c.palette.muted).size(px(13.0)))
                 .child("Term")
                 .on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
                     let id = this.commands.new_ssh;
@@ -2313,7 +2292,7 @@ impl SftpView {
         // Body
         let body: gpui::AnyElement = if side == Side::Remote {
             match &self.conn {
-                Conn::Connecting => text_center("Connecting\u{2026}", c.muted, cx),
+                Conn::Connecting => text_center("Connecting\u{2026}", c.palette.muted, cx),
                 // The error screen covers the whole view (ADR 0004).
                 Conn::Error => div().into_any_element(),
                 Conn::Ready => self.render_list(side, pane, c, cx),
@@ -2413,7 +2392,7 @@ impl SftpView {
                                         .px_3()
                                         .py_2()
                                         .rounded_md()
-                                        .bg(c.card.opacity(0.92))
+                                        .bg(c.palette.card.opacity(0.92))
                                         .border_1()
                                         .border_color(c.palette.primary)
                                         .child(icon.svg(c.palette.primary).size(px(20.0)))
@@ -2421,7 +2400,7 @@ impl SftpView {
                                             div()
                                                 .text_size(labonair_ui_kit::ui_text(cx, 11.0))
                                                 .font_weight(gpui::FontWeight::MEDIUM)
-                                                .text_color(c.fg)
+                                                .text_color(c.palette.fg)
                                                 .child(label),
                                         ),
                                 ),
@@ -2439,7 +2418,7 @@ impl SftpView {
         &self,
         side: Side,
         pane: &Pane,
-        c: Colors,
+        c: PaneColors,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         if pane.path_editing {
@@ -2458,10 +2437,10 @@ impl SftpView {
                 .font(labonair_ui_kit::code_font(cx))
                 .rounded_sm()
                 .border_1()
-                .border_color(c.accent)
-                .bg(c.card)
+                .border_color(c.palette.accent)
+                .bg(c.palette.card)
                 .child(SharedString::from(pane.path_buffer.clone()))
-                .when(show_caret, |d| d.child(caret(c.fg, 12.0)))
+                .when(show_caret, |d| d.child(caret(c.palette.fg, 12.0)))
                 .on_key_down(cx.listener(move |this, ev: &KeyDownEvent, _w, cx| {
                     this.on_path_key(side, ev, cx)
                 }))
@@ -2495,7 +2474,7 @@ impl SftpView {
                                 ButtonSize::Xxs,
                             )
                             .font(labonair_ui_kit::code_font(cx))
-                            .when(is_last, |b| b.text_color(c.fg))
+                            .when(is_last, |b| b.text_color(c.palette.fg))
                             .child(SharedString::from(label))
                             .when(!is_last, |b| {
                                 b.on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
@@ -2510,7 +2489,9 @@ impl SftpView {
                                     .flex()
                                     .items_center()
                                     .child(crumb)
-                                    .child(IconName::ChevronRight.svg(c.muted).size(px(10.0)))
+                                    .child(
+                                        IconName::ChevronRight.svg(c.palette.muted).size(px(10.0)),
+                                    )
                                     .into_any_element()
                             }
                         }),
@@ -2557,7 +2538,7 @@ impl SftpView {
         &self,
         side: Side,
         pane: &Pane,
-        c: Colors,
+        c: PaneColors,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
@@ -2578,22 +2559,26 @@ impl SftpView {
                 .text_size(labonair_ui_kit::ui_text(cx, 12.0))
                 .rounded_sm()
                 .border_1()
-                .border_color(c.accent)
-                .bg(c.card)
+                .border_color(c.palette.accent)
+                .bg(c.palette.card)
                 .on_key_down(cx.listener(move |this, ev: &KeyDownEvent, _w, cx| {
                     this.on_search_key(side, ev, cx)
                 }));
         if !q.is_empty() {
-            field = field.child(div().text_color(c.fg).child(SharedString::from(q.clone())));
+            field = field.child(
+                div()
+                    .text_color(c.palette.fg)
+                    .child(SharedString::from(q.clone())),
+            );
         }
         if show_caret {
-            field = field.child(caret(c.fg, 12.0));
+            field = field.child(caret(c.palette.fg, 12.0));
         }
         if q.is_empty() {
             field = field.child(
                 div()
                     .when(focused, |d| d.pl(px(4.0)))
-                    .text_color(c.muted)
+                    .text_color(c.palette.muted)
                     .child("Filter by name\u{2026}"),
             );
         }
@@ -2604,7 +2589,7 @@ impl SftpView {
             .px_2()
             .py(px(2.0))
             .border_b_1()
-            .border_color(c.border)
+            .border_color(c.palette.border)
             .child(field)
             .into_any_element()
     }
@@ -2614,7 +2599,7 @@ impl SftpView {
         side: Side,
         id: &'static str,
         glyph: impl IntoElement,
-        c: Colors,
+        c: PaneColors,
         cx: &mut Context<Self>,
         handler: impl Fn(&mut Self, Side, &mut Context<Self>) + 'static,
     ) -> impl IntoElement {
@@ -2627,11 +2612,11 @@ impl SftpView {
         &self,
         side: Side,
         pane: &Pane,
-        c: Colors,
+        c: PaneColors,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         if pane.loading && pane.entries.is_empty() {
-            return text_center("Loading\u{2026}", c.muted, cx);
+            return text_center("Loading\u{2026}", c.palette.muted, cx);
         }
 
         // Uniform row height (driven by `TreeRow`'s density tokens) so
@@ -2716,7 +2701,7 @@ impl SftpView {
                 .min_h_0()
                 .when(editing, |d| d.child(self.render_inline_input(side, c, cx)))
                 .child(self.render_col_header(side, &cols, c, cx))
-                .child(text_center("Empty directory", c.muted, cx))
+                .child(text_center("Empty directory", c.palette.muted, cx))
                 .into_any_element();
         }
 
@@ -2846,7 +2831,7 @@ impl SftpView {
         &self,
         side: Side,
         cols: &[(SftpColumn, gpui::Pixels)],
-        c: Colors,
+        c: PaneColors,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let (sort_col, sort_dir) = match side {
@@ -2863,7 +2848,7 @@ impl SftpView {
                 IconName::ChevronDown
             };
             Some(
-                icon.svg(c.muted)
+                icon.svg(c.palette.muted)
                     .size(px(10.0))
                     .flex_none()
                     .into_any_element(),
@@ -2877,7 +2862,7 @@ impl SftpView {
                 .gap_1()
                 .text_size(head_size)
                 .font_weight(gpui::FontWeight::SEMIBOLD)
-                .text_color(c.muted)
+                .text_color(c.palette.muted)
                 .child(SharedString::from(text.to_string()))
                 .children(arrow(active))
         };
@@ -2890,7 +2875,7 @@ impl SftpView {
             .px_2()
             .h(px(20.0))
             .border_b_1()
-            .border_color(c.line)
+            .border_color(c.palette.line_subtle)
             .bg(c.colhead)
             // icon gutter + name column
             .child(div().w(px(20.0)).flex_shrink_0())
@@ -2932,7 +2917,7 @@ impl SftpView {
                     .on_drag(ColHeaderDrag { col }, |_, _, _, cx| cx.new(|_| DragGhost))
                     .drag_over::<ColHeaderDrag>(move |s, drag, _w, _cx| {
                         if drag.col != moved {
-                            s.border_l_2().border_color(c.accent)
+                            s.border_l_2().border_color(c.palette.accent)
                         } else {
                             s
                         }
@@ -2965,7 +2950,7 @@ impl SftpView {
                             .h_full()
                             .w(px(4.0))
                             .cursor_col_resize()
-                            .hover(|s| s.bg(c.accent))
+                            .hover(|s| s.bg(c.palette.accent))
                             .on_drag(ColResizeDrag { col }, |_, _, _, cx| cx.new(|_| DragGhost)),
                     ),
             );
@@ -2976,7 +2961,7 @@ impl SftpView {
     fn render_inline_input(
         &self,
         side: Side,
-        c: Colors,
+        c: PaneColors,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let buffer = match side {
@@ -3001,10 +2986,10 @@ impl SftpView {
                     .text_size(labonair_ui_kit::ui_text(cx, 14.0))
                     .rounded_sm()
                     .border_1()
-                    .border_color(c.accent)
-                    .bg(c.card)
+                    .border_color(c.palette.accent)
+                    .bg(c.palette.card)
                     .child(SharedString::from(buffer))
-                    .when(show_caret, |d| d.child(caret(c.fg, 14.0)))
+                    .when(show_caret, |d| d.child(caret(c.palette.fg, 14.0)))
                     .on_key_down(cx.listener(move |this, ev: &KeyDownEvent, _w, cx| {
                         this.on_edit_key(side, ev, cx)
                     })),
@@ -3012,7 +2997,7 @@ impl SftpView {
     }
 
     /// The SSH connection behind the browser is gone or never came up.
-    fn render_conn_error(&self, c: Colors, cx: &mut Context<Self>) -> gpui::AnyElement {
+    fn render_conn_error(&self, c: PaneColors, cx: &mut Context<Self>) -> gpui::AnyElement {
         let log_header = button("sftp-log", c.palette, ButtonVariant::Subtle, ButtonSize::Xs)
             .child(if self.conn_log.is_some() {
                 "Hide connection log"
@@ -3080,7 +3065,7 @@ impl SftpView {
         cx.notify();
     }
 
-    fn render_menu(&self, _c: Colors, cx: &mut Context<Self>) -> gpui::AnyElement {
+    fn render_menu(&self, _c: PaneColors, cx: &mut Context<Self>) -> gpui::AnyElement {
         let Some(menu) = self.menu.as_ref() else {
             return div().into_any_element();
         };
@@ -3288,7 +3273,7 @@ impl SftpView {
         )
     }
 
-    fn render_perm_dialog(&self, c: Colors, cx: &mut Context<Self>) -> gpui::AnyElement {
+    fn render_perm_dialog(&self, c: PaneColors, cx: &mut Context<Self>) -> gpui::AnyElement {
         let Some(d) = self.perm.as_ref() else {
             return div().into_any_element();
         };
@@ -3303,7 +3288,7 @@ impl SftpView {
                     div()
                         .w(px(56.0))
                         .text_size(labonair_ui_kit::ui_text(cx, 12.0))
-                        .text_color(c.muted)
+                        .text_color(c.palette.muted)
                         .child(SharedString::from(label.to_string())),
                 )
                 .child(
@@ -3316,10 +3301,16 @@ impl SftpView {
                         .font(labonair_ui_kit::code_font(cx))
                         .rounded_sm()
                         .border_1()
-                        .border_color(if active { c.accent } else { c.border })
-                        .bg(c.card)
+                        .border_color(if active {
+                            c.palette.accent
+                        } else {
+                            c.palette.border
+                        })
+                        .bg(c.palette.card)
                         .child(SharedString::from(value))
-                        .when(active && dialog_focused, |d| d.child(caret(c.fg, 14.0))),
+                        .when(active && dialog_focused, |d| {
+                            d.child(caret(c.palette.fg, 14.0))
+                        }),
                 )
         };
         modal_overlay_with_exit(
@@ -3341,14 +3332,14 @@ impl SftpView {
                 .child(
                     div()
                         .text_size(labonair_ui_kit::ui_text(cx, 12.0))
-                        .text_color(c.muted)
+                        .text_color(c.palette.muted)
                         .child("Tab switches field \u{00b7} Enter applies \u{00b7} Esc cancels"),
                 )
                 .when_some(d.error.clone(), |el, e| {
                     el.child(
                         div()
                             .text_size(labonair_ui_kit::ui_text(cx, 12.0))
-                            .text_color(c.err)
+                            .text_color(c.palette.error)
                             .child(SharedString::from(e)),
                     )
                 })
@@ -3368,7 +3359,7 @@ impl SftpView {
         .into_any_element()
     }
 
-    fn render_props_dialog(&self, c: Colors, cx: &mut Context<Self>) -> gpui::AnyElement {
+    fn render_props_dialog(&self, c: PaneColors, cx: &mut Context<Self>) -> gpui::AnyElement {
         let Some(d) = self.props.as_ref() else {
             return div().into_any_element();
         };
@@ -3399,7 +3390,7 @@ impl SftpView {
                     div()
                         .w(px(72.0))
                         .text_size(labonair_ui_kit::ui_text(cx, 12.0))
-                        .text_color(c.muted)
+                        .text_color(c.palette.muted)
                         .child(SharedString::from(label.to_string())),
                 )
                 .child(

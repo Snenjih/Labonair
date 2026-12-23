@@ -712,11 +712,11 @@ pub(crate) fn all_change_files(
 }
 
 /// Tint for a status letter (independent of the staging checkbox).
-fn status_color(letter: char, c: Colors) -> gpui::Hsla {
+fn status_color(letter: char, c: Palette, modified: gpui::Hsla) -> gpui::Hsla {
     match letter {
         'A' | '?' => c.success,
         'D' => c.error,
-        'M' | 'R' | 'C' => c.modified,
+        'M' | 'R' | 'C' => modified,
         'U' => c.warning,
         _ => c.muted,
     }
@@ -727,7 +727,8 @@ fn status_color(letter: char, c: Colors) -> gpui::Hsla {
 /// every handler goes through `view.update(..)`.
 fn git_list_element(
     entry: &GitListEntry,
-    c: Colors,
+    c: Palette,
+    modified: gpui::Hsla,
     row_h: Pixels,
     view: &Entity<GitPanelView>,
     cx: &App,
@@ -738,7 +739,7 @@ fn git_list_element(
             .items_center()
             .h(row_h)
             .px(px(12.0))
-            .text_size(c.palette.text(11.0))
+            .text_size(c.text(11.0))
             .text_color(c.muted)
             .child(SharedString::from("No changes"))
             .into_any_element(),
@@ -754,13 +755,11 @@ fn git_list_element(
             let v = view.clone();
             let label = format!("{title} ({count})");
             let stage_v = view.clone();
-            let stage_checkbox =
-                checkbox(("git-sec-cb", key as u64), c.palette, stage.is_checked()).on_click(
-                    move |want_staged: &bool, _w, cx| {
-                        let want_staged = *want_staged;
-                        stage_v.update(cx, |this, cx| this.stage_section(section, want_staged, cx));
-                    },
-                );
+            let stage_checkbox = checkbox(("git-sec-cb", key as u64), c, stage.is_checked())
+                .on_click(move |want_staged: &bool, _w, cx| {
+                    let want_staged = *want_staged;
+                    stage_v.update(cx, |this, cx| this.stage_section(section, want_staged, cx));
+                });
             div()
                 .flex()
                 .items_center()
@@ -776,7 +775,7 @@ fn git_list_element(
                         c.muted,
                     )
                     .flex_1()
-                    .text_size(c.palette.text(11.0))
+                    .text_size(c.text(11.0))
                     .on_click(move |_: &ClickEvent, _w, cx| {
                         v.update(cx, |this, cx| {
                             if this.collapsed.contains(&key) {
@@ -807,7 +806,7 @@ fn git_list_element(
             let coll_v = view.clone();
             git_change_row(
                 SharedString::from(format!("git-dir-{}-{path}", section as u8)),
-                c.palette,
+                c,
                 *stage,
                 SharedString::from(name.clone()),
             )
@@ -853,7 +852,7 @@ fn git_list_element(
         } => {
             let section = *section;
             let letter = *letter;
-            let lc = status_color(letter, c);
+            let lc = status_color(letter, c, modified);
             let stage = if *staged {
                 StageState::Staged
             } else {
@@ -867,7 +866,7 @@ fn git_list_element(
                 let p = path.clone();
                 icon_button_builder(
                     SharedString::from(format!("discard-{id}")),
-                    c.palette,
+                    c,
                     IconName::RotateCw,
                 )
                 .size(ButtonSize::IconXs)
@@ -893,7 +892,7 @@ fn git_list_element(
 
             let mut row = git_change_row(
                 SharedString::from(id),
-                c.palette,
+                c,
                 stage,
                 SharedString::from(short_path(path)),
             )
@@ -971,21 +970,6 @@ enum PanelMenu {
 struct PendingGitConfirmation {
     prompt: ConfirmPrompt,
     reply: DecisionSender,
-}
-
-#[derive(Clone, Copy)]
-struct Colors {
-    bg: gpui::Hsla,
-    fg: gpui::Hsla,
-    muted: gpui::Hsla,
-    border: gpui::Hsla,
-    card: gpui::Hsla,
-    accent: gpui::Hsla,
-    success: gpui::Hsla,
-    error: gpui::Hsla,
-    warning: gpui::Hsla,
-    modified: gpui::Hsla,
-    palette: Palette,
 }
 
 pub struct GitPanelView {
@@ -2264,28 +2248,11 @@ impl GitPanelView {
 
     // ── rendering ──────────────────────────────────────────────────────────
 
-    fn colors(&self, cx: &App) -> Colors {
-        let t = self.theme.read(cx);
-        Colors {
-            bg: t.sidebar_bg(),
-            fg: t.sidebar_fg(),
-            muted: t.muted_foreground(),
-            border: t.sidebar_border(),
-            card: t.card(),
-            accent: t.accent(),
-            success: t.status_success(),
-            error: t.status_error(),
-            warning: t.status_warning(),
-            modified: t.status_modified(),
-            palette: Palette::from_theme(t),
-        }
-    }
-
     fn tool_btn(
         &self,
         id: &'static str,
         label: impl Into<SharedString>,
-        c: Colors,
+        c: Palette,
         cx: &mut Context<Self>,
         on_click: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) -> gpui::Stateful<gpui::Div> {
@@ -2297,18 +2264,18 @@ impl GitPanelView {
         variant: ButtonVariant,
         id: &'static str,
         label: impl Into<SharedString>,
-        c: Colors,
+        c: Palette,
         cx: &mut Context<Self>,
         on_click: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) -> gpui::Stateful<gpui::Div> {
-        labonair_ui_kit::button(id, c.palette, variant, ButtonSize::Xs)
+        labonair_ui_kit::button(id, c, variant, ButtonSize::Xs)
             .child(label.into())
             .on_click(cx.listener(move |this, _: &ClickEvent, w, cx| on_click(this, w, cx)))
     }
 
     /// Repository status summary with branch, ahead/behind, repository actions,
     /// stashes, tags, and any in-progress Continue / Abort actions.
-    fn render_footer(&self, c: Colors, cx: &mut Context<Self>) -> gpui::AnyElement {
+    fn render_footer(&self, c: Palette, cx: &mut Context<Self>) -> gpui::AnyElement {
         let Some(state) = &self.state else {
             return div().into_any_element();
         };
@@ -2316,7 +2283,11 @@ impl GitPanelView {
         let in_progress =
             status.merge_in_progress || status.rebase_in_progress || status.cherry_pick_in_progress;
 
-        let mut bar = div().flex().flex_col().border_t_1().border_color(c.border);
+        let mut bar = div()
+            .flex()
+            .flex_col()
+            .border_t_1()
+            .border_color(c.sidebar_border);
 
         let repo_name = self
             .repo_root
@@ -2328,17 +2299,16 @@ impl GitPanelView {
         } else {
             &state.current_branch
         };
-        let branch_button =
-            icon_button_builder("git-branch-toggle", c.palette, IconName::GitBranch)
-                .size(ButtonSize::Xs)
-                .selected(self.branch_picker_open)
-                .label(format!("{repo_name} / {branch_name}"))
-                .render()
-                .max_w(px(220.0))
-                .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
-                    this.branch_picker_open = !this.branch_picker_open;
-                    cx.notify();
-                }));
+        let branch_button = icon_button_builder("git-branch-toggle", c, IconName::GitBranch)
+            .size(ButtonSize::Xs)
+            .selected(self.branch_picker_open)
+            .label(format!("{repo_name} / {branch_name}"))
+            .render()
+            .max_w(px(220.0))
+            .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
+                this.branch_picker_open = !this.branch_picker_open;
+                cx.notify();
+            }));
         let push_label = if self.current_branch_has_upstream() {
             "Push"
         } else {
@@ -2357,7 +2327,7 @@ impl GitPanelView {
             cx,
             |this, _w, cx| this.dispatch_push(cx),
         );
-        let push_menu = icon_button_builder("git-repo-menu", c.palette, IconName::ChevronDown)
+        let push_menu = icon_button_builder("git-repo-menu", c, IconName::ChevronDown)
             .variant(ButtonVariant::Outlined)
             .size(ButtonSize::IconXs)
             .tooltip("Repository menu")
@@ -2373,21 +2343,18 @@ impl GitPanelView {
             .gap(px(4.0))
             .h(px(36.0))
             .px(px(8.0))
-            .text_size(c.palette.text(11.0))
+            .text_size(c.text(11.0))
             .child(branch_button)
             .child(div().flex_1());
         if self.repo_op.is_busy() {
-            row = row.child(
-                div()
-                    .text_size(c.palette.text(10.0))
-                    .text_color(c.muted)
-                    .child(SharedString::from(match self.repo_op {
-                        RepoOperation::Fetching => "fetching\u{2026}",
-                        RepoOperation::Pulling => "pulling\u{2026}",
-                        RepoOperation::Pushing => "pushing\u{2026}",
-                        _ => "working\u{2026}",
-                    })),
-            );
+            row = row.child(div().text_size(c.text(10.0)).text_color(c.muted).child(
+                SharedString::from(match self.repo_op {
+                    RepoOperation::Fetching => "fetching\u{2026}",
+                    RepoOperation::Pulling => "pulling\u{2026}",
+                    RepoOperation::Pushing => "pushing\u{2026}",
+                    _ => "working\u{2026}",
+                }),
+            ));
         }
         row = row.child(push_button).child(push_menu);
         bar = bar.child(row);
@@ -2408,7 +2375,7 @@ impl GitPanelView {
                     .px(px(8.0))
                     .py(px(4.0))
                     .bg(c.warning.opacity(0.12))
-                    .text_size(c.palette.text(10.0))
+                    .text_size(c.text(10.0))
                     .text_color(c.warning)
                     .child(SharedString::from(text))
                     .child(
@@ -2427,7 +2394,7 @@ impl GitPanelView {
 
     /// Editor-backed commit composer with a flat, editor-like surface and a
     /// compact action rail matching the Source Control reference layout.
-    fn render_commit_composer(&self, c: Colors, cx: &mut Context<Self>) -> gpui::AnyElement {
+    fn render_commit_composer(&self, c: Palette, cx: &mut Context<Self>) -> gpui::AnyElement {
         let text = self.commit_text(cx);
         let mode = self.commit_mode();
         let disabled = self.commit_disabled_reason(text.trim().is_empty());
@@ -2436,12 +2403,12 @@ impl GitPanelView {
         let over_title = title_len > 72;
 
         let input_el: gpui::AnyElement = match &self.commit_input {
-            Some(input) => text_input(input, c.palette).into_any_element(),
+            Some(input) => text_input(input, c).into_any_element(),
             None => div()
                 .id("git-commit-input-seed")
                 .flex_1()
                 .p(px(10.0))
-                .text_size(c.palette.text(12.0))
+                .text_size(c.text(12.0))
                 .text_color(c.muted)
                 .child(SharedString::from("Enter commit message"))
                 .into_any_element(),
@@ -2449,19 +2416,9 @@ impl GitPanelView {
 
         let commit_label = SharedString::from(mode.label());
         let mut commit_btn = if disabled_desc.is_some() {
-            button_disabled(
-                "git-commit-btn",
-                c.palette,
-                ButtonVariant::Outlined,
-                ButtonSize::Sm,
-            )
+            button_disabled("git-commit-btn", c, ButtonVariant::Outlined, ButtonSize::Sm)
         } else {
-            labonair_ui_kit::button(
-                "git-commit-btn",
-                c.palette,
-                ButtonVariant::Outlined,
-                ButtonSize::Sm,
-            )
+            labonair_ui_kit::button("git-commit-btn", c, ButtonVariant::Outlined, ButtonSize::Sm)
         }
         .child(commit_label);
         if let Some(desc) = disabled_desc {
@@ -2476,7 +2433,7 @@ impl GitPanelView {
             }));
         }
 
-        let commit_menu = icon_button_builder("git-commit-menu", c.palette, IconName::ChevronDown)
+        let commit_menu = icon_button_builder("git-commit-menu", c, IconName::ChevronDown)
             .variant(ButtonVariant::Outlined)
             .size(ButtonSize::IconXs)
             .tooltip("Commit options")
@@ -2490,8 +2447,8 @@ impl GitPanelView {
             .flex()
             .flex_col()
             .border_t_1()
-            .border_color(c.border)
-            .bg(c.bg)
+            .border_color(c.sidebar_border)
+            .bg(c.sidebar)
             .min_h(if self.commit_expanded {
                 px(220.0)
             } else {
@@ -2500,7 +2457,7 @@ impl GitPanelView {
             .gap(px(2.0))
             .child(text_area_surface(
                 "git-commit-box",
-                c.palette,
+                c,
                 if self.commit_input_focused {
                     TextFieldState::Focused
                 } else {
@@ -2509,14 +2466,11 @@ impl GitPanelView {
                 input_el,
             ))
             .when(over_title, |d| {
-                d.child(
-                    div()
-                        .text_size(c.palette.text(10.0))
-                        .text_color(c.warning)
-                        .child(SharedString::from(format!(
-                            "Title is {title_len} chars (recommended \u{2264} 72)"
-                        ))),
-                )
+                d.child(div().text_size(c.text(10.0)).text_color(c.warning).child(
+                    SharedString::from(format!(
+                        "Title is {title_len} chars (recommended \u{2264} 72)"
+                    )),
+                ))
             })
             .child(
                 div()
@@ -2526,7 +2480,7 @@ impl GitPanelView {
                     .h(px(38.0))
                     .px(px(8.0))
                     .child(
-                        checkbox("git-amend", c.palette, self.amend)
+                        checkbox("git-amend", c, self.amend)
                             .label("Amend")
                             .on_click(cx.listener(|this, _: &bool, _w, cx| {
                                 this.amend = !this.amend;
@@ -2535,7 +2489,7 @@ impl GitPanelView {
                     )
                     .child(div().flex_1())
                     .child(
-                        icon_button_builder("git-commit-expand", c.palette, IconName::Maximize)
+                        icon_button_builder("git-commit-expand", c, IconName::Maximize)
                             .size(ButtonSize::IconXs)
                             .selected(self.commit_expanded)
                             .tooltip("Expand message")
@@ -2559,7 +2513,7 @@ impl GitPanelView {
         id: &'static str,
         field: Field,
         _placeholder: &'static str,
-        c: Colors,
+        c: Palette,
         _cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let active = self.active_field == Some(field);
@@ -2568,14 +2522,14 @@ impl GitPanelView {
         };
         text_field_surface_sized(
             id,
-            c.palette,
+            c,
             if active {
                 TextFieldState::Focused
             } else {
                 TextFieldState::Normal
             },
             TextFieldSize::Compact,
-            text_input(input, c.palette),
+            text_input(input, c),
         )
         .into_any_element()
     }
@@ -2583,7 +2537,7 @@ impl GitPanelView {
     fn confirm_bar(
         &self,
         text: String,
-        c: Colors,
+        c: Palette,
         actions: Vec<(&'static str, &'static str, gpui::Hsla)>,
         cx: &mut Context<Self>,
         on_action: impl Fn(&mut Self, &'static str, &mut Context<Self>) + 'static + Clone,
@@ -2595,7 +2549,7 @@ impl GitPanelView {
             .px(px(8.0))
             .py(px(4.0))
             .bg(c.warning.opacity(0.10))
-            .text_size(c.palette.text(10.0))
+            .text_size(c.text(10.0))
             .text_color(c.warning)
             .child(div().flex_1().child(SharedString::from(text)));
         for (id, label, color) in actions {
@@ -2603,7 +2557,7 @@ impl GitPanelView {
             row = row.child(
                 labonair_ui_kit::button(
                     id,
-                    c.palette,
+                    c,
                     if color == c.error {
                         ButtonVariant::TintedError
                     } else {
@@ -2621,7 +2575,7 @@ impl GitPanelView {
         row.into_any_element()
     }
 
-    fn render_branch_picker(&self, c: Colors, cx: &mut Context<Self>) -> gpui::AnyElement {
+    fn render_branch_picker(&self, c: Palette, cx: &mut Context<Self>) -> gpui::AnyElement {
         if !self.branch_picker_open {
             return div().into_any_element();
         }
@@ -2640,7 +2594,7 @@ impl GitPanelView {
             .max_h(px(320.0))
             .overflow_y_scroll()
             .border_t_1()
-            .border_color(c.border)
+            .border_color(c.sidebar_border)
             .bg(c.card);
 
         // Filter + New Branch.
@@ -2651,7 +2605,7 @@ impl GitPanelView {
                 .gap(px(4.0))
                 .p(px(6.0))
                 .border_b_1()
-                .border_color(c.border)
+                .border_color(c.sidebar_border)
                 .child(self.text_field(
                     "git-branch-filter",
                     Field::BranchFilter,
@@ -2712,16 +2666,16 @@ impl GitPanelView {
                     .flex()
                     .items_center()
                     .border_t_1()
-                    .border_color(c.border)
+                    .border_color(c.sidebar_border)
                     .child(
                         disclosure(
                             "git-remotes-hdr",
                             SharedString::from(format!("REMOTE ({})", remotes.len())),
                             !expanded,
                             c.muted,
-                            c.fg,
+                            c.sidebar_fg,
                         )
-                        .text_size(c.palette.text(10.0))
+                        .text_size(c.text(10.0))
                         .on_click(cx.listener(
                             |this, _: &ClickEvent, _w, cx| {
                                 this.remotes_collapsed = !this.remotes_collapsed;
@@ -2743,7 +2697,7 @@ impl GitPanelView {
         body.into_any_element()
     }
 
-    fn render_new_branch_form(&self, c: Colors, cx: &mut Context<Self>) -> gpui::AnyElement {
+    fn render_new_branch_form(&self, c: Palette, cx: &mut Context<Self>) -> gpui::AnyElement {
         div()
             .flex()
             .flex_col()
@@ -2752,8 +2706,8 @@ impl GitPanelView {
             .p(px(6.0))
             .rounded_sm()
             .border_1()
-            .border_color(c.border)
-            .bg(c.bg)
+            .border_color(c.sidebar_border)
+            .bg(c.sidebar)
             .child(self.text_field(
                 "git-nb-name",
                 Field::NewBranchName,
@@ -2769,7 +2723,7 @@ impl GitPanelView {
                 cx,
             ))
             .child(
-                checkbox("git-nb-checkout", c.palette, self.new_branch_checkout)
+                checkbox("git-nb-checkout", c, self.new_branch_checkout)
                     .label("Checkout after create")
                     .on_click(cx.listener(|this, _: &bool, _w, cx| {
                         this.new_branch_checkout = !this.new_branch_checkout;
@@ -2801,7 +2755,7 @@ impl GitPanelView {
         &self,
         b: &Branch,
         current: &str,
-        c: Colors,
+        c: Palette,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let is_current = !b.is_remote && b.name == current;
@@ -2852,7 +2806,7 @@ impl GitPanelView {
             trailing = trailing.child(
                 icon_button_builder(
                     SharedString::from(format!("git-branch-diff-{}", name)),
-                    c.palette,
+                    c,
                     IconName::Diff,
                 )
                 .size(ButtonSize::IconXs)
@@ -2868,7 +2822,7 @@ impl GitPanelView {
             trailing = trailing.child(
                 icon_button_builder(
                     SharedString::from(format!("git-branch-rn-{}", name)),
-                    c.palette,
+                    c,
                     IconName::Pencil,
                 )
                 .size(ButtonSize::IconXs)
@@ -2886,7 +2840,7 @@ impl GitPanelView {
                 trailing = trailing.child(
                     icon_button_builder(
                         SharedString::from(format!("git-branch-del-{}", name)),
-                        c.palette,
+                        c,
                         IconName::Close,
                     )
                     .size(ButtonSize::IconXs)
@@ -2909,76 +2863,77 @@ impl GitPanelView {
             }
         });
 
-        ListItem::new(
-            SharedString::from(format!("git-branch-{}", name)),
-            c.palette,
-        )
-        .child(
-            div()
-                .w(px(10.0))
-                .flex_shrink_0()
-                .text_color(c.success)
-                .text_size(c.palette.text(10.0))
-                .child(SharedString::from(if is_current { "\u{2713}" } else { "" })),
-        )
-        .child(
-            div()
-                .flex_1()
-                .overflow_hidden()
-                .flex()
-                .flex_col()
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(4.0))
-                        .whitespace_nowrap()
-                        .child(SharedString::from(name.clone()))
-                        .when(b.ahead > 0, |d| {
-                            d.child(
-                                div()
-                                    .text_size(c.palette.text(9.0))
-                                    .text_color(c.success)
-                                    .child(SharedString::from(format!("\u{2191}{}", b.ahead))),
-                            )
-                        })
-                        .when(b.behind > 0, |d| {
-                            d.child(
-                                div()
-                                    .text_size(c.palette.text(9.0))
-                                    .text_color(c.error)
-                                    .child(SharedString::from(format!("\u{2193}{}", b.behind))),
-                            )
-                        }),
-                )
-                .when(!meta.is_empty(), |d| {
-                    d.child(
+        ListItem::new(SharedString::from(format!("git-branch-{}", name)), c)
+            .child(
+                div()
+                    .w(px(10.0))
+                    .flex_shrink_0()
+                    .text_color(c.success)
+                    .text_size(c.text(10.0))
+                    .child(SharedString::from(if is_current { "\u{2713}" } else { "" })),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .overflow_hidden()
+                    .flex()
+                    .flex_col()
+                    .child(
                         div()
-                            .text_size(c.palette.text(10.0))
-                            .text_color(c.muted)
-                            .overflow_hidden()
+                            .flex()
+                            .items_center()
+                            .gap(px(4.0))
                             .whitespace_nowrap()
-                            .child(SharedString::from(meta.clone())),
+                            .child(SharedString::from(name.clone()))
+                            .when(b.ahead > 0, |d| {
+                                d.child(
+                                    div()
+                                        .text_size(c.text(9.0))
+                                        .text_color(c.success)
+                                        .child(SharedString::from(format!("\u{2191}{}", b.ahead))),
+                                )
+                            })
+                            .when(b.behind > 0, |d| {
+                                d.child(
+                                    div()
+                                        .text_size(c.text(9.0))
+                                        .text_color(c.error)
+                                        .child(SharedString::from(format!("\u{2193}{}", b.behind))),
+                                )
+                            }),
                     )
-                }),
-        )
-        .trailing(trailing)
-        .extra(move |mut row| {
-            row = row.px(px(8.0)).py(px(3.0)).text_size(c.palette.text(12.0));
-            if is_current {
-                row = row.bg(c.accent);
-            }
-            row.on_click(on_click)
-        })
-        .into_any_element()
+                    .when(!meta.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .text_size(c.text(10.0))
+                                .text_color(c.muted)
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .child(SharedString::from(meta.clone())),
+                        )
+                    }),
+            )
+            .trailing(trailing)
+            .extra(move |mut row| {
+                row = row.px(px(8.0)).py(px(3.0)).text_size(c.text(12.0));
+                if is_current {
+                    row = row.bg(c.accent);
+                }
+                row.on_click(on_click)
+            })
+            .into_any_element()
     }
 
-    fn render_tag_section(&self, c: Colors, cx: &mut Context<Self>) -> gpui::AnyElement {
+    fn render_tag_section(&self, c: Palette, cx: &mut Context<Self>) -> gpui::AnyElement {
         let Some(state) = &self.state else {
             return div().into_any_element();
         };
         let tags = state.tags.clone();
-        let mut wrap = div().flex().flex_col().border_t_1().border_color(c.border);
+        let mut wrap = div()
+            .flex()
+            .flex_col()
+            .border_t_1()
+            .border_color(c.sidebar_border);
 
         wrap = wrap.child(
             div()
@@ -2993,16 +2948,16 @@ impl GitPanelView {
                         SharedString::from(format!("TAGS ({})", tags.len())),
                         self.tags_collapsed,
                         c.muted,
-                        c.fg,
+                        c.sidebar_fg,
                     )
-                    .text_size(c.palette.text(10.0))
+                    .text_size(c.text(10.0))
                     .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
                         this.tags_collapsed = !this.tags_collapsed;
                         cx.notify();
                     })),
                 )
                 .child(
-                    icon_button_builder("git-tags-new", c.palette, IconName::Plus)
+                    icon_button_builder("git-tags-new", c, IconName::Plus)
                         .size(ButtonSize::IconXs)
                         .tooltip("New tag")
                         .render()
@@ -3029,8 +2984,8 @@ impl GitPanelView {
                     .p(px(6.0))
                     .rounded_sm()
                     .border_1()
-                    .border_color(c.border)
-                    .bg(c.bg)
+                    .border_color(c.sidebar_border)
+                    .bg(c.sidebar)
                     .child(self.text_field(
                         "git-tag-name",
                         Field::TagName,
@@ -3111,7 +3066,7 @@ impl GitPanelView {
                 .child(
                     icon_button_builder(
                         SharedString::from(format!("git-tag-push-{tag}")),
-                        c.palette,
+                        c,
                         IconName::ArrowUp,
                     )
                     .size(ButtonSize::IconXs)
@@ -3126,7 +3081,7 @@ impl GitPanelView {
                 .child(
                     icon_button_builder(
                         SharedString::from(format!("git-tag-del-{tag}")),
-                        c.palette,
+                        c,
                         IconName::Close,
                     )
                     .size(ButtonSize::IconXs)
@@ -3140,7 +3095,7 @@ impl GitPanelView {
                     )),
                 );
             wrap = wrap.child(
-                ListItem::new(SharedString::from(format!("git-tag-{tag}")), c.palette)
+                ListItem::new(SharedString::from(format!("git-tag-{tag}")), c)
                     .child(
                         div()
                             .flex_1()
@@ -3149,19 +3104,23 @@ impl GitPanelView {
                             .child(SharedString::from(tag.clone())),
                     )
                     .trailing(trailing)
-                    .extra(move |row| row.h(px(20.0)).text_size(c.palette.text(11.0))),
+                    .extra(move |row| row.h(px(20.0)).text_size(c.text(11.0))),
             );
         }
 
         wrap.into_any_element()
     }
 
-    fn render_stash_panel(&self, c: Colors, cx: &mut Context<Self>) -> gpui::AnyElement {
+    fn render_stash_panel(&self, c: Palette, cx: &mut Context<Self>) -> gpui::AnyElement {
         let Some(state) = &self.state else {
             return div().into_any_element();
         };
         let entries = state.stash.clone();
-        let mut wrap = div().flex().flex_col().border_b_1().border_color(c.border);
+        let mut wrap = div()
+            .flex()
+            .flex_col()
+            .border_b_1()
+            .border_color(c.sidebar_border);
 
         wrap = wrap.child(
             div()
@@ -3176,16 +3135,16 @@ impl GitPanelView {
                         SharedString::from(format!("STASHES ({})", entries.len())),
                         self.stash_collapsed,
                         c.muted,
-                        c.fg,
+                        c.sidebar_fg,
                     )
-                    .text_size(c.palette.text(10.0))
+                    .text_size(c.text(10.0))
                     .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
                         this.stash_collapsed = !this.stash_collapsed;
                         cx.notify();
                     })),
                 )
                 .child(
-                    icon_button_builder("git-stash-new", c.palette, IconName::Plus)
+                    icon_button_builder("git-stash-new", c, IconName::Plus)
                         .size(ButtonSize::IconXs)
                         .render()
                         .on_click(cx.listener(|this, _: &ClickEvent, w, cx| {
@@ -3269,7 +3228,7 @@ impl GitPanelView {
                 .child(
                     icon_button_builder(
                         SharedString::from(format!("git-stash-diff-{}", e.index)),
-                        c.palette,
+                        c,
                         IconName::Diff,
                     )
                     .size(ButtonSize::IconXs)
@@ -3283,7 +3242,7 @@ impl GitPanelView {
                 .child(
                     icon_button_builder(
                         SharedString::from(format!("git-stash-apply-{}", e.index)),
-                        c.palette,
+                        c,
                         IconName::Check,
                     )
                     .size(ButtonSize::IconXs)
@@ -3298,7 +3257,7 @@ impl GitPanelView {
                 .child(
                     icon_button_builder(
                         SharedString::from(format!("git-stash-pop-{}", e.index)),
-                        c.palette,
+                        c,
                         IconName::ArrowUp,
                     )
                     .size(ButtonSize::IconXs)
@@ -3313,7 +3272,7 @@ impl GitPanelView {
                 .child(
                     icon_button_builder(
                         SharedString::from(format!("git-stash-drop-{}", e.index)),
-                        c.palette,
+                        c,
                         IconName::Close,
                     )
                     .size(ButtonSize::IconXs)
@@ -3327,42 +3286,39 @@ impl GitPanelView {
                     )),
                 );
             wrap = wrap.child(
-                ListItem::new(
-                    SharedString::from(format!("git-stash-{}", e.index)),
-                    c.palette,
-                )
-                .child(
-                    div()
-                        .flex_shrink_0()
-                        .text_size(c.palette.text(9.0))
-                        .text_color(c.muted)
-                        .child(SharedString::from(e.index.to_string())),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .child(SharedString::from(stash_display_message(&e.message))),
-                )
-                .when(!e.branch.is_empty(), |d| {
-                    d.child(
+                ListItem::new(SharedString::from(format!("git-stash-{}", e.index)), c)
+                    .child(
                         div()
                             .flex_shrink_0()
-                            .text_size(c.palette.text(9.0))
+                            .text_size(c.text(9.0))
                             .text_color(c.muted)
-                            .child(SharedString::from(e.branch.clone())),
+                            .child(SharedString::from(e.index.to_string())),
                     )
-                })
-                .trailing(trailing)
-                .extra(move |row| row.h(px(20.0)).text_size(c.palette.text(11.0))),
+                    .child(
+                        div()
+                            .flex_1()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .child(SharedString::from(stash_display_message(&e.message))),
+                    )
+                    .when(!e.branch.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .flex_shrink_0()
+                                .text_size(c.text(9.0))
+                                .text_color(c.muted)
+                                .child(SharedString::from(e.branch.clone())),
+                        )
+                    })
+                    .trailing(trailing)
+                    .extra(move |row| row.h(px(20.0)).text_size(c.text(11.0))),
             );
         }
 
         wrap.into_any_element()
     }
 
-    fn render_no_repo(&self, c: Colors, cx: &mut Context<Self>) -> gpui::AnyElement {
+    fn render_no_repo(&self, c: Palette, cx: &mut Context<Self>) -> gpui::AnyElement {
         div()
             .flex()
             .flex_col()
@@ -3372,7 +3328,7 @@ impl GitPanelView {
             .gap(px(8.0))
             .p(px(12.0))
             .text_center()
-            .text_size(c.palette.text(11.0))
+            .text_size(c.text(11.0))
             .text_color(c.muted)
             .child("No Git repository at the current folder")
             .child(
@@ -3388,18 +3344,18 @@ impl GitPanelView {
     fn render_changes_header(
         &self,
         buckets: &Buckets,
-        c: Colors,
+        c: Palette,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let has_unstaged = !buckets.unstaged.is_empty() || !buckets.untracked.is_empty();
 
-        let view_diff = icon_button_builder("git-view-diff", c.palette, IconName::Diff)
+        let view_diff = icon_button_builder("git-view-diff", c, IconName::Diff)
             .size(ButtonSize::Xs)
             .label("View Diff")
             .render()
             .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| this.emit_project_diff(None, cx)));
 
-        let view_options = icon_button_builder("git-view-options", c.palette, IconName::Settings)
+        let view_options = icon_button_builder("git-view-options", c, IconName::Settings)
             .size(ButtonSize::IconXs)
             .render()
             .on_click(cx.listener(|this, ev: &ClickEvent, _w, cx| {
@@ -3434,7 +3390,7 @@ impl GitPanelView {
             )
         };
 
-        let stage_menu = icon_button_builder("git-stage-menu", c.palette, IconName::ChevronDown)
+        let stage_menu = icon_button_builder("git-stage-menu", c, IconName::ChevronDown)
             .variant(ButtonVariant::Subtle)
             .size(ButtonSize::IconXs)
             .render()
@@ -3488,7 +3444,7 @@ impl GitPanelView {
         cx.notify();
     }
 
-    fn render_history(&self, c: Colors, cx: &mut Context<Self>) -> gpui::AnyElement {
+    fn render_history(&self, c: Palette, cx: &mut Context<Self>) -> gpui::AnyElement {
         if let Some(err) = &self.history_error {
             return div()
                 .flex_1()
@@ -3498,7 +3454,7 @@ impl GitPanelView {
                 .justify_center()
                 .gap(px(4.0))
                 .px(px(16.0))
-                .text_size(c.palette.text(11.0))
+                .text_size(c.text(11.0))
                 .text_color(c.error)
                 .child(SharedString::from("Could not load history"))
                 .child(
@@ -3514,7 +3470,7 @@ impl GitPanelView {
                 .flex()
                 .items_center()
                 .justify_center()
-                .text_size(c.palette.text(11.0))
+                .text_size(c.text(11.0))
                 .text_color(c.muted)
                 .child(SharedString::from(if self.history_loading {
                     "Loading history\u{2026}"
@@ -3546,7 +3502,7 @@ impl GitPanelView {
                                 .gap(px(6.0))
                                 .overflow_hidden()
                                 .whitespace_nowrap()
-                                .text_size(c.palette.text(12.0));
+                                .text_size(c.text(12.0));
                             for r in cm.refs.iter().take(2) {
                                 top = top.child(
                                     div()
@@ -3554,7 +3510,7 @@ impl GitPanelView {
                                         .px(px(5.0))
                                         .rounded_sm()
                                         .bg(c.accent.opacity(0.14))
-                                        .text_size(c.palette.text(10.0))
+                                        .text_size(c.text(10.0))
                                         .text_color(c.accent)
                                         .child(SharedString::from(r.clone())),
                                 );
@@ -3564,7 +3520,7 @@ impl GitPanelView {
                                     .flex_1()
                                     .min_w_0()
                                     .truncate()
-                                    .text_color(c.fg)
+                                    .text_color(c.sidebar_fg)
                                     .when(is_sel, |d| d.font_weight(gpui::FontWeight::MEDIUM))
                                     .child(SharedString::from(cm.subject.clone())),
                             );
@@ -3575,7 +3531,7 @@ impl GitPanelView {
                                     .gap(px(6.0))
                                     .overflow_hidden()
                                     .whitespace_nowrap()
-                                    .text_size(c.palette.text(10.5))
+                                    .text_size(c.text(10.5))
                                     .text_color(c.muted)
                                     .child(div().min_w_0().truncate().child(SharedString::from(
                                         format!(
@@ -3610,7 +3566,7 @@ impl GitPanelView {
                                 .h(row_h)
                                 .px(px(12.0))
                                 .cursor_pointer()
-                                .when(is_sel, |d| d.bg(c.palette.selected_fill))
+                                .when(is_sel, |d| d.bg(c.selected_fill))
                                 .when(!is_sel, |d| d.hover(|s| s.bg(c.accent.opacity(0.5))))
                                 .child(top)
                                 .child(meta)
@@ -3644,7 +3600,7 @@ impl GitPanelView {
             .into_any_element()
     }
 
-    fn render_history_menu(&self, c: Colors, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+    fn render_history_menu(&self, c: Palette, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         let (idx, pos) = self.history_menu?;
         let cm = self.history.get(idx)?;
         let full = cm.hash.clone();
@@ -3706,10 +3662,10 @@ impl GitPanelView {
                 }
             }),
         ];
-        Some(context_menu(pos, c.palette, move |_w, cx| close(cx), items))
+        Some(context_menu(pos, c, move |_w, cx| close(cx), items))
     }
 
-    fn render_panel_menu(&self, c: Colors, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+    fn render_panel_menu(&self, c: Palette, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         let (which, pos) = self.panel_menu?;
         let view = cx.entity();
         let close = {
@@ -3850,7 +3806,7 @@ impl GitPanelView {
             })))],
         };
 
-        Some(context_menu(pos, c.palette, move |_w, cx| close(cx), items))
+        Some(context_menu(pos, c, move |_w, cx| close(cx), items))
     }
 }
 
@@ -3858,7 +3814,9 @@ impl Render for GitPanelView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let _span =
             tracing::trace_span!(target: "labonair::perf", "render", view = "scm_panel").entered();
-        let c = self.colors(cx);
+        let theme = self.theme.read(cx);
+        let c = Palette::from_theme(theme);
+        let modified = theme.status_modified();
         self.ensure_commit_input(window, cx);
 
         let mut root = div()
@@ -3871,9 +3829,9 @@ impl Render for GitPanelView {
             .when(
                 self.theme.read(cx).metrics().pane_layout
                     != labonair_theme::PaneLayout::Comfortable,
-                |el| el.bg(c.bg),
+                |el| el.bg(c.sidebar),
             )
-            .text_color(c.fg);
+            .text_color(c.sidebar_fg);
         let confirmation = self.render_confirmation(window, cx);
 
         if !self.is_repo {
@@ -3905,7 +3863,7 @@ impl Render for GitPanelView {
                 .w_full()
                 .px(px(4.0))
                 .child(
-                    segmented_control("git-tabs", c.palette, mode_key)
+                    segmented_control("git-tabs", c, mode_key)
                         .variant(SegmentVariant::Flat)
                         .size(SegmentSize::Md)
                         .segment("changes", format!("Changes ({change_count})"))
@@ -3958,7 +3916,7 @@ impl Render for GitPanelView {
         } else {
             flatten_git(&sections, &self.collapsed, sel)
         };
-        let row_h = c.palette.density_tokens().tree_row_height();
+        let row_h = c.density_tokens().tree_row_height();
         let view = cx.entity();
         let list = uniform_list("git-file-list", entries.len(), move |range, _win, cx| {
             let _span = tracing::trace_span!(
@@ -3969,7 +3927,7 @@ impl Render for GitPanelView {
             )
             .entered();
             range
-                .map(|i| git_list_element(&entries[i], c, row_h, &view, cx))
+                .map(|i| git_list_element(&entries[i], c, modified, row_h, &view, cx))
                 .collect::<Vec<_>>()
         })
         .flex_1()
@@ -4095,22 +4053,22 @@ impl GitPanelView {
     }
 }
 
-fn section_label(text: &'static str, c: Colors) -> impl IntoElement {
+fn section_label(text: &'static str, c: Palette) -> impl IntoElement {
     div()
         .h(px(20.0))
         .px(px(8.0))
         .flex()
         .items_center()
-        .text_size(c.palette.text(10.0))
+        .text_size(c.text(10.0))
         .text_color(c.muted)
         .child(SharedString::from(text.to_uppercase()))
 }
 
-fn picker_empty(text: &'static str, c: Colors) -> impl IntoElement {
+fn picker_empty(text: &'static str, c: Palette) -> impl IntoElement {
     div()
         .px(px(12.0))
         .py(px(4.0))
-        .text_size(c.palette.text(11.0))
+        .text_size(c.text(11.0))
         .text_color(c.muted)
         .child(SharedString::from(text))
 }

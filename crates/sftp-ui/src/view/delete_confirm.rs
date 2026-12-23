@@ -9,7 +9,7 @@ impl SftpView {
     pub(super) fn render_delete_confirm(
         &self,
         pending: &PendingDelete,
-        c: Colors,
+        c: PaneColors,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let names = pending

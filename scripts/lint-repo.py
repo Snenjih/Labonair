@@ -456,6 +456,18 @@ def settings_refs():
             yield f"crates/{crate}: {n} `{SETTINGS_REF}` references, allowed {allowed}; read settings through the owner's contract"
 
 
+@rule("R32", "feature crates take colors from the ui-kit `Palette`, not a local `struct Colors` copy of its fields")
+def local_color_structs():
+    local = re.compile(r"^\s*(pub(\([a-z]+\))?\s+)?struct Colors\b")
+    for f in files(".rs"):
+        path = rel(f)
+        if not path.startswith("crates/") or path.startswith("crates/ui-kit/"):
+            continue
+        for n, line in enumerate(f.read_text(encoding="utf8").splitlines(), 1):
+            if local.match(line):
+                yield f"{path}:{n}: local `struct Colors`; read the ui-kit `Palette` and derive extra tokens from it"
+
+
 def samples():
     """`{rule: [(path, text)]}`; each entry alone must be reported. Joined strings
     keep the samples themselves from tripping the guards on this file."""
@@ -503,6 +515,7 @@ def samples():
         ],
         "R30": [("crates/app/src/main.rs", "x\n" * (APP_SRC_LINES + 1))],
         "R31": [("crates/x/src/a.rs", SETTINGS_REF + "get();\n")],
+        "R32": code("struct Colors {", "pub(crate) struct Colors {"),
         "R23": [("crates/x/src/a.rs", "modal_overlay(\"d\");\nButtonVariant::TintedError\n")],
     }
 

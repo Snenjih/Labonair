@@ -395,21 +395,11 @@ pub fn classify_ref(r: &str) -> RefKind {
 
 // ── view state ─────────────────────────────────────────────────────────────
 
+/// The ui-kit [`Palette`] plus the theme's chart ramp, which colours lanes and avatars.
 #[derive(Debug, Clone, Copy)]
-struct Colors {
-    bg: Hsla,
-    fg: Hsla,
-    card: Hsla,
-    muted: Hsla,
-    border: Hsla,
-    accent: Hsla,
-    success: Hsla,
-    error: Hsla,
-    info: Hsla,
-    charts: [Hsla; 5],
-    /// The full token snapshot the ui-kit primitives (`button`, `ListItem`, …)
-    /// are styled from.
+struct GraphColors {
     palette: Palette,
+    charts: [Hsla; 5],
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -782,20 +772,11 @@ impl GitGraphView {
         .detach();
     }
 
-    fn colors(&self, cx: &App) -> Colors {
+    fn colors(&self, cx: &App) -> GraphColors {
         let t = self.theme.read(cx);
-        Colors {
-            bg: t.background(),
-            fg: t.foreground(),
-            card: t.card(),
-            muted: t.muted_foreground(),
-            border: t.border(),
-            accent: t.accent(),
-            success: t.status_success(),
-            error: t.status_error(),
-            info: t.status_info(),
-            charts: t.theme().core.charts,
+        GraphColors {
             palette: Palette::from_theme(t),
+            charts: t.theme().core.charts,
         }
     }
 
@@ -831,8 +812,16 @@ impl GitGraphView {
                 div()
                     .flex()
                     .min_w_0()
-                    .child(div().text_color(c.muted).child(SharedString::from(parent)))
-                    .child(div().text_color(c.fg).child(SharedString::from(name))),
+                    .child(
+                        div()
+                            .text_color(c.palette.muted)
+                            .child(SharedString::from(parent)),
+                    )
+                    .child(
+                        div()
+                            .text_color(c.palette.fg)
+                            .child(SharedString::from(name)),
+                    ),
             )
             .when(remote, |d| {
                 d.child(
@@ -840,10 +829,10 @@ impl GitGraphView {
                         .flex_shrink_0()
                         .rounded(px(3.0))
                         .border_1()
-                        .border_color(c.border)
+                        .border_color(c.palette.border)
                         .px(px(4.0))
                         .text_size(c.palette.text(9.0))
-                        .text_color(c.muted)
+                        .text_color(c.palette.muted)
                         .child(SharedString::from("Remote")),
                 )
             })
@@ -851,7 +840,7 @@ impl GitGraphView {
                 d.child(
                     div()
                         .flex_shrink_0()
-                        .text_color(c.accent)
+                        .text_color(c.palette.accent)
                         .child(SharedString::from(history)),
                 )
             });
@@ -875,7 +864,7 @@ impl GitGraphView {
         header
     }
 
-    fn render_rows(&self, c: Colors, cx: &mut Context<Self>) -> Div {
+    fn render_rows(&self, c: GraphColors, cx: &mut Context<Self>) -> Div {
         let commits = self.commits.clone();
         let selected = self.selected;
         let max_lanes = self.max_lane_count;
@@ -920,8 +909,8 @@ impl GitGraphView {
                 .justify_center()
                 .h(px(30.0))
                 .border_t_1()
-                .border_color(c.border)
-                .text_color(c.muted)
+                .border_color(c.palette.border)
+                .text_color(c.palette.muted)
                 .child(SharedString::from(if self.loading {
                     "Loading\u{2026}"
                 } else {
@@ -934,7 +923,7 @@ impl GitGraphView {
         col
     }
 
-    fn render_detail(&self, c: Colors, cx: &mut Context<Self>) -> Div {
+    fn render_detail(&self, c: GraphColors, cx: &mut Context<Self>) -> Div {
         let Some(idx) = self.selected else {
             return div();
         };
@@ -970,19 +959,19 @@ impl GitGraphView {
                     .rounded(px(999.0))
                     .bg(avatar_color(&info.author_name, &c.charts))
                     .text_size(c.palette.text(18.0))
-                    .text_color(c.fg)
+                    .text_color(c.palette.fg)
                     .child(SharedString::from(initials(&info.author_name))),
             )
             .child(
                 div()
                     .text_size(c.palette.text(13.0))
-                    .text_color(c.fg)
+                    .text_color(c.palette.fg)
                     .child(SharedString::from(info.author_name.clone())),
             )
             .child(
                 div()
                     .text_size(c.palette.text(11.0))
-                    .text_color(c.muted)
+                    .text_color(c.palette.muted)
                     .child(SharedString::from(format_commit_date(info.timestamp))),
             );
 
@@ -993,7 +982,7 @@ impl GitGraphView {
             .px(px(16.0))
             .pb(px(12.0))
             .text_size(c.palette.text(11.0))
-            .text_color(c.muted)
+            .text_color(c.palette.muted)
             .child(
                 div()
                     .truncate()
@@ -1033,9 +1022,9 @@ impl GitGraphView {
             .px(px(16.0))
             .py(px(10.0))
             .border_t_1()
-            .border_color(c.border)
+            .border_color(c.palette.border)
             .text_size(c.palette.text(12.0))
-            .text_color(c.fg)
+            .text_color(c.palette.fg)
             .child(SharedString::from(info.subject.clone()));
 
         let files_head = div()
@@ -1045,10 +1034,14 @@ impl GitGraphView {
             .px(px(16.0))
             .py(px(8.0))
             .text_size(c.palette.text(11.0))
-            .child(div().text_color(c.muted).child(SharedString::from(format!(
-                "{} changed files",
-                info.files_changed
-            ))))
+            .child(
+                div()
+                    .text_color(c.palette.muted)
+                    .child(SharedString::from(format!(
+                        "{} changed files",
+                        info.files_changed
+                    ))),
+            )
             .child(
                 div()
                     .flex()
@@ -1057,14 +1050,14 @@ impl GitGraphView {
                     .when(added > 0, |d| {
                         d.child(
                             div()
-                                .text_color(c.success)
+                                .text_color(c.palette.success)
                                 .child(SharedString::from(format!("+{added}"))),
                         )
                     })
                     .when(removed > 0, |d| {
                         d.child(
                             div()
-                                .text_color(c.error)
+                                .text_color(c.palette.error)
                                 .child(SharedString::from(format!("\u{2212}{removed}"))),
                         )
                     }),
@@ -1078,7 +1071,7 @@ impl GitGraphView {
                         .px(px(8.0))
                         .py(px(4.0))
                         .text_size(c.palette.text(11.0))
-                        .text_color(c.muted)
+                        .text_color(c.palette.muted)
                         .child(SharedString::from("Loading\u{2026}")),
                 );
             }
@@ -1093,14 +1086,14 @@ impl GitGraphView {
                         .when(f.added > 0, |d| {
                             d.child(
                                 div()
-                                    .text_color(c.success)
+                                    .text_color(c.palette.success)
                                     .child(SharedString::from(format!("+{}", f.added))),
                             )
                         })
                         .when(f.removed > 0, |d| {
                             d.child(
                                 div()
-                                    .text_color(c.error)
+                                    .text_color(c.palette.error)
                                     .child(SharedString::from(format!("-{}", f.removed))),
                             )
                         });
@@ -1132,7 +1125,7 @@ impl GitGraphView {
             .gap(px(6.0))
             .p(px(8.0))
             .border_t_1()
-            .border_color(c.border)
+            .border_color(c.palette.border)
             .child(nav_btn(
                 "git-graph-prev",
                 "\u{2191} Older",
@@ -1182,7 +1175,12 @@ impl GitGraphView {
             .min_h(px(0.0))
             .overflow_y_scroll()
             .child(subject)
-            .child(div().border_t_1().border_color(c.border).child(files_head))
+            .child(
+                div()
+                    .border_t_1()
+                    .border_color(c.palette.border)
+                    .child(files_head),
+            )
             .child(file_list);
 
         div()
@@ -1191,8 +1189,8 @@ impl GitGraphView {
             .flex_shrink_0()
             .w(px(320.0))
             .border_l_1()
-            .border_color(c.border)
-            .bg(c.bg)
+            .border_color(c.palette.border)
+            .bg(c.palette.bg)
             .child(
                 div()
                     .flex()
@@ -1218,7 +1216,7 @@ impl GitGraphView {
             .child(nav)
     }
 
-    fn render_center(&self, c: Colors, cx: &mut Context<Self>) -> Div {
+    fn render_center(&self, c: GraphColors, cx: &mut Context<Self>) -> Div {
         match &self.state {
             GraphState::Idle => center_message(
                 "No repository",
@@ -1357,7 +1355,11 @@ impl GitGraphView {
         cx.notify();
     }
 
-    fn render_commit_menu(&self, _c: Colors, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+    fn render_commit_menu(
+        &self,
+        _c: GraphColors,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::AnyElement> {
         let (idx, pos) = self.commit_menu?;
         let commit = self.commits.get(idx)?;
         let full = commit.info.hash.clone();
@@ -1472,7 +1474,11 @@ impl GitGraphView {
         ))
     }
 
-    fn render_branch_prompt(&self, c: Colors, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+    fn render_branch_prompt(
+        &self,
+        c: GraphColors,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::AnyElement> {
         let input = &self.branch_prompt.as_ref()?.input;
         Some(
             div()
@@ -1505,13 +1511,13 @@ impl GitGraphView {
                         .w(px(320.0))
                         .p_3()
                         .rounded_md()
-                        .bg(c.card)
+                        .bg(c.palette.card)
                         .border_1()
-                        .border_color(c.border)
+                        .border_color(c.palette.border)
                         .child(
                             div()
                                 .text_size(c.palette.text(12.0))
-                                .text_color(c.fg)
+                                .text_color(c.palette.fg)
                                 .child("Create branch at this commit"),
                         )
                         .child(text_field_surface(
@@ -1571,9 +1577,9 @@ impl Render for GitGraphView {
             .when(
                 self.theme.read(cx).metrics().pane_layout
                     != labonair_theme::PaneLayout::Comfortable,
-                |el| el.bg(c.bg),
+                |el| el.bg(c.palette.bg),
             )
-            .text_color(c.fg)
+            .text_color(c.palette.fg)
             .font(self.theme.read(cx).ui_font())
             .child(
                 div()
@@ -1594,7 +1600,7 @@ fn nav_btn(
     id: &'static str,
     label: &'static str,
     enabled: bool,
-    c: Colors,
+    c: GraphColors,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
     button(id, c.palette, ButtonVariant::Subtle, ButtonSize::Xs)
@@ -1606,7 +1612,7 @@ fn nav_btn(
         .when(enabled, |d| d.on_click(on_click))
 }
 
-fn center_message(title: &str, body: &str, c: Colors) -> Div {
+fn center_message(title: &str, body: &str, c: GraphColors) -> Div {
     div()
         .flex()
         .flex_1()
@@ -1618,7 +1624,7 @@ fn center_message(title: &str, body: &str, c: Colors) -> Div {
         .child(
             div()
                 .text_size(c.palette.text(13.0))
-                .text_color(c.fg)
+                .text_color(c.palette.fg)
                 .child(SharedString::from(title.to_string())),
         )
         .when(!body.is_empty(), |d| {
@@ -1626,7 +1632,7 @@ fn center_message(title: &str, body: &str, c: Colors) -> Div {
                 div()
                     .max_w(px(320.0))
                     .text_size(c.palette.text(11.0))
-                    .text_color(c.muted)
+                    .text_color(c.palette.muted)
                     .child(SharedString::from(body.to_string())),
             )
         })
@@ -1659,7 +1665,7 @@ fn h_seg(x0: f32, x1: f32, y: f32, col: Hsla) -> Div {
         .bg(col)
 }
 
-fn rail(commit: &LayoutCommit, max_lanes: usize, active: bool, c: Colors) -> Div {
+fn rail(commit: &LayoutCommit, max_lanes: usize, active: bool, c: GraphColors) -> Div {
     let shown = max_lanes.clamp(1, MAX_VISIBLE_LANES);
     let clamp = |i: usize| i.min(shown - 1);
     let lane_x = |i: usize| RAIL_PAD + clamp(i) as f32 * LANE_W;
@@ -1721,14 +1727,14 @@ fn rail(commit: &LayoutCommit, max_lanes: usize, active: bool, c: Colors) -> Div
         .rounded(px(999.0))
         .bg(lane_color(commit.color_index, &c.charts));
     if active {
-        node = node.border_1().border_color(c.fg);
+        node = node.border_1().border_color(c.palette.fg);
     }
     root.child(node)
 }
 
 fn commit_row(
     idx: usize,
-    c: Colors,
+    c: GraphColors,
     commit: &LayoutCommit,
     selected: bool,
     max_lanes: usize,
@@ -1742,7 +1748,7 @@ fn commit_row(
         let kind = classify_ref(r);
         let is_head = head == Some(r.as_str());
         let tint = match kind {
-            RefKind::Tag => c.info,
+            RefKind::Tag => c.palette.info,
             _ => lane_color(commit.color_index, &c.charts),
         };
         let dim = matches!(kind, RefKind::Remote) && !is_head;
@@ -1758,7 +1764,11 @@ fn commit_row(
             .text_color(tint)
             .when(dim, |d| d.opacity(0.65))
             .when(is_head, |d| {
-                d.child(div().text_color(c.fg).child(SharedString::from("HEAD")))
+                d.child(
+                    div()
+                        .text_color(c.palette.fg)
+                        .child(SharedString::from("HEAD")),
+                )
             })
             .child(SharedString::from(r.clone()))
     });
@@ -1771,7 +1781,9 @@ fn commit_row(
         .h(px(ROW_H))
         .px(px(6.0))
         .when(selected, |d| d.bg(c.palette.selected_fill))
-        .when(!selected, |d| d.hover(|s| s.bg(c.accent.opacity(0.5))))
+        .when(!selected, |d| {
+            d.hover(|s| s.bg(c.palette.accent.opacity(0.5)))
+        })
         .cursor_pointer()
         .child(rail(commit, max_lanes, selected, c))
         .child(
@@ -1788,7 +1800,7 @@ fn commit_row(
                         .min_w_0()
                         .truncate()
                         .text_size(c.palette.text(12.0))
-                        .text_color(c.fg)
+                        .text_color(c.palette.fg)
                         .when(selected, |d| d.font_weight(gpui::FontWeight::MEDIUM))
                         .child(SharedString::from(info.subject.clone())),
                 ),
@@ -1799,7 +1811,7 @@ fn commit_row(
                 .w(px(120.0))
                 .truncate()
                 .text_size(c.palette.text(11.0))
-                .text_color(c.muted)
+                .text_color(c.palette.muted)
                 .child(SharedString::from(info.author_name.clone())),
         )
         .child(
@@ -1807,7 +1819,7 @@ fn commit_row(
                 .flex_shrink_0()
                 .w(px(84.0))
                 .text_size(c.palette.text(11.0))
-                .text_color(c.muted)
+                .text_color(c.palette.muted)
                 .child(SharedString::from(format_commit_date(info.timestamp))),
         )
         .child(
@@ -1816,7 +1828,7 @@ fn commit_row(
                 .w(px(56.0))
                 .font(mono.clone())
                 .text_size(c.palette.text(10.5))
-                .text_color(c.muted.opacity(0.7))
+                .text_color(c.palette.muted.opacity(0.7))
                 .child(SharedString::from(info.short_hash.clone())),
         )
 }
