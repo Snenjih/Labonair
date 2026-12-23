@@ -68,11 +68,10 @@ use labonair_editor::{
     LanguageServiceRuntimeSnapshot, LanguageServiceRuntimeSource, LanguageServiceRuntimeStatus,
     LanguageServiceSnapshot, LanguageServiceState, LocalLanguageServiceRequest, LspPosition,
     LspRange, Match, NavigationHistory, NavigationLocation, NavigationTarget, Position,
-    ProjectBufferCandidate, ProjectDiagnosticRegistry, ProjectReplacePlan, ProjectReplaceRequest,
-    ProjectSearchHit, ProjectSearchQuery, ProjectSearchRequest, ProjectSearchResult,
-    ProjectSearchSession, ProjectSearchSnapshot, Revision, SavePolicy, SearchError, SearchOptions,
-    SearchQuery, Selection, SelectionSet, ServerLease, SnippetSession, SyntaxHighlighter,
-    TextRange, Viewport, Vim, VimKey, VimMode, VimOptions, WhitespaceMode,
+    ProjectDiagnosticRegistry, ProjectSearchHit, ProjectSearchQuery, ProjectSearchRequest,
+    ProjectSearchResult, ProjectSearchSession, ProjectSearchSnapshot, Revision, SavePolicy,
+    SearchError, SearchOptions, SearchQuery, Selection, SelectionSet, ServerLease, SnippetSession,
+    SyntaxHighlighter, TextRange, Viewport, Vim, VimKey, VimMode, VimOptions, WhitespaceMode,
 };
 use labonair_editor::{build_breadcrumb_state, BreadcrumbState};
 
