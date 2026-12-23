@@ -989,6 +989,30 @@ fn forwards_stop_all_is_a_registered_command(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn retiring_an_ssh_tab_that_is_not_closed_keeps_its_connection(cx: &mut TestAppContext) {
+    let (fixture, cx) = Fixture::new(cx);
+    fixture.workspace.update_in(cx, |ws, window, cx| {
+        ws.open_ssh_tab("host".into(), window, cx)
+    });
+    let tab = fixture
+        .workspace
+        .read_with(cx, |ws, _| ws.panes.ssh_links().next().unwrap().tab_id);
+    fixture.wait(cx, "the connect", |_, _| {
+        fixture.services.connects.lock().unwrap().len() == 1
+    });
+    fixture.workspace.update(cx, |ws, cx| {
+        let tab = ws.tabs.read(cx).get(tab).cloned().unwrap();
+        ws.retire_tab(&tab, cx);
+    });
+    cx.run_until_parked();
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(fixture.services.disconnects.lock().unwrap().is_empty());
+    fixture
+        .workspace
+        .read_with(cx, |ws, _| assert!(ws.panes.ssh_links().next().is_none()));
+}
+
+#[gpui::test]
 fn ssh_prompts_answer_cancel_and_leave_with_their_pane(cx: &mut TestAppContext) {
     use crate::ssh_connection::ConnectionState;
     use labonair_ssh::SshConnectionEvent as Event;

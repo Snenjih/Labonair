@@ -147,7 +147,7 @@ use labonair_git::{GitGraphService, GitService};
 use labonair_sftp::{SftpBrowserService, SftpSessionService};
 use labonair_ssh::{
     SshConnectionEvent, SshConnectionService, SshEventSource, SshForwardService,
-    SshRemoteCommandService, SshRemoteFileService, SshSessionId,
+    SshRemoteCommandService, SshRemoteFileService,
 };
 use labonair_terminal::{
     DaemonHost, RemoteFeed, SessionHandle, SessionId, SessionOptions, SshHostedHost,
@@ -4436,16 +4436,14 @@ impl Workspace {
         }
     }
 
-    /// Disconnect the SSH connection of a removed pane.
-    pub(crate) fn disconnect_ssh_link(&mut self, t: SshTab, cx: &mut Context<Self>) {
+    /// Drop the app-side state of a removed pane's SSH connection. The
+    /// connection itself lives in the background host and ends only with its
+    /// session (`end_hosted_session`); a pane that is switched out or moved
+    /// leaves it running (ADR 0008).
+    pub(crate) fn release_ssh_link(&mut self, t: SshTab, cx: &mut Context<Self>) {
         self.ssh_connect.update(cx, |c, cx| c.forget(&t.ssh_id, cx));
-        let ssh = self.ssh.clone();
         self.port_forwards
             .update(cx, |f, _| f.release_host(&t.ssh_id));
-        let ssh_id = t.ssh_id.clone();
-        self.tokio.spawn(async move {
-            let _ = ssh.disconnect(SshSessionId::new(ssh_id)).await;
-        });
     }
 
     pub(crate) fn open_sftp_target(
