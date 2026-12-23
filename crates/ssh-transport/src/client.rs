@@ -496,13 +496,7 @@ pub async fn ssh_connect(
         );
     }
 
-    result.map_err(classify_ssh_error)
-}
-
-/// Maps a string error from ssh_connect_async to a structured LabonairError
-/// variant. Delegates to the shared [`LabonairError::classify`] catalog.
-fn classify_ssh_error(s: String) -> LabonairError {
-    LabonairError::classify(s)
+    result.map_err(LabonairError::classify)
 }
 
 /// Accept or reject a host's fingerprint, after the user acts on the trust
@@ -1241,7 +1235,7 @@ pub async fn ssh_test_connection(
                     sha256,
                 })
             } else {
-                Err(classify_ssh_error(msg))
+                Err(LabonairError::classify(msg))
             }
         }
     }
