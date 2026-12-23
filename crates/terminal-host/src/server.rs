@@ -55,6 +55,7 @@ use tokio::net::unix::OwnedWriteHalf;
 use tokio::net::{UnixListener, UnixStream};
 
 use crate::instance_lock::InstanceLock;
+use crate::limits;
 use tokio::sync::{watch, Notify};
 use tokio::task::JoinSet;
 
@@ -595,8 +596,7 @@ impl Session {
         rows: u16,
     ) -> Result<(), String> {
         let admission = lock(&self.input_order);
-        let requested_dims =
-            TermDimensions::new(usize::from(cols.max(1)), usize::from(rows.max(1)));
+        let requested_dims = limits::grid_dims(cols, rows)?;
         self.with_emulator(|emulator, resize_pty| {
             let (count, controller, acknowledged_input_sequence) = {
                 let mut attachments = lock(&self.attachments);
@@ -775,7 +775,7 @@ impl Session {
     }
 
     fn apply_resize(&self, cols: u16, rows: u16) -> Result<(), String> {
-        let dims = TermDimensions::new(usize::from(cols.max(1)), usize::from(rows.max(1)));
+        let dims = limits::grid_dims(cols, rows)?;
         self.with_emulator(|emulator, resize_pty| {
             emulator.resize(dims);
             resize_pty(dims);
@@ -1338,6 +1338,7 @@ impl State {
         } else {
             options.rows
         };
+        limits::check(cols, rows)?;
         let id = match id {
             Some(id) if lock(&self.sessions).contains_key(&id) => {
                 return Err(format!("session {id} already exists"));

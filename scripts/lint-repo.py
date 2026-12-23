@@ -389,7 +389,6 @@ SIZE_BASELINE = {
     "crates/git-transport/src/mod.rs": 2732,
     "crates/editor-ui/src/editor.rs": 2701,
     "crates/hosts-ui/src/hosts/page.rs": 2600,
-    "crates/terminal-host/tests/host.rs": 2621,
     "crates/terminal-host/src/server.rs": 2533,
     "crates/scripting/src/lib.rs": 2506,
     "crates/workspace/src/shared_workspace.rs": 2296,
