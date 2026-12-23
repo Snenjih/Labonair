@@ -420,6 +420,42 @@ def app_stays_thin():
         yield f"crates/app/src: {total} lines, allowed {APP_SRC_LINES}; move feature logic into its owning crate"
 
 
+SETTINGS_REF = "labonair_" + "settings::"
+# References to the settings crate per crate; lower an entry when a crate sheds references.
+SETTINGS_REF_BASELINE = {
+    "background": 5,
+    "command-palette": 2,
+    "editor-ui": 19,
+    "hosts-ui": 3,
+    "keymap-ui": 5,
+    "notifications": 2,
+    "onboarding": 8,
+    "panel-explorer": 4,
+    "panel-scm": 8,
+    "settings": 8,
+    "settings-macros": 6,
+    "settings-ui": 28,
+    "sftp-ui": 5,
+    "shell": 25,
+    "terminal": 2,
+    "theme-ui": 21,
+    "workspace": 63,
+}
+
+
+@rule("R31", "crates reference `labonair_settings::` no more often than their baseline; crates absent from it have none")
+def settings_refs():
+    counts = {}
+    for f in files(".rs"):
+        parts = rel(f).split("/")
+        if parts[0] == "crates" and len(parts) > 2:
+            counts[parts[1]] = counts.get(parts[1], 0) + f.read_text(encoding="utf8").count(SETTINGS_REF)
+    for crate, n in sorted(counts.items()):
+        allowed = SETTINGS_REF_BASELINE.get(crate, 0)
+        if n > allowed:
+            yield f"crates/{crate}: {n} `{SETTINGS_REF}` references, allowed {allowed}; read settings through the owner's contract"
+
+
 def samples():
     """`{rule: [(path, text)]}`; each entry alone must be reported. Joined strings
     keep the samples themselves from tripping the guards on this file."""
@@ -466,6 +502,7 @@ def samples():
             ("crates/settings/Cargo.toml", "labonair-" + 'commands-core = { path = "../commands-core" }\n'),
         ],
         "R30": [("crates/app/src/main.rs", "x\n" * (APP_SRC_LINES + 1))],
+        "R31": [("crates/x/src/a.rs", SETTINGS_REF + "get();\n")],
         "R23": [("crates/x/src/a.rs", "modal_overlay(\"d\");\nButtonVariant::TintedError\n")],
     }
 
