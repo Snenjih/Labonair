@@ -23,9 +23,9 @@ use std::path::Path;
 
 /// `(path suffix, allowed count)` — what each entry is:
 /// * `palette.rs` — result row, `hosts/page.rs` — host / credential rows,
-///   `panel_git_graph.rs` / `panel_scm.rs` / `git_change_row.rs` /
+///   `panel_git_graph.rs` / `history.rs` / `git_change_row.rs` /
 ///   `project_diff.rs` / `search_overlay.rs` / `spaces_ui.rs` — list rows,
-/// * `pane_view.rs` / `sftp.rs` — resize grips (`sftp.rs` also a file row),
+/// * `pane_view.rs` / `list_view.rs` — resize grips (`list_view.rs` also a file row),
 /// * `scrollbars.rs` — the two scrollbar thumbs.
 const ALLOWED: &[(&str, usize)] = &[
     ("command-palette/src/palette.rs", 1),
@@ -34,9 +34,9 @@ const ALLOWED: &[(&str, usize)] = &[
     ("settings-ui/src/panes/generic.rs", 1),
     ("panel-git-graph/src/panel_git_graph.rs", 1),
     ("panel-scm/src/git_change_row.rs", 1),
-    ("panel-scm/src/panel_scm.rs", 1),
+    ("panel-scm/src/history.rs", 1),
     ("panel-scm/src/project_diff.rs", 2),
-    ("sftp-ui/src/view.rs", 1),
+    ("sftp-ui/src/view/list_view.rs", 1),
     ("sftp-ui/src/view/pane_layout.rs", 1),
     ("workspace/src/pane_view.rs", 1),
     ("workspace/src/search_overlay.rs", 1),
