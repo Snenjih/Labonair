@@ -92,6 +92,7 @@ mod shared_session;
 mod shared_workspace;
 mod space_commands;
 pub mod spaces;
+pub mod spaces_state;
 pub mod spaces_ui;
 mod ssh_connect;
 pub mod ssh_connection;
@@ -791,24 +792,7 @@ pub struct Workspace {
     pub(crate) restore_alive_ssh: Vec<labonair_terminal::HostedSshSession>,
     /// Host sessions a tab is being opened for; no sweep may end them.
     pub(crate) attaching_sessions: std::collections::HashSet<u64>,
-    /// One shared Spaces picker surface; its mode selects the catalog or the
-    /// new-space list.
-    pub(crate) space_picker: MenuSlot<crate::spaces_ui::SpacePickerState>,
-    /// The per-space "..." actions menu: `(space id, anchor)`.
-    pub(crate) space_actions_menu: MenuSlot<(SpaceId, gpui::Point<gpui::Pixels>)>,
-    /// Which spaces are collapsed in the Spaces popover / Tabs sidebar.
-    /// Shared by both presentations — one data model, two views.
-    pub(crate) collapsed_spaces: std::collections::HashSet<SpaceId>,
-    /// Space whose name is being edited in `rename_input`.
-    pub(crate) space_rename: Option<SpaceId>,
-    /// MRU list of project folders opened via Spaces — independent of
-    /// `spaces` itself so a closed Space's project is still one click away.
-    pub(crate) recent_projects: recent_projects::RecentProjectsList,
-    /// Whether the "Recent Projects" section is expanded in the Spaces
-    /// popover / Tabs sidebar footer.
-    pub(crate) recent_projects_open: bool,
-    /// Filter field shared by the picker new-space mode in both anchors.
-    pub(crate) new_space_search: Entity<InputState>,
+    pub spaces_ui: crate::spaces_state::SpacesUi,
     pub(crate) theme: Entity<ThemeStore>,
     pub(crate) background: BackgroundHost,
     /// Split-pane tree per `Workspace` tab id — survives tab switches so the
@@ -879,11 +863,6 @@ pub struct Workspace {
     /// Closes waiting for an answer. The front one owns the open close
     /// dialog; the others follow in order.
     pub(crate) pending_close: VecDeque<crate::close_commands::PendingClose>,
-    /// The Space removal waiting in the confirm dialog.
-    pub(crate) pending_space_removal: Option<crate::close_commands::PendingSpaceRemoval>,
-    pub(crate) space_picker_focus: FocusHandle,
-    pub(crate) space_menu_focus: FocusHandle,
-    pub(crate) space_picker_refocus: bool,
     /// The open quit confirmation (`None` = not asking).
     pending_quit: Option<QuitKind>,
     /// A terminal host command waiting for the user's confirmation.
@@ -1223,13 +1202,12 @@ impl Workspace {
             restore_alive_inflight: false,
             restore_alive_ssh: Vec::new(),
             attaching_sessions: Default::default(),
-            space_picker: MenuSlot::new(),
-            space_actions_menu: MenuSlot::new(),
-            collapsed_spaces: std::collections::HashSet::new(),
-            space_rename: None,
-            recent_projects: recent_projects::load(&data_dir),
-            recent_projects_open: false,
-            new_space_search,
+            spaces_ui: crate::spaces_state::SpacesUi::new(
+                recent_projects::load(&data_dir),
+                new_space_search,
+                cx.focus_handle(),
+                cx.focus_handle(),
+            ),
             theme,
             background,
             layouts: HashMap::new(),
@@ -1268,10 +1246,6 @@ impl Workspace {
             pending_sftp: Vec::new(),
             pending_open: Vec::new(),
             pending_close: VecDeque::new(),
-            pending_space_removal: None,
-            space_picker_focus: cx.focus_handle(),
-            space_menu_focus: cx.focus_handle(),
-            space_picker_refocus: false,
             pending_quit: None,
             pending_host_confirmation: None,
             context_menu: MenuSlot::new(),
@@ -1677,7 +1651,7 @@ impl Workspace {
             context::WorkspaceTransition::OpenProject { root: root.clone() },
             cx,
         );
-        self.record_recent_project(root, cx);
+        self.spaces_ui.record_recent(root, cx);
     }
 
     /// Switch which Space is visible. No-op if `target` is already active or
@@ -1804,7 +1778,7 @@ impl Workspace {
         } else {
             self.switch_space(id, cx);
         }
-        self.record_recent_project(root, cx);
+        self.spaces_ui.record_recent(root, cx);
         id
     }
 
@@ -1825,24 +1799,11 @@ impl Workspace {
             .map(|s| s.id);
         if let Some(id) = existing {
             self.switch_space(id, cx);
-            self.record_recent_project(root, cx);
+            self.spaces_ui.record_recent(root, cx);
             id
         } else {
             self.create_space_from_project(root, cx)
         }
-    }
-
-    /// Record `root` in the persisted Recent Projects list (best-effort disk
-    /// write) — shared by every path that roots a Space at a project folder.
-    fn record_recent_project(&mut self, root: std::path::PathBuf, cx: &App) {
-        self.recent_projects.record(root);
-        recent_projects::save(&WorkspaceDirs::data(cx), &self.recent_projects);
-    }
-
-    /// Recent project folders opened via Spaces, most-recent first — feeds
-    /// the "Recent Projects" section of the Spaces popover / Tabs sidebar.
-    pub(crate) fn recent_projects(&self) -> &[recent_projects::RecentProject] {
-        self.recent_projects.entries()
     }
 
     /// Ask the application shell to present the native folder picker for a
@@ -4889,7 +4850,7 @@ impl Workspace {
             .get(id)
             .map(|t| t.label().to_string())
             .unwrap_or_default();
-        self.space_rename = None;
+        self.spaces_ui.rename = None;
         self.rename_tab = Some(id);
         self.edit_name(current, window, cx);
     }
@@ -4904,7 +4865,7 @@ impl Workspace {
             .map(|s| s.name.clone())
             .unwrap_or_default();
         self.rename_tab = None;
-        self.space_rename = Some(id);
+        self.spaces_ui.rename = Some(id);
         self.edit_name(current, window, cx);
     }
 
@@ -4927,7 +4888,7 @@ impl Workspace {
     }
 
     fn commit_space_rename(&mut self, cx: &mut Context<Self>) {
-        if let Some(id) = self.space_rename.take() {
+        if let Some(id) = self.spaces_ui.rename.take() {
             let value = self.rename_input.read(cx).value();
             let trimmed = value.trim();
             if !trimmed.is_empty() {
@@ -4947,47 +4908,25 @@ impl Workspace {
     ) {
         if ev.keystroke.key == "escape" {
             self.rename_tab = None;
-            self.space_rename = None;
+            self.spaces_ui.rename = None;
             cx.stop_propagation();
             cx.notify();
         }
     }
 
-    /// `Recent Projects` entries matching the New Space dropdown's search
-    /// field (case-insensitive substring on the display name; an empty field
-    /// matches everything).
-    pub(crate) fn filtered_recent_projects(&self, cx: &App) -> Vec<recent_projects::RecentProject> {
-        let query = self.new_space_search.read(cx).value().trim().to_lowercase();
-        let spaces = self.spaces.read(cx).spaces().to_vec();
-        let space_roots = spaces
-            .iter()
-            .filter_map(|space| {
-                space
-                    .identity
-                    .project_root()
-                    .map(std::path::Path::to_path_buf)
-            })
-            .collect::<std::collections::HashSet<_>>();
-        self.recent_projects
-            .entries()
-            .iter()
-            .filter(|entry| {
-                !space_roots.contains(&entry.root)
-                    && (query.is_empty()
-                        || entry.name.to_lowercase().contains(&query)
-                        || entry.root.to_string_lossy().to_lowercase().contains(&query))
-            })
-            .cloned()
-            .collect()
-    }
-
     fn open_first_recent_match(&mut self, cx: &mut Context<Self>) {
-        if !self.space_picker.is_open()
+        if !self.spaces_ui.picker.is_open()
             || self.space_picker_mode() != Some(crate::spaces_ui::SpacePickerMode::New)
         {
             return;
         }
-        let query = self.new_space_search.read(cx).value().trim().to_lowercase();
+        let query = self
+            .spaces_ui
+            .new_space_search
+            .read(cx)
+            .value()
+            .trim()
+            .to_lowercase();
         let summaries = self.server_workspace.read(cx).spaces().to_vec();
         let space =
             self.spaces
@@ -5020,7 +4959,12 @@ impl Workspace {
             );
             return;
         }
-        if let Some(first) = self.filtered_recent_projects(cx).into_iter().next() {
+        if let Some(first) = self
+            .spaces_ui
+            .filtered_recent(&self.spaces, cx)
+            .into_iter()
+            .next()
+        {
             self.close_space_picker(cx);
             crate::spaces_ui::dispatch_recent_project(first.root, cx);
         }
@@ -5033,7 +4977,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         if ev.keystroke.key == "escape"
-            && self.space_picker.is_open()
+            && self.spaces_ui.picker.is_open()
             && self.space_picker_mode() == Some(crate::spaces_ui::SpacePickerMode::New)
         {
             self.close_space_picker(cx);
@@ -5283,10 +5227,10 @@ impl Render for Workspace {
             .then(|| self.render_quit_confirm(cx).into_any_element());
         let host_confirm = self.render_host_confirmation(cx);
         let space_removal = self.render_space_removal(cx);
-        if self.space_picker_refocus && self.space_actions_menu.mounted().is_none() {
-            self.space_picker_refocus = false;
-            if self.space_picker.is_open() {
-                window.focus(&self.space_picker_focus);
+        if self.spaces_ui.picker_refocus && self.spaces_ui.actions_menu.mounted().is_none() {
+            self.spaces_ui.picker_refocus = false;
+            if self.spaces_ui.picker.is_open() {
+                window.focus(&self.spaces_ui.picker_focus);
             }
         }
         let trust_prompt = self.render_project_trust(window, cx);
@@ -5309,12 +5253,14 @@ impl Render for Workspace {
             });
         let tab_hover = self.render_tab_hover(cx);
         let space_picker = self
-            .space_picker
+            .spaces_ui
+            .picker
             .mounted()
             .map(|(state, closing)| (*state, closing))
             .map(|(state, closing)| self.render_space_picker(state, closing, cx));
         let space_actions_menu = self
-            .space_actions_menu
+            .spaces_ui
+            .actions_menu
             .mounted()
             .map(|(&(id, pos), closing)| (id, pos, closing))
             .map(|(id, pos, closing)| self.render_space_actions_menu(id, pos, closing, cx));
@@ -5397,7 +5343,7 @@ impl Workspace {
         if self.pending_quit.is_some() && ks.key == "escape" {
             self.cancel_quit(window, cx);
             cx.stop_propagation();
-        } else if self.pending_space_removal.is_some() && ks.key == "escape" {
+        } else if self.spaces_ui.pending_removal.is_some() && ks.key == "escape" {
             self.cancel_space_removal(cx);
             cx.stop_propagation();
         } else if self.pending_host_confirmation.is_some() && ks.key == "escape" {

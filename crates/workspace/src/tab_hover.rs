@@ -123,9 +123,9 @@ impl Workspace {
         HoverGate {
             context_menu_open: self.context_menu.mounted().is_some()
                 || self.new_tab_menu.mounted().is_some()
-                || self.space_actions_menu.mounted().is_some(),
+                || self.spaces_ui.actions_menu.mounted().is_some(),
             dragging: cx.has_active_drag(),
-            popover_open: self.space_picker.mounted().is_some()
+            popover_open: self.spaces_ui.picker.mounted().is_some()
                 || self.rename_tab.is_some()
                 || self.close_prompt().is_some()
                 || self.ssh_connect.read(cx).has_prompt(),

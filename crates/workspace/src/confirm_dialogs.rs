@@ -128,7 +128,7 @@ impl Workspace {
         &mut self,
         cx: &mut Context<Self>,
     ) -> Option<impl IntoElement> {
-        let id = self.pending_space_removal.as_ref()?.space;
+        let id = self.spaces_ui.pending_removal.as_ref()?.space;
         let Some(space) = self.spaces.read(cx).get(id).cloned() else {
             self.cancel_space_removal(cx);
             return None;

@@ -443,7 +443,7 @@ mod tests {
         });
         assert_eq!(result, json!({"space": active.1}));
         assert_eq!(
-            fixture.workspace.read_with(cx, |ws, _| ws.space_rename),
+            fixture.workspace.read_with(cx, |ws, _| ws.spaces_ui.rename),
             Some(active.0)
         );
     }

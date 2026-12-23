@@ -951,7 +951,7 @@ impl Workspace {
                 self.render_space_header(space, space_tabs.len(), false, true, cx)
                     .into_any_element(),
             );
-            if !self.collapsed_spaces.contains(&space.id) {
+            if !self.spaces_ui.collapsed.contains(&space.id) {
                 groups.extend(self.render_parked_tabs(space, true, cx));
                 let has_gap =
                     space_tabs.iter().any(|t| t.pinned) && space_tabs.iter().any(|t| !t.pinned);

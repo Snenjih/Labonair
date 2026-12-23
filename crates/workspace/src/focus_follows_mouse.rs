@@ -89,7 +89,7 @@ impl Workspace {
                 || self.pending_quit.is_some()
                 || self.ssh_connect.read(cx).has_prompt()
                 || self.rename_tab.is_some()
-                || self.space_rename.is_some()
+                || self.spaces_ui.rename.is_some()
                 || self.any_menu_mounted(),
             keyboard_free,
             focused: active == Some(pane) && has_keyboard,

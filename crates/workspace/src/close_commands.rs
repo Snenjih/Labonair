@@ -269,7 +269,7 @@ impl Workspace {
                 .iter()
                 .any(|entry| entry.target == *target)
         });
-        if waiting || (plan.space.is_some() && self.pending_space_removal.is_some()) {
+        if waiting || (plan.space.is_some() && self.spaces_ui.pending_removal.is_some()) {
             return Err(CommandError::unavailable(
                 "a close of this target is already waiting for an answer",
             ));
@@ -281,7 +281,7 @@ impl Workspace {
                 )),
                 (Actor::User, false) => {
                     let (reply, receiver) = decision_channel();
-                    self.pending_space_removal = Some(PendingSpaceRemoval { space, reply });
+                    self.spaces_ui.pending_removal = Some(PendingSpaceRemoval { space, reply });
                     cx.notify();
                     Ok(Started::Waiting(vec![receiver]))
                 }
@@ -475,7 +475,7 @@ impl Workspace {
         target: CloseTarget,
         cx: &gpui::App,
     ) -> Result<(), CommandError> {
-        if self.pending_space_removal.is_some() {
+        if self.spaces_ui.pending_removal.is_some() {
             return Err(CommandError::unavailable(
                 "a Space removal is already waiting for an answer",
             ));
@@ -630,7 +630,8 @@ impl Workspace {
     }
 
     pub(crate) fn confirm_space_removal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(PendingSpaceRemoval { space, reply }) = self.pending_space_removal.take() else {
+        let Some(PendingSpaceRemoval { space, reply }) = self.spaces_ui.pending_removal.take()
+        else {
             return;
         };
         self.finish_close_space(space, window, cx);
@@ -639,7 +640,7 @@ impl Workspace {
     }
 
     pub(crate) fn cancel_space_removal(&mut self, cx: &mut Context<Self>) {
-        if let Some(PendingSpaceRemoval { reply, .. }) = self.pending_space_removal.take() {
+        if let Some(PendingSpaceRemoval { reply, .. }) = self.spaces_ui.pending_removal.take() {
             reply.send(Decision::Cancelled);
         }
         cx.notify();
@@ -1051,7 +1052,7 @@ mod tests {
             "the command waits for the dialog"
         );
         fixture.workspace.read_with(cx, |ws, _| {
-            assert!(ws.pending_space_removal.is_some());
+            assert!(ws.spaces_ui.pending_removal.is_some());
             assert_eq!(ws.close_prompt(), None, "one dialog, not one per tab");
         });
 
@@ -1064,7 +1065,7 @@ mod tests {
         assert!(has_tab(&fixture, cx, key));
         fixture
             .workspace
-            .read_with(cx, |ws, _| assert!(ws.pending_space_removal.is_none()));
+            .read_with(cx, |ws, _| assert!(ws.spaces_ui.pending_removal.is_none()));
     }
 
     #[gpui::test]
@@ -1120,7 +1121,7 @@ mod tests {
         cx.run_until_parked();
         fixture
             .workspace
-            .read_with(cx, |ws, _| assert!(ws.pending_space_removal.is_none()));
+            .read_with(cx, |ws, _| assert!(ws.spaces_ui.pending_removal.is_none()));
         assert!(answer.borrow_mut().take().unwrap().is_ok());
         fixture.wait(cx, "the Space to be removed", |ws, cx| {
             ws.tabs.read(cx).get(key).is_none()

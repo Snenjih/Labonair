@@ -1660,9 +1660,9 @@ fn the_spaces_picker_works_from_the_keyboard(cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
     let root_focused = |cx: &mut gpui::VisualTestContext| {
-        fixture
-            .workspace
-            .update_in(cx, |ws, window, _| ws.space_picker_focus.is_focused(window))
+        fixture.workspace.update_in(cx, |ws, window, _| {
+            ws.spaces_ui.picker_focus.is_focused(window)
+        })
     };
     assert!(root_focused(cx), "opening the picker focuses it");
 
@@ -1672,19 +1672,22 @@ fn the_spaces_picker_works_from_the_keyboard(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("right");
     fixture.workspace.read_with(cx, |ws, _| {
         assert!(
-            ws.space_actions_menu.mounted().is_some(),
+            ws.spaces_ui.actions_menu.mounted().is_some(),
             "Right opens the Space actions menu"
         );
     });
-    let menu_focused = fixture
-        .workspace
-        .update_in(cx, |ws, window, _| ws.space_menu_focus.is_focused(window));
+    let menu_focused = fixture.workspace.update_in(cx, |ws, window, _| {
+        ws.spaces_ui.menu_focus.is_focused(window)
+    });
     assert!(menu_focused, "the open menu holds the keyboard focus");
 
     cx.simulate_keystrokes("escape");
     fixture.workspace.read_with(cx, |ws, _| {
-        assert!(!ws.space_actions_menu.is_open(), "Escape closes the menu");
-        assert!(ws.space_picker.is_open(), "Escape closes only the menu");
-        assert!(ws.space_picker_refocus, "focus returns to the picker");
+        assert!(
+            !ws.spaces_ui.actions_menu.is_open(),
+            "Escape closes the menu"
+        );
+        assert!(ws.spaces_ui.picker.is_open(), "Escape closes only the menu");
+        assert!(ws.spaces_ui.picker_refocus, "focus returns to the picker");
     });
 }

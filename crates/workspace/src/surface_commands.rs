@@ -391,7 +391,9 @@ fn open_recent_project(
         .and_then(absolute_path)?;
     if !path.is_dir()
         || !workspace
-            .recent_projects()
+            .spaces_ui
+            .recent_projects
+            .entries()
             .iter()
             .any(|project| project.root == path)
     {
