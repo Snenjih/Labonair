@@ -293,6 +293,15 @@ def ago_formatters():
             if re.search(r'"[^"]*\{[^"]*\bago"', line):
                 yield f"{rel(f)}:{n}: {line.strip()[:100]}"
 
+@rule("R27", "civil dates are computed by `labonair_util::time` only")
+def civil_dates():
+    for f in files(".rs"):
+        if rel(f).startswith("crates/util/"):
+            continue
+        for n, line in production_code(f.read_text(encoding="utf8")):
+            if "719_468" in line:
+                yield f"{rel(f)}:{n}: {line.strip()[:100]}"
+
 @rule("R23", "destructive confirmations use `labonair_ui_kit::confirm_dialog`, not hand-built dialogs")
 def confirm_dialogs():
     surface = re.compile(r"\b(modal_overlay|modal_overlay_with_exit|dialog_surface)\(")
@@ -425,6 +434,7 @@ def samples():
         "R18": code("fn format_bytes(n: u64) {}"),
         "R20": code("std::process::exit(1);", "process::abort();"),
         "R21": code('format!("{n}m ago")'),
+        "R27": code("let z = days + 719" + "_468;"),
         "R23": [("crates/x/src/a.rs", "modal_overlay(\"d\");\nButtonVariant::TintedError\n")],
     }
 
