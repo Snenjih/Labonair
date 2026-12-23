@@ -75,6 +75,7 @@ mod settings_widgets;
 mod slider;
 mod stack;
 mod state_notice;
+mod stepper;
 mod switch;
 mod tab;
 mod tab_icon;
@@ -153,6 +154,7 @@ pub use settings_widgets::{
 pub use slider::{slider, SliderEvent, SliderScale, SliderState};
 pub use stack::{h_stack, v_stack};
 pub use state_notice::{log_excerpt, state_bar, state_screen, StateNotice};
+pub use stepper::{stepper, Step, StepStatus};
 pub use switch::{switch, ToggleSwitch};
 pub use tab::{
     floating_tab_strip, tab_drop_marker, tab_group_gap, tab_item, TabDensity, TabDropSide,

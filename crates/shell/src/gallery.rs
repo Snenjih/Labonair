@@ -251,6 +251,7 @@ impl Render for Gallery {
                             .child(self.render_select(c))
                             .child(self.render_banner(c))
                             .child(self.render_state_notices(c))
+                            .child(Self::render_stepper(c, cx))
                             .child(self.render_kbd(c))
                             .child(self.render_context_menu(c))
                             .child(self.render_misc(c)),
@@ -751,6 +752,43 @@ impl Gallery {
                 .child(bar)
                 .child(offer)
                 .child(div().relative().w_full().h(px(420.0)).child(screen)),
+        )
+    }
+
+    fn render_stepper(c: Palette, cx: &App) -> impl IntoElement {
+        let step = |label: &'static str, status| labonair_ui_kit::Step {
+            label: label.into(),
+            status,
+        };
+        use labonair_ui_kit::StepStatus::{Active, Done, Failed, Pending};
+        section(
+            "Stepper",
+            c,
+            div()
+                .flex()
+                .flex_col()
+                .gap(c.space(16.0))
+                .w_full()
+                .child(labonair_ui_kit::stepper(
+                    vec![
+                        step("TCP Connect", Done),
+                        step("Handshake", Active),
+                        step("Auth", Pending),
+                        step("Shell", Pending),
+                    ],
+                    c,
+                    cx,
+                ))
+                .child(labonair_ui_kit::stepper(
+                    vec![
+                        step("TCP Connect", Done),
+                        step("Handshake", Done),
+                        step("Auth", Failed),
+                        step("Shell", Pending),
+                    ],
+                    c,
+                    cx,
+                )),
         )
     }
 
