@@ -23,7 +23,7 @@ Each rule exists because the problem happened once. When a fix introduces a new 
 | R3 | ADR history chatter (`Superseded`, `Amended`, `Update`), wrong title/status format |
 | R4 | Task ids, phases and deleted specs cited in comments (history belongs to git) |
 | R5 | `TODO`/`FIXME`/`XXX`/`HACK` markers; open work lives in `docs/tasks/` |
-| R6 | Legacy, deprecated and shim wording in comments (history belongs to git) |
+| R6 | Legacy, deprecated, shim and history-narrating wording in comments (`formerly`, `this replaced`, `instead of the old`, `old version`, `used to be`, `previously held`, `no longer owns`; history belongs to git). State descriptions like "no longer exists" and purpose phrases like "used to map" are allowed |
 | R7 | Crate roots without a `//!` doc |
 | R8 | Backticked repo paths in docs that do not exist |
 | R9 | `docs/*.md` not indexed in `docs/README.md` |

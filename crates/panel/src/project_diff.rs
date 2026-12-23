@@ -2,8 +2,8 @@
 // Copyright (C) 2026 Snenjih
 
 //! Shared request contract for the workspace-owned Project Diff surface.
-//! The Source-Control panel (`labonair-panel-scm`) no longer owns an inline
-//! diff viewer. Instead it emits a [`ProjectDiffRequest`] describing *what* to
+//! The Source-Control panel (`labonair-panel-scm`) owns no inline diff
+//! viewer. It emits a [`ProjectDiffRequest`] describing *what* to
 //! review; the workspace opens or focuses exactly one Project Diff item and
 //! renders the code + hunk actions. This type lives in the contracts crate so
 //! neither `labonair-workspace` nor `labonair-panel-scm` has to depend on the

@@ -855,7 +855,7 @@ impl ExplorerView {
         cx.observe(&theme, |_, _, cx| cx.notify()).detach();
         // Auto-reveal follows the host's active editor. The
         // composition root re-notifies this view when that changes, since the
-        // view no longer observes the workspace entity directly.
+        // view does not observe the workspace entity directly.
 
         let drain = cx.spawn(async move |view, cx| loop {
             cx.background_executor().timer(DRAIN_INTERVAL).await;

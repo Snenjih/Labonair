@@ -68,14 +68,11 @@ pub struct ShellOptions {
 ///
 /// `session` must already be registered in `state` under `session_id` by the
 /// caller *before* this is invoked (see `ssh_connect_async` in `client.rs`).
-/// Registering first — rather than the old model's separate
-/// `ready_rx`/`ready_tx` rendezvous — is sufficient to avoid ever missing
+/// Registering first, without a separate ready rendezvous, is sufficient to avoid ever missing
 /// output or racing the reader's disconnect-cleanup path: this whole function
 /// runs sequentially on one async task with no `.await` between "channel
 /// setup" and "spawn the reader", so there is no window where the reader
-/// could run before the map entry exists. That rendezvous existed only to
-/// guard against a genuine race under the old OS-thread-per-session reader
-/// model, which no longer applies here.
+/// could run before the map entry exists.
 ///
 /// `cols`/`rows` set the initial terminal size to avoid a jarring resize on connect.
 pub async fn open_shell_channel(

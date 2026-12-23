@@ -762,9 +762,8 @@ pub(crate) fn bootstrap(
         },
     );
     let mut preview_handlers = labonair_commands::PreviewHandlerRegistry::default();
-    // Snippets no longer holds the workspace entity: it runs
-    // snippets through this narrow execution-host contract wired to the
-    // active Workspace.
+    // Snippets run through this narrow execution-host contract wired to the
+    // active Workspace; the snippets panel holds no workspace entity.
     let snippet_exec_host = {
         let ws = workspace.clone();
         labonair_snippets_host::SnippetExecutionHost::new(
@@ -814,9 +813,9 @@ pub(crate) fn bootstrap(
     );
     cx.set_global(preview_handlers);
 
-    // Explorer no longer holds the workspace entity: it opens files,
-    // terminals and previews through this narrow host contract, and the
-    // observer below re-notifies it when the active editor changes.
+    // Explorer holds no workspace entity: it opens files, terminals and
+    // previews through this narrow host contract, and the observer below
+    // re-notifies it when the active editor changes.
     let explorer_remote = Arc::new(crate::explorer_service::SftpExplorerService::new(
         sftp_session_service.clone(),
         sftp_browser_service.clone(),

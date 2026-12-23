@@ -125,9 +125,9 @@ def todo_markers():
                 yield f"{rel(f)}:{n}: {c.strip()[:100]}"
 
 
-@rule("R6", "no legacy/deprecated/shim wording in comments; history belongs to git")
+@rule("R6", "no legacy/deprecated/shim or history-narrating wording in comments; history belongs to git")
 def compat_words():
-    pat = re.compile(r"\b(legacy|back(ward)?s?[- ]compat\w*|deprecated|compat(ibility)? (type|view|re-export|adapter|snapshot|block|alias)\w*|shims?)\b", re.I)
+    pat = re.compile(r"\b(legacy|back(ward)?s?[- ]compat\w*|deprecated|compat(ibility)? (type|view|re-export|adapter|snapshot|block|alias)\w*|shims?|formerly|this replaced|instead of the old|old version|used to (be|have|hold|do|live|own)|previously (was|held|had|did|lived|owned)|no longer (holds|owns|observes|uses))\b", re.I)
     for f in files(".rs"):
         for n, line in enumerate(f.read_text(encoding="utf8", errors="ignore").splitlines(), 1):
             c = rust_comment(line)
@@ -399,7 +399,6 @@ SIZE_BASELINE = {
     "crates/settings-ui/src/panes/generic.rs": 2129,
     "crates/ssh-transport/src/forwards.rs": 2142,
     "crates/panel-git-graph/src/panel_git_graph.rs": 2088,
-    "crates/ssh-transport/src/client.rs": 2025,
     "crates/terminal-host/src/protocol.rs": 2006,
 }
 
@@ -434,7 +433,7 @@ def samples():
         "R4": comments("T20" + "-007", "R12" + " F3", "Phase" + " 4", "WP" + "1.2", "spec" + " §", "DESIGN" + ".md", "Critical" + " Rule", "(this" + " task)")
         + [("a.toml", "# T20" + "-007\n")],
         "R5": comments("TO" + "DO", "FIX" + "ME", "X" + "XX", "HA" + "CK"),
-        "R6": comments("legacy", "backward compatible", "backwards-compat", "deprecated", "compat type", "compatibility aliases", "shim", "shims"),
+        "R6": comments("legacy", "backward compatible", "backwards-compat", "deprecated", "compat type", "compatibility aliases", "shim", "shims", "formerly", "this replaced", "instead of the old", "old version", "used to be", "previously held", "no longer owns"),
         "R26": [
             (".github/workflows/release.yml", "\njobs:\n  build:\n    run: scripts/package-macos.sh\n"),
             (".github/workflows/release.yml", "\njobs:\n  build:\n    run: scripts/check.sh\n    key: ${{ secrets.LABONAIR_UPDATER_PRIVATE_KEY }}\n"),

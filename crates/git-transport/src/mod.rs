@@ -68,7 +68,7 @@ fn parse_submodule_field(sub: &str) -> Option<SubmoduleState> {
 /// files it into the staged/unstaged buckets.
 ///
 /// Critical v1-vs-v2 difference: v1's short-format XY used a *space* to mean
-/// "unchanged on this side"; v2 uses `.` instead (space is no longer a
+/// "unchanged on this side"; v2 uses `.` instead (space is not a
 /// meaningful value here at all). Checking `!= ' '` against v2 output would
 /// treat every untouched side as changed and duplicate every unstaged-only
 /// entry into the staged bucket too (and vice versa) — so bucket membership

@@ -1183,7 +1183,7 @@ impl HostManagerView {
                 if let (Some(id), Some(form)) = (saved_id, this.form.as_mut()) {
                     // A created host is now an existing one: later autosaves
                     // update it instead of creating another. Typed secrets are
-                    // stored, so the form no longer re-sends them.
+                    // stored, so the form must not re-send them.
                     form.editing_id = Some(id);
                     form.password.clear();
                     form.sudo_password_set |= !form.sudo_password.is_empty();
@@ -2088,10 +2088,8 @@ impl Focusable for HostManagerView {
 // ── rendering ──────────────────────────────────────────────────────────────
 
 impl HostManagerView {
-    /// the per-render token snapshot is now the shared
-    /// [`labonair_ui_kit::Palette`] — the local struct this replaced held the
-    /// same six tokens and forced every ui-kit primitive to be handed a
-    /// `&ThemeStore` separately.
+    /// The per-render token snapshot: the shared [`labonair_ui_kit::Palette`],
+    /// so every ui-kit primitive takes it directly instead of a `&ThemeStore`.
     fn palette(&self, cx: &App) -> Palette {
         Palette::from_theme(self.theme.read(cx))
     }
