@@ -284,6 +284,8 @@ fn parse_state_flags(s: &str) -> (bool, bool, bool) {
     (merge, rebase, cherry)
 }
 
+const MAX_DIFF_BYTES: usize = 200 * 1024;
+
 /// The shell snippet used to answer "is a merge/rebase/cherry-pick in
 /// progress" — expressed as `test -f`/`test -d` marker checks so it works
 /// identically whether run locally (direct filesystem access) or on a
@@ -622,7 +624,6 @@ pub async fn git_get_diff_with_context(
         context,
         session_id,
     } = request;
-    const MAX_DIFF_BYTES: usize = 200 * 1024;
     const MAX_FULL_DIFF_BYTES: usize = 2 * 1024 * 1024;
     let max_bytes = if context.is_some() {
         MAX_FULL_DIFF_BYTES
@@ -1398,7 +1399,6 @@ pub async fn git_get_commit_diff(
     sftp_state: &SshState,
     events: EventBus,
 ) -> Result<String, String> {
-    const MAX_DIFF_BYTES: usize = 200 * 1024;
     let executor = resolve_executor(path, session_id, sftp_state.clone(), events.clone());
     let stdout = executor
         .run_raw(&["show", "--format=", "--patch", &hash])
@@ -1414,7 +1414,6 @@ pub async fn git_get_diff_since(
     sftp_state: &SshState,
     events: EventBus,
 ) -> Result<String, String> {
-    const MAX_DIFF_BYTES: usize = 200 * 1024;
     let executor = resolve_executor(path, session_id, sftp_state.clone(), events.clone());
     let merge_base = executor.run(&["merge-base", &base_ref, "HEAD"]).await?;
     let merge_base = merge_base.trim();
@@ -1474,7 +1473,6 @@ pub async fn git_get_stash_diff(
     sftp_state: &SshState,
     events: EventBus,
 ) -> Result<String, String> {
-    const MAX_DIFF_BYTES: usize = 200 * 1024;
     let executor = resolve_executor(path, session_id, sftp_state.clone(), events.clone());
     let stdout = executor
         .run_raw(&[
@@ -1497,7 +1495,6 @@ pub async fn git_get_branch_diff(
     sftp_state: &SshState,
     events: EventBus,
 ) -> Result<String, String> {
-    const MAX_DIFF_BYTES: usize = 200 * 1024;
     let executor = resolve_executor(path, session_id, sftp_state.clone(), events.clone());
     let comparison = format!("{base}...{head}");
     let stdout = executor.run_raw(&["diff", "--patch", &comparison]).await?;
