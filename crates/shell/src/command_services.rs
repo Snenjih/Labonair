@@ -87,8 +87,11 @@ pub(crate) fn install(cx: &mut App, install: CommandInstall) {
     ) {
         panic!("invalid terminal commands: {error}");
     }
-    if let Err(error) = labonair_settings::command_provider::register_commands(&mut commands) {
-        panic!("invalid settings commands: {error}");
+    if let Err(error) = labonair_terminal::settings_commands::register_commands(&mut commands) {
+        panic!("invalid terminal setting commands: {error}");
+    }
+    if let Err(error) = labonair_editor_ui::settings_commands::register_commands(&mut commands) {
+        panic!("invalid editor setting commands: {error}");
     }
     if let Err(error) = labonair_settings_ui::command_provider::register_commands(&mut commands) {
         panic!("invalid Settings UI commands: {error}");
@@ -133,10 +136,10 @@ pub(crate) fn install(cx: &mut App, install: CommandInstall) {
     {
         panic!("invalid transfer commands: {error}");
     }
-    let reload_keymap: labonair_settings::config_commands::ReloadKeymap =
+    let reload_keymap: labonair_settings_ui::config_commands::ReloadKeymap =
         Rc::new(crate::keymap_loader::reload_and_apply);
     if let Err(error) =
-        labonair_settings::config_commands::register_commands(&mut commands, reload_keymap)
+        labonair_settings_ui::config_commands::register_commands(&mut commands, reload_keymap)
     {
         panic!("invalid settings commands: {error}");
     }

@@ -34,6 +34,7 @@ pub mod problems;
 pub mod registry;
 pub mod render;
 pub mod resume;
+pub mod settings_commands;
 
 // GPUI-free engine, PTY session, scrollback and shell integration live in
 // `labonair-terminal-core` (shared with the detached session host daemon);

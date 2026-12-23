@@ -247,7 +247,7 @@ pub(crate) fn static_submenus() -> SubmenuRegistry {
     );
     register(
         &mut registry,
-        labonair_settings::command_provider::choice_submenu(
+        labonair_settings_ui::command_provider::choice_submenu(
             CommandSubmenu::UiDensity,
             "uiDensity",
             "UI Density",
@@ -256,7 +256,7 @@ pub(crate) fn static_submenus() -> SubmenuRegistry {
     );
     register(
         &mut registry,
-        labonair_settings::command_provider::choice_submenu(
+        labonair_settings_ui::command_provider::choice_submenu(
             CommandSubmenu::TerminalCursorStyle,
             "terminalCursorStyle",
             "Cursor Style",
@@ -293,7 +293,9 @@ pub(crate) fn static_row_command_descriptors() -> Vec<CommandDescriptor> {
         .into_iter()
         .chain(labonair_terminal::command_provider::command_descriptors())
         .chain(labonair_editor::command_provider::EditorCommandProvider.commands())
-        .chain(labonair_settings::command_provider::command_descriptors())
+        .chain(labonair_settings_ui::command_provider::command_descriptors())
+        .chain(labonair_editor_ui::settings_commands::command_descriptors())
+        .chain(labonair_terminal::settings_commands::command_descriptors())
         .chain(labonair_theme::command_provider::command_descriptors())
         .chain(labonair_snippets::command_provider::command_descriptors())
         .chain(labonair_forwards::palette::execution_descriptors())

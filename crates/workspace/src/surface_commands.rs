@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use gpui::{Context, Entity};
 use labonair_commands::{Call, Commands};
 use labonair_commands_core::{
-    Access, Actor, ArgKind, ArgSpec, CommandDescriptor, CommandError, CommandIcon,
+    Access, Actor, ArgKind, ArgSpec, CommandDescriptor, CommandError, CommandIcon, CommandId,
     CommandRegistryError, CommandResult, ResultSchema, Scope,
 };
 use serde_json::Value;
@@ -162,6 +162,30 @@ fn snippets_panel_descriptor() -> CommandDescriptor {
     .with_scope(Scope::App)
 }
 
+fn open_project_json_descriptor() -> CommandDescriptor {
+    CommandDescriptor::new(
+        CommandId::new("settings::OpenProjectJson"),
+        "Open Project Settings (.labonair/settings.json)",
+        "Application",
+    )
+    .with_search_terms(&["project configuration", "workspace settings"])
+    .with_icon(CommandIcon::Edit)
+    .with_access(Access::Change)
+    .with_scope(Scope::App)
+}
+
+fn open_user_json_descriptor() -> CommandDescriptor {
+    CommandDescriptor::new(
+        CommandId::new("settings::OpenUserJson"),
+        "Open Settings (JSON)",
+        "Application",
+    )
+    .with_search_terms(&["settings file", "configuration file"])
+    .with_icon(CommandIcon::Edit)
+    .with_access(Access::Change)
+    .with_scope(Scope::App)
+}
+
 fn show_status_bar_item_descriptor() -> CommandDescriptor {
     CommandDescriptor::new(
         labonair_commands_core::CommandId::new("view::ShowStatusBarItem"),
@@ -193,8 +217,8 @@ pub(crate) fn command_descriptors() -> Vec<CommandDescriptor> {
         snippets_panel_descriptor(),
         show_status_bar_item_descriptor(),
         labonair_hosts::command_provider::open_descriptor(),
-        labonair_settings::command_provider::open_project_json_descriptor(),
-        labonair_settings::command_provider::open_user_json_descriptor(),
+        open_project_json_descriptor(),
+        open_user_json_descriptor(),
     ]
 }
 
@@ -262,14 +286,14 @@ pub(crate) fn register_commands(
         }),
     )?;
     commands.register(
-        labonair_settings::command_provider::open_project_json_descriptor(),
+        open_project_json_descriptor(),
         window_handler(workspace, |workspace, _, window, cx| {
             workspace.open_or_create_project_settings(window, cx);
             Ok(Value::Null)
         }),
     )?;
     commands.register(
-        labonair_settings::command_provider::open_user_json_descriptor(),
+        open_user_json_descriptor(),
         window_handler(workspace, |workspace, _, window, cx| {
             workspace.open_or_create_user_settings_json(window, cx);
             Ok(Value::Null)

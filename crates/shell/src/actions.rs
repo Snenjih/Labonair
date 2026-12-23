@@ -529,7 +529,7 @@ impl AppShell {
 
         register_snapshot(
             &mut submenus,
-            labonair_settings::command_provider::choice_submenu(
+            labonair_settings_ui::command_provider::choice_submenu(
                 CommandSubmenu::UiDensity,
                 "uiDensity",
                 "UI Density",
@@ -541,7 +541,7 @@ impl AppShell {
         );
         register_snapshot(
             &mut submenus,
-            labonair_settings::command_provider::choice_submenu(
+            labonair_settings_ui::command_provider::choice_submenu(
                 CommandSubmenu::TerminalCursorStyle,
                 "terminalCursorStyle",
                 "Cursor Style",

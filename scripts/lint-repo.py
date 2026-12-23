@@ -311,6 +311,15 @@ def shell_quoters():
             if re.search(r"\bfn shell_quote\b", line):
                 yield f"{rel(f)}:{n}: {line.strip()[:100]}"
 
+@rule("R29", "`crates/settings` holds values only: command registration belongs to the feature owners, so it never references `labonair-commands`")
+def settings_registers_no_commands():
+    for f in files(".rs", ".toml"):
+        if not rel(f).startswith("crates/settings/"):
+            continue
+        for n, line in enumerate(f.read_text(encoding="utf8").splitlines(), 1):
+            if re.search(r"labonair[-_]commands", line):
+                yield f"{rel(f)}:{n}: {line.strip()[:100]}"
+
 @rule("R23", "destructive confirmations use `labonair_ui_kit::confirm_dialog`, not hand-built dialogs")
 def confirm_dialogs():
     surface = re.compile(r"\b(modal_overlay|modal_overlay_with_exit|dialog_surface)\(")
@@ -445,6 +454,10 @@ def samples():
         "R21": code('format!("{n}m ago")'),
         "R27": code("let z = days + 719" + "_468;"),
         "R28": code("pub fn shell_" + "quote(s: &str) -> String {"),
+        "R29": [
+            ("crates/settings/src/a.rs", "use labonair_" + "commands::Commands;\n"),
+            ("crates/settings/Cargo.toml", "labonair-" + 'commands-core = { path = "../commands-core" }\n'),
+        ],
         "R23": [("crates/x/src/a.rs", "modal_overlay(\"d\");\nButtonVariant::TintedError\n")],
     }
 

@@ -103,6 +103,7 @@ mod tab_commands;
 pub(crate) mod tab_hover;
 pub mod tab_icons;
 mod tab_preview;
+mod view_toggle_commands;
 pub use tab_preview::tab_preview;
 mod tab_intents;
 mod tab_publish;

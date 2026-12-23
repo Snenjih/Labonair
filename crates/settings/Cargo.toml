@@ -35,9 +35,6 @@ notify-debouncer-mini = "0.4"
 inventory = "0.3"
 labonair-filesystem = { path = "../filesystem" }
 tracing = { workspace = true }
-labonair-command-palette-core = { path = "../command-palette-core" }
-labonair-commands = { path = "../commands" }
-labonair-commands-core = { path = "../commands-core" }
 schemars = "0.8"
 
 [dev-dependencies]

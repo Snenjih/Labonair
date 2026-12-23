@@ -12,7 +12,7 @@ use std::rc::Rc;
 
 use crate::{
     close_commands, editor_commands, git_diff_commands, pane_commands, query_commands,
-    space_commands, surface_commands, tab_commands, Workspace,
+    space_commands, surface_commands, tab_commands, view_toggle_commands, Workspace,
 };
 
 /// The descriptors of the commands [`register_commands`] registers.
@@ -26,6 +26,7 @@ pub fn command_descriptors() -> Vec<CommandDescriptor> {
         .chain(surface_commands::command_descriptors())
         .chain(editor_commands::command_descriptors())
         .chain(git_diff_commands::command_descriptors())
+        .chain(view_toggle_commands::command_descriptors())
         .chain(labonair_sftp_ui::command_provider::command_descriptors())
         .collect()
 }
@@ -43,6 +44,7 @@ pub fn register_commands(
     surface_commands::register_commands(commands, workspace)?;
     editor_commands::register_editor_commands(commands, workspace)?;
     git_diff_commands::register_commands(commands, workspace)?;
+    view_toggle_commands::register_commands(commands)?;
     labonair_sftp_ui::command_provider::register_commands(
         commands,
         Rc::new(crate::sftp_commands::WorkspaceSftpCommandHost::new(

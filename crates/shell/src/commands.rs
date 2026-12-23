@@ -61,7 +61,6 @@ pub(crate) fn test_command_descriptors() -> Vec<CommandDescriptor> {
         .chain([labonair_forwards::palette::open_editor_command_descriptor()])
         .chain(labonair_hosts::command_provider::host_command_descriptors())
         .chain([
-            labonair_settings::command_provider::open_descriptor(),
             labonair_command_palette::command_provider::toggle_descriptor(),
             labonair_command_palette::command_provider::open_page_descriptor(),
             labonair_command_palette::command_provider::clear_history_descriptor(),
@@ -70,14 +69,16 @@ pub(crate) fn test_command_descriptors() -> Vec<CommandDescriptor> {
             labonair_updater_ui::command_provider::command_descriptor(),
             labonair_onboarding::command_provider::command_descriptor(),
             labonair_keymap::command_provider::list_descriptor(),
-            labonair_settings::config_commands::config_check_descriptor(),
-            labonair_settings::config_commands::config_reload_descriptor(),
+            labonair_settings_ui::config_commands::config_check_descriptor(),
+            labonair_settings_ui::config_commands::config_reload_descriptor(),
             labonair_notifications::command_provider::push_descriptor(),
             labonair_scripting::command_provider::open_init_lua_descriptor(),
             labonair_cli::path_install::command_descriptor(),
             labonair_cli::agent_skill::command_descriptor(),
         ])
-        .chain(labonair_settings::command_provider::command_descriptors())
+        .chain(labonair_settings_ui::command_provider::command_descriptors())
+        .chain(labonair_editor_ui::settings_commands::command_descriptors())
+        .chain(labonair_terminal::settings_commands::command_descriptors())
         .chain(labonair_theme::command_provider::command_descriptors())
         .chain(labonair_transfers_ui::command_provider::command_descriptors())
         .chain(labonair_panel_explorer::command_provider::command_descriptors())

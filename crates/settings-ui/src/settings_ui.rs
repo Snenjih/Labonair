@@ -13,6 +13,7 @@ mod about;
 mod apply;
 mod background_host;
 pub mod command_provider;
+pub mod config_commands;
 mod confirmation;
 mod editor_preview;
 mod pages;

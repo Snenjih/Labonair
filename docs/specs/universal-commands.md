@@ -86,7 +86,6 @@ Pfade relativ zum Repo-Wurzelverzeichnis. Stand 2026-12-11, Branch `r16-session-
 | `crates/scripting` (`lib.rs` 2506, `host_calls.rs`) und `crates/app/src/main.rs:361-448,577-700` | `lab.invoke` → `command.invoke` → `ControlAction::RunLua`; Pump awaitet inline | Teil 2 (UC-18) |
 | `crates/keymap/src/{adapter,runtime,file}.rs`, `crates/shell/src/{menu,keymap_loader}.rs` | Bindungen, `command_for_action`, `command_among`, `action_for` (50-Arm-Match), `RunRegisteredCommand`, `action_origin` | Teil 3 (UC-32) |
 | `crates/command-palette/src/` | Palette-UI, `PaletteEvent::{Run,Action}`, `sync_preview`/`end_preview` (`view.rs:398-428`), Settings-Toggle-Lesen (`settings_read.rs`) | Teil 3 (UC-31) |
-| `crates/settings/src/command_provider.rs` | `BOOL_TOGGLES` (echte Commands) und `toggle_setting_bool` (zweiter Mechanismus), `set-choice` als `PaletteAction` | Teil 3 (UC-20) |
 
 **Befunde (Reihenfolge nach Wirkung).**
 1. SSH-Sperre: Der Fix vom 2026-12-10 schließt die Lücke per Namensliste. Die Liste bleibt eine Fehlerquelle, bis das Ziel die Reichweite bestimmt (UC-3, UC-10).

@@ -2,13 +2,22 @@
 // Copyright (C) 2026 Snenjih
 
 use std::collections::HashMap;
+use std::rc::Rc;
 
-use gpui::Global;
+use gpui::{App, Global, Task};
 use labonair_commands_core::{
-    is_runtime_action_name, CommandDescriptor, CommandId, CommandRegistryError,
+    is_runtime_action_name, CommandDescriptor, CommandError, CommandId, CommandRegistryError,
 };
+use serde_json::Value;
 
 use crate::Handler;
+
+/// Reads the current ON/OFF value of a toggle command; `None` while the value
+/// cannot be read.
+pub type ToggleState = Rc<dyn Fn(&App) -> Option<bool>>;
+
+/// Flips the value behind a toggle command.
+pub type ToggleFlip = Rc<dyn Fn(&mut App) -> Result<(), String>>;
 
 /// Descriptors and handlers of every command, registered together.
 ///
@@ -23,6 +32,7 @@ pub struct Commands {
     handlers: HashMap<CommandId, Handler>,
     names: HashMap<&'static str, CommandId>,
     sources: HashMap<CommandId, String>,
+    toggles: HashMap<CommandId, ToggleState>,
     revision: u64,
 }
 
@@ -38,6 +48,28 @@ impl Commands {
         self.insert_descriptor(descriptor)?;
         self.insert_handler(id, handler);
         Ok(())
+    }
+
+    /// Registers a command that flips one boolean and reports its value, so the
+    /// palette can show ON/OFF. The owner of the value supplies both closures.
+    pub fn register_toggle(
+        &mut self,
+        descriptor: CommandDescriptor,
+        state: ToggleState,
+        flip: ToggleFlip,
+    ) -> Result<(), CommandRegistryError> {
+        let id = descriptor.id;
+        let handler: Handler = Rc::new(move |_, cx| {
+            Task::ready(flip(cx).map(|()| Value::Null).map_err(CommandError::failed))
+        });
+        self.register(descriptor, handler)?;
+        self.toggles.insert(id, state);
+        Ok(())
+    }
+
+    /// ON/OFF value of a toggle command; `None` for any other command.
+    pub fn toggle_state(&self, id: CommandId, cx: &App) -> Option<bool> {
+        self.toggles.get(&id).and_then(|state| state(cx))
     }
 
     pub fn register_runtime(
@@ -168,6 +200,49 @@ mod tests {
 
     fn runtime(name: &str) -> CommandDescriptor {
         classified(CommandId::intern(name).expect("runtime name"))
+    }
+
+    #[gpui::test]
+    fn toggle_commands_flip_their_value_and_report_it(cx: &mut gpui::TestAppContext) {
+        use std::cell::Cell;
+
+        let value = Rc::new(Cell::new(false));
+        let id = CommandId::new("view::ToggleThing");
+        let mut commands = Commands::default();
+        commands
+            .register_toggle(
+                classified(id),
+                {
+                    let value = value.clone();
+                    Rc::new(move |_| Some(value.get()))
+                },
+                {
+                    let value = value.clone();
+                    Rc::new(move |_| {
+                        value.set(!value.get());
+                        Ok(())
+                    })
+                },
+            )
+            .expect("toggle registers");
+        let handler = commands.handler(id).expect("handler").clone();
+        cx.update(|cx| {
+            assert_eq!(commands.toggle_state(id, cx), Some(false));
+            assert_eq!(commands.toggle_state(CommandId::new("a::B"), cx), None);
+            drop(handler(
+                crate::Call {
+                    args: Value::Null,
+                    actor: labonair_commands_core::Actor::User,
+                    target: Default::default(),
+                    explicit_target: false,
+                    window: None,
+                    force: false,
+                    hosts: labonair_commands_core::HostAccess::unrestricted(),
+                },
+                cx,
+            ));
+            assert_eq!(commands.toggle_state(id, cx), Some(true));
+        });
     }
 
     #[test]

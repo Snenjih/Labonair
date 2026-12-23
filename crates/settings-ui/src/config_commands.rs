@@ -1,4 +1,4 @@
-//! Commands for reading and reloading the user's settings layer.
+//! `config::Check` and `config::Reload`: reading and reloading the user's settings layer.
 
 use std::rc::Rc;
 
@@ -21,7 +21,7 @@ pub fn register_commands(
 ) -> Result<(), CommandRegistryError> {
     register_commands_with_reload(
         commands,
-        Rc::new(|cx| crate::reload_user_layer(cx)),
+        Rc::new(|cx| labonair_settings::reload_user_layer(cx)),
         reload_keymap,
     )
 }
@@ -75,7 +75,7 @@ pub fn config_reload_descriptor() -> CommandDescriptor {
 }
 
 fn config_report(cx: &App) -> Value {
-    let store = cx.global::<crate::SettingsStore>();
+    let store = cx.global::<labonair_settings::SettingsStore>();
     let mut errors = Vec::new();
     if let Some(error) = store.user_json_error() {
         errors.push(json!({"kind": "json", "message": error}));
@@ -126,11 +126,11 @@ mod tests {
         let directory =
             std::env::temp_dir().join(format!("labonair-config-check-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&directory).expect("create config directory");
-        let path = directory.join(labonair_settings_json::config_file::CONFIG_FILE);
+        let path = directory.join("settings.json");
         std::fs::write(&path, r#"{"general":{"controlSocket":"invalid"}}"#)
             .expect("write invalid settings");
 
-        let mut store = crate::SettingsStore::new(path.clone());
+        let mut store = labonair_settings::SettingsStore::new(path.clone());
         store.reload_user_layer();
         cx.update(|cx| {
             cx.set_global(store);
