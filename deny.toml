@@ -9,7 +9,8 @@ yanked = "deny"
 # the transitive ones come from the GPUI/zbus/smol stacks and cannot be replaced here.
 unmaintained = "workspace"
 ignore = [
-  { id = "RUSTSEC-2026-0183", reason = "git2 only reaches the build through vendored gpui_util; the affected API is never called" },
-  { id = "RUSTSEC-2026-0184", reason = "git2 only reaches the build through vendored gpui_util; the affected API is never called" },
+  { id = "RUSTSEC-2026-0183", reason = "git2 is only pulled in by gpui_util's test-support feature (all-features graph), not by the shipped binary; remove once gpui moves to git2 >= 0.22" },
+  { id = "RUSTSEC-2026-0184", reason = "git2 is only pulled in by gpui_util's test-support feature (all-features graph), not by the shipped binary; remove once gpui moves to git2 >= 0.22" },
+  { id = "RUSTSEC-2026-0706", reason = "git2 is only pulled in by gpui_util's test-support feature (all-features graph), not by the shipped binary; remove once gpui moves to git2 >= 0.22" },
   { id = "RUSTSEC-2026-0543", reason = "chrono is a direct dependency flagged only as unmaintained; no vulnerability, replacing it is a separate change" },
 ]
