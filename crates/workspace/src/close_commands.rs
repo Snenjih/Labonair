@@ -39,6 +39,19 @@ pub(crate) struct PendingClose {
     reply: DecisionSender,
 }
 
+/// A Space removal waiting for the user's answer in the confirm dialog.
+pub(crate) struct PendingSpaceRemoval {
+    pub(crate) space: crate::spaces::SpaceId,
+    reply: DecisionSender,
+}
+
+#[cfg(test)]
+impl PendingSpaceRemoval {
+    pub(crate) fn new(space: crate::spaces::SpaceId, reply: DecisionSender) -> Self {
+        Self { space, reply }
+    }
+}
+
 #[derive(Clone, Copy)]
 enum CloseCommand {
     Pane,
@@ -88,11 +101,11 @@ fn close_descriptor(id: CommandId, title: &str, section: &str, scope: Scope) -> 
 fn space_close_descriptor() -> CommandDescriptor {
     close_descriptor(
         command_ids::SPACE_CLOSE,
-        "Space: Close",
+        "Space: Remove",
         "Workspace",
         Scope::Space,
     )
-    .with_search_terms(&["leave space", "delete space"])
+    .with_search_terms(&["close space", "delete space"])
     .with_host_reach(HostReach::SpaceContents)
 }
 
@@ -256,10 +269,27 @@ impl Workspace {
                 .iter()
                 .any(|entry| entry.target == *target)
         });
-        if waiting || (plan.space.is_some() && self.closing_space.is_some()) {
+        if waiting || (plan.space.is_some() && self.pending_space_removal.is_some()) {
             return Err(CommandError::unavailable(
                 "a close of this target is already waiting for an answer",
             ));
+        }
+        if let Some(space) = plan.space {
+            return match (call.actor, call.force) {
+                (Actor::Automation, false) => Err(CommandError::confirmation_required(
+                    "removing a Space deletes it for every window; repeat with `force`",
+                )),
+                (Actor::User, false) => {
+                    let (reply, receiver) = decision_channel();
+                    self.pending_space_removal = Some(PendingSpaceRemoval { space, reply });
+                    cx.notify();
+                    Ok(Started::Waiting(vec![receiver]))
+                }
+                (_, true) => {
+                    self.finish_close_space(space, window, cx);
+                    Ok(Started::Done(closed(false)))
+                }
+            };
         }
         let asks = plan
             .targets
@@ -269,22 +299,14 @@ impl Workspace {
             (true, Actor::Automation, false) => Err(CommandError::confirmation_required(
                 "closing this would lose work; repeat with `force` to close without asking",
             )),
-            (true, Actor::User, _) => {
-                self.closing_space = plan.space;
-                Ok(Started::Waiting(self.queue_closes(
-                    plan.targets,
-                    window,
-                    cx,
-                )))
-            }
+            (true, Actor::User, false) => Ok(Started::Waiting(self.queue_closes(
+                plan.targets,
+                window,
+                cx,
+            ))),
             _ => {
-                match plan.space {
-                    Some(space) => self.finish_close_space(space, window, cx),
-                    None => {
-                        for target in plan.targets {
-                            self.close_target_now(target, window, cx);
-                        }
-                    }
+                for target in plan.targets {
+                    self.close_target_now(target, window, cx);
                 }
                 Ok(Started::Done(closed(false)))
             }
@@ -453,9 +475,9 @@ impl Workspace {
         target: CloseTarget,
         cx: &gpui::App,
     ) -> Result<(), CommandError> {
-        if self.closing_space.is_some() {
+        if self.pending_space_removal.is_some() {
             return Err(CommandError::unavailable(
-                "a Space close is already waiting for an answer",
+                "a Space removal is already waiting for an answer",
             ));
         }
         if self.close_target_pending(target) {
@@ -583,13 +605,10 @@ impl Workspace {
             let Some(entry) = self.pending_close.pop_front() else {
                 break;
             };
-            if exists && self.closing_space.is_none() {
+            if exists {
                 self.close_target_now(target, window, cx);
             }
             entry.reply.send(Decision::Confirmed);
-        }
-        if let Some(space) = self.closing_space.take() {
-            self.finish_close_space(space, window, cx);
         }
     }
 
@@ -605,18 +624,31 @@ impl Workspace {
         let Some(entry) = self.pending_close.pop_front() else {
             return;
         };
-        if self.closing_space.is_none() {
-            self.close_target_now(target, window, cx);
-        }
+        self.close_target_now(target, window, cx);
         entry.reply.send(Decision::Confirmed);
         self.advance_pending_close(window, cx);
+    }
+
+    pub(crate) fn confirm_space_removal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(PendingSpaceRemoval { space, reply }) = self.pending_space_removal.take() else {
+            return;
+        };
+        self.finish_close_space(space, window, cx);
+        reply.send(Decision::Confirmed);
+        cx.notify();
+    }
+
+    pub(crate) fn cancel_space_removal(&mut self, cx: &mut Context<Self>) {
+        if let Some(PendingSpaceRemoval { reply, .. }) = self.pending_space_removal.take() {
+            reply.send(Decision::Cancelled);
+        }
+        cx.notify();
     }
 
     pub(crate) fn cancel_pending_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         for entry in self.pending_close.drain(..) {
             entry.reply.send(Decision::Cancelled);
         }
-        self.closing_space = None;
         self.focus_active(window, cx);
         cx.notify();
     }
@@ -649,7 +681,6 @@ mod tests {
     use crate::command_test_support::{
         active_tab, install, on_pane, on_tab, open_ssh, public_id, run, start, tabs,
     };
-    use crate::session_lifecycle::CloseReason;
     use crate::test_fixture::Fixture;
 
     /// A local editor tab; `dirty` leaves unsaved edits in it. Returns the
@@ -1003,7 +1034,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn space_close_asks_like_before(cx: &mut TestAppContext) {
+    fn a_user_space_close_waits_for_the_removal_dialog(cx: &mut TestAppContext) {
         let (fixture, cx) = Fixture::new(cx);
         install(&fixture, cx, &[], &[]);
         let (key, _) = open_editor(&fixture, cx, "dirty.txt", true);
@@ -1019,22 +1050,81 @@ mod tests {
             answer.borrow().is_none(),
             "the command waits for the dialog"
         );
-        assert_eq!(prompt(&fixture, cx), Some(CloseTarget::Tab(key)));
-        fixture.workspace.read_with(cx, |ws, cx| {
-            let (reason, _) = ws.close_reason(CloseTarget::Tab(key), cx);
-            assert!(matches!(reason, CloseReason::CloseSpace(_, 1)));
+        fixture.workspace.read_with(cx, |ws, _| {
+            assert!(ws.pending_space_removal.is_some());
+            assert_eq!(ws.close_prompt(), None, "one dialog, not one per tab");
         });
 
         fixture
             .workspace
-            .update_in(cx, |ws, window, cx| ws.cancel_pending_close(window, cx));
+            .update_in(cx, |ws, _, cx| ws.cancel_space_removal(cx));
         cx.run_until_parked();
         let error = answer.borrow_mut().take().unwrap().unwrap_err();
         assert_eq!(error.code, CommandErrorCode::Cancelled);
         assert!(has_tab(&fixture, cx, key));
         fixture
             .workspace
-            .read_with(cx, |ws, _| assert!(ws.closing_space.is_none()));
+            .read_with(cx, |ws, _| assert!(ws.pending_space_removal.is_none()));
+    }
+
+    #[gpui::test]
+    fn confirming_the_removal_dialog_removes_the_space(cx: &mut TestAppContext) {
+        let (fixture, cx) = Fixture::new(cx);
+        install(&fixture, cx, &[], &[]);
+        let (key, _) = open_editor(&fixture, cx, "dirty.txt", true);
+        let answer = start(
+            cx,
+            command_ids::SPACE_CLOSE,
+            Value::Null,
+            Actor::User,
+            CommandTarget::default(),
+        );
+        cx.run_until_parked();
+        fixture
+            .workspace
+            .update_in(cx, |ws, window, cx| ws.confirm_space_removal(window, cx));
+        cx.run_until_parked();
+        assert!(answer.borrow_mut().take().unwrap().is_ok());
+        fixture.wait(cx, "the Space to be removed", |ws, cx| {
+            ws.tabs.read(cx).get(key).is_none()
+        });
+    }
+
+    #[gpui::test]
+    fn automation_needs_force_to_remove_a_space(cx: &mut TestAppContext) {
+        let (fixture, cx) = Fixture::new(cx);
+        install(&fixture, cx, &[], &[]);
+        let error = run(
+            cx,
+            command_ids::SPACE_CLOSE,
+            Value::Null,
+            Actor::Automation,
+            CommandTarget::default(),
+        )
+        .unwrap_err();
+        assert_eq!(error.code, CommandErrorCode::ConfirmationRequired);
+    }
+
+    #[gpui::test]
+    fn a_forced_space_close_removes_the_space_without_a_dialog(cx: &mut TestAppContext) {
+        let (fixture, cx) = Fixture::new(cx);
+        install(&fixture, cx, &[], &[]);
+        let (key, _) = open_editor(&fixture, cx, "dirty.txt", true);
+        let answer = start(
+            cx,
+            command_ids::SPACE_CLOSE,
+            serde_json::json!({"force": true}),
+            Actor::User,
+            CommandTarget::default(),
+        );
+        cx.run_until_parked();
+        fixture
+            .workspace
+            .read_with(cx, |ws, _| assert!(ws.pending_space_removal.is_none()));
+        assert!(answer.borrow_mut().take().unwrap().is_ok());
+        fixture.wait(cx, "the Space to be removed", |ws, cx| {
+            ws.tabs.read(cx).get(key).is_none()
+        });
     }
 
     #[gpui::test]

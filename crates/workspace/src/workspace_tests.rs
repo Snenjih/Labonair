@@ -1585,3 +1585,82 @@ fn snippets_terminal_commands_dispatch_through_workspace_host_policy(cx: &mut Te
         );
     }
 }
+
+#[gpui::test]
+fn another_window_deleting_the_held_space_moves_this_window_on_with_a_toast(
+    cx: &mut TestAppContext,
+) {
+    let (fixture, cx) = Fixture::new(cx);
+    let held = fixture
+        .workspace
+        .read_with(cx, |ws, _| ws.shared_base.as_ref().map(|base| base.id))
+        .expect("the window holds a Space");
+    let other = labonair_terminal_host::client::HostClient::new(
+        fixture.dirs.data.clone(),
+        labonair_terminal_host::protocol::Hello::current("other-window", None),
+    );
+    other.observe().unwrap();
+    other
+        .workspace_claim(
+            labonair_workspace_storage::WorkspaceInstanceId::new(),
+            false,
+        )
+        .unwrap();
+
+    other.workspace_delete_space(held).unwrap();
+
+    fixture.wait(cx, "the window to leave the deleted Space", |ws, _| {
+        ws.shared_base.as_ref().is_some_and(|base| base.id != held)
+    });
+    let toasts = cx.update(|_, cx| {
+        labonair_notifications::notification_center(cx)
+            .read(cx)
+            .snapshots()
+    });
+    assert!(
+        toasts.iter().any(|n| n.title.as_ref() == "Space removed"),
+        "{toasts:?}"
+    );
+}
+
+#[gpui::test]
+fn the_spaces_picker_works_from_the_keyboard(cx: &mut TestAppContext) {
+    let (fixture, cx) = Fixture::new(cx);
+    fixture.workspace.update_in(cx, |ws, window, cx| {
+        ws.open_space_picker(
+            gpui::point(gpui::px(100.0), gpui::px(40.0)),
+            crate::spaces_ui::SpacePickerMode::List,
+            window,
+            cx,
+        )
+    });
+    cx.run_until_parked();
+    let root_focused = |cx: &mut gpui::VisualTestContext| {
+        fixture
+            .workspace
+            .update_in(cx, |ws, window, _| ws.space_picker_focus.is_focused(window))
+    };
+    assert!(root_focused(cx), "opening the picker focuses it");
+
+    cx.simulate_keystrokes("down");
+    assert!(!root_focused(cx), "Down moves onto the first row");
+
+    cx.simulate_keystrokes("right");
+    fixture.workspace.read_with(cx, |ws, _| {
+        assert!(
+            ws.space_actions_menu.mounted().is_some(),
+            "Right opens the Space actions menu"
+        );
+    });
+    let menu_focused = fixture
+        .workspace
+        .update_in(cx, |ws, window, _| ws.space_menu_focus.is_focused(window));
+    assert!(menu_focused, "the open menu holds the keyboard focus");
+
+    cx.simulate_keystrokes("escape");
+    fixture.workspace.read_with(cx, |ws, _| {
+        assert!(!ws.space_actions_menu.is_open(), "Escape closes the menu");
+        assert!(ws.space_picker.is_open(), "Escape closes only the menu");
+        assert!(ws.space_picker_refocus, "focus returns to the picker");
+    });
+}

@@ -753,6 +753,19 @@ pub fn context_menu_with_exit(
     dismiss: impl Fn(&mut Window, &mut App) + 'static,
     items: Vec<MenuItem>,
 ) -> AnyElement {
+    context_menu_with_focus(anchor, c, closing, None, dismiss, items)
+}
+
+/// [`context_menu_with_exit`] whose card holds `focus`: focus the handle when
+/// the menu opens and Up/Down walk the items from the keyboard.
+pub fn context_menu_with_focus(
+    anchor: Point<Pixels>,
+    c: Palette,
+    closing: bool,
+    focus: Option<&gpui::FocusHandle>,
+    dismiss: impl Fn(&mut Window, &mut App) + 'static,
+    items: Vec<MenuItem>,
+) -> AnyElement {
     let dismiss = Rc::new(dismiss);
     let d2 = dismiss.clone();
     let d3 = dismiss.clone();
@@ -780,17 +793,31 @@ pub fn context_menu_with_exit(
     // stuck open. The card, by contrast, always knows its own bounds.
     let card = anchored_popup(anchor, c).child(enter_or_popup(
         menu_card(c, items, flyouts)
+            .when_some(focus, |card, focus| card.track_focus(focus))
             .on_mouse_down_out(move |ev, w, cx| {
                 if !in_flyout(&fb_out, ev.position) {
                     d3(w, cx)
                 }
             })
             .on_key_down(
-                move |event: &KeyDownEvent, window: &mut Window, cx: &mut App| {
-                    if event.keystroke.key.as_str() == "escape" {
+                move |event: &KeyDownEvent, window: &mut Window, cx: &mut App| match event
+                    .keystroke
+                    .key
+                    .as_str()
+                {
+                    "escape" => {
                         d4(window, cx);
                         cx.stop_propagation();
                     }
+                    "down" => {
+                        window.focus_next();
+                        cx.stop_propagation();
+                    }
+                    "up" => {
+                        window.focus_prev();
+                        cx.stop_propagation();
+                    }
+                    _ => {}
                 },
             )
             .when(closing, |card| card.child(closing_guard())),

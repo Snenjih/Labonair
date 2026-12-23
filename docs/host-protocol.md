@@ -38,7 +38,7 @@ New frame kinds raise `API_REVISION`.
 
 | Constant | Value | Meaning |
 |---|---|---|
-| `API_REVISION` | 16 | Revision this build speaks. Equal revisions are compatible, any other pair is not (ADR 0006) |
+| `API_REVISION` | 18 | Revision this build speaks. Equal revisions are compatible, any other pair is not (ADR 0006) |
 | `MAX_SCROLLBACK_LINES` | 200 000 | Per-session scrollback cap (ADR 0006) |
 
 Raise `API_REVISION` for every change of a message, a wire type or its meaning. `scripts/lint-repo.py` (rule R24) compares a hash of `protocol.rs`, `resume_protocol.rs`, `tree_intent.rs` and the wire types of `labonair-workspace-storage`, `labonair-ssh` and `labonair-transfers` with `crates/terminal-host/api-revision.lock`; after a reviewed change run `python3 -I scripts/lint-repo.py --update-api-lock` (it refuses while `API_REVISION` is unchanged; `--no-wire-change` records that the edit touched no message, wire type or meaning). `Hello` and `HelloAck` stay readable by every revision: all their fields are optional on the wire.
@@ -128,11 +128,11 @@ Rules:
 | | `WorkspaceListSpaces` | c to d | `req_id` |
 | | `WorkspaceReorderSpace` | c to d | `req_id`, `space_id`, zero-based `position`; requires any held Workspace lease. The host persists and compacts catalog display positions, independently of last-used recency, then answers with `WorkspaceSpaces` and broadcasts the ordered catalog |
 | | `WorkspaceReadSpace` | c to d | `req_id`, `space_id`; answered by `WorkspaceClaimed` with `generation` 0 (no lease is granted). Needs no lease; the Space's revision, participants and recency stay unchanged |
-| | `WorkspaceDeleteSpace` | c to d | `req_id`, `space_id`; the connection must hold a lease (any Space). Deletes a Space nobody holds, answered by `WorkspaceLeft` (`deleted`). A Space any connection holds, this one included, is refused with `WorkspaceSpaceOccupied` (leave the held Space with `WorkspaceLeave`); unknown Space: `WorkspaceSpaceNotFound`; no lease: `WorkspaceLeaseLost` |
+| | `WorkspaceDeleteSpace` | c to d | `req_id`, `space_id`; the connection must hold a lease (any Space). Deletes the Space whoever holds it, this connection included, answered by `WorkspaceLeft` (`deleted`). Every holder loses its lease; the catalog push reaches them before their lease entries are dropped. Unknown Space: `WorkspaceSpaceNotFound`; no lease: `WorkspaceLeaseLost` |
 | | `WorkspaceApply` | c to d | `req_id`, `space_id`, `expected_revision`, `change`; requires the lease on `space_id` |
 | | `WorkspaceMoveTab` | c to d | `req_id`, `source_space`, `expected_source_revision`, `destination_space`, `tab_id`, `position`; requires the source lease. The host atomically removes the tab from the source and adds it to the destination; the destination may be occupied. It clamps the position to keep pinned tabs before unpinned tabs |
 | | `WorkspaceTreeIntent` | c to d | `req_id`, `space_id`, `tab_id`, `expected_revision`, `intent`; requires the lease. Host applies the intent to the tab payload (a `PaneGroupSnapshot`), commits `UpdateTab` (or `RemoveTab`), answers `WorkspaceApplied`, and pushes `WorkspaceChanged` like `WorkspaceApply`. Unknown tab, malformed payload or invalid intent: `Rejected` with the reason; stale revision / lost lease use the usual workspace errors |
-| | `WorkspaceLeave` | c to d | `req_id`; leaves the held Space, deleting it if empty |
+| | `WorkspaceLeave` | c to d | `req_id`; leaves the held Space, deleting it if empty (the app removes Spaces with `WorkspaceDeleteSpace`) |
 | | `WorkspaceScrollbackRefs` | c to d | `req_id`, `except?` (`[space_id, tab_id]`); answered by `WorkspaceScrollbackKeys`; no lease needed |
 | | `WorkspaceClaimed` | d to c | Answers claim/join/create: `req_id`, `space`, `generation` |
 | | `WorkspaceSpaces` | d to c | `req_id`, `spaces` |
@@ -156,8 +156,8 @@ Supporting enums:
 - `ErrorKind` (snake_case): `Unknown` (default; omitted on the wire),
   `Gone` (session unknown, it is gone), `Rejected` (refused, session is fine),
   `WorkspaceConflict` (stale `expected_revision`), `WorkspaceLeaseLost` (no lease
-  for the Space), `WorkspaceSpaceNotFound`, `WorkspaceSpaceOccupied` (another
-  connection holds the Space).
+  for the Space), `WorkspaceSpaceNotFound`, `WorkspaceSpaceOccupied` (joining a
+  Space another connection holds without an explicit join).
 - `SessionStatus`: `Running`, `Exited`.
 - `SessionEvent`: `Title`, `Cwd`, `PromptStart`, `PromptEnd`, `CommandStart`,
   `CommandFinished`, `Bell`.

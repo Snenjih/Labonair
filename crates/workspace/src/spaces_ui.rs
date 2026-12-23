@@ -17,7 +17,7 @@ use gpui::{
 };
 use labonair_commands_core::{CommandId, CommandTarget};
 use labonair_ui_kit::{
-    context_menu_with_exit, divider, icon_button_builder, list_header, popover_with_exit, Axis,
+    context_menu_with_focus, divider, icon_button_builder, list_header, popover_with_exit, Axis,
     ButtonSize, IconButtonShape, IconName, ListItem, MenuItem, Palette, PaneLayoutStyle,
 };
 
@@ -107,6 +107,7 @@ pub(crate) fn space_more_button(id: impl Into<ElementId>, c: Palette) -> Statefu
         .tooltip("Space actions")
         .render()
         .invisible()
+        .tab_index(-1)
         .group_hover("space-row", |s| s.visible())
 }
 
@@ -153,10 +154,28 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.space_picker.open(SpacePickerState { anchor, mode });
+        if mode == SpacePickerMode::List {
+            window.focus(&self.space_picker_focus);
+        }
         self.close_new_tab_menu(cx);
         self.close_tab_menu(cx);
         self.refresh_parked_tabs(cx);
         self.set_space_picker_mode(mode, window, cx);
+    }
+
+    pub(crate) fn open_space_actions_from_keyboard(
+        &mut self,
+        id: crate::spaces::SpaceId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let anchor = self
+            .space_picker
+            .mounted()
+            .map_or_else(|| window.mouse_position(), |(state, _)| state.anchor);
+        self.space_actions_menu.open((id, anchor));
+        window.focus(&self.space_menu_focus);
+        cx.notify();
     }
 
     pub(crate) fn toggle_space_picker_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -289,9 +308,10 @@ impl Workspace {
             .child(space_chevron(c, collapsed, sidebar));
 
         let more = space_more_button(("space-more", id), c).on_click(cx.listener(
-            move |this, ev: &gpui::ClickEvent, _w, cx| {
+            move |this, ev: &gpui::ClickEvent, window, cx| {
                 cx.stop_propagation();
                 this.space_actions_menu.open((id, ev.position()));
+                window.focus(&this.space_menu_focus);
                 cx.notify();
             },
         ));
@@ -327,7 +347,16 @@ impl Workspace {
             .child(space_tab_count(c, visible_tab_count, sidebar, cx))
             .child(more);
 
+        let cx_open_menu = cx.listener(
+            move |this, ev: &gpui::KeyDownEvent, window: &mut Window, cx: &mut Context<Self>| {
+                if ev.keystroke.key == "right" {
+                    this.open_space_actions_from_keyboard(id, window, cx);
+                    cx.stop_propagation();
+                }
+            },
+        );
         ListItem::new(("space-header", id), c)
+            .focusable()
             .selected(active)
             .child(chevron)
             .child(name_slot)
@@ -338,7 +367,9 @@ impl Workspace {
                 }
                 cx.notify();
             }))
-            .extra(move |row| style_space_header(row, c, sidebar, compact))
+            .extra(move |row| {
+                style_space_header(row, c, sidebar, compact).on_key_down(cx_open_menu)
+            })
     }
 
     /// Rows for the saved tabs of a Space this window has not joined; clicking
@@ -370,6 +401,7 @@ impl Workspace {
                     SharedString::from(format!("parked-tab-{space_id}-{idx}")),
                     c,
                 )
+                .focusable()
                 .leading(labonair_ui_kit::tab_icon_stack(&icons, c))
                 .child(
                     div()
@@ -437,6 +469,20 @@ impl Workspace {
                 .rounded(px(c.radius.md))
                 .cursor_pointer()
                 .hover(|s| s.bg(c.accent))
+                .tab_index(0)
+                .focus(move |s| s.bg(c.sunken))
+                .on_key_down(|event, window, cx| match event.keystroke.key.as_str() {
+                    "down" => {
+                        window.focus_next();
+                        cx.stop_propagation();
+                    }
+                    "up" => {
+                        window.focus_prev();
+                        cx.stop_propagation();
+                    }
+                    "enter" | "space" => cx.stop_propagation(),
+                    _ => {}
+                })
                 .on_click(cx.listener(|this, _, _w, cx| {
                     this.recent_projects_open = !this.recent_projects_open;
                     cx.notify();
@@ -464,6 +510,7 @@ impl Workspace {
                     .tooltip("Remove from recent")
                     .render()
                     .invisible()
+                    .tab_index(-1)
                     .group_hover("recent-project-row", |s| s.visible())
                     .on_click(cx.listener(move |this, _, _w, cx| {
                         cx.stop_propagation();
@@ -476,6 +523,7 @@ impl Workspace {
                     }));
                 rows.push(
                     ListItem::new(("recent-project", idx), c)
+                        .focusable()
                         .icon(IconName::FolderOpen)
                         .child(
                             div()
@@ -508,6 +556,7 @@ impl Workspace {
     fn space_footer_rows(&mut self, c: Palette, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
         vec![
             ListItem::new("spaces-new-footer", c)
+                .focusable()
                 .icon(IconName::PlusBold)
                 .child("New space")
                 .on_click(cx.listener(move |this, _, _w, cx| {
@@ -516,6 +565,7 @@ impl Workspace {
                 }))
                 .into_any_element(),
             ListItem::new("spaces-new-project-footer", c)
+                .focusable()
                 .icon(IconName::FolderOpen)
                 .child("Open Local Folder")
                 .on_click(cx.listener(move |this, _, _w, cx| {
@@ -541,6 +591,18 @@ impl Workspace {
             .shape(IconButtonShape::Square)
             .tooltip(tooltip)
             .render()
+            .tab_index(1)
+            .on_key_down(|event, window, cx| match event.keystroke.key.as_str() {
+                "down" => {
+                    window.focus_next();
+                    cx.stop_propagation();
+                }
+                "up" => {
+                    window.focus_prev();
+                    cx.stop_propagation();
+                }
+                _ => {}
+            })
             .on_click(cx.listener(|this, _, window, cx| {
                 this.toggle_space_picker_mode(window, cx);
             }));
@@ -562,7 +624,21 @@ impl Workspace {
         let c = Palette::from_theme(self.theme.read(cx));
         let view = cx.entity();
         let content = match state.mode {
-            SpacePickerMode::List => self.render_spaces_content(c, cx),
+            SpacePickerMode::List => div()
+                .track_focus(&self.space_picker_focus)
+                .on_key_down(|event, window, cx| match event.keystroke.key.as_str() {
+                    "down" | "enter" => {
+                        window.focus_next();
+                        cx.stop_propagation();
+                    }
+                    "up" => {
+                        window.focus_prev();
+                        cx.stop_propagation();
+                    }
+                    _ => {}
+                })
+                .child(self.render_spaces_content(c, cx))
+                .into_any_element(),
             SpacePickerMode::New => self.render_new_space_content(c, cx),
         };
         let dismiss = move |_w: &mut Window, cx: &mut App| {
@@ -631,6 +707,7 @@ impl Workspace {
             let public = crate::command_exec::space_public(space.shared_id);
             rows.push(
                 ListItem::new(("new-space-shared", index), c)
+                    .focusable()
                     .icon(IconName::Box)
                     .child(
                         div()
@@ -677,6 +754,7 @@ impl Workspace {
                 let name = SharedString::from(entry.name.clone());
                 rows.push(
                     ListItem::new(("new-space-recent", idx), c)
+                        .focusable()
                         .icon(IconName::FolderOpen)
                         .child(
                             div()
@@ -747,6 +825,7 @@ impl Workspace {
                 let display = crate::tab_strip::tab_display(tab, self, cx);
                 rows.push(
                     ListItem::new(("space-tab", tab_id), c)
+                        .focusable()
                         .leading(labonair_ui_kit::tab_icon_stack(&display.icons, c))
                         .child(
                             div()
@@ -926,12 +1005,18 @@ impl Workspace {
             if items.len() > 2 {
                 items.push(MenuItem::separator());
             }
-            items.push(MenuItem::label("Removes it when nobody else is using it"));
             items.push(Self::remove_space_item(id, view.clone()));
             let dismiss = move |_w: &mut Window, cx: &mut App| {
                 view.update(cx, |this, cx| this.close_space_actions_menu(cx));
             };
-            return context_menu_with_exit(anchor, c, closing, dismiss, items);
+            return context_menu_with_focus(
+                anchor,
+                c,
+                closing,
+                Some(&self.space_menu_focus),
+                dismiss,
+                items,
+            );
         }
         let mut items = vec![
             MenuItem::new("space-new-tab", "New Tab")
@@ -977,12 +1062,18 @@ impl Workspace {
         items.push(MenuItem::separator());
         items.extend(self.space_reorder_items(id, view.clone(), cx));
         items.push(MenuItem::separator());
-        items.push(MenuItem::label("Removes it when nobody else is using it"));
         items.push(Self::remove_space_item(id, view.clone()));
         let dismiss = move |_w: &mut Window, cx: &mut App| {
             view.update(cx, |this, cx| this.close_space_actions_menu(cx));
         };
-        context_menu_with_exit(anchor, c, closing, dismiss, items)
+        context_menu_with_focus(
+            anchor,
+            c,
+            closing,
+            Some(&self.space_menu_focus),
+            dismiss,
+            items,
+        )
     }
 }
 

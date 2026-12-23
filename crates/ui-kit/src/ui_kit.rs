@@ -94,15 +94,16 @@ pub use button::{button, button_disabled, ButtonSize, ButtonVariant, DISABLED_OP
 pub use checkbox::{checkbox, Checkbox};
 pub use color_picker::{ColorChoice, ColorPicker, ColorPickerEvent};
 pub use confirm::{
-    confirm_dialog, confirm_dialog_floating, window_overlay, ConfirmPrompt, ConfirmTone,
+    choice_dialog, confirm_dialog, confirm_dialog_floating, window_overlay, Choice, ChoiceDismiss,
+    ChoicePrompt, ConfirmPrompt, ConfirmTone,
 };
 /// Debug-only preview helper consumed by the component gallery (now in
 /// `labonair-shell`).
 #[cfg(any(debug_assertions, feature = "gallery"))]
 pub use context_menu::menu_card_preview;
 pub use context_menu::{
-    context_menu, context_menu_with_exit, popover_menu, popover_menu_with_exit, MenuClick,
-    MenuItem, SubmenuHoverSource,
+    context_menu, context_menu_with_exit, context_menu_with_focus, popover_menu,
+    popover_menu_with_exit, MenuClick, MenuItem, SubmenuHoverSource,
 };
 pub use density::Density;
 pub use dialog::{dialog_surface, modal_overlay, modal_overlay_with_exit};

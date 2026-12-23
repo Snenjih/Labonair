@@ -775,8 +775,8 @@ impl HostClient {
         }
     }
 
-    /// Delete a Space this connection does not hold; a Space another window
-    /// holds fails with `ErrorKind::WorkspaceSpaceOccupied`.
+    /// Delete a Space whoever holds it; holders, this connection included,
+    /// lose their lease.
     pub fn workspace_delete_space(&self, space_id: SpaceId) -> Result<(), ClientError> {
         match self.workspace_call(|req_id| Message::WorkspaceDeleteSpace { req_id, space_id })? {
             Message::WorkspaceLeft { .. } => Ok(()),

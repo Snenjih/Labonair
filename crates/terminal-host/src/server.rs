@@ -2149,14 +2149,10 @@ impl Conn {
                 let Some(lease) = self.held_lease() else {
                     return self.workspace_failed(req_id, &StoreError::LeaseLost);
                 };
-                // The held Space is left with `WorkspaceLeave`, not deleted.
-                let result = if lease.space_id == space_id {
-                    Err(StoreError::SpaceOccupied(space_id))
-                } else {
-                    self.state
-                        .workspace
-                        .delete_space(&lease, space_id, unix_now())
-                };
+                let result = self
+                    .state
+                    .workspace
+                    .delete_space(&lease, space_id, unix_now());
                 match result {
                     Ok(()) => {
                         self.outbox.push_control(&Message::WorkspaceLeft {
@@ -2164,6 +2160,8 @@ impl Conn {
                             outcome: LeaveOutcome::Deleted,
                         });
                         self.state.workspace_broadcast();
+                        lock(&self.state.workspace_leases)
+                            .retain(|_, held| held.lease.space_id != space_id);
                     }
                     Err(e) => self.workspace_failed(req_id, &e),
                 }

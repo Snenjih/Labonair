@@ -2130,7 +2130,7 @@ mod workspace {
     }
 
     #[tokio::test]
-    async fn delete_space_removes_an_empty_space_and_refuses_an_occupied_one() {
+    async fn delete_space_removes_any_space_even_when_others_hold_it() {
         let host = Harness::start().await;
         let mut a = host.client().await;
         let mut b = host.client().await;
@@ -2155,13 +2155,14 @@ mod workspace {
             space_id: first.id,
         })
         .await;
-        expect_error(&mut b, ErrorKind::WorkspaceSpaceOccupied).await;
+        b.wait_msg(|m| matches!(m, Message::WorkspaceLeft { .. }))
+            .await;
         a.send(Message::WorkspaceDeleteSpace {
             req_id: 5,
-            space_id: first.id,
+            space_id: second.id,
         })
         .await;
-        expect_error(&mut a, ErrorKind::WorkspaceSpaceOccupied).await;
+        expect_error(&mut a, ErrorKind::WorkspaceLeaseLost).await;
         let mut c = host.client().await;
         c.send(Message::WorkspaceDeleteSpace {
             req_id: 1,
@@ -2186,7 +2187,7 @@ mod workspace {
         ));
         let remaining = spaces(&mut b, 7).await;
         assert!(remaining.iter().all(|s| s.id != second.id));
-        assert!(remaining.iter().any(|s| s.id == first.id));
+        assert!(remaining.iter().all(|s| s.id != first.id));
         host.shutdown().await;
     }
 

@@ -642,10 +642,10 @@ impl WorkspaceStorage {
         Ok(outcome)
     }
 
-    /// Delete `space_id` (its tabs, scrollback refs and change log). The
-    /// caller must hold a live lease; the Space must be the caller's own or
-    /// have no other live lease, otherwise `SpaceOccupied`. Other windows see
-    /// it vanish through `probe` (`SpaceNotFound`) and `list_spaces`.
+    /// Delete `space_id` (its tabs, scrollback refs, leases and change log)
+    /// whoever holds it. The caller must hold a live lease. Windows that held
+    /// the Space see it vanish through `probe` (`SpaceNotFound`) and
+    /// `list_spaces`.
     pub fn delete_space(
         &self,
         lease: &WorkspaceLease,
@@ -658,9 +658,6 @@ impl WorkspaceStorage {
         reap_expired(&tx, now)?;
         if read_space(&tx, space_id, now)?.is_none() {
             return Err(StoreError::SpaceNotFound(space_id));
-        }
-        if live_leases_on(&tx, space_id, Some(lease.instance_id), now)? > 0 {
-            return Err(StoreError::SpaceOccupied(space_id));
         }
         delete_space_rows(&tx, space_id)?;
         tx.commit()?;
@@ -1532,7 +1529,7 @@ mod tests {
     }
 
     #[test]
-    fn delete_is_fenced_and_refuses_occupied_spaces() {
+    fn delete_is_fenced_and_removes_occupied_spaces() {
         let store = WorkspaceStorage::in_memory().unwrap();
         let (lease_a, space) = store
             .claim_startup(WorkspaceInstanceId::new(), NOW, TTL, true)
@@ -1540,33 +1537,36 @@ mod tests {
         let (lease_b, _) = store
             .join_space(WorkspaceInstanceId::new(), space.id, NOW, TTL)
             .unwrap();
-        assert!(matches!(
-            store.delete_space(&lease_a, space.id, NOW),
-            Err(StoreError::SpaceOccupied(id)) if id == space.id
-        ));
-        assert!(store.load_space(space.id, NOW).unwrap().is_some());
 
         // A stale lease (expired) cannot delete.
         assert!(matches!(
             store.delete_space(&lease_a, space.id, NOW + 1000),
             Err(StoreError::LeaseLost)
         ));
-        // Another window's idle Space can be deleted by a live lease.
-        let other = store
-            .create_space(&lease_b, SpaceId::new(), "x", &serde_json::json!({}), NOW)
-            .unwrap();
-        store.delete_space(&lease_b, other.id, NOW).unwrap();
-        assert!(matches!(
-            store.delete_space(&lease_b, other.id, NOW),
-            Err(StoreError::SpaceNotFound(_))
-        ));
-        // Own Space, nobody else: deleted together with the lease.
-        store.leave_and_delete_if_empty(&lease_a, NOW).unwrap();
-        store.delete_space(&lease_b, space.id, NOW).unwrap();
+        assert!(store.load_space(space.id, NOW).unwrap().is_some());
+
+        // A Space two windows hold is deleted at once and both lose their lease.
+        store.delete_space(&lease_a, space.id, NOW).unwrap();
         assert!(store.load_space(space.id, NOW).unwrap().is_none());
+        assert!(matches!(
+            store.renew(&lease_a, NOW, TTL),
+            Err(StoreError::LeaseLost)
+        ));
         assert!(matches!(
             store.renew(&lease_b, NOW, TTL),
             Err(StoreError::LeaseLost)
+        ));
+    }
+
+    #[test]
+    fn deleting_an_unknown_space_is_not_found() {
+        let store = WorkspaceStorage::in_memory().unwrap();
+        let (lease, _) = store
+            .claim_startup(WorkspaceInstanceId::new(), NOW, TTL, true)
+            .unwrap();
+        assert!(matches!(
+            store.delete_space(&lease, SpaceId::new(), NOW),
+            Err(StoreError::SpaceNotFound(_))
         ));
     }
 

@@ -60,6 +60,7 @@ pub struct ListItem {
     trailing: Option<AnyElement>,
     selected: bool,
     disabled: bool,
+    focusable: bool,
     c: Palette,
     children: Vec<AnyElement>,
     on_click: Option<ClickFn>,
@@ -76,6 +77,7 @@ impl ListItem {
             trailing: None,
             selected: false,
             disabled: false,
+            focusable: false,
             c,
             children: Vec::new(),
             on_click: None,
@@ -107,6 +109,13 @@ impl ListItem {
 
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
+        self
+    }
+
+    /// Make the row a keyboard stop: Tab and Up/Down move between focusable
+    /// rows, Enter or Space activates it like a click.
+    pub fn focusable(mut self) -> Self {
+        self.focusable = true;
         self
     }
 
@@ -193,6 +202,24 @@ impl IntoElement for ListItem {
                 // selection layer, so clicking a hovered row blends in.
                 let hover_fill = c.accent;
                 row = row.hover(move |s| s.bg(hover_fill));
+            }
+            if self.focusable {
+                let focus_fill = c.sunken;
+                row = row
+                    .tab_index(0)
+                    .focus(move |s| s.bg(focus_fill))
+                    .on_key_down(|event, window, cx| match event.keystroke.key.as_str() {
+                        "down" => {
+                            window.focus_next();
+                            cx.stop_propagation();
+                        }
+                        "up" => {
+                            window.focus_prev();
+                            cx.stop_propagation();
+                        }
+                        "enter" | "space" => cx.stop_propagation(),
+                        _ => {}
+                    });
             }
             if let Some(h) = self.on_click {
                 row = row.on_click(move |ev, w, cx| h(ev, w, cx));
