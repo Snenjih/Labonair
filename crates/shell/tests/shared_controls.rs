@@ -33,7 +33,7 @@ const ALLOWED: &[(&str, usize)] = &[
     ("hosts-ui/src/hosts/page/cred_detail.rs", 1),
     ("hosts-ui/src/hosts/page/lists.rs", 2),
     ("settings-ui/src/panes/generic.rs", 1),
-    ("panel-git-graph/src/panel_git_graph.rs", 1),
+    ("panel-git-graph/src/rows.rs", 1),
     ("panel-scm/src/git_change_row.rs", 1),
     ("panel-scm/src/history.rs", 1),
     ("panel-scm/src/project_diff/row.rs", 2),
