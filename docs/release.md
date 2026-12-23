@@ -22,6 +22,8 @@ scripts/package-macos.sh --target <triple>    # explicit cross-target (aarch64-/
 
 The script: builds `labonair`, `labonair-cli` (ADR 0011) and `labonair-host` (package `labonair-terminal-host`, the detached session host, ADR 0006) in release mode; creates `Labonair.app/Contents/{MacOS,Resources}`; copies the three binaries, links `Resources/bin/labonair` to the CLI, `AppIcon.icns`, `LICENSE`, `ADDITIONAL-TERMS.md`, asset/vendor license texts (`Resources/Licenses/{Fonts,GPUI,Icons}`) and a `cargo-about` generated `THIRD-PARTY-LICENSES.txt`; writes a version-substituted `Info.plist` and `PkgInfo` and lints the plist; then runs the optional steps below and always emits the update tarball and `latest.json`. Fonts and Tree-sitter grammars are compiled into the binary. `packaging/macos/Info.plist` registers the `labonair` URL scheme (Settings field links); keep it aligned with the open-URL handler in `crates/app` ([settings.md](settings.md)). Bundle identifier: `com.labonair.rust`.
 
+The app icon is generated from the raw artwork: `uv run --with pillow --with numpy python scripts/gen-app-icon.py packaging/macos/icon.png out.png` masks it to the macOS squircle (824 px on a 1024 px canvas, with shadow); `AppIcon.icns` and `crates/app/assets/app-icon/` are the resized results.
+
 Run the native app locally with `scripts/dev.sh` (it also builds the session server) or the absolute bundle path `target/release/bundle/macos/Labonair.app/Contents/MacOS/labonair`. Never `open -a Labonair`: the legacy Tauri app has the same display name. Visual-verification rules: [testing.md](testing.md).
 
 ## 3. Signing and notarization (conditional)
