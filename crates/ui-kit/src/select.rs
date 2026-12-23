@@ -292,7 +292,9 @@ fn option_row(row: OptionRow, c: Palette, dismiss: DismissFn, on_select: SelectF
         .when(highlighted, |d| d.bg(c.accent))
         .hover(|s| s.bg(c.accent))
         .child(label)
-        .when(on, |d| d.child(IconName::Check.svg(c.fg).size(px(14.0))))
+        .when(on, |d| {
+            d.child(IconName::Check.svg(c.primary).size(px(14.0)))
+        })
         .on_click(move |_: &ClickEvent, w, cx| {
             on_select(&token, w, cx);
             dismiss(w, cx);
