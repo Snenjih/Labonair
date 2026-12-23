@@ -2225,11 +2225,7 @@ impl SftpView {
                     .text_size(labonair_ui_kit::ui_text(cx, 10.5))
                     .text_color(c.muted)
                     .child(SharedString::from(count_label)),
-            )
-            .when(side == pane_layout::first_visible(self.pane_layout), |h| {
-                h.child(div().flex_1())
-                    .child(self.render_layout_toggle(c, cx))
-            });
+            );
 
         // Row 2: up · path · search · refresh · hidden · (remote) term.
         let mut toolbar = div()

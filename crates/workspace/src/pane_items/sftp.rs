@@ -6,9 +6,10 @@
 
 use std::rc::Rc;
 
-use gpui::{AnyElement, App, AppContext, Context, IntoElement, SharedString, Styled};
+use gpui::{AnyElement, App, AppContext, Context, IntoElement, SharedString, Styled, Window};
 use labonair_commands_core::CommandTarget;
 use labonair_ssh::SshSessionId;
+use labonair_ui_kit::HeaderContribution;
 
 use super::{PaneSpec, SplitCloneError};
 use crate::pane::PaneId;
@@ -22,6 +23,18 @@ impl Workspace {
         if let Some(view) = self.panes.sftp(pane).map(|s| &s.view) {
             let view = view.read(cx);
             spec.title = SharedString::from(view.host_label().to_string());
+        }
+    }
+
+    pub(crate) fn sftp_pane_header(
+        &mut self,
+        pane: PaneId,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> HeaderContribution {
+        match self.panes.sftp(pane).map(|s| s.view.clone()) {
+            Some(view) => view.update(cx, |view, cx| view.pane_header(cx)),
+            None => HeaderContribution::default(),
         }
     }
 

@@ -61,7 +61,10 @@ impl PaneType {
                 pane.surface = editor_surface;
                 pane.header.push(Rc::new(Workspace::editor_pane_header));
             }
-            PaneKind::Sftp => pane.describe = Workspace::sftp_pane_spec,
+            PaneKind::Sftp => {
+                pane.describe = Workspace::sftp_pane_spec;
+                pane.header.push(Rc::new(Workspace::sftp_pane_header));
+            }
             PaneKind::GitGraph => pane.header.push(Rc::new(Workspace::git_graph_pane_header)),
             PaneKind::Diff => pane.header.push(Rc::new(Workspace::diff_pane_header)),
             PaneKind::Onboarding => {}
