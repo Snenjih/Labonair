@@ -557,3 +557,46 @@ fn host_form_maps_icon_snippet_and_tab_defaults() {
     assert!(matches!(host_icon(Some("shield")), IconName::Shield));
     assert!(matches!(host_icon(None), IconName::Server));
 }
+
+#[gpui::test]
+fn inline_forward_editor_commits_only_valid_drafts(cx: &mut TestAppContext) {
+    let (_rt, view) = make(cx);
+    let window = cx.add_empty_window();
+    window.update(|window, cx| {
+        view.update(cx, |v, cx| {
+            v.select_host(&host_stub("a", "A"), cx);
+            v.add_forward(window, cx);
+            assert_eq!(v.forward_editors.len(), 1);
+            assert!(v.form.as_ref().unwrap().forwards.is_empty());
+
+            let id = v.forward_editors[0].draft.id().to_string();
+            v.edit_forward(&id, cx, |d| {
+                d.listen_port = "8080".into();
+                d.target_host = "db".into();
+            });
+            assert!(
+                v.form.as_ref().unwrap().forwards.is_empty(),
+                "missing target port must not be committed"
+            );
+
+            v.edit_forward(&id, cx, |d| d.target_port = "5432".into());
+            let forwards = &v.form.as_ref().unwrap().forwards;
+            assert_eq!(forwards.len(), 1);
+            assert_eq!(
+                (forwards[0].listen_port, forwards[0].target_port),
+                (8080, 5432)
+            );
+
+            v.edit_forward(&id, cx, |d| d.listen_port = "x".into());
+            assert_eq!(
+                v.form.as_ref().unwrap().forwards[0].listen_port,
+                8080,
+                "invalid edit keeps the last valid value"
+            );
+
+            v.remove_forward(&id, cx);
+            assert!(v.forward_editors.is_empty());
+            assert!(v.form.as_ref().unwrap().forwards.is_empty());
+        });
+    });
+}
