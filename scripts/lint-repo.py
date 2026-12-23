@@ -410,6 +410,15 @@ def file_size():
         if n > allowed:
             yield f"{rel(f)}: {n} lines, allowed {allowed}; move code into a module"
 
+APP_SRC_LINES = 1209
+
+
+@rule("R30", f"`crates/app/src` is a composition root: at most {APP_SRC_LINES} lines in total, only shrinking")
+def app_stays_thin():
+    total = sum(len(f.read_text(encoding="utf8").splitlines()) for f in files(".rs") if rel(f).startswith("crates/app/src/"))
+    if total > APP_SRC_LINES:
+        yield f"crates/app/src: {total} lines, allowed {APP_SRC_LINES}; move feature logic into its owning crate"
+
 
 def samples():
     """`{rule: [(path, text)]}`; each entry alone must be reported. Joined strings
@@ -456,6 +465,7 @@ def samples():
             ("crates/settings/src/a.rs", "use labonair_" + "commands::Commands;\n"),
             ("crates/settings/Cargo.toml", "labonair-" + 'commands-core = { path = "../commands-core" }\n'),
         ],
+        "R30": [("crates/app/src/main.rs", "x\n" * (APP_SRC_LINES + 1))],
         "R23": [("crates/x/src/a.rs", "modal_overlay(\"d\");\nButtonVariant::TintedError\n")],
     }
 

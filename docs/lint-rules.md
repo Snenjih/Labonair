@@ -46,6 +46,8 @@ Each rule exists because the problem happened once. When a fix introduces a new 
 | R27 | Days-to-civil date conversion copied outside `labonair_util::time`, with formats drifting apart |
 | R28 | Shell quoting reimplemented outside `labonair_util::shell`, with always-quote and quote-when-needed variants drifting apart |
 | R29 | `crates/settings` referencing `labonair-commands`, which would make the value service register commands for features it does not own |
+| R30 | Feature logic accumulating in `crates/app/src` (composition root; total line cap that only shrinks) |
+
 
 `scripts/lint-repo.py --self-test` (in `scripts/check.sh`) feeds every pattern rule a bad sample, so a broken pattern cannot pass silently. A new rule needs samples there.
 
