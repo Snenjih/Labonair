@@ -523,7 +523,7 @@ impl AppShell {
         register_snapshot(&mut submenus, icon_themes);
 
         let status_bar_hidden = labonair_workspace::command_provider::hidden_status_items_submenu(
-            self.workspace.read(cx).hidden_status_bar_items(),
+            self.workspace.read(cx).status_items.hidden(),
         );
         register_snapshot(&mut submenus, status_bar_hidden);
 

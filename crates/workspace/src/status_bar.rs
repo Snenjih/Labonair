@@ -14,7 +14,7 @@
 //! Personalization: every item except the structural per-dock panel-
 //! button groups (`not_moveable`, see [`StatusItem::hideable`] /
 //! `crate::status_placements`) gets a right-click menu — "Move left" / "Move
-//! right" / "Hide" — that calls [`Workspace::set_status_bar_placement`]. An item
+//! right" / "Hide" — that calls [`StatusItems::set_placement`](crate::status_items_state::StatusItems::set_placement). An item
 //! may prepend its own rows to that same single menu via
 //! [`StatusItem::status_menu_entries`](labonair_panel::StatusItem::status_menu_entries),
 //! so a widget with bespoke actions never opens a second, competing menu. The
@@ -85,7 +85,7 @@ impl StatusBar {
         // re-render so windows stay in sync.
         cx.observe_global::<StatusBarLayoutTick>(|this, cx| {
             this.workspace
-                .update(cx, |w, _| w.reload_status_bar_placements());
+                .update(cx, |w, _| w.status_items.reload_placements());
             cx.notify();
         })
         .detach();
@@ -132,7 +132,8 @@ impl StatusBar {
         let regs: Vec<(StatusSide, i32, u32, &'static str, StatusItemConstructor)> = self
             .workspace
             .read(cx)
-            .status_item_registry()
+            .status_items
+            .registry()
             .iter()
             .map(|r| (r.default_side, r.order, r.group, r.id, r.build.clone()))
             .collect();
@@ -156,7 +157,7 @@ impl StatusBar {
         let (id, pos) = self.menu?;
         let registry_snapshot = {
             let ws = self.workspace.read(cx);
-            let registry = ws.status_item_registry();
+            let registry = ws.status_items.registry();
             (registry.resolve_side(id), registry.is_hidden(id))
         };
         let (side, hidden) = registry_snapshot;
@@ -219,7 +220,13 @@ impl StatusBar {
                     .disabled(side == StatusSide::Left)
                     .on_click(move |_, _w, cx| {
                         ws.update(cx, |w, cx| {
-                            w.set_status_bar_placement(id, Some(StatusSide::Left), None, cx);
+                            w.status_items.set_placement(
+                                &w.tokio,
+                                id,
+                                Some(StatusSide::Left),
+                                None,
+                                cx,
+                            );
                         });
                         close(cx);
                     }),
@@ -233,7 +240,13 @@ impl StatusBar {
                     .disabled(side == StatusSide::Right)
                     .on_click(move |_, _w, cx| {
                         ws.update(cx, |w, cx| {
-                            w.set_status_bar_placement(id, Some(StatusSide::Right), None, cx);
+                            w.status_items.set_placement(
+                                &w.tokio,
+                                id,
+                                Some(StatusSide::Right),
+                                None,
+                                cx,
+                            );
                         });
                         close(cx);
                     }),
@@ -248,7 +261,8 @@ impl StatusBar {
                     .disabled(hidden)
                     .on_click(move |_, _w, cx| {
                         ws.update(cx, |w, cx| {
-                            w.set_status_bar_placement(id, None, Some(true), cx);
+                            w.status_items
+                                .set_placement(&w.tokio, id, None, Some(true), cx);
                         });
                         close(cx);
                     }),
@@ -271,7 +285,7 @@ impl StatusBar {
     fn cluster(&mut self, side: StatusSide, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let registry_state: Vec<(&'static str, StatusSide, bool)> = {
             let ws = self.workspace.read(cx);
-            let registry = ws.status_item_registry();
+            let registry = ws.status_items.registry();
             self.items
                 .iter()
                 .map(|(_, _, _, id, _)| (*id, registry.resolve_side(id), registry.is_hidden(id)))

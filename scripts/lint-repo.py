@@ -374,7 +374,7 @@ def api_revision_lock():
 SIZE_LIMIT = 2000
 # Files already over the limit may not grow; lower an entry when its file shrinks.
 SIZE_BASELINE = {
-    "crates/workspace/src/workspace.rs": 5777,
+    "crates/workspace/src/workspace.rs": 5668,
     "crates/panel-explorer/src/panel_explorer.rs": 4068,
     "crates/editor/src/lsp_process.rs": 2401,
     "crates/editor/src/editing.rs": 2929,

@@ -98,6 +98,7 @@ pub mod ssh_connection;
 pub mod ssh_event_bridge;
 pub mod status_bar;
 pub mod status_items;
+pub mod status_items_state;
 pub mod status_placements;
 mod surface_commands;
 mod tab_commands;
@@ -862,10 +863,7 @@ pub struct Workspace {
     project_diff_target: Option<crate::git_diff_commands::GitCommandTarget>,
     /// File marked by "Select for Compare" (absolute path).
     diff_compare_mark: Option<String>,
-    /// Status-bar item registry — populated once by
-    /// `labonair_shell::register_builtin_status_items`. The `StatusBar`
-    /// component reads it instead of a hard-coded `render_bar_item` match.
-    pub(crate) status_item_registry: labonair_panel::StatusItemRegistry,
+    pub status_items: crate::status_items_state::StatusItems,
     pub docks: crate::docks::Docks,
     /// Global menu and window-drag behavior lent by the composition root for
     /// no-titlebar layouts (ADR 0002).
@@ -1260,7 +1258,7 @@ impl Workspace {
             port_forwards,
             ssh_connect,
             project_search: ProjectSearch::new(search_tokio),
-            status_item_registry: labonair_panel::StatusItemRegistry::new(),
+            status_items: crate::status_items_state::StatusItems::new(),
             context: context::WorkspaceContext::standalone(),
             docks: crate::docks::Docks::new(),
             window_chrome: None,
@@ -3901,113 +3899,6 @@ impl Workspace {
         cx.observe(&view, |_, _, cx| cx.notify()).detach();
         self.git_graph = Some(view.clone());
         view
-    }
-
-    /// The app's [`StatusItemRegistry`](labonair_panel::StatusItemRegistry).
-    /// Populated once by `labonair_shell::register_builtin_status_items`; read
-    /// by the [`StatusBar`](crate::status_bar::StatusBar) component.
-    pub(crate) fn status_item_registry(&self) -> &labonair_panel::StatusItemRegistry {
-        &self.status_item_registry
-    }
-
-    /// Mutable access, for the one-time builtin status-item registration.
-    pub fn status_item_registry_mut(&mut self) -> &mut labonair_panel::StatusItemRegistry {
-        &mut self.status_item_registry
-    }
-
-    /// Hidden status-bar items exposed to owner registries such as the
-    /// command palette. The workspace owns visibility state and labels; the
-    /// shell only composes the resulting snapshot.
-    pub fn hidden_status_bar_items(&self) -> Vec<(String, String)> {
-        self.status_item_registry
-            .iter()
-            .filter(|registration| self.status_item_registry.is_hidden(registration.id))
-            .map(|registration| {
-                (
-                    registration.id.to_string(),
-                    crate::command_provider::status_item_label(registration.id).to_string(),
-                )
-            })
-            .collect()
-    }
-
-    /// Re-reads the persisted `statusBarItemPlacements` blob from disk and
-    /// applies it to the [`StatusItemRegistry`](labonair_panel::StatusItemRegistry)
-    /// overrides. Called once at startup and whenever another
-    /// window bumps [`status_placements::StatusBarLayoutTick`].
-    pub fn reload_status_bar_placements(&mut self) {
-        let blob = status_placements::status_bar_item_placements_load();
-        let overrides = status_placements::overrides_from_blob(&blob);
-        self.status_item_registry.set_overrides(overrides);
-    }
-
-    /// The right-click "move left/right" / "hide" action on a status-bar item
-    ///: applies the change to the local registry immediately (so
-    /// this window's `StatusBar` re-renders without waiting on the write),
-    /// then persists it through the workspace owner's atomic read-merge-write and, on
-    /// completion, bumps [`status_placements::StatusBarLayoutTick`] so every
-    /// *other* window's `StatusBar` reloads the blob and picks up the change
-    /// too. The tick bump is deliberately deferred until after the write
-    /// lands — bumping it eagerly would race the still-in-flight write, and
-    /// this window's own tick observer would reload the pre-write blob from
-    /// disk and clobber the override just set above.
-    pub(crate) fn set_status_bar_placement(
-        &mut self,
-        id: &'static str,
-        side: Option<labonair_panel::StatusSide>,
-        hidden: Option<bool>,
-        cx: &mut Context<Self>,
-    ) {
-        self.status_item_registry.set_override(id, side, hidden);
-        cx.notify();
-
-        let patch = status_placements::placement_patch(side, hidden);
-        let item_id = id.to_string();
-        let jh = self.tokio.spawn(async move {
-            status_placements::set_status_bar_item_placement(item_id, patch).await
-        });
-        cx.spawn(async move |_this, cx| {
-            let _ = jh.await;
-            let _ = cx.update(|app| {
-                app.default_global::<status_placements::StatusBarLayoutTick>()
-                    .0 += 1;
-            });
-        })
-        .detach();
-    }
-
-    pub(crate) fn show_status_bar_item(&mut self, id: &str, cx: &mut Context<Self>) {
-        if let Some(item_id) = self.status_item_registry().get(id).map(|item| item.id) {
-            self.set_status_bar_placement(item_id, None, Some(false), cx);
-        }
-    }
-
-    /// The single write path for panel-toggle visibility: both the
-    /// status bar's own "Hide from toggle bar" right-click action and the
-    /// Personalization settings pane's per-panel switch call this. Persists
-    /// through the workspace owner's atomic read-merge-write and bumps
-    /// [`status_placements::StatusBarLayoutTick`] so every window's panel
-    /// toggle cluster (which observes that global) re-reads the blob and
-    /// reflects the change live.
-    pub(crate) fn set_panel_toggle_visible(
-        &mut self,
-        name: String,
-        visible: bool,
-        cx: &mut Context<Self>,
-    ) {
-        let config_dir = WorkspaceDirs::config(cx);
-        let panel_name = name.clone();
-        let jh = self.tokio.spawn(async move {
-            status_placements::set_panel_toggle_visibility_in(&config_dir, panel_name, visible)
-        });
-        cx.spawn(async move |_this, cx| {
-            let _ = jh.await;
-            let _ = cx.update(|app| {
-                app.default_global::<status_placements::StatusBarLayoutTick>()
-                    .0 += 1;
-            });
-        })
-        .detach();
     }
 
     pub(crate) fn open_git_graph_tab(&mut self, cx: &mut Context<Self>) {

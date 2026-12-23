@@ -99,12 +99,12 @@ pub fn register_builtin_status_items(
     .into_iter()
     .chain(activity);
     workspace.update(cx, |w, _| {
-        let registry = w.status_item_registry_mut();
+        let registry = w.status_items.registry_mut();
         for registration in registrations {
             registry.register(registration);
         }
         // apply any persisted per-item side/hidden overrides now
         // that every id is registered.
-        w.reload_status_bar_placements();
+        w.status_items.reload_placements();
     });
 }

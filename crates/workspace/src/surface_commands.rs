@@ -307,12 +307,12 @@ pub(crate) fn register_commands(
                 .get("item")
                 .and_then(Value::as_str)
                 .ok_or_else(|| CommandError::bad_args("item is required"))?;
-            if workspace.status_item_registry().get(item).is_none() {
+            if workspace.status_items.registry().get(item).is_none() {
                 return Err(CommandError::no_target(format!(
                     "status-bar item not found: {item}"
                 )));
             }
-            workspace.show_status_bar_item(item, cx);
+            workspace.status_items.show(&workspace.tokio, item, cx);
             Ok(Value::Null)
         }),
     )?;
@@ -481,7 +481,12 @@ fn set_dock_toggle_visible(
             "dock panel not found: {dock}"
         )));
     }
-    workspace.set_panel_toggle_visible(dock.to_owned(), visible, cx);
+    crate::status_items_state::set_panel_toggle_visible(
+        &workspace.tokio,
+        dock.to_owned(),
+        visible,
+        cx,
+    );
     Ok(Value::Null)
 }
 
@@ -622,7 +627,7 @@ mod tests {
             .cx
             .update(|app| crate::cwd_status_item::registration(&fixture.workspace, &theme, app));
         fixture.workspace.update(cx, |workspace, _| {
-            workspace.status_item_registry_mut().register(registration);
+            workspace.status_items.registry_mut().register(registration);
             let mut hidden = HashMap::new();
             hidden.insert(
                 "cwd".to_string(),
@@ -631,11 +636,12 @@ mod tests {
                     hidden: true,
                 },
             );
-            workspace.status_item_registry_mut().set_overrides(hidden);
+            workspace.status_items.registry_mut().set_overrides(hidden);
         });
 
         assert!(fixture.workspace.read_with(cx, |workspace, _| workspace
-            .status_item_registry()
+            .status_items
+            .registry()
             .is_hidden("cwd")));
         assert_eq!(
             user(
@@ -647,7 +653,8 @@ mod tests {
             Value::Null
         );
         assert!(!fixture.workspace.read_with(cx, |workspace, _| workspace
-            .status_item_registry()
+            .status_items
+            .registry()
             .is_hidden("cwd")));
     }
 

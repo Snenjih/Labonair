@@ -15,7 +15,8 @@ Accepted
 3. **Callers address the controller.** Call sites use `workspace.docks.…`; `Workspace` has no forwarding method for an operation a controller owns.
 4. **Cross-controller reactions** go through the typed `WorkspaceEvent`s or an explicit argument, not through shared fields.
 5. **Docks controller.** `docks::Docks` owns the three `Dock`s, the `PanelRegistry`, the primary edge, the Tabs sidebar panel handle, the open/close reveal state and the debounced layout persistence (`layout`).
-6. `scripts/lint-repo.py` (`SIZE_BASELINE`) holds `workspace.rs` at its current length; the entry is lowered with every extraction.
+6. **StatusItems controller.** `status_items_state::StatusItems` owns the status-bar item registry and its persisted placements (`hidden`, `reload_placements`, `set_placement`, `show`); `set_panel_toggle_visible` is the single write path for panel-toggle visibility. Both bump `StatusBarLayoutTick` after the write lands.
+7. `scripts/lint-repo.py` (`SIZE_BASELINE`) holds `workspace.rs` at its current length; the entry is lowered with every extraction.
 
 ## Consequences
 
