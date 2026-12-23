@@ -536,59 +536,22 @@ impl SshConnect {
         let key_ssh_id = ssh_id.clone();
         let is_sftp = matches!(entry.kind, ConnectionKind::Sftp);
 
-        let stage_count = ConnStage::ORDER.len();
-        let stages =
-            div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .children(ConnStage::ORDER.iter().enumerate().map(|(i, &stage)| {
-                    let status = entry.stage_status(stage);
-                    // Done = success, in progress = info, the stage a failed
-                    // connection stopped at = error.
-                    let active_color = if failed { c.error } else { c.info };
-                    let (dot_bg, dot_fg, txt) = match status {
-                        StageStatus::Done => (c.success, bg, c.success),
-                        StageStatus::Active => (active_color.opacity(0.2), active_color, fg),
-                        StageStatus::Pending => (gpui::transparent_black(), muted, muted),
-                    };
-                    let ring = match status {
-                        StageStatus::Done => c.success,
-                        StageStatus::Active => active_color,
-                        StageStatus::Pending => border,
-                    };
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .child(
-                            div()
-                                .size(px(18.0))
-                                .rounded_full()
-                                .border_1()
-                                .border_color(ring)
-                                .bg(dot_bg)
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .text_size(labonair_ui_kit::ui_text(cx, 10.0))
-                                .text_color(dot_fg)
-                                .child(if status == StageStatus::Done {
-                                    "\u{2713}".to_string()
-                                } else {
-                                    (i + 1).to_string()
-                                }),
-                        )
-                        .child(
-                            div()
-                                .text_size(labonair_ui_kit::ui_text(cx, 12.0))
-                                .text_color(txt)
-                                .child(SharedString::from(stage.label(entry.kind))),
-                        )
-                        .when(i + 1 < stage_count, |d| {
-                            d.child(div().w(px(16.0)).h(px(1.0)).bg(border))
-                        })
-                }));
+        let stages = labonair_ui_kit::stepper(
+            ConnStage::ORDER
+                .iter()
+                .map(|&stage| labonair_ui_kit::Step {
+                    label: SharedString::from(stage.label(entry.kind)),
+                    status: match entry.stage_status(stage) {
+                        StageStatus::Done => labonair_ui_kit::StepStatus::Done,
+                        StageStatus::Active if failed => labonair_ui_kit::StepStatus::Failed,
+                        StageStatus::Active => labonair_ui_kit::StepStatus::Active,
+                        StageStatus::Pending => labonair_ui_kit::StepStatus::Pending,
+                    },
+                })
+                .collect(),
+            c,
+            cx,
+        );
 
         let is_prompt = matches!(
             entry.state,
@@ -671,7 +634,12 @@ impl SshConnect {
             .as_deref()
             .and_then(labonair_terminal::SkewDirection::from_text)
             .is_some_and(|direction| direction.can_restart());
-        let mut actions = div().flex().gap_2().justify_end().pt_1();
+        let mut actions = div()
+            .flex()
+            .flex_wrap()
+            .w_full()
+            .gap(c.space(8.0))
+            .justify_end();
         match entry.state {
             ConnectionState::Error => {
                 actions = actions
@@ -759,8 +727,8 @@ impl SshConnect {
         let error_detail = entry.error.clone().filter(|_| failed).map(|e| {
             div()
                 .w_full()
-                .p_2()
-                .rounded_md()
+                .p(c.space(10.0))
+                .rounded(px(c.radius.md))
                 .bg(c.error.opacity(0.08))
                 .font(labonair_ui_kit::code_font(cx))
                 .text_size(labonair_ui_kit::ui_text(cx, 11.0))
@@ -786,12 +754,12 @@ impl SshConnect {
                 .id("ssh-connect-log")
                 .flex()
                 .flex_col()
-                .gap_0p5()
+                .gap(c.space(2.0))
                 .w_full()
                 .max_h(px(180.0))
                 .overflow_y_scroll()
-                .p_2()
-                .rounded_md()
+                .p(c.space(10.0))
+                .rounded(px(c.radius.md))
                 .bg(c.card)
                 .border_1()
                 .border_color(border)
@@ -819,9 +787,9 @@ impl SshConnect {
         let jump_badge = (!entry.route.is_empty()).then(|| {
             let j = entry.route.join(" \u{203a} ");
             div()
-                .px_2()
-                .py_0p5()
-                .rounded_md()
+                .px(c.space(8.0))
+                .py(c.space(2.0))
+                .rounded(px(c.radius.md))
                 .border_1()
                 .border_color(border)
                 .text_size(labonair_ui_kit::ui_text(cx, 12.0))
@@ -847,7 +815,7 @@ impl SshConnect {
                 div()
                     .flex()
                     .items_center()
-                    .gap_2()
+                    .gap(c.space(8.0))
                     .child(
                         div()
                             .flex_1()
@@ -913,7 +881,7 @@ fn loading_btn(
     } else {
         ButtonVariant::Outlined
     };
-    labonair_ui_kit::button(id, c, variant, ButtonSize::Xs).child(label.into())
+    labonair_ui_kit::button(id, c, variant, ButtonSize::Sm).child(label.into())
 }
 
 /// A blocking prompt raised mid-connect by the SSH backend.
