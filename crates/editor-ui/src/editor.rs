@@ -41,6 +41,18 @@ use labonair_settings::content::editor::{
 };
 use labonair_settings::{EditorSettings, Settings as _, SettingsStore};
 
+use labonair_editor::completion_context::{
+    completion_kind_label, completion_range, next_completion_selection, parse_completion_snippet,
+    MAX_COMPLETION_ITEMS,
+};
+use labonair_editor::language_service_view::{
+    diagnostic_at_position, diagnostic_hover_text, diagnostic_menu_labels,
+    document_color_at_position, document_color_hover_text, document_link_at_position,
+    error_lens_for_line, inlay_hint_tooltip_at_position, language_service_controls_available,
+    language_service_status_label, navigation_target_label,
+    project_diagnostic_error_warning_counts, response_error_text, signature_help_render_eligible,
+    SignatureHelpUiState,
+};
 use labonair_editor::{
     apply_text_policies,
     command_provider::{
@@ -57,21 +69,21 @@ use labonair_editor::{
     map_range_through_edits, next_match_with_wrap, replace_all_checked, replace_one,
     word_at_cursor, Anchor, AnchorAffinity, AnchorRange, BufferSnapshot, CallHierarchyCall,
     CallHierarchyItem, CancellationToken, CodeLens, DisplayConfig, DisplayMap, DisplayRowKind,
-    DisplaySnapshot, Document, DocumentColor, DocumentColorValue, DocumentLink, DocumentVersion,
-    Edit, EditorEditability, EditorSessionId, EditorSessionSnapshot, EditorViewSession, FoldRange,
-    FoldingRange, GitBlameRequest, GitBlameSnapshot, GitDecorationProvider, GitDecorationRequest,
+    DisplaySnapshot, Document, DocumentLink, DocumentVersion, Edit, EditorEditability,
+    EditorSessionId, EditorSessionSnapshot, EditorViewSession, FoldRange, FoldingRange,
+    GitBlameRequest, GitBlameSnapshot, GitDecorationProvider, GitDecorationRequest,
     GitDiscardPreview, GitEditorCommand, GitGutterError, GitGutterSnapshot, GitHunkAction,
     GitHunkActionKind, GitHunkStatus, Helix, HelixKey, HelixMode, HunkActionSink, InlayHint,
     InlayHintKind, KillRing, Language, LanguageId, LanguageServers, LanguageServiceCapabilities,
     LanguageServiceCommand, LanguageServiceEditRequest, LanguageServiceEditResponse,
     LanguageServiceRequest, LanguageServiceResponse, LanguageServiceResult, LanguageServiceRuntime,
     LanguageServiceRuntimeSnapshot, LanguageServiceRuntimeSource, LanguageServiceRuntimeStatus,
-    LanguageServiceSnapshot, LanguageServiceState, LocalLanguageServiceRequest, LspPosition,
-    LspRange, Match, NavigationHistory, NavigationLocation, NavigationTarget, Position,
-    ProjectDiagnosticRegistry, ProjectSearchHit, ProjectSearchQuery, ProjectSearchRequest,
-    ProjectSearchResult, ProjectSearchSession, ProjectSearchSnapshot, Revision, SavePolicy,
-    SearchError, SearchOptions, SearchQuery, Selection, SelectionSet, ServerLease, SnippetSession,
-    SyntaxHighlighter, TextRange, Viewport, Vim, VimKey, VimMode, VimOptions, WhitespaceMode,
+    LanguageServiceState, LocalLanguageServiceRequest, LspPosition, LspRange, Match,
+    NavigationHistory, NavigationLocation, NavigationTarget, Position, ProjectDiagnosticRegistry,
+    ProjectSearchHit, ProjectSearchQuery, ProjectSearchRequest, ProjectSearchResult,
+    ProjectSearchSession, ProjectSearchSnapshot, Revision, SavePolicy, SearchError, SearchOptions,
+    SearchQuery, Selection, SelectionSet, ServerLease, SyntaxHighlighter, TextRange, Viewport, Vim,
+    VimKey, VimMode, VimOptions, WhitespaceMode,
 };
 use labonair_editor::{build_breadcrumb_state, BreadcrumbState};
 
@@ -1816,10 +1828,11 @@ impl Render for EditorView {
                 && self.error_lens_revision == Some(snapshot.revision())
                 && is_final_text_segment
             {
+                let max_severity = self.prefs.diagnostics_max_severity();
                 if let Some((severity, message)) = error_lens_for_line(
                     &visible_diagnostics,
                     line,
-                    self.prefs.diagnostics_max_severity(),
+                    |severity| scrollbar_shows_diagnostic(severity, max_severity),
                 ) {
                     let line_length = snapshot.line_len(line);
                     let (row_start, _) = match display_row.kind {

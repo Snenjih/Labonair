@@ -87,8 +87,6 @@ pub(super) struct ProjectDiagnosticResult {
     pub(super) target: NavigationTarget,
 }
 
-pub(super) const MAX_COMPLETION_ITEMS: usize = 50;
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum LanguageServiceRequestSlot {
     Other,
@@ -111,246 +109,6 @@ pub(super) enum CallHierarchyDirection {
     Outgoing,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) enum SignatureHelpUiState {
-    Hidden,
-    Loading,
-    Ready,
-    Empty,
-    Unavailable(String),
-    Error(String),
-}
-
-pub(super) fn next_completion_selection(current: usize, item_count: usize, delta: isize) -> usize {
-    if item_count == 0 {
-        return 0;
-    }
-    let current = current.min(item_count - 1) as isize;
-    (current + delta).rem_euclid(item_count as isize) as usize
-}
-
-pub(super) fn signature_help_render_eligible(
-    state: &LanguageServiceSnapshot,
-    status: &SignatureHelpUiState,
-    requested_position: Option<LspPosition>,
-    current_position: LspPosition,
-    current_version: DocumentVersion,
-    current_generation: u64,
-) -> bool {
-    !matches!(status, SignatureHelpUiState::Hidden)
-        && requested_position == Some(current_position)
-        && state.version == current_version
-        && state.generation == current_generation
-}
-
-pub(super) fn response_error_text(
-    response: &Result<LanguageServiceResponse, labonair_editor::LanguageServiceError>,
-) -> String {
-    response
-        .as_ref()
-        .err()
-        .map(ToString::to_string)
-        .unwrap_or_else(|| "language service returned an invalid response".to_string())
-}
-
-pub(super) fn language_service_controls_available(
-    snapshot: &LanguageServiceRuntimeSnapshot,
-) -> bool {
-    snapshot.source == LanguageServiceRuntimeSource::LocalProcess
-        && !matches!(
-            snapshot.status,
-            LanguageServiceRuntimeStatus::Disabled | LanguageServiceRuntimeStatus::Unsupported
-        )
-}
-
-pub(super) fn language_service_status_label(status: LanguageServiceRuntimeStatus) -> &'static str {
-    match status {
-        LanguageServiceRuntimeStatus::Disabled => "Disabled",
-        LanguageServiceRuntimeStatus::Starting => "Starting",
-        LanguageServiceRuntimeStatus::Running => "Running",
-        LanguageServiceRuntimeStatus::Crashed => "Crashed",
-        LanguageServiceRuntimeStatus::Fallback => "Stopped",
-        LanguageServiceRuntimeStatus::Unsupported => "Unsupported",
-    }
-}
-
-pub(super) fn diagnostic_at_position<'a>(
-    diagnostics: &'a [labonair_editor::Diagnostic],
-    snapshot: &labonair_editor::BufferSnapshot,
-    position: Position,
-    maximum: EditorDiagnosticMaxSeverity,
-) -> Option<&'a labonair_editor::Diagnostic> {
-    let offset = snapshot.position_to_byte(position);
-    diagnostics
-        .iter()
-        .filter(|diagnostic| scrollbar_shows_diagnostic(diagnostic.severity, maximum))
-        .filter(|diagnostic| {
-            let range = diagnostic.range.to_text_range(snapshot);
-            range.start <= offset && offset <= range.end
-        })
-        .min_by_key(|diagnostic| {
-            let range = diagnostic.range.to_text_range(snapshot);
-            (diagnostic.severity, range.end.saturating_sub(range.start))
-        })
-}
-
-pub(super) fn document_link_at_position<'a>(
-    links: &'a [DocumentLink],
-    snapshot: &BufferSnapshot,
-    position: Position,
-) -> Option<&'a DocumentLink> {
-    let offset = snapshot.position_to_byte(position);
-    links.iter().find(|link| {
-        let range = link.range.to_text_range(snapshot);
-        range.start <= offset && offset < range.end
-    })
-}
-
-pub(super) fn error_lens_for_line(
-    diagnostics: &[labonair_editor::Diagnostic],
-    line: usize,
-    maximum: EditorDiagnosticMaxSeverity,
-) -> Option<(
-    labonair_editor::language_services::DiagnosticSeverity,
-    String,
-)> {
-    let diagnostic = diagnostics
-        .iter()
-        .filter(|diagnostic| {
-            diagnostic.range.start.line == line
-                && scrollbar_shows_diagnostic(diagnostic.severity, maximum)
-        })
-        .min_by_key(|diagnostic| diagnostic.severity)?;
-    let message = diagnostic
-        .message
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
-    (!message.is_empty()).then_some((diagnostic.severity, message))
-}
-
-pub(super) fn navigation_target_label(target: &NavigationTarget) -> String {
-    let file = target
-        .uri
-        .as_deref()
-        .and_then(|uri| uri.rsplit('/').next())
-        .unwrap_or("Current file");
-    let position = target.selection_range.start;
-    format!(
-        "{} · {}:{}:{}",
-        target.name,
-        file,
-        position.line.saturating_add(1),
-        position.character.saturating_add(1)
-    )
-}
-
-pub(super) fn diagnostic_hover_text(diagnostic: &labonair_editor::Diagnostic) -> String {
-    let severity = match diagnostic.severity {
-        labonair_editor::language_services::DiagnosticSeverity::Error => "Error",
-        labonair_editor::language_services::DiagnosticSeverity::Warning => "Warning",
-        labonair_editor::language_services::DiagnosticSeverity::Information => "Information",
-        labonair_editor::language_services::DiagnosticSeverity::Hint => "Hint",
-    };
-    let code = diagnostic
-        .code
-        .as_deref()
-        .map(|code| format!(" ({code})"))
-        .unwrap_or_default();
-    format!(
-        "{severity}{code}: {}\n{}",
-        diagnostic.message,
-        diagnostic.source.as_str()
-    )
-}
-
-pub(super) fn document_color_at_position(
-    colors: &[DocumentColor],
-    snapshot: &labonair_editor::BufferSnapshot,
-    position: Position,
-) -> Option<DocumentColorValue> {
-    let offset = snapshot.position_to_byte(position);
-    colors.iter().find_map(|color| {
-        let range = color.range.to_text_range(snapshot);
-        (range.start <= offset && offset <= range.end).then_some(color.color)
-    })
-}
-
-pub(super) fn document_color_hover_text(color: DocumentColorValue) -> String {
-    if color.alpha == u8::MAX {
-        format!("#{:02X}{:02X}{:02X}", color.red, color.green, color.blue)
-    } else {
-        format!(
-            "#{:02X}{:02X}{:02X}{:02X}",
-            color.red, color.green, color.blue, color.alpha
-        )
-    }
-}
-
-pub(super) fn diagnostic_error_warning_counts(
-    diagnostics: &[labonair_editor::Diagnostic],
-) -> (usize, usize) {
-    use labonair_editor::language_services::DiagnosticSeverity;
-
-    diagnostics
-        .iter()
-        .fold((0, 0), |(errors, warnings), diagnostic| {
-            match diagnostic.severity {
-                DiagnosticSeverity::Error => (errors + 1, warnings),
-                DiagnosticSeverity::Warning => (errors, warnings + 1),
-                DiagnosticSeverity::Information | DiagnosticSeverity::Hint => (errors, warnings),
-            }
-        })
-}
-
-pub(super) fn project_diagnostic_error_warning_counts(
-    registry: &ProjectDiagnosticRegistry,
-) -> (usize, usize) {
-    let diagnostics = registry
-        .snapshot()
-        .into_iter()
-        .map(|row| row.diagnostic)
-        .collect::<Vec<_>>();
-    diagnostic_error_warning_counts(&diagnostics)
-}
-
-pub(super) fn diagnostic_menu_labels(
-    diagnostic: &labonair_editor::Diagnostic,
-    snapshot: &BufferSnapshot,
-) -> (String, String) {
-    use labonair_editor::language_services::DiagnosticSeverity;
-
-    let position = diagnostic.range.start.to_position(snapshot);
-    let severity = match diagnostic.severity {
-        DiagnosticSeverity::Error => "Error",
-        DiagnosticSeverity::Warning => "Warning",
-        DiagnosticSeverity::Information => "Information",
-        DiagnosticSeverity::Hint => "Hint",
-    };
-    let label = format!("{}:{} · {severity}", position.line + 1, position.column + 1);
-    let detail = diagnostic
-        .code
-        .as_deref()
-        .map(|code| format!("{code}: {}", diagnostic.message))
-        .unwrap_or_else(|| diagnostic.message.clone())
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
-    (label, detail)
-}
-
-pub(super) fn completion_kind_label(kind: labonair_editor::CompletionKind) -> &'static str {
-    match kind {
-        labonair_editor::CompletionKind::Keyword => "keyword",
-        labonair_editor::CompletionKind::Function => "function",
-        labonair_editor::CompletionKind::Variable => "variable",
-        labonair_editor::CompletionKind::Type => "type",
-        labonair_editor::CompletionKind::Field => "field",
-        labonair_editor::CompletionKind::Snippet => "snippet",
-        labonair_editor::CompletionKind::Text => "text",
-    }
-}
-
 pub(super) fn signature_help_message(
     palette: Palette,
     message: impl Into<SharedString>,
@@ -362,22 +120,6 @@ pub(super) fn signature_help_message(
         .text_size(palette.text(12.0))
         .text_color(palette.muted)
         .child(message.into())
-}
-
-pub(super) fn inlay_hint_tooltip_at_position<'a>(
-    hints: &'a [InlayHint],
-    snapshot: &labonair_editor::BufferSnapshot,
-    position: Position,
-    kind_visible: impl Fn(InlayHintKind) -> bool,
-) -> Option<&'a str> {
-    hints
-        .iter()
-        .filter(|hint| kind_visible(hint.kind))
-        .find_map(|hint| {
-            (hint.position.to_position(snapshot) == position)
-                .then_some(hint.tooltip.as_deref())
-                .flatten()
-        })
 }
 
 impl EditorView {
@@ -1516,52 +1258,6 @@ impl EditorView {
         cx.notify();
     }
 
-    pub(super) fn completion_range(&self, snapshot: &labonair_editor::BufferSnapshot) -> TextRange {
-        let line = snapshot.line(self.doc.cursor.line);
-        let chars = line.chars().collect::<Vec<_>>();
-        let end = self.doc.cursor.column.min(chars.len());
-        let start = chars[..end]
-            .iter()
-            .rposition(|ch| !labonair_editor::is_word_char(*ch))
-            .map_or(0, |index| index + 1);
-        TextRange::new(
-            snapshot.position_to_byte(Position::new(self.doc.cursor.line, start)),
-            snapshot.position_to_byte(Position::new(self.doc.cursor.line, end)),
-        )
-    }
-
-    pub(super) fn parse_completion_snippet(&self, template: &str) -> SnippetSession {
-        let snapshot = self.doc.snapshot();
-        let cursor = self.doc.cursor;
-        let line = snapshot.line(cursor.line).to_owned();
-        let current_word = word_at_cursor(&line, cursor.column).unwrap_or_default();
-        let selected_text = self.doc.selected_text().unwrap_or_default();
-        let file_path = self.doc.file_path().map(std::path::Path::to_path_buf);
-        SnippetSession::parse_with_variables(template, |name| match name {
-            "TM_FILENAME" => file_path.as_deref().and_then(|path| {
-                path.file_name()
-                    .map(|value| value.to_string_lossy().into_owned())
-            }),
-            "TM_FILENAME_BASE" => file_path.as_deref().and_then(|path| {
-                path.file_stem()
-                    .map(|value| value.to_string_lossy().into_owned())
-            }),
-            "TM_FILEPATH" => file_path
-                .as_deref()
-                .map(|path| path.to_string_lossy().into_owned()),
-            "TM_DIRECTORY" => file_path.as_deref().and_then(|path| {
-                path.parent()
-                    .map(|value| value.to_string_lossy().into_owned())
-            }),
-            "TM_CURRENT_LINE" => Some(line.clone()),
-            "TM_CURRENT_WORD" => Some(current_word.clone()),
-            "TM_SELECTED_TEXT" => Some(selected_text.clone()),
-            "TM_LINE_INDEX" => Some(cursor.line.to_string()),
-            "TM_LINE_NUMBER" => Some(cursor.line.saturating_add(1).to_string()),
-            _ => None,
-        })
-    }
-
     pub(super) fn signature_help_trigger(&self) -> Option<char> {
         let line = self.doc.snapshot().line(self.doc.cursor.line);
         line.chars()
@@ -1643,7 +1339,7 @@ impl EditorView {
             }
             range
         } else {
-            self.completion_range(&snapshot)
+            completion_range(&self.doc, &snapshot)
         };
         if range.start > range.end || range.end > snapshot.byte_len() {
             self.dismiss_completion();
@@ -1653,7 +1349,7 @@ impl EditorView {
         let dirty_before = self.doc.is_dirty();
         let selections = self.doc.selection_set();
         let applied = if item.text_format == labonair_editor::CompletionTextFormat::Snippet {
-            let snippet = self.parse_completion_snippet(&item.insert_text);
+            let snippet = parse_completion_snippet(&self.doc, &item.insert_text);
             self.doc.apply_snippet(range, snippet)
         } else {
             self.doc.apply_edits(
@@ -1874,7 +1570,7 @@ impl EditorView {
             return;
         }
         let snapshot = self.doc.snapshot();
-        let seed = snapshot.text_range(self.completion_range(&snapshot));
+        let seed = snapshot.text_range(completion_range(&self.doc, &snapshot));
         let input = cx.new(|cx| {
             text_field(window, cx)
                 .placeholder("New symbol name")
@@ -1943,12 +1639,13 @@ impl EditorView {
         let snapshot = self.doc.snapshot();
         let doc_pos = self.position_at(mouse_pos);
         let language_state = self.lsp.state.snapshot();
+        let max_severity = self.prefs.diagnostics_max_severity();
         let diagnostic_hover = if self.diagnostics_enabled() {
             diagnostic_at_position(
                 &language_state.diagnostics,
                 &snapshot,
                 doc_pos,
-                self.prefs.diagnostics_max_severity(),
+                |severity| scrollbar_shows_diagnostic(severity, max_severity),
             )
             .map(diagnostic_hover_text)
         } else {
@@ -2058,6 +1755,7 @@ mod tests {
     use super::*;
     use crate::editor::test_support::*;
     use gpui::{AppContext, TestAppContext};
+    use labonair_editor::{DocumentColor, DocumentColorValue};
 
     #[gpui::test]
     fn workspace_symbol_command_opens_the_editor_input(cx: &mut TestAppContext) {
@@ -2216,86 +1914,6 @@ mod tests {
                 );
             });
         });
-    }
-
-    #[test]
-    fn completion_selection_moves_and_wraps() {
-        assert_eq!(next_completion_selection(0, 3, -1), 2);
-        assert_eq!(next_completion_selection(2, 3, 1), 0);
-        assert_eq!(next_completion_selection(99, 3, -1), 1);
-        assert_eq!(next_completion_selection(4, 0, 1), 0);
-    }
-
-    #[test]
-    fn language_service_controls_require_an_injected_process() {
-        let local = LanguageServiceRuntimeSnapshot {
-            language: LanguageId::new(Language::Rust),
-            server: labonair_editor::LanguageServerId::new("rust-analyzer"),
-            source: LanguageServiceRuntimeSource::LocalProcess,
-            status: LanguageServiceRuntimeStatus::Running,
-            capabilities: LanguageServiceCapabilities::SYNTAX_DERIVED,
-            version: DocumentVersion::new(1),
-            generation: 2,
-            detail: None,
-        };
-        assert!(language_service_controls_available(&local));
-        assert_eq!(language_service_status_label(local.status), "Running");
-
-        let mut stopped = local.clone();
-        stopped.status = LanguageServiceRuntimeStatus::Fallback;
-        assert!(language_service_controls_available(&stopped));
-        assert_eq!(language_service_status_label(stopped.status), "Stopped");
-
-        let mut fallback = local;
-        fallback.source = LanguageServiceRuntimeSource::SyntaxFallback;
-        fallback.status = LanguageServiceRuntimeStatus::Fallback;
-        assert!(!language_service_controls_available(&fallback));
-    }
-
-    #[test]
-    fn signature_help_render_requires_current_revision_generation_and_cursor() {
-        let mut state = LanguageServiceState::new(DocumentVersion::new(3));
-        state.set_document_generation(DocumentVersion::new(3), 7);
-        let snapshot = state.snapshot();
-        let position = LspPosition {
-            line: 2,
-            character: 4,
-        };
-        assert!(signature_help_render_eligible(
-            &snapshot,
-            &SignatureHelpUiState::Loading,
-            Some(position),
-            position,
-            DocumentVersion::new(3),
-            7,
-        ));
-        assert!(!signature_help_render_eligible(
-            &snapshot,
-            &SignatureHelpUiState::Hidden,
-            Some(position),
-            position,
-            DocumentVersion::new(3),
-            7,
-        ));
-        assert!(!signature_help_render_eligible(
-            &snapshot,
-            &SignatureHelpUiState::Ready,
-            Some(position),
-            LspPosition {
-                line: 2,
-                character: 5,
-            },
-            DocumentVersion::new(3),
-            7,
-        ));
-        assert!(!signature_help_render_eligible(
-            &snapshot,
-            &SignatureHelpUiState::Ready,
-            Some(position),
-            position,
-            DocumentVersion::new(2),
-            7,
-        ));
     }
 
     #[gpui::test]
@@ -2881,242 +2499,6 @@ mod tests {
                 ));
             });
         });
-    }
-
-    #[test]
-    fn diagnostic_hover_prefers_highest_severity_and_includes_source_details() {
-        use labonair_editor::language_services::DiagnosticSeverity as Severity;
-
-        let snapshot = labonair_editor::EditorBuffer::from_text("aλbc").snapshot();
-        let range = |start, end| LspRange {
-            start: LspPosition {
-                line: 0,
-                character: start,
-            },
-            end: LspPosition {
-                line: 0,
-                character: end,
-            },
-        };
-        let diagnostics = vec![
-            labonair_editor::Diagnostic {
-                range: range(1, 3),
-                severity: Severity::Warning,
-                message: "review this expression".into(),
-                source: labonair_editor::LanguageServerId::new("test-lsp"),
-                code: None,
-            },
-            labonair_editor::Diagnostic {
-                range: range(1, 2),
-                severity: Severity::Error,
-                message: "invalid token".into(),
-                source: labonair_editor::LanguageServerId::new("test-lsp"),
-                code: Some("E101".into()),
-            },
-        ];
-
-        let found = diagnostic_at_position(
-            &diagnostics,
-            &snapshot,
-            Position::new(0, 1),
-            EditorDiagnosticMaxSeverity::All,
-        )
-        .expect("diagnostic at the cursor");
-        assert_eq!(found.severity, Severity::Error);
-        assert_eq!(
-            diagnostic_hover_text(found),
-            "Error (E101): invalid token\ntest-lsp"
-        );
-        assert!(diagnostic_at_position(
-            &diagnostics,
-            &snapshot,
-            Position::new(0, 4),
-            EditorDiagnosticMaxSeverity::All,
-        )
-        .is_none());
-    }
-
-    #[test]
-    fn diagnostic_status_counts_only_errors_and_warnings() {
-        use labonair_editor::language_services::DiagnosticSeverity as Severity;
-
-        let diagnostics = [
-            Severity::Error,
-            Severity::Warning,
-            Severity::Information,
-            Severity::Hint,
-        ]
-        .into_iter()
-        .map(|severity| labonair_editor::Diagnostic {
-            range: LspRange {
-                start: LspPosition {
-                    line: 0,
-                    character: 0,
-                },
-                end: LspPosition {
-                    line: 0,
-                    character: 1,
-                },
-            },
-            severity,
-            message: "message".into(),
-            source: labonair_editor::LanguageServerId::new("test-lsp"),
-            code: None,
-        })
-        .collect::<Vec<_>>();
-
-        assert_eq!(diagnostic_error_warning_counts(&diagnostics), (1, 1));
-    }
-
-    #[test]
-    fn project_diagnostic_status_counts_open_documents_in_the_registry() {
-        use labonair_editor::language_services::DiagnosticSeverity as Severity;
-
-        let registry = ProjectDiagnosticRegistry::default();
-        let diagnostic = |severity| labonair_editor::Diagnostic {
-            range: LspRange {
-                start: LspPosition {
-                    line: 0,
-                    character: 0,
-                },
-                end: LspPosition {
-                    line: 0,
-                    character: 1,
-                },
-            },
-            severity,
-            message: "message".into(),
-            source: labonair_editor::LanguageServerId::new("test-lsp"),
-            code: None,
-        };
-        registry.update_document(
-            PathBuf::from("src/first.rs"),
-            "file:///workspace/src/first.rs".into(),
-            vec![diagnostic(Severity::Error), diagnostic(Severity::Hint)],
-        );
-        registry.update_document(
-            PathBuf::from("src/second.rs"),
-            "file:///workspace/src/second.rs".into(),
-            vec![diagnostic(Severity::Warning)],
-        );
-
-        assert_eq!(project_diagnostic_error_warning_counts(&registry), (1, 1));
-    }
-
-    #[test]
-    fn diagnostic_menu_labels_use_editor_columns_and_include_codes() {
-        use labonair_editor::language_services::DiagnosticSeverity as Severity;
-
-        let snapshot = labonair_editor::EditorBuffer::from_text("aλb").snapshot();
-        let diagnostic = labonair_editor::Diagnostic {
-            range: LspRange {
-                start: LspPosition {
-                    line: 0,
-                    character: 2,
-                },
-                end: LspPosition {
-                    line: 0,
-                    character: 3,
-                },
-            },
-            severity: Severity::Error,
-            message: "invalid token".into(),
-            source: labonair_editor::LanguageServerId::new("test-lsp"),
-            code: Some("E101".into()),
-        };
-
-        assert_eq!(
-            diagnostic_menu_labels(&diagnostic, &snapshot),
-            ("1:3 · Error".into(), "E101: invalid token".into())
-        );
-    }
-
-    #[test]
-    fn inlay_tooltip_lookup_uses_unicode_source_positions_and_visibility() {
-        let snapshot = labonair_editor::EditorBuffer::from_text("aλb").snapshot();
-        let hints = vec![InlayHint {
-            position: LspPosition {
-                line: 0,
-                character: 2,
-            },
-            label: ": Result".into(),
-            kind: InlayHintKind::Type,
-            tooltip: Some("Inferred result type".into()),
-            padding_left: true,
-            padding_right: false,
-        }];
-
-        assert_eq!(
-            inlay_hint_tooltip_at_position(&hints, &snapshot, Position::new(0, 2), |kind| kind
-                == InlayHintKind::Type,),
-            Some("Inferred result type")
-        );
-        assert_eq!(
-            inlay_hint_tooltip_at_position(&hints, &snapshot, Position::new(0, 2), |_| false,),
-            None
-        );
-    }
-
-    #[test]
-    fn document_link_hit_testing_uses_a_half_open_source_range() {
-        let snapshot = labonair_editor::EditorBuffer::from_text("open here").snapshot();
-        let links = vec![DocumentLink {
-            range: LspRange {
-                start: LspPosition {
-                    line: 0,
-                    character: 5,
-                },
-                end: LspPosition {
-                    line: 0,
-                    character: 9,
-                },
-            },
-            target: Some("https://example.com".into()),
-            tooltip: None,
-            data: None,
-        }];
-
-        assert!(document_link_at_position(&links, &snapshot, Position::new(0, 5)).is_some());
-        assert!(document_link_at_position(&links, &snapshot, Position::new(0, 8)).is_some());
-        assert!(document_link_at_position(&links, &snapshot, Position::new(0, 9)).is_none());
-    }
-
-    #[test]
-    fn error_lens_selects_the_highest_visible_diagnostic_for_a_line() {
-        use labonair_editor::language_services::DiagnosticSeverity as Severity;
-
-        let make = |line, severity, message: &str| labonair_editor::Diagnostic {
-            range: LspRange {
-                start: LspPosition { line, character: 0 },
-                end: LspPosition { line, character: 1 },
-            },
-            severity,
-            message: message.into(),
-            source: labonair_editor::LanguageServerId::new("test-lsp"),
-            code: None,
-        };
-        let diagnostics = vec![
-            make(0, Severity::Warning, "  review   this value "),
-            make(0, Severity::Error, "invalid value"),
-            make(1, Severity::Hint, "a hint on another line"),
-        ];
-
-        assert_eq!(
-            error_lens_for_line(&diagnostics, 0, EditorDiagnosticMaxSeverity::All),
-            Some((Severity::Error, "invalid value".into()))
-        );
-        assert_eq!(
-            error_lens_for_line(&diagnostics, 0, EditorDiagnosticMaxSeverity::Warning),
-            Some((Severity::Error, "invalid value".into()))
-        );
-        assert_eq!(
-            error_lens_for_line(&diagnostics, 1, EditorDiagnosticMaxSeverity::Warning),
-            None
-        );
-        assert_eq!(
-            error_lens_for_line(&diagnostics, 0, EditorDiagnosticMaxSeverity::Error),
-            Some((Severity::Error, "invalid value".into()))
-        );
     }
 
     #[gpui::test]
