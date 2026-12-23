@@ -47,6 +47,7 @@ pub(crate) struct Inert {
     forward_list: Mutex<Vec<ssh::ForwardInfo>>,
     /// `(passphrase, password)` of every SSH connect.
     pub connects: Mutex<Vec<(Option<String>, Option<String>)>>,
+    pub disconnects: Mutex<Vec<String>>,
     git_workspace: Mutex<Option<(String, WorkspaceGitState)>>,
     git_diff_calls: Mutex<Vec<(String, bool)>>,
     git_project_diff_calls: Mutex<Vec<(String, String, String)>>,
@@ -400,8 +401,15 @@ impl ssh::SshConnectionService for Inert {
             .push((request.passphrase, request.password));
         Box::pin(async { Ok(()) })
     }
-    fn disconnect<'a>(&'a self, _: ssh::SshSessionId) -> ssh::BoxFuture<'a, Result<(), String>> {
-        unavailable()
+    fn disconnect<'a>(
+        &'a self,
+        session_id: ssh::SshSessionId,
+    ) -> ssh::BoxFuture<'a, Result<(), String>> {
+        self.disconnects
+            .lock()
+            .unwrap()
+            .push(session_id.as_str().to_string());
+        Box::pin(async { Ok(()) })
     }
     fn trust_host<'a>(
         &'a self,
@@ -705,6 +713,7 @@ impl Fixture {
             forwards: tokio::sync::watch::channel(0).0,
             forward_list: Mutex::default(),
             connects: Mutex::default(),
+            disconnects: Mutex::default(),
             git_workspace: Mutex::default(),
             git_diff_calls: Mutex::default(),
             git_project_diff_calls: Mutex::default(),

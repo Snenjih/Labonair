@@ -164,7 +164,7 @@ impl Workspace {
             self.registry.close(entry.session_id);
         }
         if let Some(link) = ssh {
-            self.disconnect_ssh_link(link, cx);
+            self.release_ssh_link(link, cx);
         }
     }
 }
