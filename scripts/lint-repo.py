@@ -380,7 +380,7 @@ SIZE_BASELINE = {
     "crates/sftp-ui/src/view.rs": 3773,
     "crates/hosts-ui/src/hosts.rs": 3566,
     "crates/editor-ui/src/editor/language_services.rs": 3174,
-    "crates/editor/src/lsp_process.rs": 2513,
+    "crates/editor/src/lsp_process.rs": 2401,
     "crates/editor/src/editing.rs": 2929,
     "crates/panel-snippets/src/panel_snippets.rs": 2817,
     "crates/panel-scm/src/project_diff.rs": 2798,

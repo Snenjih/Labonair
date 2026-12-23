@@ -32,6 +32,7 @@ pub mod language;
 pub mod language_services;
 pub mod lifecycle;
 mod login_path;
+pub mod lsp_frame;
 pub mod lsp_process;
 pub mod multibuffer;
 pub mod navigation;
