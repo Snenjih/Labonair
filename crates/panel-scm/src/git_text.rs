@@ -27,9 +27,10 @@ pub fn map_checkout_error(err: &str) -> String {
 }
 
 /// A `git branch -d` refusal because the branch still has unmerged commits,
-/// which escalates to the "force delete?" confirm.
+/// which escalates to the "force delete?" confirm. Older git versions word it
+/// as "is not an ancestor".
 pub fn is_unmerged_branch_error(err: &str) -> bool {
-    err.contains("not fully merged")
+    err.contains("not fully merged") || err.contains("is not an ancestor")
 }
 
 /// Display label for a stash entry (`"WIP"` for a blank
@@ -263,6 +264,9 @@ mod tests {
         );
         assert!(is_unmerged_branch_error(
             "error: The branch 'x' is not fully merged."
+        ));
+        assert!(is_unmerged_branch_error(
+            "error: The branch 'x' is not an ancestor of your current HEAD."
         ));
         assert!(!is_unmerged_branch_error("some other error"));
     }

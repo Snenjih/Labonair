@@ -266,7 +266,7 @@ fn execute_after_confirmation(
         let Err(error) = result else {
             return result;
         };
-        if !is_unmerged_branch_error(&error.message) {
+        if !crate::git_text::is_unmerged_branch_error(&error.message) {
             return Err(error);
         }
         let (reply, receiver) = decision_channel();
@@ -471,10 +471,6 @@ fn missing_reference(error: &str) -> bool {
         || error.contains("invalid reference")
         || error.contains("not a valid object name")
         || error.contains("branch not found")
-}
-
-fn is_unmerged_branch_error(error: &str) -> bool {
-    error.contains("not fully merged") || error.contains("is not an ancestor")
 }
 
 pub(crate) fn map_reference_error(error: String) -> CommandError {
