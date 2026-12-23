@@ -89,6 +89,7 @@ mod session_lifecycle;
 pub mod session_v3;
 mod sftp_commands;
 mod shared_session;
+mod shared_state;
 mod shared_workspace;
 mod space_commands;
 pub mod spaces;
@@ -748,12 +749,7 @@ pub struct Workspace {
     /// Client of the session server's Workspace API (ADR 0007): the server
     /// holds the Spaces and tabs, this window sends changes and applies pushes.
     pub server_workspace: Entity<crate::server_workspace::ServerWorkspace>,
-    /// The held Space as of the last reconciliation with the server.
-    shared_base: Option<labonair_workspace_storage::StoredSpace>,
-    shared_sync: shared_workspace::SharedSync,
-    /// Per open tab: the stored pane tree it follows and the map between its
-    /// payload ids and this window's pane ids.
-    pub(crate) pane_sync: HashMap<u64, crate::shared_workspace::TabPanes>,
+    pub(crate) shared: crate::shared_state::SharedState,
     /// Which pane takes focus when the push of this window's own pane action
     /// (split, close, move) is applied, by tab.
     pub(crate) pane_focus_after_push: HashMap<u64, crate::pane_intents::PushFocus>,
@@ -765,31 +761,6 @@ pub struct Workspace {
     /// A divider drag in this tab is in progress or just ended: its sizes are
     /// sent to the server when the pointer is released.
     pub(crate) resize_pending: Option<u64>,
-    /// Saved tab to activate once the pending Space join lands.
-    pending_shared_tab: Option<labonair_workspace_storage::TabId>,
-    shared_unopened_tabs:
-        HashMap<labonair_workspace_storage::SpaceId, Vec<labonair_workspace_storage::StoredTab>>,
-    /// Revision of each other Space's saved tabs last read from the server.
-    space_read_cache: HashMap<labonair_workspace_storage::SpaceId, u64>,
-    space_reads_inflight: std::collections::HashSet<labonair_workspace_storage::SpaceId>,
-    pub(crate) shared_ready: bool,
-    shared_release_started: bool,
-    /// The startup claim's active tab is being read.
-    shared_bootstrapping: bool,
-    /// A Space join/create/leave is running on the server.
-    shared_transition_pending: bool,
-    pending_shared_bootstrap: Option<shared_workspace::BootstrapState>,
-    pending_shared_error: Option<String>,
-    /// Notification offering `Retry` after the session server became unreachable.
-    pending_shared_join: Option<shared_workspace::JoinState>,
-    /// The background host's session list for the restore pass about to run
-    /// (ADR 0006): fetched once, off the UI thread, by
-    /// `apply_pending_shared_state`, read by every restored hosted pane and
-    /// cleared afterwards. `None` = not fetched: panes replay.
-    pub(crate) restore_alive: Option<Vec<labonair_terminal::BackgroundSession>>,
-    restore_alive_inflight: bool,
-    /// The SSH half of `restore_alive`, fetched by the same pass.
-    pub(crate) restore_alive_ssh: Vec<labonair_terminal::HostedSshSession>,
     /// Host sessions a tab is being opened for; no sweep may end them.
     pub(crate) attaching_sessions: std::collections::HashSet<u64>,
     pub spaces_ui: crate::spaces_state::SpacesUi,
@@ -1180,27 +1151,11 @@ impl Workspace {
             tabs,
             spaces,
             server_workspace,
-            shared_base: None,
-            shared_sync: shared_workspace::SharedSync::default(),
-            pane_sync: HashMap::new(),
+            shared: crate::shared_state::SharedState::default(),
             pane_focus_after_push: HashMap::new(),
             awaited_pane_splits: HashMap::new(),
             resize_pending: None,
-            pending_shared_tab: None,
             closed_tabs: VecDeque::new(),
-            shared_unopened_tabs: HashMap::new(),
-            space_read_cache: HashMap::new(),
-            space_reads_inflight: std::collections::HashSet::new(),
-            shared_ready: false,
-            shared_release_started: false,
-            shared_bootstrapping: false,
-            shared_transition_pending: false,
-            pending_shared_bootstrap: None,
-            pending_shared_error: None,
-            pending_shared_join: None,
-            restore_alive: None,
-            restore_alive_inflight: false,
-            restore_alive_ssh: Vec::new(),
             attaching_sessions: Default::default(),
             spaces_ui: crate::spaces_state::SpacesUi::new(
                 recent_projects::load(&data_dir),
@@ -1443,7 +1398,7 @@ impl Workspace {
     pub(crate) fn cleanup_scrollback(&self, cx: &mut Context<Self>) {
         // Without the server's view of every Space nothing can be called
         // unreferenced; retain the files rather than delete someone's.
-        if !self.shared_ready {
+        if !self.shared.ready {
             return;
         }
         let retention = terminal_settings(cx).scrollback_retention_secs();
@@ -1666,8 +1621,8 @@ impl Workspace {
         let Some(target_space) = self.spaces.read(cx).get(target).cloned() else {
             return;
         };
-        let current_shared = self.shared_base.as_ref().map(|base| base.id);
-        if self.shared_ready
+        let current_shared = self.shared.base.as_ref().map(|base| base.id);
+        if self.shared.ready
             && (!target_space.loaded || current_shared != Some(target_space.shared_id))
         {
             self.request_shared_space_join(target, cx);
@@ -1749,7 +1704,7 @@ impl Workspace {
                 cx,
             )
         });
-        if self.shared_ready {
+        if self.shared.ready {
             self.request_shared_space_create(id, cx);
         } else {
             self.switch_space(id, cx);
@@ -1773,7 +1728,7 @@ impl Workspace {
         let id = self.spaces.update(cx, |s, cx| {
             s.create(name, context::WorkspaceIdentity::project(root.clone()), cx)
         });
-        if self.shared_ready {
+        if self.shared.ready {
             self.request_shared_space_create(id, cx);
         } else {
             self.switch_space(id, cx);
@@ -3604,7 +3559,7 @@ impl Workspace {
         // A tab the server stores closes when the server's push says so; the
         // push also moves focus on (`apply_shared_space`).
         if let Some(shared) = self.server_tab_id(id, cx) {
-            self.shared_sync.refocus = true;
+            self.shared.sync.refocus = true;
             self.submit_tab_intent(crate::tab_intents::TabIntent::Close(shared), cx);
             return;
         }
@@ -4032,7 +3987,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.zoom.clear(tab.id);
-        self.pane_sync.remove(&tab.id);
+        self.shared.panes.remove(&tab.id);
         self.pane_motion.remove(&tab.id);
         self.pane_icon_recency.remove(&tab.id);
         let panes = self

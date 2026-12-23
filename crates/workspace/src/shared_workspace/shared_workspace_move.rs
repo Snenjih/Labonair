@@ -11,13 +11,13 @@ impl crate::Workspace {
     /// previous commit's push has been applied, so it starts at the newest
     /// revision.
     pub(crate) fn pump_intents(&mut self, cx: &mut gpui::Context<Self>) {
-        while self.shared_ready
-            && (!self.shared_transition_pending || self.shared_sync.pending_move.is_some())
-            && self.pending_shared_join.is_none()
-            && !self.shared_sync.busy()
-            && !self.shared_sync.pending_apply
+        while self.shared.ready
+            && (!self.shared.transition_pending || self.shared.sync.pending_move.is_some())
+            && self.shared.pending_join.is_none()
+            && !self.shared.sync.busy()
+            && !self.shared.sync.pending_apply
         {
-            let Some(intent) = self.shared_sync.queue.start() else {
+            let Some(intent) = self.shared.sync.queue.start() else {
                 break;
             };
             let space = self.server_workspace.read(cx).space().cloned();
@@ -45,7 +45,7 @@ impl crate::Workspace {
             let plan = space.map_or(Plan::Nothing, |space| intent.plan(&space));
             let task = match plan {
                 Plan::Nothing => {
-                    self.shared_sync.queue.finished(SendOutcome::Committed);
+                    self.shared.sync.queue.finished(SendOutcome::Committed);
                     self.discard_unsent_intent(&intent, cx);
                     if matches!(&intent, TabIntent::MoveToSpace { .. }) {
                         self.fail_pending_move(CommandError::no_target("the tab is gone"));
@@ -73,8 +73,8 @@ impl crate::Workspace {
                     destination,
                     position,
                 } => {
-                    let Some(source) = self.shared_base.as_ref().map(|space| space.id) else {
-                        self.shared_sync.queue.finished(SendOutcome::Failed);
+                    let Some(source) = self.shared.base.as_ref().map(|space| space.id) else {
+                        self.shared.sync.queue.finished(SendOutcome::Failed);
                         self.fail_pending_move(CommandError::unavailable(
                             "the source Space is no longer held",
                         ));
@@ -85,7 +85,7 @@ impl crate::Workspace {
                     })
                 }
             };
-            self.shared_sync.inflight = true;
+            self.shared.sync.inflight = true;
             cx.spawn(async move |this, cx| {
                 let result = task.await;
                 let _ = this.update(cx, |this, cx| this.finish_intent(intent, result, cx));
@@ -94,7 +94,7 @@ impl crate::Workspace {
             return;
         }
         self.complete_pending_move_if_ready(cx);
-        if self.shared_sync.queue.is_empty() && self.shared_sync.dirty.get() {
+        if self.shared.sync.queue.is_empty() && self.shared.sync.dirty.get() {
             self.save_session_soon(cx);
         }
     }
@@ -105,7 +105,7 @@ impl crate::Workspace {
         result: Result<u64, ClientError>,
         cx: &mut gpui::Context<Self>,
     ) {
-        self.shared_sync.inflight = false;
+        self.shared.sync.inflight = false;
         let outcome = match &result {
             Ok(_) => SendOutcome::Committed,
             Err(ClientError::Workspace {
@@ -120,7 +120,7 @@ impl crate::Workspace {
                 .read(cx)
                 .space()
                 .map_or(0, |space| space.revision);
-            self.shared_sync.awaiting = (known < *revision).then_some(*revision);
+            self.shared.sync.awaiting = (known < *revision).then_some(*revision);
             if let TabIntent::Pane {
                 tab,
                 intent: labonair_layout::tree_intent::TreeIntent::SplitPane { .. },
@@ -133,7 +133,7 @@ impl crate::Workspace {
             .then(|| result.as_ref().ok().copied())
             .flatten();
         let failure = result.as_ref().err().map(ToString::to_string);
-        match self.shared_sync.queue.finished(outcome) {
+        match self.shared.sync.queue.finished(outcome) {
             After::Continue => {}
             After::Reload => self
                 .server_workspace
@@ -158,7 +158,7 @@ impl crate::Workspace {
             }
         }
         if let Some(revision) = move_revision {
-            if let Some(pending) = &mut self.shared_sync.pending_move {
+            if let Some(pending) = &mut self.shared.sync.pending_move {
                 pending.source_revision = Some(revision);
             }
             self.complete_pending_move_if_ready(cx);
@@ -168,21 +168,21 @@ impl crate::Workspace {
     }
 
     pub(super) fn fail_pending_move(&mut self, error: CommandError) {
-        if let Some(pending) = self.shared_sync.pending_move.take() {
+        if let Some(pending) = self.shared.sync.pending_move.take() {
             pending.resolve(Err(error));
         }
     }
 
     pub(super) fn complete_pending_move_if_ready(&mut self, cx: &mut gpui::Context<Self>) {
-        let Some(pending) = self.shared_sync.pending_move.as_ref() else {
+        let Some(pending) = self.shared.sync.pending_move.as_ref() else {
             return;
         };
         let Some(revision) = pending.source_revision else {
             return;
         };
-        if self.shared_sync.pending_apply
-            || self.shared_sync.busy()
-            || !self.shared_sync.queue.is_empty()
+        if self.shared.sync.pending_apply
+            || self.shared.sync.busy()
+            || !self.shared.sync.queue.is_empty()
         {
             return;
         }
@@ -210,7 +210,7 @@ impl crate::Workspace {
         }) {
             return;
         }
-        let Some(pending) = self.shared_sync.pending_move.take() else {
+        let Some(pending) = self.shared.sync.pending_move.take() else {
             return;
         };
         let Some(destination) = self
@@ -224,7 +224,7 @@ impl crate::Workspace {
             )));
             return;
         };
-        if !self.shared_transition_pending && self.pending_shared_join.is_none() {
+        if !self.shared.transition_pending && self.shared.pending_join.is_none() {
             self.switch_space(destination, cx);
         }
         let result = serde_json::json!({"tab": pending.public_tab.clone()});

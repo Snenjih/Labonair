@@ -806,7 +806,7 @@ impl Fixture {
             _serial: serial,
         };
         fixture.wait(cx, "the startup Space", |ws, cx| {
-            ws.shared_ready && ws.server_workspace.read(cx).state() == &ConnectionState::Connected
+            ws.shared.ready && ws.server_workspace.read(cx).state() == &ConnectionState::Connected
         });
         (fixture, cx)
     }

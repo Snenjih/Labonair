@@ -417,7 +417,7 @@ impl Workspace {
                 )
                 .on_click(cx.listener(move |this, _, _w, cx| {
                     this.close_space_picker(cx);
-                    this.pending_shared_tab = Some(tab_id);
+                    this.shared.pending_tab = Some(tab_id);
                     let public = this
                         .spaces
                         .read(cx)

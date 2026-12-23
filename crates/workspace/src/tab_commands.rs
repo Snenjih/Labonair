@@ -552,7 +552,7 @@ impl Workspace {
             self.move_tab(tab, target, cx);
             return Task::ready(Ok(self.tab_result(tab, cx)));
         }
-        if !self.shared_ready {
+        if !self.shared.ready {
             let moved = self.tabs.update(cx, |tabs, cx| {
                 tabs.move_to_space(tab, target_space, args.index as usize, cx)
             });
@@ -562,12 +562,12 @@ impl Workspace {
             self.save_session_soon(cx);
             return Task::ready(Ok(self.tab_result(tab, cx)));
         }
-        if self.shared_transition_pending || self.pending_shared_join.is_some() {
+        if self.shared.transition_pending || self.shared.pending_join.is_some() {
             return Task::ready(Err(CommandError::unavailable(
                 "a Space change is already in progress",
             )));
         }
-        let Some(base) = self.shared_base.as_ref() else {
+        let Some(base) = self.shared.base.as_ref() else {
             return Task::ready(Err(CommandError::unavailable(
                 "the source Space is not ready",
             )));
@@ -597,13 +597,13 @@ impl Workspace {
             )));
         }
         let public_tab = tab_public(shared_tab);
-        if self.shared_sync.pending_move.is_some() {
+        if self.shared.sync.pending_move.is_some() {
             return Task::ready(Err(CommandError::unavailable(
                 "another cross-Space tab move is still in progress",
             )));
         }
         let (reply, receiver) = oneshot::channel();
-        self.shared_sync.pending_move = Some(AwaitedMove {
+        self.shared.sync.pending_move = Some(AwaitedMove {
             destination: target_space,
             source_space: source_shared,
             shared_tab,
@@ -809,7 +809,7 @@ impl Workspace {
             })
             .ok();
         });
-        self.shared_sync.created_tabs.push(AwaitedTab {
+        self.shared.sync.created_tabs.push(AwaitedTab {
             tab,
             reply,
             _timeout: timeout,
@@ -819,7 +819,7 @@ impl Workspace {
 
     /// Answer the commands whose tab the last push opened.
     pub(crate) fn resolve_created_tabs(&mut self, cx: &mut Context<Self>) {
-        for awaited in std::mem::take(&mut self.shared_sync.created_tabs) {
+        for awaited in std::mem::take(&mut self.shared.sync.created_tabs) {
             let local = self
                 .tabs
                 .read(cx)
@@ -834,14 +834,14 @@ impl Workspace {
                     let ids = self.created(tab, pane, cx);
                     let _ = awaited.reply.send(Ok(ids));
                 }
-                None => self.shared_sync.created_tabs.push(awaited),
+                None => self.shared.sync.created_tabs.push(awaited),
             }
         }
     }
 
     /// End the wait for `tab` with `error`.
     pub(crate) fn fail_created_tab(&mut self, tab: TabId, error: CommandError) {
-        let waiting = &mut self.shared_sync.created_tabs;
+        let waiting = &mut self.shared.sync.created_tabs;
         if let Some(index) = waiting.iter().position(|awaited| awaited.tab == tab) {
             let _ = waiting.remove(index).reply.send(Err(error));
         }
@@ -1475,7 +1475,7 @@ mod tests {
         assert_eq!(error.code, CommandErrorCode::Failed);
         assert!(fixture
             .workspace
-            .read_with(cx, |ws, _| ws.shared_sync.created_tabs.is_empty()));
+            .read_with(cx, |ws, _| ws.shared.sync.created_tabs.is_empty()));
     }
 
     #[gpui::test]

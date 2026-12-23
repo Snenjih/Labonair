@@ -120,7 +120,7 @@ impl Workspace {
         }
         let mut map = restored.map;
         self.forget_panes_outside_layout(tab_id, &mut map);
-        self.pane_sync.insert(
+        self.shared.panes.insert(
             tab_id,
             crate::shared_workspace::TabPanes {
                 map,
@@ -166,7 +166,7 @@ impl Workspace {
         let (Some(group), Some(old_layout), Some(sync), Some(tab)) = (
             crate::shared_session::tab_group(stored),
             self.layouts.get(&tab_id).cloned(),
-            self.pane_sync.get(&tab_id),
+            self.shared.panes.get(&tab_id),
             self.tabs.read(cx).get(tab_id).cloned(),
         ) else {
             return None;
@@ -310,11 +310,12 @@ impl Workspace {
         let mut map = restored.map;
         self.forget_panes_outside_layout(tab_id, &mut map);
         let observed = self
-            .pane_sync
+            .shared
+            .panes
             .remove(&tab_id)
             .map(|sync| sync.observed)
             .unwrap_or_default();
-        self.pane_sync.insert(
+        self.shared.panes.insert(
             tab_id,
             crate::shared_workspace::TabPanes {
                 map,
@@ -595,7 +596,7 @@ impl Workspace {
         let created = t
             .scrollback_id
             .as_deref()
-            .and_then(|key| self.shared_sync.new_sessions.remove(key))
+            .and_then(|key| self.shared.sync.new_sessions.remove(key))
             .map(|(session_id, handle)| {
                 (
                     session_id,
@@ -608,7 +609,7 @@ impl Workspace {
         let (session_id, handle, scrollback_id) = match created {
             Some(created) => created,
             None => {
-                let alive = self.restore_alive.as_deref().unwrap_or_default();
+                let alive = self.shared.restore_alive.as_deref().unwrap_or_default();
                 let HostRestore::Attach(host_session_id) =
                     decide_restore(t.host_session_id, t.scrollback_id.as_deref(), alive)
                 else {
@@ -777,7 +778,8 @@ impl Workspace {
         else {
             return false;
         };
-        let Some(alive) = live_ssh_session(&self.restore_alive_ssh, wire_id, &tag, host_id) else {
+        let Some(alive) = live_ssh_session(&self.shared.restore_alive_ssh, wire_id, &tag, host_id)
+        else {
             return false;
         };
         let ts = terminal_settings(cx);

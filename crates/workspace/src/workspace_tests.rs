@@ -116,7 +116,7 @@ fn assert_no_pane_state(ws: &Workspace, cx: &gpui::App) {
     assert!(ws.remote_edits.read(cx).is_empty(), "remote_edits");
     assert_eq!(ws.panes.records().count(), 0, "pane records");
     assert!(ws.layouts.is_empty(), "layouts");
-    assert!(ws.pane_sync.is_empty(), "pane_sync");
+    assert!(ws.shared.panes.is_empty(), "pane_sync");
     assert!(ws.pane_motion.is_empty(), "pane_motion");
     assert!(ws.editors.is_empty(), "editors");
 }
@@ -398,7 +398,7 @@ fn a_stalled_host_does_not_block_restoring_or_restarting(cx: &mut TestAppContext
             host_session_id: Some(1),
             host_kind: HostKind::Detached,
         };
-        ws.restore_alive_ssh = vec![HostedSshSession {
+        ws.shared.restore_alive_ssh = vec![HostedSshSession {
             wire_id: 1,
             ssh_id: "tag".into(),
             host_id: "host".into(),
@@ -416,7 +416,7 @@ fn a_stalled_host_does_not_block_restoring_or_restarting(cx: &mut TestAppContext
             host_session_id: Some(2),
             host_kind: HostKind::Detached,
         };
-        ws.restore_alive = Some(vec![BackgroundSession {
+        ws.shared.restore_alive = Some(vec![BackgroundSession {
             id: 2,
             pane_tag: Some("local-tag".into()),
             ..background.clone()
@@ -1393,7 +1393,7 @@ fn switch_and_settle(fixture: &Fixture, cx: &mut gpui::VisualTestContext, space:
         .workspace
         .update(cx, |ws, cx| ws.switch_space(space, cx));
     wait_with_timers(fixture, cx, "the Space switch", |ws| {
-        !ws.shared_transition_pending && ws.pending_shared_join.is_none()
+        !ws.shared.transition_pending && ws.shared.pending_join.is_none()
     });
 }
 
@@ -1407,8 +1407,8 @@ fn open_project_and_wait_for_question(
     });
     wait_with_timers(fixture, cx, "the trust question", |ws| {
         ws.project_trust.prompt.is_some()
-            && !ws.shared_transition_pending
-            && ws.pending_shared_join.is_none()
+            && !ws.shared.transition_pending
+            && ws.shared.pending_join.is_none()
     });
 }
 
@@ -1617,7 +1617,7 @@ fn another_window_deleting_the_held_space_moves_this_window_on_with_a_toast(
     let (fixture, cx) = Fixture::new(cx);
     let held = fixture
         .workspace
-        .read_with(cx, |ws, _| ws.shared_base.as_ref().map(|base| base.id))
+        .read_with(cx, |ws, _| ws.shared.base.as_ref().map(|base| base.id))
         .expect("the window holds a Space");
     let other = labonair_terminal_host::client::HostClient::new(
         fixture.dirs.data.clone(),
@@ -1634,7 +1634,7 @@ fn another_window_deleting_the_held_space_moves_this_window_on_with_a_toast(
     other.workspace_delete_space(held).unwrap();
 
     fixture.wait(cx, "the window to leave the deleted Space", |ws, _| {
-        ws.shared_base.as_ref().is_some_and(|base| base.id != held)
+        ws.shared.base.as_ref().is_some_and(|base| base.id != held)
     });
     let toasts = cx.update(|_, cx| {
         labonair_notifications::notification_center(cx)
