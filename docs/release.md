@@ -50,7 +50,7 @@ Custom minimal updater, not Sparkle; it reuses a Tauri-compatible `latest.json` 
 
 - `.github/workflows/ci.yml`: macOS job runs `scripts/check.sh` (fmt, check, clippy `-D warnings`, test, `scripts/check-crate-deps.sh`); Linux job is `cargo check --workspace --all-targets`, informational.
 - `.github/workflows/release.yml`: two jobs, so only one scarce macOS runner is needed. On `v*` tags, job `build` (Apple Silicon, no secrets) checks that the tag matches the workspace version and has a changelog section, runs `scripts/check.sh`, then builds with ad-hoc signing ([ADR 0020](adr/0020-release-distribution.md)). Job `release` (Ubuntu) signs the update tarball with `scripts/sign-update.sh` using secret `LABONAIR_UPDATER_PRIVATE_KEY` (and `LABONAIR_UPDATER_KEY_PASSWORD` if the key has one), verifies that signature against `UPDATE_PUBLIC_KEY`, attaches `*.dmg`, `*.app.tar.gz`, `latest.json` to the release and updates the cask. A manual run is a dry run that uploads the same files as a workflow artifact.
-- The cask step of job `release`: renders `packaging/homebrew/labonair.rb.in` with version and sha256 of the arm64 dmg and pushes `Casks/labonair.rb` to `Snenjih/homebrew-labonair` using secret `HOMEBREW_TAP_TOKEN` (fine-grained PAT, contents write on the tap only). The cask's `postflight_steps` clear quarantine and ad-hoc sign the installed app.
+- The cask step of job `release`: renders `packaging/homebrew/labonair.rb.in` with version and sha256 of the arm64 dmg and pushes `Casks/labonair.rb` to `Snenjih/homebrew-labonair` using secret `HOMEBREW_TAP_TOKEN` (fine-grained PAT, contents write on the tap only). The cask's `postflight` block clears quarantine and ad-hoc sign the installed app.
 
 ## 6. Verifying a release
 
