@@ -1360,7 +1360,7 @@ impl HostManagerView {
             FormTab::General => self.render_general_tab(&form, p, window, cx),
             FormTab::Ssh => self.render_ssh_tab(&form, p, window, cx),
             FormTab::Sftp => self.render_sftp_tab(p, window, cx),
-            FormTab::Tunnels => self.render_tunnels_tab(&form, p, cx),
+            FormTab::Tunnels => self.render_tunnels_tab(form.editing_id.clone(), p, window, cx),
         };
         v_stack()
             .gap(p.space(20.0))
@@ -1518,7 +1518,7 @@ impl HostManagerView {
             .row(
                 settings_row("hf-auth-row", *p, "Auth method")
                     .description("How Labonair proves who you are to this host.")
-                    .extra(div().pt(p.space(8.0)).child(auth_picker)),
+                    .control(auth_picker),
             );
         authentication = match auth {
             AuthMethod::Password => authentication.row(
@@ -1570,7 +1570,7 @@ impl HostManagerView {
                     settings_row("hf-credential", *p, "Credential")
                         .description("Reuse a saved password or SSH key.")
                         .extra(
-                            div().pt(p.space(4.0)).child(
+                            h_stack().justify_end().pt(p.space(4.0)).child(
                                 button(
                                     "hf-new-credential",
                                     *p,
@@ -1903,237 +1903,6 @@ impl HostManagerView {
                     )),
             )
             .into_any_element()
-    }
-
-    fn render_tunnels_tab(
-        &mut self,
-        form: &HostForm,
-        p: &Palette,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let Some(host_id) = form.editing_id.clone() else {
-            return div()
-                .text_size(p.control_space(12.0))
-                .text_color(p.muted)
-                .child("Enter the host's address first: port forwards can be added once the host is saved.")
-                .into_any_element();
-        };
-        let all = self.all_host_forwards();
-        let mut tab = v_stack().gap(p.space(12.0));
-        if form.forwards.is_empty() {
-            tab = tab.child(
-                v_stack()
-                    .gap(p.space(4.0))
-                    .text_size(p.control_space(12.0))
-                    .text_color(p.muted)
-                    .child(
-                        "Local: a port on this machine reaches a host and port behind this server.",
-                    )
-                    .child("Remote: a port on the server reaches a host and port on this machine.")
-                    .child("Dynamic: a local SOCKS5 proxy that routes through this server."),
-            );
-        } else {
-            let mut group = settings_group("ht-forwards", *p).title("Saved port forwards");
-            for (index, forward) in form.forwards.iter().enumerate() {
-                group = group.row(self.forward_row(&host_id, index, forward, &all, p, cx));
-            }
-            tab = tab.child(group);
-        }
-        let add_host = host_id.clone();
-        tab.child(
-            icon_button_builder("ht-add", *p, IconName::Plus)
-                .variant(ButtonVariant::Outlined)
-                .size(ButtonSize::Sm)
-                .label("Add forward")
-                .render()
-                .w_full()
-                .on_click(cx.listener(move |_this, _: &ClickEvent, _w, cx| {
-                    labonair_commands::dispatch_user(
-                        cx,
-                        labonair_forwards::palette::OPEN_EDITOR_COMMAND,
-                        serde_json::json!({"host": add_host.clone()}),
-                    );
-                })),
-        )
-        .into_any_element()
-    }
-
-    /// One saved forward: label, live state + bound port, auto-start toggle and
-    /// Edit / Start-Stop / Delete buttons.
-    fn forward_row(
-        &self,
-        host_id: &str,
-        index: usize,
-        forward: &SavedForward,
-        all: &[HostForwards],
-        p: &Palette,
-        cx: &mut Context<Self>,
-    ) -> SettingsRow {
-        let id = forward.id.clone();
-        let spec = forward.clone().into_spec(host_id);
-        let live = self.forward_states.get(&ForwardId(id.clone()));
-        let running = live.is_some_and(|l| {
-            matches!(
-                l.state,
-                ForwardState::Starting
-                    | ForwardState::Active
-                    | ForwardState::Reconnecting { .. }
-                    | ForwardState::AwaitingInput(_)
-            )
-        });
-        let dot = match live.map(|l| &l.state) {
-            Some(ForwardState::Active) => p.success,
-            Some(ForwardState::Starting | ForwardState::Reconnecting { .. }) => p.warning,
-            Some(ForwardState::AwaitingInput(_)) => p.info,
-            Some(ForwardState::Failed { .. }) => p.error,
-            _ => p.muted,
-        };
-        let state_text = live
-            .and_then(|l| l.bound_port.filter(|_| running))
-            .map(|port| SharedString::from(format!(":{port}")));
-        let title = forward
-            .name
-            .clone()
-            .unwrap_or_else(|| labonair_forwards::route_label(&spec));
-        let description = format!(
-            "{} \u{00B7} {}",
-            labonair_forwards::kind_name(forward.kind),
-            labonair_forwards::route_label(&spec)
-        );
-        let conflicts = labonair_forwards::listen_conflicts(all, host_id, forward);
-        let view = cx.entity();
-        let toggle_view = view.clone();
-        let toggle_id = id.clone();
-        let (edit_host, edit_forward) = (host_id.to_string(), forward.id.clone());
-        let (act_host, act_id) = (host_id.to_string(), id.clone());
-        let mut row = settings_row(SharedString::from(format!("fwd-{index}")), *p, title)
-            .description(SharedString::from(description));
-        if !conflicts.is_empty() {
-            row = row.extra(
-                div()
-                    .text_size(p.control_space(11.0))
-                    .text_color(p.warning)
-                    .child(SharedString::from(conflicts.join("; "))),
-            );
-        }
-        row.control(
-            h_stack()
-                .items_center()
-                .gap(p.space(8.0))
-                .child(indicator(IndicatorSize::Sm, dot))
-                .when_some(state_text, |d, text| {
-                    d.child(
-                        div()
-                            .text_size(p.control_space(11.0))
-                            .text_color(p.muted)
-                            .child(text),
-                    )
-                })
-                .child(
-                    switch(
-                        SharedString::from(format!("fwd-auto-{index}")),
-                        *p,
-                        forward.auto_start,
-                    )
-                    .on_click(move |next: &bool, _w, cx| {
-                        let (next, toggle_id) = (*next, toggle_id.clone());
-                        toggle_view.update(cx, |this, cx| {
-                            if let Some(f) = this
-                                .form
-                                .as_mut()
-                                .and_then(|f| f.forwards.iter_mut().find(|f| f.id == toggle_id))
-                            {
-                                f.auto_start = next;
-                            }
-                            this.schedule_autosave(cx);
-                        });
-                    }),
-                )
-                .child(
-                    icon_button_builder(
-                        SharedString::from(format!("fwd-edit-{index}")),
-                        *p,
-                        IconName::Pencil,
-                    )
-                    .variant(ButtonVariant::Subtle)
-                    .size(ButtonSize::IconSm)
-                    .shape(IconButtonShape::Square)
-                    .tooltip("Edit forward")
-                    .render()
-                    .on_click(cx.listener(
-                        move |_this, _: &ClickEvent, _w, cx| {
-                            labonair_commands::dispatch_user(
-                                cx,
-                                labonair_forwards::palette::OPEN_EDITOR_COMMAND,
-                                serde_json::json!({
-                                    "host": edit_host.clone(),
-                                    "forward": edit_forward.clone(),
-                                }),
-                            );
-                        },
-                    )),
-                )
-                .child(
-                    icon_button_builder(
-                        SharedString::from(format!("fwd-run-{index}")),
-                        *p,
-                        if running {
-                            IconName::Stop
-                        } else {
-                            IconName::PlayFilled
-                        },
-                    )
-                    .variant(ButtonVariant::Subtle)
-                    .size(ButtonSize::IconSm)
-                    .shape(IconButtonShape::Square)
-                    .tooltip(if running {
-                        "Stop forward"
-                    } else {
-                        "Start forward"
-                    })
-                    .render()
-                    .on_click(cx.listener(
-                        move |_this, _: &ClickEvent, _w, cx| {
-                            if running {
-                                labonair_commands::dispatch_user(
-                                    cx,
-                                    labonair_commands_core::CommandId::new("forwards::Stop"),
-                                    serde_json::json!({"forward": act_id}),
-                                );
-                            } else {
-                                labonair_commands::dispatch_user(
-                                    cx,
-                                    labonair_commands_core::CommandId::new("forwards::Start"),
-                                    serde_json::json!({
-                                        "host": act_host,
-                                        "forward": act_id,
-                                    }),
-                                );
-                            }
-                        },
-                    )),
-                )
-                .child(
-                    icon_button_builder(
-                        SharedString::from(format!("fwd-del-{index}")),
-                        *p,
-                        IconName::Trash,
-                    )
-                    .variant(ButtonVariant::Subtle)
-                    .size(ButtonSize::IconSm)
-                    .shape(IconButtonShape::Square)
-                    .tooltip("Delete forward")
-                    .render()
-                    .on_click(cx.listener(
-                        move |this, _: &ClickEvent, _w, cx| {
-                            if let Some(form) = this.form.as_mut() {
-                                form.forwards.retain(|f| f.id != id);
-                            }
-                            this.schedule_autosave(cx);
-                        },
-                    )),
-                ),
-        )
     }
 }
 

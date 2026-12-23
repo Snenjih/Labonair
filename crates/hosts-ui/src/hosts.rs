@@ -33,8 +33,7 @@ use labonair_persistence::Database;
 use labonair_secrets::SecretsState;
 use labonair_snippets::store as snippet_store;
 use labonair_ssh::{
-    ForwardId, ForwardState, ImportConflict, SshConfigEntry, SshConfigService, SshConnectionTester,
-    SshTestResult,
+    ForwardId, ImportConflict, SshConfigEntry, SshConfigService, SshConnectionTester, SshTestResult,
 };
 use tokio::runtime::Handle as TokioHandle;
 
@@ -48,6 +47,7 @@ use labonair_ui_kit::{
 };
 
 mod commands;
+mod forward_editors;
 mod page;
 
 /// Connection status lives in the leaf `labonair-hosts-host` contract and is
@@ -569,6 +569,9 @@ pub struct HostManagerView {
     forward_states: HashMap<ForwardId, ForwardLive>,
     /// The host detail sub-page, `Some` while a host is open.
     form: Option<HostForm>,
+    /// Accordion state of the open host's port forwards.
+    forward_editors: Vec<forward_editors::ForwardEditor>,
+    forward_editors_host: Option<String>,
     /// The credential detail sub-page, `Some` while a credential is open.
     cred_form: Option<CredForm>,
     mode: PageMode,
@@ -677,6 +680,8 @@ impl HostManagerView {
             statuses: Vec::new(),
             forward_states: HashMap::new(),
             form: None,
+            forward_editors: Vec::new(),
+            forward_editors_host: None,
             cred_form: None,
             mode: PageMode::Hosts,
             inputs: HashMap::new(),
@@ -2141,6 +2146,8 @@ impl HostManagerView {
     fn reset_detail(&mut self) {
         self.form = None;
         self.cred_form = None;
+        self.forward_editors.clear();
+        self.forward_editors_host = None;
         self.inputs.clear();
         self.focused_input = None;
         self.dropdown = None;
