@@ -271,6 +271,7 @@ impl Workspace {
 
         // This window's own split, close or move: focus goes where it asked.
         let focus = self
+            .shared
             .pane_focus_after_push
             .remove(&tab_id)
             .and_then(|focus| match focus {

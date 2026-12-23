@@ -61,7 +61,7 @@ impl Workspace {
         focus: PushFocus,
         cx: &mut Context<Self>,
     ) {
-        self.pane_focus_after_push.insert(tab, focus);
+        self.shared.pane_focus_after_push.insert(tab, focus);
         self.submit_tab_intent(
             TabIntent::Pane {
                 tab: shared,
@@ -240,7 +240,7 @@ impl Workspace {
 
     /// A divider drag ended: send the sizes it left.
     pub(crate) fn commit_pending_resize(&mut self, cx: &mut Context<Self>) {
-        if let Some(tab) = self.resize_pending.take() {
+        if let Some(tab) = self.shared.resize_pending.take() {
             self.commit_pane_sizes(tab, cx);
         }
     }

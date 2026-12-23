@@ -51,7 +51,7 @@ impl crate::Workspace {
                         self.fail_pending_move(CommandError::no_target("the tab is gone"));
                     }
                     if matches!(intent, TabIntent::Pane { .. }) {
-                        self.pane_focus_after_push.clear();
+                        self.shared.pane_focus_after_push.clear();
                     }
                     if let TabIntent::Pane {
                         tab,

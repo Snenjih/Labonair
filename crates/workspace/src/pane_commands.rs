@@ -788,7 +788,8 @@ impl Workspace {
         if server_split {
             if let Some(shared_tab) = self.server_tab_id(tab, cx) {
                 let (reply, receiver) = oneshot::channel();
-                self.awaited_pane_splits
+                self.shared
+                    .awaited_pane_splits
                     .entry(shared_tab)
                     .or_default()
                     .push_back(AwaitedPaneSplit {
@@ -829,12 +830,12 @@ impl Workspace {
     }
 
     fn discard_last_pane_split(&mut self, tab: labonair_workspace_storage::TabId) {
-        let Some(queue) = self.awaited_pane_splits.get_mut(&tab) else {
+        let Some(queue) = self.shared.awaited_pane_splits.get_mut(&tab) else {
             return;
         };
         queue.pop_back();
         if queue.is_empty() {
-            self.awaited_pane_splits.remove(&tab);
+            self.shared.awaited_pane_splits.remove(&tab);
         }
     }
 
@@ -844,6 +845,7 @@ impl Workspace {
         stored_pane: u64,
     ) {
         if let Some(pending) = self
+            .shared
             .awaited_pane_splits
             .get_mut(&tab)
             .and_then(VecDeque::front_mut)
@@ -859,6 +861,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         if let Some(pending) = self
+            .shared
             .awaited_pane_splits
             .get_mut(&tab)
             .and_then(VecDeque::front_mut)
@@ -877,6 +880,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let Some(pending) = self
+            .shared
             .awaited_pane_splits
             .get_mut(&shared_tab)
             .and_then(VecDeque::front_mut)
@@ -910,19 +914,19 @@ impl Workspace {
         tab: labonair_workspace_storage::TabId,
         error: CommandError,
     ) {
-        let Some(queue) = self.awaited_pane_splits.get_mut(&tab) else {
+        let Some(queue) = self.shared.awaited_pane_splits.get_mut(&tab) else {
             return;
         };
         if let Some(pending) = queue.pop_front() {
             let _ = pending.reply.send(Err(error));
         }
         if queue.is_empty() {
-            self.awaited_pane_splits.remove(&tab);
+            self.shared.awaited_pane_splits.remove(&tab);
         }
     }
 
     pub(crate) fn fail_all_pane_splits(&mut self, message: &'static str) {
-        for (_, pending) in self.awaited_pane_splits.drain() {
+        for (_, pending) in self.shared.awaited_pane_splits.drain() {
             for pending in pending {
                 let _ = pending.reply.send(Err(CommandError::unavailable(message)));
             }
@@ -935,6 +939,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let completed = self
+            .shared
             .awaited_pane_splits
             .get(&tab)
             .and_then(VecDeque::front)
@@ -946,14 +951,14 @@ impl Workspace {
         let Some((local_tab, pane)) = completed else {
             return;
         };
-        let Some(queue) = self.awaited_pane_splits.get_mut(&tab) else {
+        let Some(queue) = self.shared.awaited_pane_splits.get_mut(&tab) else {
             return;
         };
         let Some(pending) = queue.pop_front() else {
             return;
         };
         if queue.is_empty() {
-            self.awaited_pane_splits.remove(&tab);
+            self.shared.awaited_pane_splits.remove(&tab);
         }
         let result = pane.map_or_else(
             || Err(CommandError::failed("the split pane could not be opened")),
@@ -1076,7 +1081,8 @@ mod tests {
         let (reply, mut receiver) = oneshot::channel();
 
         fixture.workspace.update(cx, |ws, cx| {
-            ws.awaited_pane_splits
+            ws.shared
+                .awaited_pane_splits
                 .entry(shared_tab)
                 .or_default()
                 .push_back(AwaitedPaneSplit {

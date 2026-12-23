@@ -1078,7 +1078,7 @@ impl crate::Workspace {
             "the Workspace changed before the tab move completed",
         ));
         self.fail_all_pane_splits("the Workspace changed before the pane split completed");
-        self.pane_focus_after_push.clear();
+        self.shared.pane_focus_after_push.clear();
     }
 
     /// `intent` will never be applied: end the sessions created for it.
@@ -1115,7 +1115,7 @@ impl crate::Workspace {
         cx: &mut gpui::Context<Self>,
     ) {
         self.discard_unsent_intent(intent, cx);
-        self.pane_focus_after_push.clear();
+        self.shared.pane_focus_after_push.clear();
         let what = match intent {
             TabIntent::Add(_) => "open the tab",
             TabIntent::Close(_) => "close the tab",

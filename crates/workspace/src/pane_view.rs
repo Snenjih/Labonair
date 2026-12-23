@@ -150,7 +150,7 @@ impl Workspace {
         self.ensure_layout(tab_id, cx);
         // A divider drag whose release did not reach the pane area still
         // sends its sizes.
-        if self.resize_pending.is_some() && !cx.has_active_drag() {
+        if self.shared.resize_pending.is_some() && !cx.has_active_drag() {
             cx.defer_in(window, |this, _, cx| this.commit_pending_resize(cx));
         }
         let Some(layout) = self.layouts.get(&tab_id).cloned() else {
@@ -394,7 +394,7 @@ impl Workspace {
         if let Some(layout) = self.layouts.get_mut(&tab) {
             if layout.set_boundary(axis_id, boundary, fraction) {
                 // The tab shows the drag; the server hears of it on release.
-                self.resize_pending = Some(tab);
+                self.shared.resize_pending = Some(tab);
                 cx.notify();
             }
         }

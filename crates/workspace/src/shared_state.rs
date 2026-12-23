@@ -8,7 +8,7 @@
 //! The behavior lives in [`crate::shared_workspace`]; this struct is the one
 //! place its state is held.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use labonair_workspace_storage::{SpaceId, StoredSpace, StoredTab, TabId};
 
@@ -46,4 +46,13 @@ pub(crate) struct SharedState {
     pub(crate) restore_alive_inflight: bool,
     /// The SSH half of `restore_alive`, fetched by the same pass.
     pub(crate) restore_alive_ssh: Vec<labonair_terminal::HostedSshSession>,
+    /// Which pane takes focus when the push of this window's own pane action
+    /// (split, close, move) is applied, by tab.
+    pub(crate) pane_focus_after_push: HashMap<u64, crate::pane_intents::PushFocus>,
+    /// Commands waiting for their pane split to arrive in the server's push.
+    pub(crate) awaited_pane_splits:
+        HashMap<TabId, VecDeque<crate::pane_commands::AwaitedPaneSplit>>,
+    /// A divider drag in this tab is in progress or just ended: its sizes are
+    /// sent to the server when the pointer is released.
+    pub(crate) resize_pending: Option<u64>,
 }
