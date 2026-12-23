@@ -34,13 +34,6 @@ transient!(
     ""
 );
 transient!(
-    NOT_SUPPORTED_OVER_SSH_YET,
-    "panel_explorer.not_supported_over_ssh_yet",
-    Error,
-    "Not supported over SSH yet",
-    ""
-);
-transient!(
     PASTE_FAILED,
     "panel_explorer.paste_failed",
     Error,

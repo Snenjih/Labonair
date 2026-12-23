@@ -38,6 +38,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use gpui::prelude::FluentBuilder;
 use gpui::{
     canvas, div, px, uniform_list, App, AppContext, ClickEvent, Context, Entity, EventEmitter,
     ExternalPaths, FocusHandle, Focusable, Hsla, InteractiveElement, IntoElement, KeyDownEvent,
@@ -391,6 +392,12 @@ pub enum DiagnosticSeverity {
 }
 
 #[derive(Clone, PartialEq, Debug)]
+pub(crate) struct RowDrag {
+    paths: Vec<PathBuf>,
+    label: String,
+}
+
+#[derive(Clone, PartialEq, Debug)]
 pub(crate) enum ExplorerRowData {
     Entry {
         path: PathBuf,
@@ -402,8 +409,9 @@ pub(crate) enum ExplorerRowData {
         selected: bool,
         cut: bool,
         drop_target: bool,
-        drag_paths: Vec<PathBuf>,
-        drag_label: String,
+        /// `None` when the root cannot move files (remote roots): the row is neither draggable
+        /// nor a drop target.
+        drag: Option<RowDrag>,
         /// The file open in the active editor (auto-reveal channel).
         active_file: bool,
         /// Merged Git status letter, `None` for clean / untracked-
@@ -438,6 +446,7 @@ pub(crate) fn flatten_rows(
     selection: &[PathBuf],
     cut: &[PathBuf],
     drop_target: Option<&Path>,
+    draggable: bool,
 ) -> Vec<ExplorerRowData> {
     let _span = tracing::trace_span!(
         target: "labonair::perf",
@@ -460,6 +469,10 @@ pub(crate) fn flatten_rows(
                 } else {
                     entry.name.clone()
                 };
+                let drag = draggable.then_some(RowDrag {
+                    paths: drag_paths,
+                    label: drag_label,
+                });
                 ExplorerRowData::Entry {
                     expanded: entry.is_dir && expanded.contains(&path),
                     selected,
@@ -469,8 +482,7 @@ pub(crate) fn flatten_rows(
                     is_dir: entry.is_dir,
                     is_ignored: entry.is_ignored,
                     depth,
-                    drag_paths,
-                    drag_label,
+                    drag,
                     active_file: false,
                     git: None,
                     diag: None,
@@ -1161,18 +1173,10 @@ impl ExplorerView {
             .map(|target| target.session_id.clone())
     }
 
-    fn notify_remote_unsupported(&self, action: &str, cx: &mut Context<Self>) {
-        notification_center(cx).update(cx, |center, cx| {
-            center.push(
-                Notification::problem(
-                    &crate::problems::NOT_SUPPORTED_OVER_SSH_YET,
-                    format!("{action} isn't supported for remote folders yet."),
-                )
-                .source("explorer")
-                .dedupe_key(format!("explorer:remote-unsupported:{action}")),
-                cx,
-            );
-        });
+    /// Rows are draggable and folders accept drops only for local roots: remote roots have no
+    /// move or copy-in operation.
+    fn moves_files(&self) -> bool {
+        !self.is_remote()
     }
 
     fn notify_file_operation_success(
@@ -1457,10 +1461,6 @@ impl ExplorerView {
     /// Drop of a dragged row (or rows) onto a directory — move.
     fn drop_move(&mut self, srcs: Vec<PathBuf>, dest_dir: PathBuf, cx: &mut Context<Self>) {
         self.drop_target = None;
-        if self.is_remote() {
-            self.notify_remote_unsupported("Moving files", cx);
-            return;
-        }
         let srcs: Vec<PathBuf> = srcs
             .into_iter()
             .filter(|s| can_drop_into(s, &dest_dir))
@@ -1523,10 +1523,6 @@ impl ExplorerView {
     fn drop_external(&mut self, srcs: Vec<PathBuf>, dest_dir: PathBuf, cx: &mut Context<Self>) {
         self.drop_target = None;
         if srcs.is_empty() {
-            return;
-        }
-        if self.is_remote() {
-            self.notify_remote_unsupported("Copying files in", cx);
             return;
         }
         let paths: Vec<String> = srcs
@@ -1999,6 +1995,7 @@ impl Render for ExplorerView {
 
         let search = self.render_search(c, window, cx);
 
+        let moves_files = self.moves_files();
         let root_drop = root.clone();
         let root_ext = root.clone();
         let root_over = root.clone();
@@ -2025,6 +2022,7 @@ impl Render for ExplorerView {
             &self.selection,
             &cut_paths,
             self.drop_target.as_deref(),
+            self.moves_files(),
         );
         // Merge Git / diagnostic decorations + the active-file
         // marker at the presentation boundary (never changes row geometry).
@@ -2144,21 +2142,23 @@ impl Render for ExplorerView {
             .min_h_0()
             .children(sticky_strip)
             .children(walk_hint)
-            .on_drag_move(cx.listener(
-                move |this, _: &gpui::DragMoveEvent<DraggedPaths>, _w, cx| {
-                    // Empty space / non-folder rows → drop into the root.
-                    if this.drop_target.as_deref() != Some(root_over.as_path()) {
-                        this.drop_target = Some(root_over.clone());
-                        cx.notify();
-                    }
-                },
-            ))
-            .on_drop(cx.listener(move |this, d: &DraggedPaths, _w, cx| {
-                this.drop_move(d.paths.clone(), root_drop.clone(), cx);
-            }))
-            .on_drop(cx.listener(move |this, d: &ExternalPaths, _w, cx| {
-                this.drop_external(d.paths().to_vec(), root_ext.clone(), cx);
-            }))
+            .when(moves_files, |list| {
+                list.on_drag_move(cx.listener(
+                    move |this, _: &gpui::DragMoveEvent<DraggedPaths>, _w, cx| {
+                        // Empty space / non-folder rows → drop into the root.
+                        if this.drop_target.as_deref() != Some(root_over.as_path()) {
+                            this.drop_target = Some(root_over.clone());
+                            cx.notify();
+                        }
+                    },
+                ))
+                .on_drop(cx.listener(move |this, d: &DraggedPaths, _w, cx| {
+                    this.drop_move(d.paths.clone(), root_drop.clone(), cx);
+                }))
+                .on_drop(cx.listener(move |this, d: &ExternalPaths, _w, cx| {
+                    this.drop_external(d.paths().to_vec(), root_ext.clone(), cx);
+                }))
+            })
             .child(list_body);
 
         let mut container = div()
@@ -2996,8 +2996,7 @@ fn explorer_row_element(
             selected,
             cut,
             drop_target,
-            drag_paths,
-            drag_label,
+            drag,
             active_file,
             git,
             diag: _diag,
@@ -3051,8 +3050,7 @@ fn explorer_row_element(
                 }
             };
 
-            let drag_paths = drag_paths.clone();
-            let drag_label: SharedString = drag_label.clone().into();
+            let drag = drag.clone();
             let over_v = view.clone();
             let over_p = path.clone();
             let drop_v = view.clone();
@@ -3095,7 +3093,11 @@ fn explorer_row_element(
                 tr = tr.label_tint(c.muted);
             }
             tr.extra(move |mut row| {
-                row = row.on_drag(DraggedPaths { paths: drag_paths }, move |_, _, _, cx| {
+                let Some(RowDrag { paths, label }) = drag else {
+                    return row;
+                };
+                let drag_label: SharedString = label.into();
+                row = row.on_drag(DraggedPaths { paths }, move |_, _, _, cx| {
                     cx.new(|_| DragPreview {
                         label: drag_label.clone(),
                         palette: c.palette,

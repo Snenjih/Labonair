@@ -109,7 +109,7 @@ One row per capability, with canonical crate and siblings: the [capability matri
 Transport and integration splits are contract-first:
 
 - `labonair-ssh` and `labonair-sftp` own UI-free contracts; `labonair-ssh-transport` and `labonair-sftp-ssh` own concrete implementations and receive SSH state and the raw event transport explicitly. The composition root wires them; no broad backend package owns transport code.
-- Explorer consumes remote listings through `RemoteExplorerService`; the shell adapts `labonair-sftp`/`labonair-ssh` services into it.
+- Explorer consumes remote listings through `RemoteExplorerService`; the shell adapts `labonair-sftp`/`labonair-ssh` services into it. Remote roots support browse, create, rename and delete; their rows are not draggable and accept no drops (no move or copy-in).
 - Transfers are separate from the SFTP browser contract. The shell and SFTP only connect services and submit typed transfer requests; the statusbar owns the trigger/anchor, not transfer state.
 - SSH lifecycle events follow the same rule: `labonair-ssh` exposes typed event sources; shell composition supplies adapters; Workspace owns only the GPUI bridges and feature reaction and never subscribes to a transport adapter directly.
 
