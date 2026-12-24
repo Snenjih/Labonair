@@ -362,6 +362,7 @@ pub(crate) fn bootstrap(
     crate::theme_loader::load_and_watch(&theme, cx);
     crate::path_install::init(cx);
     crate::agent_skill::init(cx);
+    labonair_render_diagnostics::init(cx);
 
     cx.observe(&background, |_, _, cx| cx.notify()).detach();
 
@@ -1061,6 +1062,10 @@ pub(crate) fn bootstrap(
     let key_sequence_hints =
         cx.new(|cx| labonair_keymap_ui::hints::KeySequenceHints::new(theme.clone(), window, cx));
 
+    let render_diagnostics = cx.new(|cx| {
+        labonair_render_diagnostics::RenderDiagnosticsOverlay::new(theme.clone(), window, cx)
+    });
+
     let modal_layer = cx.new(|_| ModalLayer::new());
     let titlebar = cx.new(|cx| Titlebar::new(theme.clone(), workspace.clone(), cx));
     let drag_latch = std::rc::Rc::default();
@@ -1168,6 +1173,7 @@ pub(crate) fn bootstrap(
             status_bar,
             notification_toasts,
             key_sequence_hints,
+            render_diagnostics,
             modal_layer,
             onboarding,
         },

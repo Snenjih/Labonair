@@ -351,6 +351,7 @@ impl Render for StatusBar {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let _span =
             tracing::trace_span!(target: "labonair::perf", "render", view = "status_bar").entered();
+        let probe = labonair_render_diagnostics::render_probe("status_bar", window, cx);
         self.ensure_built(window, cx);
 
         let (status_bar_bg, muted, border, floating) = {
@@ -401,5 +402,6 @@ impl Render for StatusBar {
                     .gap_1()
                     .children(right),
             )
+            .children(probe.flash_layer())
     }
 }

@@ -2194,6 +2194,20 @@ pub(crate) fn all_fields() -> Vec<AnyField> {
             "Even out pane sizes when a pane opens or closes. Dividers you moved stay in place."
         ),
         field!(
+            workspace.render_diagnostics_overlay,
+            "renderDiagnosticsOverlay",
+            Switch,
+            "Render diagnostics overlay",
+            "Show a table of how often and how long each view renders."
+        ),
+        field!(
+            workspace.render_diagnostics_flash,
+            "renderDiagnosticsFlash",
+            Switch,
+            "Repaint flash",
+            "Briefly tint every view that was invalidated and re-rendered."
+        ),
+        field!(
             workspace.show_key_sequence_hints,
             "showKeySequenceHints",
             Switch,

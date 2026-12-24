@@ -912,6 +912,7 @@ impl Focusable for TerminalView {
 
 impl Render for TerminalView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let probe = labonair_render_diagnostics::render_probe("terminal", window, cx);
         let store = self.theme.read(cx);
         let colors = TerminalColors::from_theme(store.theme());
         let base_font = store.terminal_font();
@@ -1455,6 +1456,7 @@ impl Render for TerminalView {
             .size_full()
             .children(bars)
             .child(div().flex_1().min_h_0().child(terminal))
+            .children(probe.flash_layer())
             .into_any_element()
     }
 }

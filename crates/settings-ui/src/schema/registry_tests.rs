@@ -65,6 +65,8 @@ fn workspace_switch_settings_are_exposed() {
         "workspace.focusFollowsMouse",
         "workspace.autobalanceSplits",
         "workspace.showKeySequenceHints",
+        "workspace.renderDiagnosticsOverlay",
+        "workspace.renderDiagnosticsFlash",
     ] {
         let field = fields
             .iter()

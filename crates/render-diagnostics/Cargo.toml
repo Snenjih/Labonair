@@ -1,0 +1,22 @@
+[package]
+name = "labonair-render-diagnostics"
+version.workspace = true
+edition = "2021"
+license = "GPL-3.0-or-later"
+
+[lib]
+name = "labonair_render_diagnostics"
+path = "src/render_diagnostics.rs"
+
+[dependencies]
+gpui = { workspace = true }
+labonair-settings = { path = "../settings" }
+labonair-theme = { path = "../theme" }
+labonair-ui-kit = { path = "../ui-kit" }
+
+[dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }
+uuid = { workspace = true }
+
+[lints]
+workspace = true

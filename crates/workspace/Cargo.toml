@@ -20,6 +20,7 @@ tracing = { workspace = true }
 dirs = { workspace = true }
 labonair-theme = { path = "../theme" }
 labonair-background-host = { path = "../background-host" }
+labonair-render-diagnostics = { path = "../render-diagnostics" }
 labonair-ui-kit = { path = "../ui-kit" }
 labonair-activity-ui = { path = "../activity-ui" }
 labonair-notifications = { path = "../notifications" }

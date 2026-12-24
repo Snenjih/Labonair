@@ -318,10 +318,26 @@ const TOGGLES: &[BoolToggle] = &[
             }
         },
     },
+    bool_toggle!(
+        "view::ToggleRenderDiagnosticsOverlay",
+        "Toggle: Render Diagnostics Overlay",
+        "View",
+        &[],
+        workspace.render_diagnostics_overlay,
+        false
+    ),
+    bool_toggle!(
+        "view::ToggleRenderDiagnosticsFlash",
+        "Toggle: Repaint Flash",
+        "View",
+        &[],
+        workspace.render_diagnostics_flash,
+        false
+    ),
 ];
 
 #[cfg(test)]
-const FORMER_TOGGLE_IDS: [CommandId; 27] = [
+const FORMER_TOGGLE_IDS: [CommandId; 29] = [
     CommandId::new("view::ToggleZenMode"),
     CommandId::new("view::ToggleZenModeStatusbar"),
     CommandId::new("view::ToggleDimInactivePanes"),
@@ -349,6 +365,8 @@ const FORMER_TOGGLE_IDS: [CommandId; 27] = [
     CommandId::new("terminal::ToggleCursorBlink"),
     CommandId::new("editor::ToggleVimMode"),
     CommandId::new("editor::ToggleHelixMode"),
+    CommandId::new("view::ToggleRenderDiagnosticsOverlay"),
+    CommandId::new("view::ToggleRenderDiagnosticsFlash"),
 ];
 
 /// Current value of a table-driven toggle (`None` for any other command), so

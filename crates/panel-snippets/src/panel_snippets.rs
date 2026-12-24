@@ -2177,6 +2177,7 @@ impl Render for SnippetsView {
         let _span =
             tracing::trace_span!(target: "labonair::perf", "render", view = "snippets_panel")
                 .entered();
+        let probe = labonair_render_diagnostics::render_probe("snippets_panel", window, cx);
         if !self.blink_focus_wired {
             self.blink_focus_wired = true;
             self._blink_focus_subs.push(cx.on_focus(
@@ -2291,6 +2292,7 @@ impl Render for SnippetsView {
             .children(host_picker)
             .children(self.render_snippet_menu(cx))
             .children(self.render_confirmation(window, cx))
+            .children(probe.flash_layer())
     }
 }
 

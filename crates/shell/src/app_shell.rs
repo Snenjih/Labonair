@@ -12,7 +12,8 @@
 //! * the same tab entity as the bottom tab strip when configured below the workspace;
 //! * the [`StatusBar`] entity — renders purely from the workspace's
 //!   [`StatusItemRegistry`](labonair_panel::StatusItemRegistry);
-//! * the notification owner's transient toast overlay and the modal layer.
+//! * the notification owner's transient toast overlay, the render-diagnostics
+//!   table and the modal layer.
 //!
 //! Feature logic does not live in `render`: there are no `drain_pending_*`
 //! calls, no `build_palette_data`. The wiring
@@ -80,6 +81,8 @@ pub struct AppShell {
     pub(crate) notification_toasts: Entity<labonair_notifications::NotificationToastOverlay>,
     /// Keymap-owned chord continuation overlay.
     pub(crate) key_sequence_hints: Entity<labonair_keymap_ui::hints::KeySequenceHints>,
+    /// Render-diagnostics owner's per-view table.
+    pub(crate) render_diagnostics: Entity<labonair_render_diagnostics::RenderDiagnosticsOverlay>,
     /// The app's single modal-overlay slot.
     pub(crate) modal_layer: Entity<ModalLayer>,
     /// First-run onboarding: its step registry and progress file.
@@ -101,6 +104,7 @@ pub(crate) struct ShellParts {
     pub(crate) status_bar: Entity<StatusBar>,
     pub(crate) notification_toasts: Entity<labonair_notifications::NotificationToastOverlay>,
     pub(crate) key_sequence_hints: Entity<labonair_keymap_ui::hints::KeySequenceHints>,
+    pub(crate) render_diagnostics: Entity<labonair_render_diagnostics::RenderDiagnosticsOverlay>,
     pub(crate) modal_layer: Entity<ModalLayer>,
     pub(crate) onboarding: crate::onboarding::Onboarding,
 }
@@ -165,6 +169,7 @@ impl AppShell {
             status_bar,
             notification_toasts,
             key_sequence_hints,
+            render_diagnostics,
             modal_layer,
             onboarding,
         } = parts;
@@ -177,6 +182,7 @@ impl AppShell {
             status_bar,
             notification_toasts,
             key_sequence_hints,
+            render_diagnostics,
             modal_layer,
             onboarding,
             background_sessions: Vec::new(),
@@ -216,6 +222,7 @@ impl Render for AppShell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let _span =
             tracing::trace_span!(target: "labonair::perf", "render", view = "shell").entered();
+        let _probe = labonair_render_diagnostics::render_probe("shell", window, cx);
         self.maybe_persist_geometry(window, cx);
         // Mirror the async-driven updater dialog into the modal layer (it flips
         // its flag outside a user action, so `render` is the one place with a
@@ -271,6 +278,7 @@ impl Render for AppShell {
             .when(show_statusbar, |d| d.child(self.status_bar.clone()))
             .child(self.notification_toasts.clone())
             .child(self.key_sequence_hints.clone())
+            .child(self.render_diagnostics.clone())
             .child(self.modal_layer.clone())
     }
 }

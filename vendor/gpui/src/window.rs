@@ -1364,6 +1364,13 @@ impl Window {
         self.handle
     }
 
+    /// Whether `view` was invalidated (by `notify` on it or a descendant) since
+    /// the last frame. A view without a cached style re-renders on every frame
+    /// regardless; this tells the invalidated renders from the incidental ones.
+    pub fn is_view_dirty(&self, view: EntityId) -> bool {
+        self.dirty_views.contains(&view)
+    }
+
     /// Mark the window as dirty, scheduling it to be redrawn on the next frame.
     pub fn refresh(&mut self) {
         if self.invalidator.not_drawing() {

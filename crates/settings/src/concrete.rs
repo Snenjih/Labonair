@@ -1238,6 +1238,16 @@ impl WorkspaceSettings {
         self.0.show_key_sequence_hints.unwrap_or_default()
     }
 
+    /// Show the per-view render table over the window.
+    pub fn render_diagnostics_overlay(&self) -> bool {
+        self.0.render_diagnostics_overlay.unwrap_or_default()
+    }
+
+    /// Flash every view that was invalidated and re-rendered.
+    pub fn render_diagnostics_flash(&self) -> bool {
+        self.0.render_diagnostics_flash.unwrap_or_default()
+    }
+
     /// Equalise pane sizes when a pane opens or closes.
     pub fn autobalance_splits(&self) -> bool {
         self.0.autobalance_splits.unwrap_or_default()

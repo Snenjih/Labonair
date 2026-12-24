@@ -156,6 +156,12 @@ pub struct WorkspaceContent {
     /// terminal or SSH shell is still running; quitting again within a few
     /// seconds proceeds.
     pub confirm_quit_with_active_sessions: Option<bool>,
+
+    // ── Render diagnostics ─────────────────────────────────────────────
+    /// Show the per-view render table over the window.
+    pub render_diagnostics_overlay: Option<bool>,
+    /// Flash every view that was invalidated and re-rendered.
+    pub render_diagnostics_flash: Option<bool>,
 }
 
 impl WorkspaceContent {
@@ -220,6 +226,8 @@ impl WorkspaceContent {
             autobalance_splits: Some(false),
             show_key_sequence_hints: Some(true),
             confirm_quit_with_active_sessions: Some(true),
+            render_diagnostics_overlay: Some(false),
+            render_diagnostics_flash: Some(false),
         }
     }
 }

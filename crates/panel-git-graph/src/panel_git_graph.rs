@@ -1571,10 +1571,11 @@ impl GitGraphView {
 }
 
 impl Render for GitGraphView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let _span =
             tracing::trace_span!(target: "labonair::perf", "render", view = "git_graph_panel")
                 .entered();
+        let probe = labonair_render_diagnostics::render_probe("git_graph_panel", window, cx);
         let c = self.colors(cx);
         div()
             .track_focus(&self.focus)
@@ -1599,6 +1600,7 @@ impl Render for GitGraphView {
             )
             .children(self.render_commit_menu(c, cx))
             .children(self.render_branch_prompt(c, cx))
+            .children(probe.flash_layer())
     }
 }
 

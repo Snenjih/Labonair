@@ -5619,6 +5619,7 @@ impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let _span =
             tracing::trace_span!(target: "labonair::perf", "render", view = "workspace").entered();
+        let probe = labonair_render_diagnostics::render_probe("workspace", window, cx);
         self.apply_pending_shared_state(window, cx);
         self.drain_editor_git_actions(cx);
         // keep `labonair-settings`'s active project root in sync
@@ -5802,6 +5803,7 @@ impl Render for Workspace {
             .children(space_picker)
             .children(space_actions_menu)
             .children(trust_prompt)
+            .children(probe.flash_layer())
     }
 }
 

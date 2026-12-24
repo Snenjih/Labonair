@@ -455,6 +455,10 @@ const GENERAL_GROUPS: &[Group] = &[
         ],
     ),
     ("Updates", paths!("general": "checkForUpdates")),
+    (
+        "Developer",
+        paths!("workspace": "renderDiagnosticsOverlay", "renderDiagnosticsFlash"),
+    ),
 ];
 
 const GENERAL_AGENT_INTEGRATIONS: &[Group] = &[
