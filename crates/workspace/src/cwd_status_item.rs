@@ -333,7 +333,7 @@ impl StatusItem for CwdStatusItem {
 }
 
 pub(crate) fn dispatch_cd(path: &str, cx: &mut App) {
-    let command = format!("cd {}\n", crate::shell_quote(path));
+    let command = format!("cd {}\n", labonair_util::shell::quote(path));
     labonair_commands::dispatch_user(
         cx,
         crate::command_ids::PANE_SEND_TEXT,

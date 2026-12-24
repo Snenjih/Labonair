@@ -245,7 +245,7 @@ pub(crate) fn register_commands(
     commands.register(
         labonair_git::command_provider::focus_source_control_descriptor(),
         workspace_handler(workspace, |workspace, _, cx| {
-            workspace.open_panel("source-control", cx);
+            workspace.docks.open_panel("source-control", cx);
             Ok(Value::Null)
         }),
     )
@@ -273,7 +273,7 @@ impl Workspace {
     /// Create a Space. With shared storage the server names it, so the answer
     /// waits until the new Space is open.
     fn new_space_command(&mut self, cx: &mut Context<Self>) -> Created {
-        let shared = self.shared_ready;
+        let shared = self.shared.phase.is_ready();
         let space = self.create_space_standalone(cx);
         if !shared {
             return Created::Ready(self.space_result(space, cx));
@@ -289,7 +289,7 @@ impl Workspace {
             })
             .ok();
         });
-        self.shared_sync.created_spaces.push(AwaitedSpace {
+        self.shared.sync.created_spaces.push(AwaitedSpace {
             local: space,
             reply,
             _timeout: timeout,
@@ -299,7 +299,7 @@ impl Workspace {
 
     /// Answer the command that created `space`, now that it is open.
     pub(crate) fn resolve_created_space(&mut self, space: SpaceId, cx: &mut Context<Self>) {
-        let waiting = &mut self.shared_sync.created_spaces;
+        let waiting = &mut self.shared.sync.created_spaces;
         if let Some(index) = waiting.iter().position(|awaited| awaited.local == space) {
             let awaited = waiting.remove(index);
             let _ = awaited.reply.send(Ok(self.space_result(space, cx)));
@@ -308,15 +308,15 @@ impl Workspace {
 
     /// End the wait for `space` with `error`.
     pub(crate) fn fail_created_space(&mut self, space: SpaceId, error: CommandError) {
-        let waiting = &mut self.shared_sync.created_spaces;
+        let waiting = &mut self.shared.sync.created_spaces;
         if let Some(index) = waiting.iter().position(|awaited| awaited.local == space) {
             let _ = waiting.remove(index).reply.send(Err(error));
         }
     }
 
     /// The Space with this public id; only Spaces with public ids can be named.
-    pub(crate) fn space_with_public_id(&self, id: &str, cx: &App) -> Result<SpaceId, CommandError> {
-        if !self.shared_ready {
+    fn space_with_public_id(&self, id: &str, cx: &App) -> Result<SpaceId, CommandError> {
+        if !self.shared.phase.is_ready() {
             return Err(CommandError::unavailable(
                 "Spaces have no public ids while shared storage is unavailable",
             ));
@@ -443,7 +443,7 @@ mod tests {
         });
         assert_eq!(result, json!({"space": active.1}));
         assert_eq!(
-            fixture.workspace.read_with(cx, |ws, _| ws.space_rename),
+            fixture.workspace.read_with(cx, |ws, _| ws.spaces_ui.rename),
             Some(active.0)
         );
     }

@@ -71,11 +71,11 @@ impl Workspace {
             .into_iter()
             .map(|notification| notification.id)
             .collect();
-        self.agent_notification_targets
-            .retain(|id, _| retained.contains(id));
+        self.agent_attention
+            .retain_notifications(|id| retained.contains(&id));
         if let Some(notification_id) = notification_id {
-            self.agent_notification_targets
-                .insert(notification_id, pane_id);
+            self.agent_attention
+                .remember_target(notification_id, pane_id);
         }
     }
 }

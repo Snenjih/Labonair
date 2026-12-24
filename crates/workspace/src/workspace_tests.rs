@@ -101,14 +101,14 @@ fn selecting_for_compare_without_an_editor_clears_the_previous_selection(cx: &mu
     let (fixture, cx) = Fixture::new(cx);
     install(&fixture, cx, &[], &[]);
     let error = fixture.workspace.update(cx, |workspace, cx| {
-        workspace.diff_compare_mark = Some("previous.rs".to_string());
+        workspace.project_diff.compare_mark = Some("previous.rs".to_string());
         workspace
             .select_for_diff_compare(cx)
             .expect_err("no editor file is active")
     });
     assert_eq!(error.code, CommandErrorCode::NoTarget);
     fixture.workspace.read_with(cx, |workspace, _| {
-        assert!(workspace.diff_compare_mark.is_none())
+        assert!(workspace.project_diff.compare_mark.is_none())
     });
 }
 
@@ -116,8 +116,8 @@ fn assert_no_pane_state(ws: &Workspace, cx: &gpui::App) {
     assert!(ws.remote_edits.read(cx).is_empty(), "remote_edits");
     assert_eq!(ws.panes.records().count(), 0, "pane records");
     assert!(ws.layouts.is_empty(), "layouts");
-    assert!(ws.pane_sync.is_empty(), "pane_sync");
-    assert!(ws.pane_motion.is_empty(), "pane_motion");
+    assert!(ws.shared.panes.is_empty(), "pane_sync");
+    assert!(ws.pane_ui.motion.is_empty(), "pane_motion");
     assert!(ws.editors.is_empty(), "editors");
 }
 
@@ -194,8 +194,8 @@ fn dock_layout_saves_the_last_change_and_flushes_on_quit(cx: &mut TestAppContext
     let saved = || crate::layout::load_from(&path).map(|s| s.primary_position());
     let change = |cx: &mut gpui::VisualTestContext, position| {
         fixture.workspace.update(cx, |ws, cx| {
-            ws.primary_dock_position = position;
-            ws.persist_docks(cx);
+            ws.docks.set_primary(position);
+            ws.docks.persist(cx);
         });
     };
 
@@ -361,6 +361,24 @@ fn saving_again_retries_a_failed_upload(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_pending_restore_waits_while_the_live_session_fetch_is_running(cx: &mut TestAppContext) {
+    let (fixture, cx) = Fixture::new(cx);
+    fixture.workspace.update_in(cx, |ws, window, cx| {
+        ws.shared.sync.pending_apply = true;
+        ws.shared.restore_alive = crate::shared_state::RestoreAlive::Fetching;
+        ws.apply_pending_shared_state(window, cx);
+        assert!(
+            ws.shared.sync.pending_apply,
+            "the pass must wait for the fetch"
+        );
+        assert!(matches!(
+            ws.shared.restore_alive,
+            crate::shared_state::RestoreAlive::Fetching
+        ));
+    });
+}
+
+#[gpui::test]
 fn a_stalled_host_does_not_block_restoring_or_restarting(cx: &mut TestAppContext) {
     let (mut fixture, cx) = Fixture::new(cx);
     let tab = open_terminal(&fixture, cx);
@@ -398,13 +416,16 @@ fn a_stalled_host_does_not_block_restoring_or_restarting(cx: &mut TestAppContext
             host_session_id: Some(1),
             host_kind: HostKind::Detached,
         };
-        ws.restore_alive_ssh = vec![HostedSshSession {
-            wire_id: 1,
-            ssh_id: "tag".into(),
-            host_id: "host".into(),
-            connected: true,
-            pane_tag: Some("tag".into()),
-        }];
+        ws.shared.restore_alive = crate::shared_state::RestoreAlive::fetched(
+            Vec::new(),
+            vec![HostedSshSession {
+                wire_id: 1,
+                ssh_id: "tag".into(),
+                host_id: "host".into(),
+                connected: true,
+                pane_tag: Some("tag".into()),
+            }],
+        );
         assert!(ws.restore_hosted_ssh_pane(tab, pane, "host", &stored, window, cx));
         ws.open_adopted_tab(&background, window, cx, None);
         let local = PaneSessionSnapshot {
@@ -416,11 +437,14 @@ fn a_stalled_host_does_not_block_restoring_or_restarting(cx: &mut TestAppContext
             host_session_id: Some(2),
             host_kind: HostKind::Detached,
         };
-        ws.restore_alive = Some(vec![BackgroundSession {
-            id: 2,
-            pane_tag: Some("local-tag".into()),
-            ..background.clone()
-        }]);
+        ws.shared.restore_alive = crate::shared_state::RestoreAlive::fetched(
+            vec![BackgroundSession {
+                id: 2,
+                pane_tag: Some("local-tag".into()),
+                ..background.clone()
+            }],
+            Vec::new(),
+        );
         let mut gate = crate::resume::AutoRunGate::default();
         assert!(ws.restore_hosted_pane(tab, pane, &local, &mut gate, window, cx));
         ws.start_host_new_shell(Some(pane), window, cx);
@@ -480,7 +504,7 @@ fn a_remote_edit_stays_unsaved_until_the_server_accepts_it(cx: &mut TestAppConte
             fixture.workspace.update_in(cx, |ws, window, cx| {
                 ws.request_close(slot, window, cx);
                 assert_eq!(
-                    ws.close_prompt(),
+                    ws.closing.prompt(),
                     Some(crate::close_commands::CloseTarget::Tab(slot))
                 );
                 ws.cancel_pending_close(window, cx);
@@ -586,409 +610,6 @@ fn quitting_asks_before_discarding_unsent_remote_edits(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
-fn forwards_open_editor_dispatches_a_saved_forward(cx: &mut TestAppContext) {
-    use labonair_ssh::ForwardKind;
-
-    let saved = labonair_forwards::SavedForward {
-        id: "forward-1".into(),
-        kind: ForwardKind::Local,
-        name: Some("Database".into()),
-        listen_host: "127.0.0.1".into(),
-        listen_port: 8080,
-        target_host: "database.internal".into(),
-        target_port: 5432,
-        auto_start: false,
-    };
-    let saved_for_view = saved.clone();
-    let mut host_view = labonair_hosts_host::HostView::disconnected();
-    host_view.host_ids = std::rc::Rc::new(|_| vec!["host-1".into()]);
-    host_view.saved_forwards = std::rc::Rc::new(move |host_id, _| {
-        if host_id == "host-1" {
-            vec![saved_for_view.clone()]
-        } else {
-            Vec::new()
-        }
-    });
-    let (fixture, cx) = Fixture::new_with_host_view(cx, host_view);
-    install(&fixture, cx, &["host-1"], &[]);
-    let editor = std::rc::Rc::new(std::cell::RefCell::new(None));
-    let editor_event = editor.clone();
-    cx.update(|_, cx| {
-        cx.subscribe(&fixture.workspace, move |_, event: &WorkspaceEvent, _| {
-            if matches!(event, WorkspaceEvent::OpenForwardEditor { .. }) {
-                *editor_event.borrow_mut() = Some(event.clone());
-            }
-        })
-        .detach();
-    });
-
-    let result = run(
-        cx,
-        labonair_forwards::palette::OPEN_EDITOR_COMMAND,
-        serde_json::json!({"host": "host-1", "forward": "forward-1"}),
-        Actor::User,
-        CommandTarget::default(),
-    );
-
-    assert!(result.is_ok(), "{result:?}");
-    assert_eq!(
-        *editor.borrow(),
-        Some(WorkspaceEvent::OpenForwardEditor {
-            host_id: Some("host-1".into()),
-            quick: None,
-            edit: Some(saved),
-        })
-    );
-}
-
-#[gpui::test]
-fn forwards_open_editor_on_a_blocked_host_is_denied_for_automation(cx: &mut TestAppContext) {
-    let (fixture, cx) = Fixture::new(cx);
-    install(&fixture, cx, &[], &["blocked"]);
-
-    let error = run(
-        cx,
-        labonair_forwards::palette::OPEN_EDITOR_COMMAND,
-        serde_json::json!({"host": "blocked"}),
-        Actor::Automation,
-        CommandTarget::default(),
-    )
-    .unwrap_err();
-
-    assert_eq!(error.code, CommandErrorCode::Denied);
-}
-
-#[gpui::test]
-fn a_user_started_forward_asking_for_input_opens_its_prompt(cx: &mut TestAppContext) {
-    use labonair_ssh::*;
-    let saved = labonair_forwards::SavedForward {
-        id: "mine".into(),
-        kind: ForwardKind::Local,
-        name: None,
-        listen_host: "127.0.0.1".into(),
-        listen_port: 1,
-        target_host: "t".into(),
-        target_port: 2,
-        auto_start: false,
-    };
-    let mut host_view = labonair_hosts_host::HostView::disconnected();
-    host_view.host_ids = std::rc::Rc::new(|_| vec!["host".into()]);
-    host_view.saved_forwards = std::rc::Rc::new(move |host_id, _| {
-        if host_id == "host" {
-            vec![saved.clone()]
-        } else {
-            Vec::new()
-        }
-    });
-    let (fixture, cx) = Fixture::new_with_host_view(cx, host_view);
-    install(&fixture, cx, &["host"], &[]);
-    let prompts = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
-    let seen = prompts.clone();
-    cx.update(|_, cx| {
-        cx.subscribe(&fixture.workspace, move |_, event: &WorkspaceEvent, _| {
-            if let WorkspaceEvent::OpenForwardPrompt(id) = event {
-                seen.borrow_mut().push(id.clone());
-            }
-        })
-        .detach();
-    });
-    let forward = |id: &str, state| ForwardInfo {
-        spec: ForwardSpec {
-            id: ForwardId(id.into()),
-            host_id: "host".into(),
-            kind: ForwardKind::Local,
-            name: None,
-            listen_host: "127.0.0.1".into(),
-            listen_port: 1,
-            target_host: "t".into(),
-            target_port: 2,
-        },
-        state,
-        lifetime: ForwardLifetime::Pinned,
-        origin: ForwardOrigin::App,
-        bound_port: None,
-        connections: 0,
-        bytes_in: 0,
-        bytes_out: 0,
-        saved: false,
-    };
-    let asking = ForwardState::AwaitingInput(PendingPrompt {
-        request_id: PromptRequestId::new("r"),
-        hop: None,
-        kind: PromptKind::Password,
-    });
-    let result = run(
-        cx,
-        labonair_forwards::command_ids::START,
-        serde_json::json!({"host": "host", "forward": "mine"}),
-        Actor::User,
-        CommandTarget::default(),
-    );
-    assert_eq!(result.unwrap(), serde_json::json!({"forward": "mine"}));
-    let list = vec![
-        forward("mine", asking.clone()),
-        forward("other", asking.clone()),
-    ];
-    fixture.services.set_forwards(list.clone());
-    fixture.wait(cx, "the prompt", |_, _| !prompts.borrow().is_empty());
-    fixture.services.set_forwards(list);
-    for _ in 0..10 {
-        cx.run_until_parked();
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    assert_eq!(*prompts.borrow(), [ForwardId("mine".into())]);
-}
-
-#[gpui::test]
-fn forwards_start_on_a_blocked_host_is_denied_for_automation(cx: &mut TestAppContext) {
-    let (fixture, cx) = Fixture::new(cx);
-    install(&fixture, cx, &[], &["blocked"]);
-
-    let error = run(
-        cx,
-        labonair_forwards::command_ids::START,
-        serde_json::json!({"host": "blocked", "forward": "forward"}),
-        Actor::Automation,
-        CommandTarget::default(),
-    )
-    .unwrap_err();
-
-    assert_eq!(error.code, CommandErrorCode::Denied);
-}
-
-#[gpui::test]
-fn forwards_new_on_a_blocked_host_is_denied_for_automation(cx: &mut TestAppContext) {
-    let (fixture, cx) = Fixture::new(cx);
-    install(&fixture, cx, &[], &["blocked"]);
-
-    let error = run(
-        cx,
-        labonair_forwards::command_ids::NEW,
-        serde_json::json!({"host": "blocked", "quick": "-L 8080:localhost:80"}),
-        Actor::Automation,
-        CommandTarget::default(),
-    )
-    .unwrap_err();
-
-    assert_eq!(error.code, CommandErrorCode::Denied);
-}
-
-#[gpui::test]
-fn forwards_new_with_a_quick_spec_opens_the_editor_for_a_user(cx: &mut TestAppContext) {
-    let mut host_view = labonair_hosts_host::HostView::disconnected();
-    host_view.host_ids = std::rc::Rc::new(|_| vec!["host".into()]);
-    let (fixture, cx) = Fixture::new_with_host_view(cx, host_view);
-    install(&fixture, cx, &["host"], &[]);
-    let opened = std::rc::Rc::new(std::cell::RefCell::new(None));
-    let seen = opened.clone();
-    cx.update(|_, cx| {
-        cx.subscribe(&fixture.workspace, move |_, event: &WorkspaceEvent, _| {
-            if matches!(event, WorkspaceEvent::OpenForwardEditor { .. }) {
-                *seen.borrow_mut() = Some(event.clone());
-            }
-        })
-        .detach();
-    });
-    let quick = labonair_forwards::parse_quick("-L 8080:localhost:80").unwrap();
-
-    let result = run(
-        cx,
-        labonair_forwards::command_ids::NEW,
-        serde_json::json!({"host": "host", "quick": "-L 8080:localhost:80"}),
-        Actor::User,
-        CommandTarget::default(),
-    );
-
-    assert_eq!(result.unwrap(), serde_json::Value::Null);
-    assert_eq!(
-        *opened.borrow(),
-        Some(WorkspaceEvent::OpenForwardEditor {
-            host_id: Some("host".into()),
-            quick: Some(quick),
-            edit: None,
-        })
-    );
-}
-
-#[gpui::test]
-fn forwards_new_public_bind_requires_confirmation_for_automation(cx: &mut TestAppContext) {
-    let mut host_view = labonair_hosts_host::HostView::disconnected();
-    host_view.host_ids = std::rc::Rc::new(|_| vec!["host".into()]);
-    let (fixture, cx) = Fixture::new_with_host_view(cx, host_view);
-    install(&fixture, cx, &["host"], &[]);
-
-    let args = serde_json::json!({"host": "host", "quick": "-L 0.0.0.0:8080:localhost:80"});
-    let error = run(
-        cx,
-        labonair_forwards::command_ids::NEW,
-        args.clone(),
-        Actor::Automation,
-        CommandTarget::default(),
-    )
-    .unwrap_err();
-
-    assert_eq!(error.code, CommandErrorCode::ConfirmationRequired);
-    let mut forced_args = args;
-    forced_args["force"] = serde_json::Value::Bool(true);
-    let result = run(
-        cx,
-        labonair_forwards::command_ids::NEW,
-        forced_args,
-        Actor::Automation,
-        CommandTarget::default(),
-    );
-    assert!(result.unwrap()["forward"].is_string());
-}
-
-#[gpui::test]
-fn connections_open_ssh_via_with_a_blocked_hop_is_denied_for_automation(cx: &mut TestAppContext) {
-    let (fixture, cx) = Fixture::new(cx);
-    install(&fixture, cx, &["target"], &["hop"]);
-
-    let error = run(
-        cx,
-        labonair_forwards::command_ids::OPEN_SSH_VIA,
-        serde_json::json!({"host": "target", "route": ["hop"]}),
-        Actor::Automation,
-        CommandTarget::default(),
-    )
-    .unwrap_err();
-
-    assert_eq!(error.code, CommandErrorCode::Denied);
-}
-
-#[gpui::test]
-fn connections_edit_jump_route_on_a_blocked_host_is_denied_for_automation(cx: &mut TestAppContext) {
-    let (fixture, cx) = Fixture::new(cx);
-    install(&fixture, cx, &[], &["blocked"]);
-
-    let error = run(
-        cx,
-        labonair_forwards::command_ids::EDIT_JUMP_ROUTE,
-        serde_json::json!({"host": "blocked"}),
-        Actor::Automation,
-        CommandTarget::default(),
-    )
-    .unwrap_err();
-
-    assert_eq!(error.code, CommandErrorCode::Denied);
-}
-
-fn saved_forward_for_test(id: &str) -> labonair_forwards::SavedForward {
-    labonair_forwards::SavedForward {
-        id: id.into(),
-        kind: labonair_ssh::ForwardKind::Local,
-        name: None,
-        listen_host: "127.0.0.1".into(),
-        listen_port: 8080,
-        target_host: "localhost".into(),
-        target_port: 80,
-        auto_start: false,
-    }
-}
-
-fn host_view_with_saved_forwards(
-    forwards: Vec<labonair_forwards::SavedForward>,
-) -> labonair_hosts_host::HostView {
-    let mut host_view = labonair_hosts_host::HostView::disconnected();
-    host_view.host_ids = std::rc::Rc::new(|_| vec!["host".into()]);
-    host_view.saved_forwards = std::rc::Rc::new(move |host_id, _| {
-        if host_id == "host" {
-            forwards.clone()
-        } else {
-            Vec::new()
-        }
-    });
-    host_view
-}
-
-#[gpui::test]
-fn forwards_start_on_a_free_host_returns_the_forward_id(cx: &mut TestAppContext) {
-    let host_view = host_view_with_saved_forwards(vec![saved_forward_for_test("forward-1")]);
-    let (fixture, cx) = Fixture::new_with_host_view(cx, host_view);
-    install(&fixture, cx, &["host"], &[]);
-
-    let result = run(
-        cx,
-        labonair_forwards::command_ids::START,
-        serde_json::json!({"host": "host", "forward": "forward-1"}),
-        Actor::User,
-        CommandTarget::default(),
-    );
-
-    assert_eq!(result.unwrap(), serde_json::json!({"forward": "forward-1"}));
-}
-
-#[gpui::test]
-fn forwards_stop_of_an_unknown_forward_is_no_target(cx: &mut TestAppContext) {
-    let (fixture, cx) = Fixture::new(cx);
-    install(&fixture, cx, &[], &[]);
-
-    let error = run(
-        cx,
-        labonair_forwards::command_ids::STOP,
-        serde_json::json!({"forward": "missing"}),
-        Actor::User,
-        CommandTarget::default(),
-    )
-    .unwrap_err();
-
-    assert_eq!(error.code, CommandErrorCode::NoTarget);
-}
-
-#[gpui::test]
-fn forwards_delete_requires_confirmation_for_automation(cx: &mut TestAppContext) {
-    let host_view = host_view_with_saved_forwards(vec![saved_forward_for_test("forward")]);
-    let (fixture, cx) = Fixture::new_with_host_view(cx, host_view);
-    install(&fixture, cx, &["host"], &[]);
-
-    let error = run(
-        cx,
-        labonair_forwards::command_ids::DELETE,
-        serde_json::json!({"host": "host", "forward": "forward"}),
-        Actor::Automation,
-        CommandTarget::default(),
-    )
-    .unwrap_err();
-
-    assert_eq!(error.code, CommandErrorCode::ConfirmationRequired);
-}
-
-#[gpui::test]
-fn forwards_delete_of_an_unknown_forward_is_no_target_before_confirmation(cx: &mut TestAppContext) {
-    let host_view = host_view_with_saved_forwards(Vec::new());
-    let (fixture, cx) = Fixture::new_with_host_view(cx, host_view);
-    install(&fixture, cx, &["host"], &[]);
-
-    let error = run(
-        cx,
-        labonair_forwards::command_ids::DELETE,
-        serde_json::json!({"host": "host", "forward": "missing"}),
-        Actor::Automation,
-        CommandTarget::default(),
-    )
-    .unwrap_err();
-
-    assert_eq!(error.code, CommandErrorCode::NoTarget);
-}
-
-#[gpui::test]
-fn forwards_stop_all_is_a_registered_command(cx: &mut TestAppContext) {
-    let (fixture, cx) = Fixture::new(cx);
-    install(&fixture, cx, &[], &[]);
-
-    let result = run(
-        cx,
-        labonair_forwards::command_ids::STOP_ALL,
-        serde_json::Value::Null,
-        Actor::User,
-        CommandTarget::default(),
-    );
-
-    assert_eq!(result.unwrap(), serde_json::Value::Null);
-}
-
-#[gpui::test]
 fn retiring_an_ssh_tab_that_is_not_closed_keeps_its_connection(cx: &mut TestAppContext) {
     let (fixture, cx) = Fixture::new(cx);
     fixture.workspace.update_in(cx, |ws, window, cx| {
@@ -1038,7 +659,8 @@ fn ssh_prompts_answer_cancel_and_leave_with_their_pane(cx: &mut TestAppContext) 
             is_held: false,
         };
         fixture.workspace.update_in(cx, |ws, window, cx| {
-            ws.ssh_connect
+            ws.ssh_ui
+                .connect
                 .update(cx, |c, cx| c.on_prompt_key(&event, window, cx))
         });
     };
@@ -1086,7 +708,7 @@ fn ssh_prompts_answer_cancel_and_leave_with_their_pane(cx: &mut TestAppContext) 
     fixture.wait(cx, "the tab to close", |ws, cx| ws.tabs.read(cx).is_empty());
     assert_eq!(state(cx), None);
     fixture.workspace.read_with(cx, |ws, cx| {
-        assert!(!ws.ssh_connect.read(cx).has_prompt());
+        assert!(!ws.ssh_ui.connect.read(cx).has_prompt());
         assert_no_pane_state(ws, cx);
     });
 }
@@ -1199,286 +821,6 @@ fn inline_name_fields_commit_on_enter_and_drop_on_escape(cx: &mut TestAppContext
     fixture.workspace.read_with(cx, |ws, cx| {
         assert_eq!(ws.spaces.read(cx).get(space).unwrap().name, "ops");
         assert_eq!(ws.tabs.read(cx).get(tab).unwrap().label(), "build");
-    });
-}
-
-fn lsp_fixture_binary() -> String {
-    let built = std::process::Command::new(env!("CARGO"))
-        .args(["build", "-p", "labonair-editor", "--bin"])
-        .arg("labonair-editor-lsp-fixture")
-        .status()
-        .unwrap();
-    assert!(built.success());
-    let test = std::env::current_exe().unwrap();
-    let profile = test.parent().unwrap().parent().unwrap();
-    let binary = profile.join("labonair-editor-lsp-fixture");
-    binary.to_str().unwrap().to_string()
-}
-
-fn open_with_fake_server(
-    fixture: &Fixture,
-    cx: &mut gpui::VisualTestContext,
-    args: &[&str],
-) -> gpui::Entity<labonair_editor_ui::EditorView> {
-    let spec = labonair_editor::ServerSpec {
-        program: lsp_fixture_binary(),
-        args: args.iter().map(ToString::to_string).collect(),
-        env: Vec::new(),
-        languages: vec![labonair_editor::Language::Rust],
-        root_markers: vec!["Cargo.toml"],
-        initialization_options: Default::default(),
-        requires_trust: false,
-    };
-    let file = fixture.dirs.data.join("with space.rs");
-    std::fs::write(&file, "fn main() {}\n").unwrap();
-    fixture.workspace.update_in(cx, |ws, window, cx| {
-        ws.language_servers = labonair_editor::LanguageServers::new(
-            ws.tokio.clone(),
-            vec![spec],
-            None,
-            ws_trust_file(&fixture.dirs),
-        );
-        ws.open_file(file.to_str().unwrap().to_string(), false, window, cx);
-    });
-    fixture
-        .workspace
-        .read_with(cx, |ws, _| ws.editors.values().next().unwrap().clone())
-}
-
-#[gpui::test]
-fn an_opened_file_is_served_by_a_language_server_until_its_tab_closes(cx: &mut TestAppContext) {
-    cx.executor().allow_parking();
-    let (fixture, cx) = Fixture::new(cx);
-    let marker = format!("lsp-lifecycle-{}", std::process::id());
-    let editor = open_with_fake_server(&fixture, cx, &[&marker]);
-    fixture.wait(cx, "diagnostics from the server", |_, cx| {
-        editor
-            .read(cx)
-            .diagnostics()
-            .iter()
-            .any(|item| item.message == "fixture diagnostic")
-    });
-    assert!(server_is_running(&marker));
-    drop(editor);
-    fixture
-        .workspace
-        .update_in(cx, |ws, window, cx| ws.close_active(window, cx));
-    fixture.wait(cx, "the tab to close", |ws, _| ws.editors.is_empty());
-    fixture.wait(cx, "the server to stop", |_, _| !server_is_running(&marker));
-}
-
-fn server_is_running(marker: &str) -> bool {
-    std::process::Command::new("pgrep")
-        .args(["-f", marker])
-        .output()
-        .unwrap()
-        .status
-        .success()
-}
-
-#[gpui::test]
-fn diagnostics_are_pulled_again_when_the_server_asks(cx: &mut TestAppContext) {
-    cx.executor().allow_parking();
-    let (fixture, cx) = Fixture::new(cx);
-    let editor = open_with_fake_server(&fixture, cx, &["pull-diagnostics", "refresh-diagnostics"]);
-    fixture.wait(cx, "the refreshed diagnostics", |_, cx| {
-        editor
-            .read(cx)
-            .diagnostics()
-            .iter()
-            .any(|item| item.message == "pull fixture diagnostic")
-    });
-}
-
-#[gpui::test]
-fn a_crashing_language_server_is_reported_once_and_not_restarted(cx: &mut TestAppContext) {
-    cx.executor().allow_parking();
-    let (fixture, cx) = Fixture::new(cx);
-    let editor = open_with_fake_server(&fixture, cx, &["crash-after-open"]);
-    let reports = |cx: &gpui::App| {
-        labonair_notifications::notification_center(cx)
-            .read(cx)
-            .snapshots()
-            .iter()
-            .filter(|item| item.title.as_ref() == "Language server unavailable")
-            .count()
-    };
-    fixture.wait(cx, "the crash report", |_, cx| reports(cx) == 1);
-    editor.read_with(cx, |editor, _| {
-        assert_eq!(
-            editor.language_service_snapshot().status,
-            labonair_editor::LanguageServiceRuntimeStatus::Crashed
-        );
-    });
-}
-
-fn ws_trust_file(dirs: &crate::WorkspaceDirs) -> std::path::PathBuf {
-    dirs.data.join("trusted_projects.json")
-}
-
-/// A TypeScript project and a Workspace served by a fake server that needs
-/// trust, as after an app start.
-fn trust_project(
-    fixture: &Fixture,
-    cx: &mut gpui::VisualTestContext,
-    marker: &str,
-) -> std::path::PathBuf {
-    cx.update(|_, cx| {
-        let user = fixture.dirs.config.join("settings.json");
-        cx.set_global(labonair_settings::SettingsStore::new(user));
-    });
-    let project = fixture.root.join("project");
-    std::fs::create_dir_all(&project).unwrap();
-    std::fs::write(project.join("main.ts"), "let a = 1;\n").unwrap();
-    let spec = labonair_editor::ServerSpec {
-        program: lsp_fixture_binary(),
-        args: vec![marker.to_string()],
-        env: Vec::new(),
-        languages: vec![labonair_editor::Language::TypeScript],
-        root_markers: vec!["package.json"],
-        initialization_options: Default::default(),
-        requires_trust: true,
-    };
-    let trust = ws_trust_file(&fixture.dirs);
-    fixture.workspace.update(cx, |ws, _| {
-        ws.language_servers =
-            labonair_editor::LanguageServers::new(ws.tokio.clone(), vec![spec], None, trust);
-    });
-    project
-}
-
-fn open_and_expect_server(
-    fixture: &Fixture,
-    cx: &mut gpui::VisualTestContext,
-    file: &std::path::Path,
-    marker: &str,
-    expected: bool,
-) {
-    fixture.workspace.update_in(cx, |ws, window, cx| {
-        ws.open_file(file.to_str().unwrap().to_string(), false, window, cx);
-    });
-    if expected {
-        fixture.wait(cx, "the server to start", |_, _| server_is_running(marker));
-    } else {
-        for _ in 0..25 {
-            cx.run_until_parked();
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
-        assert!(!server_is_running(marker));
-    }
-}
-
-/// Space changes are debounced by executor timers, which only move when the
-/// test advances the clock.
-fn wait_with_timers(
-    fixture: &Fixture,
-    cx: &mut gpui::VisualTestContext,
-    what: &str,
-    mut ready: impl FnMut(&crate::Workspace) -> bool,
-) {
-    for _ in 0..500 {
-        cx.executor()
-            .advance_clock(std::time::Duration::from_millis(100));
-        cx.run_until_parked();
-        if fixture.workspace.read_with(cx, |ws, _| ready(ws)) {
-            return;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }
-    panic!("timed out waiting for {what}");
-}
-
-fn switch_and_settle(fixture: &Fixture, cx: &mut gpui::VisualTestContext, space: u64) {
-    fixture
-        .workspace
-        .update(cx, |ws, cx| ws.switch_space(space, cx));
-    wait_with_timers(fixture, cx, "the Space switch", |ws| {
-        !ws.shared_transition_pending && ws.pending_shared_join.is_none()
-    });
-}
-
-fn open_project_and_wait_for_question(
-    fixture: &Fixture,
-    cx: &mut gpui::VisualTestContext,
-    project: &std::path::Path,
-) {
-    fixture.workspace.update(cx, |ws, cx| {
-        ws.create_space_from_project(project.to_path_buf(), cx);
-    });
-    wait_with_timers(fixture, cx, "the trust question", |ws| {
-        ws.project_trust.prompt.is_some()
-            && !ws.shared_transition_pending
-            && ws.pending_shared_join.is_none()
-    });
-}
-
-#[gpui::test]
-fn a_server_waits_for_the_answer_and_starts_on_yes(cx: &mut TestAppContext) {
-    cx.executor().allow_parking();
-    let (fixture, cx) = Fixture::new(cx);
-    let marker = format!("lsp-trust-yes-{}", std::process::id());
-    let project = trust_project(&fixture, cx, &marker);
-    open_project_and_wait_for_question(&fixture, cx, &project);
-    open_and_expect_server(&fixture, cx, &project.join("main.ts"), &marker, false);
-
-    fixture
-        .workspace
-        .update(cx, |ws, cx| ws.answer_project_trust(true, cx));
-    fixture.wait(cx, "the server to start", |_, _| server_is_running(&marker));
-
-    let servers = labonair_editor::LanguageServers::system(
-        fixture.workspace.read_with(cx, |ws, _| ws.tokio.clone()),
-        ws_trust_file(&fixture.dirs),
-    );
-    assert!(servers.undecided_project(&project).is_none());
-    assert!(servers.permits(
-        &project.join("main.ts"),
-        labonair_editor::Language::TypeScript
-    ));
-}
-
-#[gpui::test]
-fn a_declined_project_gets_no_server_and_is_not_asked_again(cx: &mut TestAppContext) {
-    cx.executor().allow_parking();
-    let (fixture, cx) = Fixture::new(cx);
-    let marker = format!("lsp-trust-no-{}", std::process::id());
-    let project = trust_project(&fixture, cx, &marker);
-    open_project_and_wait_for_question(&fixture, cx, &project);
-    fixture
-        .workspace
-        .update(cx, |ws, cx| ws.answer_project_trust(false, cx));
-    fixture.wait(cx, "the stored answer", |ws, _| {
-        ws.language_servers.undecided_project(&project).is_none()
-    });
-    open_and_expect_server(&fixture, cx, &project.join("main.ts"), &marker, false);
-}
-
-#[gpui::test]
-fn a_dismissed_question_returns_and_loose_typescript_gets_no_server(cx: &mut TestAppContext) {
-    cx.executor().allow_parking();
-    let (fixture, cx) = Fixture::new(cx);
-    let marker = format!("lsp-trust-loose-{}", std::process::id());
-    let project = trust_project(&fixture, cx, &marker);
-    let loose = fixture.root.join("loose.ts");
-    std::fs::write(&loose, "let a = 1;\n").unwrap();
-    open_and_expect_server(&fixture, cx, &loose, &marker, false);
-
-    let before = fixture
-        .workspace
-        .read_with(cx, |ws, cx| ws.spaces.read(cx).active_id());
-    open_project_and_wait_for_question(&fixture, cx, &project);
-    let space = fixture
-        .workspace
-        .read_with(cx, |ws, cx| ws.spaces.read(cx).active_id());
-    fixture
-        .workspace
-        .update(cx, |ws, cx| ws.dismiss_project_trust(cx));
-    open_and_expect_server(&fixture, cx, &project.join("main.ts"), &marker, false);
-
-    switch_and_settle(&fixture, cx, before);
-    switch_and_settle(&fixture, cx, space);
-    wait_with_timers(&fixture, cx, "the question again", |ws| {
-        ws.project_trust.prompt.is_some()
     });
 }
 
@@ -1617,7 +959,7 @@ fn another_window_deleting_the_held_space_moves_this_window_on_with_a_toast(
     let (fixture, cx) = Fixture::new(cx);
     let held = fixture
         .workspace
-        .read_with(cx, |ws, _| ws.shared_base.as_ref().map(|base| base.id))
+        .read_with(cx, |ws, _| ws.shared.base.as_ref().map(|base| base.id))
         .expect("the window holds a Space");
     let other = labonair_terminal_host::client::HostClient::new(
         fixture.dirs.data.clone(),
@@ -1634,7 +976,7 @@ fn another_window_deleting_the_held_space_moves_this_window_on_with_a_toast(
     other.workspace_delete_space(held).unwrap();
 
     fixture.wait(cx, "the window to leave the deleted Space", |ws, _| {
-        ws.shared_base.as_ref().is_some_and(|base| base.id != held)
+        ws.shared.base.as_ref().is_some_and(|base| base.id != held)
     });
     let toasts = cx.update(|_, cx| {
         labonair_notifications::notification_center(cx)
@@ -1660,9 +1002,9 @@ fn the_spaces_picker_works_from_the_keyboard(cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
     let root_focused = |cx: &mut gpui::VisualTestContext| {
-        fixture
-            .workspace
-            .update_in(cx, |ws, window, _| ws.space_picker_focus.is_focused(window))
+        fixture.workspace.update_in(cx, |ws, window, _| {
+            ws.spaces_ui.picker_focus.is_focused(window)
+        })
     };
     assert!(root_focused(cx), "opening the picker focuses it");
 
@@ -1672,19 +1014,25 @@ fn the_spaces_picker_works_from_the_keyboard(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("right");
     fixture.workspace.read_with(cx, |ws, _| {
         assert!(
-            ws.space_actions_menu.mounted().is_some(),
+            ws.spaces_ui.actions_menu.mounted().is_some(),
             "Right opens the Space actions menu"
         );
     });
-    let menu_focused = fixture
-        .workspace
-        .update_in(cx, |ws, window, _| ws.space_menu_focus.is_focused(window));
+    let menu_focused = fixture.workspace.update_in(cx, |ws, window, _| {
+        ws.spaces_ui.menu_focus.is_focused(window)
+    });
     assert!(menu_focused, "the open menu holds the keyboard focus");
 
     cx.simulate_keystrokes("escape");
     fixture.workspace.read_with(cx, |ws, _| {
-        assert!(!ws.space_actions_menu.is_open(), "Escape closes the menu");
-        assert!(ws.space_picker.is_open(), "Escape closes only the menu");
-        assert!(ws.space_picker_refocus, "focus returns to the picker");
+        assert!(
+            !ws.spaces_ui.actions_menu.is_open(),
+            "Escape closes the menu"
+        );
+        assert!(ws.spaces_ui.picker.is_open(), "Escape closes only the menu");
+        assert!(ws.spaces_ui.picker_refocus, "focus returns to the picker");
     });
 }
+
+mod forwards;
+mod language_servers;

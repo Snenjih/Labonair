@@ -33,10 +33,10 @@ use crate::Workspace;
 /// The filesystem adapter's hard bound. Ranking happens in Editor after this
 /// bounded listing, so a slow or very large root cannot produce an unbounded
 /// in-memory result set.
-pub(crate) const FILE_FINDER_LIST_CAP: usize = 5_000;
+const FILE_FINDER_LIST_CAP: usize = 5_000;
 
 /// List and validate local files for one Editor-owned finder request.
-pub(crate) fn list_blocking(
+fn list_blocking(
     filesystem_root: PathBuf,
     query: FileFinderQuery,
     generation: u64,

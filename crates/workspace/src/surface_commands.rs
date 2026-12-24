@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use gpui::{Context, Entity};
 use labonair_commands::{Call, Commands};
 use labonair_commands_core::{
-    Access, Actor, ArgKind, ArgSpec, CommandDescriptor, CommandError, CommandIcon,
+    Access, Actor, ArgKind, ArgSpec, CommandDescriptor, CommandError, CommandIcon, CommandId,
     CommandRegistryError, CommandResult, ResultSchema, Scope,
 };
 use serde_json::Value;
@@ -18,12 +18,12 @@ use crate::{Workspace, WorkspaceEvent};
 
 impl Workspace {
     /// Ask the shell to toggle the workspace search overlay.
-    pub(crate) fn request_search_toggle(&self, cx: &mut Context<Self>) {
+    fn request_search_toggle(&self, cx: &mut Context<Self>) {
         cx.emit(WorkspaceEvent::ToggleSearch);
     }
 
     /// Ask the shell to toggle the file finder.
-    pub(crate) fn request_file_finder_toggle(&self, cx: &mut Context<Self>) {
+    fn request_file_finder_toggle(&self, cx: &mut Context<Self>) {
         cx.emit(WorkspaceEvent::ToggleFileFinder);
     }
 }
@@ -162,6 +162,30 @@ fn snippets_panel_descriptor() -> CommandDescriptor {
     .with_scope(Scope::App)
 }
 
+fn open_project_json_descriptor() -> CommandDescriptor {
+    CommandDescriptor::new(
+        CommandId::new("settings::OpenProjectJson"),
+        "Open Project Settings (.labonair/settings.json)",
+        "Application",
+    )
+    .with_search_terms(&["project configuration", "workspace settings"])
+    .with_icon(CommandIcon::Edit)
+    .with_access(Access::Change)
+    .with_scope(Scope::App)
+}
+
+fn open_user_json_descriptor() -> CommandDescriptor {
+    CommandDescriptor::new(
+        CommandId::new("settings::OpenUserJson"),
+        "Open Settings (JSON)",
+        "Application",
+    )
+    .with_search_terms(&["settings file", "configuration file"])
+    .with_icon(CommandIcon::Edit)
+    .with_access(Access::Change)
+    .with_scope(Scope::App)
+}
+
 fn show_status_bar_item_descriptor() -> CommandDescriptor {
     CommandDescriptor::new(
         labonair_commands_core::CommandId::new("view::ShowStatusBarItem"),
@@ -193,8 +217,8 @@ pub(crate) fn command_descriptors() -> Vec<CommandDescriptor> {
         snippets_panel_descriptor(),
         show_status_bar_item_descriptor(),
         labonair_hosts::command_provider::open_descriptor(),
-        labonair_settings::command_provider::open_project_json_descriptor(),
-        labonair_settings::command_provider::open_user_json_descriptor(),
+        open_project_json_descriptor(),
+        open_user_json_descriptor(),
     ]
 }
 
@@ -240,9 +264,9 @@ pub(crate) fn register_commands(
     commands.register(
         sidebar_toggle_descriptor(),
         workspace_handler(workspace, |workspace, _, cx| {
-            let position = workspace.primary_dock();
-            workspace.dock_mut(position).toggle_open();
-            workspace.persist_docks(cx);
+            let position = workspace.docks.primary();
+            workspace.docks.dock_mut(position).toggle_open();
+            workspace.docks.persist(cx);
             cx.notify();
             Ok(Value::Null)
         }),
@@ -250,7 +274,7 @@ pub(crate) fn register_commands(
     commands.register(
         snippets_panel_descriptor(),
         workspace_handler(workspace, |workspace, _, cx| {
-            workspace.open_panel("snippets", cx);
+            workspace.docks.open_panel("snippets", cx);
             Ok(Value::Null)
         }),
     )?;
@@ -262,14 +286,14 @@ pub(crate) fn register_commands(
         }),
     )?;
     commands.register(
-        labonair_settings::command_provider::open_project_json_descriptor(),
+        open_project_json_descriptor(),
         window_handler(workspace, |workspace, _, window, cx| {
             workspace.open_or_create_project_settings(window, cx);
             Ok(Value::Null)
         }),
     )?;
     commands.register(
-        labonair_settings::command_provider::open_user_json_descriptor(),
+        open_user_json_descriptor(),
         window_handler(workspace, |workspace, _, window, cx| {
             workspace.open_or_create_user_settings_json(window, cx);
             Ok(Value::Null)
@@ -283,12 +307,12 @@ pub(crate) fn register_commands(
                 .get("item")
                 .and_then(Value::as_str)
                 .ok_or_else(|| CommandError::bad_args("item is required"))?;
-            if workspace.status_item_registry().get(item).is_none() {
+            if workspace.status_items.registry().get(item).is_none() {
                 return Err(CommandError::no_target(format!(
                     "status-bar item not found: {item}"
                 )));
             }
-            workspace.show_status_bar_item(item, cx);
+            workspace.status_items.show(&workspace.tokio, item, cx);
             Ok(Value::Null)
         }),
     )?;
@@ -367,7 +391,9 @@ fn open_recent_project(
         .and_then(absolute_path)?;
     if !path.is_dir()
         || !workspace
-            .recent_projects()
+            .spaces_ui
+            .recent_projects
+            .entries()
             .iter()
             .any(|project| project.root == path)
     {
@@ -395,12 +421,12 @@ fn set_dock_visible(
         .get("visible")
         .and_then(Value::as_bool)
         .ok_or_else(|| CommandError::bad_args("`visible` is required"))?;
-    if workspace.dock_of_panel(dock).is_none() {
+    if workspace.docks.dock_of_panel(dock).is_none() {
         return Err(CommandError::no_target(format!(
             "dock panel not found: {dock}"
         )));
     }
-    workspace.set_dock_visible(dock, visible, cx);
+    workspace.docks.set_visible(dock, visible, cx);
     Ok(Value::Null)
 }
 
@@ -421,18 +447,18 @@ fn move_dock_panel(
         .ok_or_else(|| CommandError::bad_args("`position` is required"))?;
     let position = crate::dock::position_from_slug(position_slug)
         .ok_or_else(|| CommandError::bad_args("`position` must be left, right, or bottom"))?;
-    if workspace.dock_of_panel(dock).is_none() {
+    if workspace.docks.dock_of_panel(dock).is_none() {
         return Err(CommandError::no_target(format!(
             "dock panel not found: {dock}"
         )));
     }
-    if !workspace.move_panel(dock, position, cx) {
+    if !workspace.docks.move_panel(dock, position, cx) {
         return Err(CommandError::no_target(format!(
             "dock panel cannot move to {}",
             crate::dock::position_slug(position)
         )));
     }
-    workspace.persist_docks(cx);
+    workspace.docks.persist(cx);
     cx.notify();
     Ok(Value::Null)
 }
@@ -452,12 +478,17 @@ fn set_dock_toggle_visible(
         .get("visible")
         .and_then(Value::as_bool)
         .ok_or_else(|| CommandError::bad_args("`visible` is required"))?;
-    if workspace.dock_of_panel(dock).is_none() {
+    if workspace.docks.dock_of_panel(dock).is_none() {
         return Err(CommandError::no_target(format!(
             "dock panel not found: {dock}"
         )));
     }
-    workspace.set_panel_toggle_visible(dock.to_owned(), visible, cx);
+    crate::status_items_state::set_panel_toggle_visible(
+        &workspace.tokio,
+        dock.to_owned(),
+        visible,
+        cx,
+    );
     Ok(Value::Null)
 }
 
@@ -526,9 +557,10 @@ mod tests {
         let (fixture, cx) = Fixture::new(cx);
         install(&fixture, cx, &[], &[]);
         cx.cx.update(|app| {
-            app.set_global(labonair_settings::SettingsStore::new(
+            crate::test_fixture::install_settings_store(
+                app,
                 fixture.dirs.config.join("settings.json"),
-            ));
+            );
         });
         let dir =
             std::env::temp_dir().join(format!("labonair-open-project-{}", std::process::id()));
@@ -598,7 +630,7 @@ mod tests {
             .cx
             .update(|app| crate::cwd_status_item::registration(&fixture.workspace, &theme, app));
         fixture.workspace.update(cx, |workspace, _| {
-            workspace.status_item_registry_mut().register(registration);
+            workspace.status_items.registry_mut().register(registration);
             let mut hidden = HashMap::new();
             hidden.insert(
                 "cwd".to_string(),
@@ -607,11 +639,12 @@ mod tests {
                     hidden: true,
                 },
             );
-            workspace.status_item_registry_mut().set_overrides(hidden);
+            workspace.status_items.registry_mut().set_overrides(hidden);
         });
 
         assert!(fixture.workspace.read_with(cx, |workspace, _| workspace
-            .status_item_registry()
+            .status_items
+            .registry()
             .is_hidden("cwd")));
         assert_eq!(
             user(
@@ -623,7 +656,8 @@ mod tests {
             Value::Null
         );
         assert!(!fixture.workspace.read_with(cx, |workspace, _| workspace
-            .status_item_registry()
+            .status_items
+            .registry()
             .is_hidden("cwd")));
     }
 

@@ -15,9 +15,9 @@ impl Workspace {
     /// Whether a tab can be added through the server right now.
     pub(crate) fn can_publish_now(&self, cx: &gpui::App) -> bool {
         use crate::server_workspace::ConnectionState;
-        self.shared_ready
-            && !self.shared_transition_pending
-            && self.pending_shared_join.is_none()
+        self.shared.phase.is_ready()
+            && !self.shared.transition_pending
+            && self.shared.pending_join.is_none()
             && self.server_workspace.read(cx).state() == &ConnectionState::Connected
     }
 
@@ -66,10 +66,11 @@ impl Workspace {
         };
         let tab = crate::shared_session::stored_tab(TabId::new(), &group)?;
         let id = tab.id;
-        self.shared_sync
+        self.shared
+            .sync
             .new_sessions
             .insert(scrollback_id, (session_id, handle));
-        self.shared_sync.pending_activation = Some(tab.id);
+        self.shared.sync.pending_activation = Some(tab.id);
         self.submit_tab_intent(TabIntent::Add(tab), cx);
         Some(id)
     }
@@ -98,7 +99,7 @@ impl Workspace {
         };
         let tab = crate::shared_session::stored_tab(TabId::new(), &group)?;
         let id = tab.id;
-        self.shared_sync.pending_activation = Some(tab.id);
+        self.shared.sync.pending_activation = Some(tab.id);
         self.submit_tab_intent(TabIntent::Add(tab), cx);
         Some(id)
     }

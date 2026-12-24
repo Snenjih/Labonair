@@ -252,12 +252,6 @@ impl SubmenuRegistryError {
     }
 }
 
-/// Module-owned source for a dynamic submenu. The provider controls loading
-/// and snapshots; the palette only renders and navigates the returned rows.
-pub trait SubmenuProvider {
-    fn snapshot(&self) -> SubmenuSnapshot;
-}
-
 /// Registry of all runtime-backed submenu rows. It is deliberately separate
 /// from the command descriptor snapshot: commands describe the root palette, while
 /// this registry owns the volatile rows shown after a command opens a submenu.
@@ -283,13 +277,6 @@ impl SubmenuRegistry {
             .or_insert(index);
         self.snapshots.push(snapshot);
         Ok(())
-    }
-
-    pub fn register_provider<P: SubmenuProvider>(
-        &mut self,
-        provider: &P,
-    ) -> Result<(), SubmenuRegistryError> {
-        self.register(provider.snapshot())
     }
 
     pub fn snapshot(&self) -> Vec<SubmenuSnapshot> {

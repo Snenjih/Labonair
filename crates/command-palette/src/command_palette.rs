@@ -31,8 +31,8 @@ mod view;
 pub mod command_provider;
 
 pub use labonair_command_palette_core::{
-    CommandSubmenu, SubmenuAction, SubmenuDescriptor, SubmenuItem, SubmenuProvider,
-    SubmenuRegistry, SubmenuSecondary, SubmenuSnapshot,
+    CommandSubmenu, SubmenuAction, SubmenuDescriptor, SubmenuItem, SubmenuRegistry,
+    SubmenuSecondary, SubmenuSnapshot,
 };
 pub use labonair_commands_core::{
     CommandContext, CommandDescriptor, CommandIcon, CommandId, CommandRegistryError,

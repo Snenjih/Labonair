@@ -72,7 +72,8 @@ impl Workspace {
             });
         match blocking {
             Some(connection) => self
-                .ssh_connect
+                .ssh_ui
+                .connect
                 .update(cx, |c, cx| c.screen(connection, cx)),
             None => view.into_any_element(),
         }
@@ -102,7 +103,8 @@ impl Workspace {
                     )
                 })?;
             if let Some(Program::Input(input)) = program {
-                self.ssh_connect
+                self.ssh_ui
+                    .connect
                     .update(cx, |c, _| c.type_when_connected(&ssh_id, input.clone()));
             }
             self.attach_ssh_terminal(

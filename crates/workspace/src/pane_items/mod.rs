@@ -277,7 +277,7 @@ impl Workspace {
                 }
             }
             PaneKind::Diff => {
-                if let Some(view) = &self.project_diff {
+                if let Some(view) = &self.project_diff.view {
                     window.focus(&gpui::Focusable::focus_handle(view.read(cx), cx));
                     return;
                 }
@@ -337,13 +337,13 @@ impl Workspace {
         closing: Option<crate::host_sessions::ClosingTab>,
         cx: &mut Context<Self>,
     ) {
-        self.zoom.pane_closed(pane);
+        self.pane_ui.zoom.pane_closed(pane);
         let ends = closing.and_then(|closing| self.hosted_session_to_end(pane, closing, cx));
         let record = self.panes.remove(pane).unwrap_or_default();
         self.retire_terminal_pane(record.terminal, record.ssh, cx);
         self.retire_editor_pane(pane, record.alias, cx);
         self.retire_sftp_pane(record.sftp, cx);
-        self.agent_notification_targets.retain(|_, p| *p != pane);
+        self.agent_attention.forget_pane(pane);
         if let Some(ends) = ends {
             self.end_hosted_session(ends, cx);
         }

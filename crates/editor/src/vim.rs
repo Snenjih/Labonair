@@ -25,7 +25,7 @@ use crate::buffer::{BufferSnapshot, Position, Revision, SelectionSet, TextRange}
 use crate::document::Document;
 use crate::editing::EditIntent;
 use crate::language::Language;
-use crate::search::{find_all, SearchQuery};
+use crate::search::{find_all, is_word_char, SearchQuery};
 
 fn snapshot(doc: &Document) -> BufferSnapshot {
     doc.snapshot()
@@ -1388,7 +1388,7 @@ enum Class {
 fn class(c: char, big: bool) -> Class {
     if c.is_whitespace() {
         Class::Blank
-    } else if big || c.is_alphanumeric() || c == '_' {
+    } else if big || is_word_char(c) {
         Class::Word
     } else {
         Class::Punct

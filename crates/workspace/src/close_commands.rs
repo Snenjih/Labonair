@@ -33,12 +33,6 @@ pub(crate) enum CloseTarget {
     Pane(PaneId),
 }
 
-/// A close waiting for the close dialog's answer.
-pub(crate) struct PendingClose {
-    pub(crate) target: CloseTarget,
-    reply: DecisionSender,
-}
-
 /// A Space removal waiting for the user's answer in the confirm dialog.
 pub(crate) struct PendingSpaceRemoval {
     pub(crate) space: crate::spaces::SpaceId,
@@ -264,12 +258,11 @@ impl Workspace {
             self.activate_pane(pane, window, cx);
         }
         let plan = self.close_plan(command, call, cx)?;
-        let waiting = plan.targets.iter().any(|target| {
-            self.pending_close
-                .iter()
-                .any(|entry| entry.target == *target)
-        });
-        if waiting || (plan.space.is_some() && self.pending_space_removal.is_some()) {
+        let waiting = plan
+            .targets
+            .iter()
+            .any(|target| self.closing.is_waiting(*target));
+        if waiting || (plan.space.is_some() && self.spaces_ui.pending_removal.is_some()) {
             return Err(CommandError::unavailable(
                 "a close of this target is already waiting for an answer",
             ));
@@ -281,7 +274,7 @@ impl Workspace {
                 )),
                 (Actor::User, false) => {
                     let (reply, receiver) = decision_channel();
-                    self.pending_space_removal = Some(PendingSpaceRemoval { space, reply });
+                    self.spaces_ui.pending_removal = Some(PendingSpaceRemoval { space, reply });
                     cx.notify();
                     Ok(Started::Waiting(vec![receiver]))
                 }
@@ -430,11 +423,6 @@ impl Workspace {
         }
     }
 
-    /// The open close dialog's target.
-    pub(crate) fn close_prompt(&self) -> Option<CloseTarget> {
-        self.pending_close.front().map(|entry| entry.target)
-    }
-
     /// What closing `pane` removes: its tab when it is the last pane.
     pub(crate) fn close_target_of_pane(&self, pane: PaneId) -> Option<CloseTarget> {
         let tab = self.tab_of_pane(pane)?;
@@ -446,7 +434,7 @@ impl Workspace {
         })
     }
 
-    pub(crate) fn other_pane_targets(&self, keep: PaneId) -> Vec<CloseTarget> {
+    fn other_pane_targets(&self, keep: PaneId) -> Vec<CloseTarget> {
         let Some(tab) = self.tab_of_pane(keep) else {
             return Vec::new();
         };
@@ -464,23 +452,17 @@ impl Workspace {
         }
     }
 
-    pub(crate) fn close_target_pending(&self, target: CloseTarget) -> bool {
-        self.pending_close
-            .iter()
-            .any(|entry| entry.target == target)
-    }
-
     pub(crate) fn check_close_target_for_command(
         &self,
         target: CloseTarget,
         cx: &gpui::App,
     ) -> Result<(), CommandError> {
-        if self.pending_space_removal.is_some() {
+        if self.spaces_ui.pending_removal.is_some() {
             return Err(CommandError::unavailable(
                 "a Space removal is already waiting for an answer",
             ));
         }
-        if self.close_target_pending(target) {
+        if self.closing.is_waiting(target) {
             return Err(CommandError::unavailable(
                 "a close of this target is already waiting for an answer",
             ));
@@ -491,11 +473,7 @@ impl Workspace {
         Ok(())
     }
 
-    pub(crate) fn close_target_requires_confirmation(
-        &self,
-        target: CloseTarget,
-        cx: &gpui::App,
-    ) -> bool {
+    fn close_target_requires_confirmation(&self, target: CloseTarget, cx: &gpui::App) -> bool {
         match target {
             CloseTarget::Tab(id) => self.close_requires_confirmation(id, cx),
             CloseTarget::Pane(id) => self.pane_close_needs_confirmation(id, cx),
@@ -536,7 +514,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Result<(), CommandError> {
         self.check_close_target_for_command(target, cx)?;
-        self.pending_close.push_back(PendingClose { target, reply });
+        self.closing.queue(target, reply);
         self.advance_pending_close(window, cx);
         Ok(())
     }
@@ -550,12 +528,12 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> DecisionReceiver {
         let (reply, receiver) = decision_channel();
-        if self.close_prompt() == Some(target) {
+        if self.closing.prompt() == Some(target) {
             self.confirm_close(target, window, cx);
             reply.send(Decision::Confirmed);
         } else if self.close_target_requires_confirmation(target, cx) {
-            self.pending_close.push_back(PendingClose { target, reply });
-            if self.pending_close.len() == 1 {
+            self.closing.queue(target, reply);
+            if self.closing.queued() == 1 {
                 window.focus(&self.focus_handle);
                 cx.notify();
             }
@@ -574,7 +552,7 @@ impl Workspace {
 
     /// Close `targets` in order, stopping at each one that asks. The returned
     /// receivers resolve as the closes are answered.
-    pub(crate) fn queue_closes(
+    fn queue_closes(
         &mut self,
         targets: Vec<CloseTarget>,
         window: &mut Window,
@@ -584,7 +562,7 @@ impl Workspace {
             .into_iter()
             .map(|target| {
                 let (reply, receiver) = decision_channel();
-                self.pending_close.push_back(PendingClose { target, reply });
+                self.closing.queue(target, reply);
                 receiver
             })
             .collect();
@@ -595,20 +573,20 @@ impl Workspace {
     /// Close the queued targets that need no answer; stop at the first that
     /// does and show its dialog. An emptied queue finishes a Space close.
     pub(crate) fn advance_pending_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        while let Some(target) = self.close_prompt() {
+        while let Some(target) = self.closing.prompt() {
             let exists = self.close_target_exists(target, cx);
             if exists && self.close_target_requires_confirmation(target, cx) {
                 window.focus(&self.focus_handle);
                 cx.notify();
                 return;
             }
-            let Some(entry) = self.pending_close.pop_front() else {
+            let Some(entry) = self.closing.pop_front() else {
                 break;
             };
             if exists {
                 self.close_target_now(target, window, cx);
             }
-            entry.reply.send(Decision::Confirmed);
+            entry.answer(Decision::Confirmed);
         }
     }
 
@@ -618,19 +596,20 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.close_prompt() != Some(target) {
+        if self.closing.prompt() != Some(target) {
             return;
         }
-        let Some(entry) = self.pending_close.pop_front() else {
+        let Some(entry) = self.closing.pop_front() else {
             return;
         };
         self.close_target_now(target, window, cx);
-        entry.reply.send(Decision::Confirmed);
+        entry.answer(Decision::Confirmed);
         self.advance_pending_close(window, cx);
     }
 
     pub(crate) fn confirm_space_removal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(PendingSpaceRemoval { space, reply }) = self.pending_space_removal.take() else {
+        let Some(PendingSpaceRemoval { space, reply }) = self.spaces_ui.pending_removal.take()
+        else {
             return;
         };
         self.finish_close_space(space, window, cx);
@@ -639,35 +618,16 @@ impl Workspace {
     }
 
     pub(crate) fn cancel_space_removal(&mut self, cx: &mut Context<Self>) {
-        if let Some(PendingSpaceRemoval { reply, .. }) = self.pending_space_removal.take() {
+        if let Some(PendingSpaceRemoval { reply, .. }) = self.spaces_ui.pending_removal.take() {
             reply.send(Decision::Cancelled);
         }
         cx.notify();
     }
 
     pub(crate) fn cancel_pending_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        for entry in self.pending_close.drain(..) {
-            entry.reply.send(Decision::Cancelled);
-        }
+        self.closing.cancel_all();
         self.focus_active(window, cx);
         cx.notify();
-    }
-
-    /// `target` is closed by something else: its waiting closes are done.
-    /// Returns whether any was waiting.
-    pub(crate) fn forget_pending_close(&mut self, target: CloseTarget) -> bool {
-        let mut forgot = false;
-        let mut kept = std::collections::VecDeque::new();
-        for entry in self.pending_close.drain(..) {
-            if entry.target == target {
-                entry.reply.send(Decision::Confirmed);
-                forgot = true;
-            } else {
-                kept.push_back(entry);
-            }
-        }
-        self.pending_close = kept;
-        forgot
     }
 }
 
@@ -727,7 +687,7 @@ mod tests {
     }
 
     fn prompt(fixture: &Fixture, cx: &mut gpui::VisualTestContext) -> Option<CloseTarget> {
-        fixture.workspace.read_with(cx, |ws, _| ws.close_prompt())
+        fixture.workspace.read_with(cx, |ws, _| ws.closing.prompt())
     }
 
     #[gpui::test]
@@ -883,7 +843,7 @@ mod tests {
         cx.run_until_parked();
         fixture
             .workspace
-            .update(cx, |ws, _| ws.pending_close.clear());
+            .update(cx, |ws, _| drop(ws.closing.pop_front()));
         cx.run_until_parked();
         let error = answer.borrow_mut().take().unwrap().unwrap_err();
         assert_eq!(error.code, CommandErrorCode::Cancelled);
@@ -1051,8 +1011,8 @@ mod tests {
             "the command waits for the dialog"
         );
         fixture.workspace.read_with(cx, |ws, _| {
-            assert!(ws.pending_space_removal.is_some());
-            assert_eq!(ws.close_prompt(), None, "one dialog, not one per tab");
+            assert!(ws.spaces_ui.pending_removal.is_some());
+            assert_eq!(ws.closing.prompt(), None, "one dialog, not one per tab");
         });
 
         fixture
@@ -1064,7 +1024,7 @@ mod tests {
         assert!(has_tab(&fixture, cx, key));
         fixture
             .workspace
-            .read_with(cx, |ws, _| assert!(ws.pending_space_removal.is_none()));
+            .read_with(cx, |ws, _| assert!(ws.spaces_ui.pending_removal.is_none()));
     }
 
     #[gpui::test]
@@ -1120,7 +1080,7 @@ mod tests {
         cx.run_until_parked();
         fixture
             .workspace
-            .read_with(cx, |ws, _| assert!(ws.pending_space_removal.is_none()));
+            .read_with(cx, |ws, _| assert!(ws.spaces_ui.pending_removal.is_none()));
         assert!(answer.borrow_mut().take().unwrap().is_ok());
         fixture.wait(cx, "the Space to be removed", |ws, cx| {
             ws.tabs.read(cx).get(key).is_none()

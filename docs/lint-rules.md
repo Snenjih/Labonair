@@ -23,7 +23,7 @@ Each rule exists because the problem happened once. When a fix introduces a new 
 | R3 | ADR history chatter (`Superseded`, `Amended`, `Update`), wrong title/status format |
 | R4 | Task ids, phases and deleted specs cited in comments (history belongs to git) |
 | R5 | `TODO`/`FIXME`/`XXX`/`HACK` markers; open work lives in `docs/tasks/` |
-| R6 | Legacy, deprecated and shim wording in comments (history belongs to git) |
+| R6 | Legacy, deprecated, shim and history-narrating wording in comments (`formerly`, `this replaced`, `instead of the old`, `old version`, `used to be`, `previously held`, `no longer owns`; history belongs to git). State descriptions like "no longer exists" and purpose phrases like "used to map" are allowed |
 | R7 | Crate roots without a `//!` doc |
 | R8 | Backticked repo paths in docs that do not exist |
 | R9 | `docs/*.md` not indexed in `docs/README.md` |
@@ -43,6 +43,12 @@ Each rule exists because the problem happened once. When a fix introduces a new 
 | R24 | Wire types changing without a reviewed `API_REVISION` (`crates/terminal-host/api-revision.lock`; updating it needs a raised revision or `--no-wire-change`, [ADR 0006](adr/0006-session-host.md)) |
 | R25 | Text properties in a `.focus(..)` or `.active(..)` style: GPUI replaces the element's whole text style at layout, so a focused or pressed label jumps to the default size |
 | R26 | Release bundle not gated by `scripts/check.sh` in job `build`, or the updater key readable outside the `release` job (supply chain) |
+| R27 | Days-to-civil date conversion copied outside `labonair_util::time`, with formats drifting apart |
+| R28 | Shell quoting reimplemented outside `labonair_util::shell` (a `shell_quote` fn or the `"'\\''"` escape literal; a plain `replace('\'', …)` for other formats is allowed), with always-quote and quote-when-needed variants drifting apart |
+| R29 | `crates/settings` referencing `labonair-commands`, which would make the value service register commands for features it does not own |
+| R30 | Feature logic accumulating in `crates/app/src` (composition root; total line cap that only shrinks) |
+| R31 | Crates reading `labonair_settings::` directly more and more (per-crate reference baseline that only shrinks; crates outside the baseline have none) |
+| R32 | A feature crate re-declaring the ui-kit `Palette` fields as a local `struct Colors` (resolved theme tokens drifting from the design system) |
 
 `scripts/lint-repo.py --self-test` (in `scripts/check.sh`) feeds every pattern rule a bad sample, so a broken pattern cannot pass silently. A new rule needs samples there.
 
@@ -94,7 +100,7 @@ Each rule exists because the problem happened once. When a fix introduces a new 
 | `registered_header_entries_join_the_panes_own_and_terminals_fill_with_their_surface` in `crates/workspace/src/workspace_tests.rs` | Terminal padding painted in a colour other than the terminal background |
 | `crates/terminal-host/tests/link.rs` | A started host over a hung one; an observer that starts or replaces a host; endless crash restarts; a requested stop or another window's replacement read as a crash; a busy or newer host replaced; a connection that ignores pings staying "connected" |
 | `host_control_status_reads_unresponsive_link_without_waiting_for_handshake` in `crates/terminal/tests/daemon_host.rs` | Settings and status surfaces re-probing an unresponsive host and timing out before showing management actions |
-| `the_handshake_stays_readable_across_revisions` in `crates/terminal-host/src/protocol.rs` | A required handshake field making peers of another revision unreadable instead of incompatible |
+| `the_handshake_stays_readable_across_revisions` in `crates/terminal-host/src/protocol/tests.rs` | A required handshake field making peers of another revision unreadable instead of incompatible |
 | `cli_wait_method_is_a_registered_control_method` in `crates/shell/src/bootstrap.rs`, `wait_cli_uses_the_terminal_wait_method` and `run_wait_uses_the_terminal_wait_method` in `crates/cli/src/lib.rs` | A CLI subcommand calling a control method name the app never registered (`method_not_found`) |
 | `configure_overrides_inherited_color_environment` in `crates/terminal-core/src/shell_integration.rs`, `osc_color_queries_are_answered_from_the_palette` in `crates/terminal-core/src/engine.rs` | A terminal inheriting `TERM`/`NO_COLOR` from the app launch environment, or leaving OSC 10/11 color queries unanswered, so TUIs such as Codex render without color |
 | `filesystem::paths::tests::app_directories_are_private_and_a_broader_one_is_tightened`, `labonair-host` log test | App data/config directories or `host.log` readable by other users |

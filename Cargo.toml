@@ -49,6 +49,7 @@ members = [
     "crates/control",
     "crates/cli",
     "crates/scripting",
+    "crates/scripting-ui",
     "crates/persistence",
     "crates/hosts",
     "crates/credentials",

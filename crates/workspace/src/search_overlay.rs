@@ -22,9 +22,8 @@ use gpui::{
     StatefulInteractiveElement, Styled, Subscription, Window,
 };
 use labonair_editor::{
-    MultiBuffer, ProjectReplaceStatus, ProjectSearchHit, ProjectSearchOptions, ProjectSearchQuery,
-    ProjectSearchStatus, SearchCaseMode, SearchError, SearchOptions, SearchQuery, SearchScope,
-    TextRange,
+    MultiBuffer, ProjectSearchHit, ProjectSearchOptions, ProjectSearchQuery, ProjectSearchStatus,
+    SearchCaseMode, SearchError, SearchOptions, SearchQuery, SearchScope, TextRange,
 };
 use labonair_editor_ui::{MultiBufferEvent, MultiBufferView};
 use labonair_settings::{EditorSettings, Settings as _};
@@ -790,7 +789,6 @@ impl Render for SearchOverlay {
             snapshot.status == ProjectSearchStatus::Ready
                 && !snapshot.truncated
                 && !snapshot.hits.is_empty()
-                && !matches!(&snapshot.replacement_status, ProjectReplaceStatus::Applying)
                 && !has_error
                 && self
                     .multi_buffer_view
@@ -831,22 +829,6 @@ impl Render for SearchOverlay {
         let project_truncated = project_snapshot
             .as_ref()
             .is_some_and(|snapshot| snapshot.truncated);
-        let project_replace_message = project_snapshot.as_ref().and_then(|snapshot| {
-            match &snapshot.replacement_status {
-                ProjectReplaceStatus::Idle => None,
-                ProjectReplaceStatus::Applying => Some("Replacing open files…".to_string()),
-                ProjectReplaceStatus::Complete {
-                    files_changed: 0, ..
-                } => Some("No matching open files to replace; closed files were unchanged.".to_string()),
-                ProjectReplaceStatus::Complete {
-                    files_changed,
-                    replacements,
-                } => Some(format!(
-                    "Updated {replacements} matches in {files_changed} open files. Changes are unsaved and undoable; closed files were unchanged."
-                )),
-                ProjectReplaceStatus::Error(message) => Some(message.clone()),
-            }
-        });
         let project_rows = project_snapshot.as_ref().map(|snapshot| {
             let mut rows = Vec::new();
             for (path, indices) in grouped_project_hit_indices(&snapshot.hits) {
@@ -1549,33 +1531,6 @@ impl Render for SearchOverlay {
                             .child("Results truncated; refine the query."),
                     )
                 })
-                .when_some(project_replace_message, |d, message| {
-                    d.child(
-                        div()
-                            .text_size(labonair_ui_kit::ui_text(cx, 12.0))
-                            .text_color(
-                                if matches!(
-                                    project_snapshot
-                                        .as_ref()
-                                        .map(|snapshot| &snapshot.replacement_status),
-                                    Some(ProjectReplaceStatus::Error(_))
-                                ) {
-                                    palette.error
-                                } else {
-                                    palette.muted
-                                },
-                            )
-                            .child(message),
-                    )
-                })
-            })
-            .when(error.is_some(), |d| {
-                d.child(
-                    div()
-                        .text_size(labonair_ui_kit::ui_text(cx, 12.0))
-                        .text_color(palette.error)
-                        .child(error.unwrap_or_default()),
-                )
             })
             .child(
                 button(

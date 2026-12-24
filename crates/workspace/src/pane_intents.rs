@@ -36,7 +36,7 @@ impl Workspace {
     /// The stored id of `pane`: only a pane the server has stored can be
     /// named in an intent.
     pub(crate) fn stored_pane(&self, tab: u64, pane: PaneId) -> Option<u64> {
-        let sync = self.pane_sync.get(&tab)?;
+        let sync = self.shared.panes.get(&tab)?;
         stored_id(&sync.map, &sync.tree, pane)
     }
 
@@ -61,7 +61,7 @@ impl Workspace {
         focus: PushFocus,
         cx: &mut Context<Self>,
     ) {
-        self.pane_focus_after_push.insert(tab, focus);
+        self.shared.pane_focus_after_push.insert(tab, focus);
         self.submit_tab_intent(
             TabIntent::Pane {
                 tab: shared,
@@ -144,7 +144,8 @@ impl Workspace {
         })
         .to_wire();
         if leaf.is_some() {
-            self.shared_sync
+            self.shared
+                .sync
                 .new_sessions
                 .insert(scrollback_id, (session_id, handle));
         }
@@ -217,11 +218,12 @@ impl Workspace {
 
     /// Send the sizes the user just set (a divider drag ended, a nudge) as
     /// resize intents. The tab already shows them; the push confirms them.
-    pub(crate) fn commit_pane_sizes(&mut self, tab: u64, cx: &mut Context<Self>) {
+    fn commit_pane_sizes(&mut self, tab: u64, cx: &mut Context<Self>) {
         let Some(shared) = self.pane_intent_tab(tab, cx) else {
             return;
         };
-        let (Some(layout), Some(sync)) = (self.layouts.get(&tab), self.pane_sync.get(&tab)) else {
+        let (Some(layout), Some(sync)) = (self.layouts.get(&tab), self.shared.panes.get(&tab))
+        else {
             return;
         };
         let intents = resize_intents(&layout.group, &sync.map, &sync.tree);
@@ -238,7 +240,7 @@ impl Workspace {
 
     /// A divider drag ended: send the sizes it left.
     pub(crate) fn commit_pending_resize(&mut self, cx: &mut Context<Self>) {
-        if let Some(tab) = self.resize_pending.take() {
+        if let Some(tab) = self.shared.resize_pending.take() {
             self.commit_pane_sizes(tab, cx);
         }
     }

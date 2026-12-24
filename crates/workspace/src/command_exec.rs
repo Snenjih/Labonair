@@ -103,7 +103,7 @@ impl Workspace {
         let pane = self.public_pane_id(pane);
         self.save_session_soon(cx);
         json!({
-            "space": space.filter(|_| self.shared_ready),
+            "space": space.filter(|_| self.shared.phase.is_ready()),
             "tab": tab_public(tab_id),
             "pane": pane,
         })

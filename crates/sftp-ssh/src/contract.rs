@@ -163,7 +163,7 @@ impl SftpBrowserService for SftpTransportService {
     /// identically regardless of provider.
     ///
     /// Uses an atomic `CREATE|EXCLUDE` open (mapping server-side to
-    /// `OpenOptions::create_new(true)`) instead of the old stat-then-create race —
+    /// `OpenOptions::create_new(true)`) so there is no stat-then-create race —
     /// closes the TOCTOU window where a file created between the existence check
     /// and the create call would be silently overwritten.
     fn create_file<'a>(

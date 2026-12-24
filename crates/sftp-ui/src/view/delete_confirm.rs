@@ -3,13 +3,14 @@
 
 //! The SFTP delete command's confirmation surface.
 
+use super::pane_view::PaneColors;
 use super::*;
 
 impl SftpView {
     pub(super) fn render_delete_confirm(
         &self,
         pending: &PendingDelete,
-        c: Colors,
+        c: PaneColors,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let names = pending

@@ -12,6 +12,7 @@ labonair-automation-core = { path = "../automation-core" }
 gpui = { workspace = true }
 labonair-terminal-core = { path = "../terminal-core" }
 labonair-settings-content = { path = "../settings-content" }
+labonair-settings = { path = "../settings" }
 labonair-theme = { path = "../theme" }
 labonair-command-palette-core = { path = "../command-palette-core" }
 labonair-commands = { path = "../commands" }

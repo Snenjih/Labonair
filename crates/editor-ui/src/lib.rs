@@ -13,6 +13,7 @@ mod multibuffer;
 pub mod preview;
 pub mod preview_mode;
 mod problems;
+pub mod settings_commands;
 mod status_item;
 mod syntax_theme;
 

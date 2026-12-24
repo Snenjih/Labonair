@@ -3,6 +3,10 @@
 
 //! Free-standing row and drag-payload rendering for the two panes.
 
+use super::context_menu::Menu;
+use super::entries::{format_epoch, format_relative_epoch, Entry};
+use super::pane_view::PaneColors;
+use super::selection::{path_range, row_click_action, RowClick};
 use super::*;
 
 /// Minimal preview of the resize and reorder drags — the cursor does the work.
@@ -135,7 +139,7 @@ pub(super) fn sftp_row_element(
     entry: &Entry,
     rr: &RowRender,
     state: RowState,
-    c: Colors,
+    c: PaneColors,
     view: &Entity<SftpView>,
     all_selected: &std::collections::BTreeSet<String>,
     cx: &mut App,
@@ -262,7 +266,7 @@ pub(super) fn sftp_row_element(
                 .flex_shrink_0()
                 .w(*width)
                 .text_size(labonair_ui_kit::ui_text(cx, 12.0))
-                .text_color(c.muted);
+                .text_color(c.palette.muted);
             if *col == SftpColumn::Permissions {
                 cell = cell.font(labonair_ui_kit::code_font(cx));
             }
@@ -286,7 +290,7 @@ pub(super) fn sftp_row_element(
     // `TreeRow` only carries a single label colour (no italic channel) — the
     // symlink/`..` muted tint is kept; the italic styling
     // is not (accepted as a minor visual regression).
-    let label_tint = (entry.is_symlink || is_up).then_some(c.muted);
+    let label_tint = (entry.is_symlink || is_up).then_some(c.palette.muted);
     // Dotfiles are only ever rendered when "show hidden" is on — dim the
     // whole row so they stay visually marked as hidden instead of blending
     // in with regular entries.
@@ -391,7 +395,7 @@ pub(super) fn text_center(msg: &str, color: gpui::Hsla, cx: &App) -> gpui::AnyEl
 pub(super) fn dialog_btn(
     id: &'static str,
     label: &'static str,
-    c: Colors,
+    c: PaneColors,
     primary: bool,
 ) -> gpui::Stateful<gpui::Div> {
     let variant = if primary {
@@ -400,4 +404,37 @@ pub(super) fn dialog_btn(
         ButtonVariant::Outlined
     };
     button(id, c.palette, variant, ButtonSize::Xs).child(label)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::view::Side;
+
+    #[test]
+    fn type_column_uses_extension() {
+        let rr = RowRender {
+            side: Side::Local,
+            row_h: gpui::px(24.0),
+            pane_layout: labonair_theme::PaneLayout::Comfortable,
+            pane_focused: false,
+            zebra: false,
+            relative_times: false,
+            now: 0,
+            columns: vec![],
+            flashing: std::collections::BTreeSet::new(),
+            lifted: std::collections::BTreeSet::new(),
+        };
+        let mut e = Entry::parent_link("/".to_string());
+        assert_eq!(column_cell_value(SftpColumn::Type, &e, &rr), "");
+        e = Entry {
+            is_parent_link: false,
+            is_dir: false,
+            ..e
+        };
+        e.name = "notes.MD".to_string();
+        assert_eq!(column_cell_value(SftpColumn::Type, &e, &rr), "md");
+        e.name = "README".to_string();
+        assert_eq!(column_cell_value(SftpColumn::Type, &e, &rr), "\u{2014}");
+    }
 }

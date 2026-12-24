@@ -128,16 +128,7 @@ fn can_drop_into_rejects_noop_and_self_and_descendant() {
 }
 
 #[test]
-fn shell_quote_wraps_only_when_needed() {
-    assert_eq!(
-        shell_quote(Path::new("/home/me/file.txt")),
-        "/home/me/file.txt"
-    );
-    assert_eq!(
-        shell_quote(Path::new("/home/me/my file.txt")),
-        "'/home/me/my file.txt'"
-    );
-    assert_eq!(shell_quote(Path::new("/a/it's")), "'/a/it'\\''s'");
+fn quote_paths_joins_and_wraps() {
     assert_eq!(
         quote_paths(&[PathBuf::from("/a/b"), PathBuf::from("/c d")]),
         "/a/b '/c d'"
@@ -185,7 +176,7 @@ fn flatten_preserves_depth_expansion_loading_and_selection_across_ranges() {
 
     let rows = m.rows(); // dir(0), Loading(1), a.txt(0), b.txt(0)
     let selection = vec![PathBuf::from("/r/a.txt")];
-    let data = flatten_rows(rows, &m.expanded, &selection, &[], None);
+    let data = flatten_rows(rows, &m.expanded, &selection, &[], None, true);
     assert_eq!(data.len(), 4);
 
     match &data[0] {
@@ -230,7 +221,14 @@ fn flatten_marks_cut_and_drop_target() {
         loaded(&[("d", true), ("x.txt", false)]),
     );
     let cut = vec![PathBuf::from("/r/x.txt")];
-    let data = flatten_rows(m.rows(), &m.expanded, &[], &cut, Some(Path::new("/r/d")));
+    let data = flatten_rows(
+        m.rows(),
+        &m.expanded,
+        &[],
+        &cut,
+        Some(Path::new("/r/d")),
+        true,
+    );
     assert!(matches!(
         &data[0],
         ExplorerRowData::Entry {
@@ -278,7 +276,7 @@ fn nested_model() -> TreeModel {
 #[test]
 fn sticky_ancestors_are_the_open_dir_chain_for_a_viewport_row() {
     let m = nested_model();
-    let data = flatten_rows(m.rows(), &m.expanded, &[], &[], None);
+    let data = flatten_rows(m.rows(), &m.expanded, &[], &[], None, true);
     assert_eq!(data.len(), 4);
 
     let anc = sticky_ancestor_indices(&data, 3);
@@ -336,7 +334,7 @@ fn fold_chains_leaves_multi_child_dirs_untouched() {
 #[test]
 fn reveal_policy_finds_the_entry_or_no_ops() {
     let m = nested_model();
-    let data = flatten_rows(m.rows(), &m.expanded, &[], &[], None);
+    let data = flatten_rows(m.rows(), &m.expanded, &[], &[], None, true);
     assert_eq!(
         reveal_target_index(&data, Path::new("/r/a/b/c.txt")),
         Some(2)
@@ -347,7 +345,7 @@ fn reveal_policy_finds_the_entry_or_no_ops() {
 #[test]
 fn decorate_rows_merges_git_and_active_file_without_touching_geometry() {
     let m = nested_model();
-    let mut data = flatten_rows(m.rows(), &m.expanded, &[], &[], None);
+    let mut data = flatten_rows(m.rows(), &m.expanded, &[], &[], None, true);
     let mut git = HashMap::new();
     git.insert(PathBuf::from("/r/a/b/c.txt"), 'M');
     let diag = HashMap::new();
@@ -480,7 +478,7 @@ fn flatten_on_a_large_tree_is_bounded_and_geometry_stable() {
     let expanded = HashSet::new();
     let selection = vec![PathBuf::from("/r/dir0/file0.rs")];
 
-    let mut data = flatten_rows(synthetic_rows(N), &expanded, &selection, &[], None);
+    let mut data = flatten_rows(synthetic_rows(N), &expanded, &selection, &[], None, true);
     assert_eq!(data.len(), N, "flatten is 1:1 with the model, no fan-out");
 
     let mut git = HashMap::new();
@@ -516,7 +514,7 @@ fn flatten_on_a_large_tree_is_bounded_and_geometry_stable() {
 fn virtual_list_builds_only_the_viewport_not_the_whole_model() {
     const N: usize = 20_000;
     const VIEWPORT: usize = 48;
-    let data = flatten_rows(synthetic_rows(N), &HashSet::new(), &[], &[], None);
+    let data = flatten_rows(synthetic_rows(N), &HashSet::new(), &[], &[], None, true);
 
     for start in [0usize, 5_000, N - VIEWPORT] {
         let range = start..start + VIEWPORT;
@@ -946,4 +944,40 @@ fn remote_explorer_command_requires_a_host_id(cx: &mut gpui::TestAppContext) {
         .clone();
     assert_eq!(error.code, CommandErrorCode::BadArgs);
     cx.read(|cx| assert!(view.read(cx).is_remote()));
+}
+
+#[gpui::test]
+fn only_local_roots_offer_drag_and_drop_moves(cx: &mut gpui::TestAppContext) {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let view = remote_view(cx, Arc::new(FakeRemote::default()), &rt);
+    cx.read(|cx| assert!(!view.read(cx).moves_files()));
+    cx.update(|cx| {
+        view.update(cx, |v, cx| {
+            v.set_root(
+                Some(ExplorerRootTarget {
+                    path: "/srv".into(),
+                    remote: None,
+                }),
+                cx,
+            )
+        });
+    });
+    cx.read(|cx| assert!(view.read(cx).moves_files()));
+}
+
+#[test]
+fn flatten_offers_no_drag_when_the_root_cannot_move_files() {
+    let mut m = TreeModel::default();
+    m.set_root(Some(PathBuf::from("/r")));
+    m.set_node(PathBuf::from("/r"), loaded(&[("a.txt", false)]));
+    let draggable = flatten_rows(m.rows(), &m.expanded, &[], &[], None, true);
+    let fixed = flatten_rows(m.rows(), &m.expanded, &[], &[], None, false);
+    assert!(matches!(
+        &draggable[0],
+        ExplorerRowData::Entry { drag: Some(_), .. }
+    ));
+    assert!(matches!(
+        &fixed[0],
+        ExplorerRowData::Entry { drag: None, .. }
+    ));
 }

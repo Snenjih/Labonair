@@ -23,6 +23,7 @@ labonair-ui-kit = { path = "../ui-kit" }
 labonair-notifications = { path = "../notifications" }
 labonair-commands = { path = "../commands" }
 labonair-commands-core = { path = "../commands-core" }
+labonair-command-palette-core = { path = "../command-palette-core" }
 # Settings host controls dispatch Terminal-owned command ids through the shared registry.
 labonair-terminal = { path = "../terminal" }
 # The UI is generated from the typed `SettingsContent` tree via the

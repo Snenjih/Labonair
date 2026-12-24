@@ -14,7 +14,7 @@ use labonair_ui_kit::{icon_button_builder, ButtonSize, IconName, Palette};
 
 use crate::Workspace;
 
-pub(crate) fn panel_toggle_icon(icon: PanelIcon) -> IconName {
+fn panel_toggle_icon(icon: PanelIcon) -> IconName {
     match icon {
         PanelIcon::Explorer => IconName::FileTree,
         PanelIcon::SourceControl => IconName::GitBranch,
@@ -108,7 +108,10 @@ impl DockPanelButtons {
         let current = self.position;
         let positions = {
             let workspace = self.workspace.read(cx);
-            let mut positions = workspace.dock(current).move_destinations(name.as_ref(), cx);
+            let mut positions = workspace
+                .docks
+                .dock(current)
+                .move_destinations(name.as_ref(), cx);
             positions.push(current);
             positions.sort_by_key(|position| match position {
                 DockPosition::Left => 0,
@@ -207,6 +210,7 @@ impl StatusItem for DockPanelButtons {
     fn is_empty(&self, cx: &App) -> bool {
         self.workspace
             .read(cx)
+            .docks
             .dock(self.position)
             .panels()
             .iter()
@@ -221,11 +225,12 @@ impl StatusItem for DockPanelButtons {
             .unwrap_or_default();
         let mut panels = {
             let workspace = self.workspace.read(cx);
-            let dock = workspace.dock(self.position);
+            let dock = workspace.docks.dock(self.position);
             let (open, active_name) = (dock.is_open(), dock.active_name());
             let icon_of = |name: &str| {
                 workspace
-                    .panel_registry()
+                    .docks
+                    .registry()
                     .iter()
                     .find(|registration| registration.persistent_name == name)
                     .map(|registration| registration.icon)
@@ -293,7 +298,9 @@ impl StatusItem for DockPanelButtons {
 
 fn dispatch_panel_toggle(workspace: &gpui::Entity<Workspace>, name: &str, cx: &mut App) {
     let workspace_state = workspace.read(cx);
-    let dock = workspace_state.dock(workspace_state.dock_for_panel(name));
+    let dock = workspace_state
+        .docks
+        .dock(workspace_state.docks.dock_for_panel(name));
     let visible = !(dock.is_open() && dock.active_name() == Some(name));
     labonair_commands::dispatch_user(
         cx,
@@ -373,20 +380,20 @@ mod tests {
         }])
         .to_string();
         fixture.workspace.update_in(cx, |workspace, window, cx| {
-            workspace.panel_registry_mut().register(registration);
-            workspace.init_docks(&layout, window, cx);
+            workspace.docks.registry_mut().register(registration);
+            workspace.docks.init(&layout, window, cx);
         });
 
         cx.cx
             .update(|app| dispatch_panel_toggle(&fixture.workspace, "tabs", app));
         fixture.wait(cx, "the dock visibility command", |workspace, _| {
-            let dock = workspace.dock(DockPosition::Left);
+            let dock = workspace.docks.dock(DockPosition::Left);
             dock.is_open() && dock.active_name() == Some("tabs")
         });
         cx.cx
             .update(|app| dispatch_panel_toggle(&fixture.workspace, "tabs", app));
         fixture.wait(cx, "the dock close command", |workspace, _| {
-            !workspace.dock(DockPosition::Left).is_open()
+            !workspace.docks.dock(DockPosition::Left).is_open()
         });
     }
 
@@ -411,14 +418,14 @@ mod tests {
         }])
         .to_string();
         fixture.workspace.update_in(cx, |workspace, window, cx| {
-            workspace.panel_registry_mut().register(registration);
-            workspace.init_docks(&layout, window, cx);
+            workspace.docks.registry_mut().register(registration);
+            workspace.docks.init(&layout, window, cx);
         });
 
         cx.cx
             .update(|app| dispatch_panel_move("tabs", DockPosition::Right, app));
         fixture.wait(cx, "the dock move command", |workspace, _| {
-            workspace.dock_of_panel("tabs") == Some(DockPosition::Right)
+            workspace.docks.dock_of_panel("tabs") == Some(DockPosition::Right)
         });
     }
 
@@ -445,8 +452,8 @@ mod tests {
         }])
         .to_string();
         fixture.workspace.update_in(cx, |workspace, window, cx| {
-            workspace.panel_registry_mut().register(registration);
-            workspace.init_docks(&layout, window, cx);
+            workspace.docks.registry_mut().register(registration);
+            workspace.docks.init(&layout, window, cx);
         });
         let previous_tick = cx.cx.read(|app| {
             app.try_global::<crate::status_placements::StatusBarLayoutTick>()

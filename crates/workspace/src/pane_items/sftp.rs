@@ -47,7 +47,7 @@ impl Workspace {
                 .filter(|e| e.state.is_blocking())
                 .cloned()
             {
-                return self.ssh_connect.update(cx, |c, cx| c.screen(entry, cx));
+                return self.ssh_ui.connect.update(cx, |c, cx| c.screen(entry, cx));
             }
         }
         match self.panes.sftp(pane).map(|s| &s.view) {
@@ -115,10 +115,10 @@ impl Workspace {
         let view = cx.new(|cx| {
             SftpView::new(
                 SftpServices {
-                    ssh: self.ssh.clone(),
-                    ssh_remote: self.ssh_remote.clone(),
-                    sftp_session: self.sftp_session.clone(),
-                    sftp_browser: self.sftp_browser.clone(),
+                    ssh: self.remote_services.ssh.clone(),
+                    ssh_remote: self.remote_services.ssh_remote.clone(),
+                    sftp_session: self.remote_services.sftp_session.clone(),
+                    sftp_browser: self.remote_services.sftp_browser.clone(),
                     transfers,
                     commands,
                 },
@@ -144,12 +144,13 @@ impl Workspace {
             return;
         };
         let sftp_handle = view.read(cx).sftp_handle();
-        self.port_forwards
+        self.ssh_ui
+            .port_forwards
             .update(cx, |f, _| f.release_host(&session_id));
         self.ssh_store(cx)
             .update(cx, |s, cx| s.remove(&session_id, cx));
-        let sftp = self.sftp_session.clone();
-        let ssh = self.ssh.clone();
+        let sftp = self.remote_services.sftp_session.clone();
+        let ssh = self.remote_services.ssh.clone();
         self.tokio.spawn(async move {
             if let Some(handle) = sftp_handle {
                 let _ = sftp.close(handle).await;

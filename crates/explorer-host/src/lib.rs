@@ -14,7 +14,7 @@
 //! with a narrow set of injected callbacks. The composition root builds the
 //! host from the active Workspace; Explorer never sees Workspace state.
 //!
-//! [`DraggedPaths`] / [`quote_paths`] / [`shell_quote`] and
+//! [`DraggedPaths`] / [`quote_paths`] and
 //! [`is_previewable`] / [`PREVIEW_EXTENSIONS`] are plain value types shared by
 //! the Explorer panel and the terminal / preview views. They moved here so
 //! neither side has to depend on the other.
@@ -320,25 +320,11 @@ pub struct DraggedPaths {
     pub paths: Vec<PathBuf>,
 }
 
-/// Shell-quote a single path for insertion into a terminal (single-quote wrap
-/// unless it is entirely "safe" characters).
-pub fn shell_quote(path: &Path) -> String {
-    let s = path.to_string_lossy();
-    let safe = !s.is_empty()
-        && s.chars()
-            .all(|c| c.is_alphanumeric() || "-_./=:@%+,".contains(c));
-    if safe {
-        s.into_owned()
-    } else {
-        format!("'{}'", s.replace('\'', "'\\''"))
-    }
-}
-
 /// Space-joined shell-quoted paths (drag-into-terminal payload).
 pub fn quote_paths(paths: &[PathBuf]) -> String {
     paths
         .iter()
-        .map(|p| shell_quote(p))
+        .map(|p| labonair_util::shell::quote(&p.to_string_lossy()))
         .collect::<Vec<_>>()
         .join(" ")
 }
@@ -366,19 +352,6 @@ pub fn is_previewable(path: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn shell_quote_wraps_unsafe_only() {
-        assert_eq!(
-            shell_quote(Path::new("/home/me/file.txt")),
-            "/home/me/file.txt"
-        );
-        assert_eq!(
-            shell_quote(Path::new("/home/me/my file.txt")),
-            "'/home/me/my file.txt'"
-        );
-        assert_eq!(shell_quote(Path::new("/a/it's")), "'/a/it'\\''s'");
-    }
 
     #[test]
     fn quote_paths_joins_and_wraps() {

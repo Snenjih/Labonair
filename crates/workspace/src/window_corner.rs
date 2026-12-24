@@ -128,6 +128,16 @@ pub struct WindowChrome {
     pub drag_region: DragRegion,
 }
 
+/// The window frame: the lent chrome and this frame's corner inset.
+#[derive(Default)]
+pub(crate) struct WindowFrame {
+    /// Global menu and window-drag behavior lent by the composition root for
+    /// no-titlebar layouts (ADR 0002).
+    pub(crate) chrome: Option<WindowChrome>,
+    /// This frame's window-controls inset; `None` while the titlebar is shown.
+    pub(crate) corner: Option<CornerInset>,
+}
+
 /// The corner inset of the current frame.
 #[derive(Clone, Copy)]
 pub(crate) struct CornerInset {
@@ -140,7 +150,7 @@ pub(crate) struct CornerInset {
 
 impl Workspace {
     pub fn set_window_chrome(&mut self, chrome: WindowChrome) {
-        self.window_chrome = Some(chrome);
+        self.frame.chrome = Some(chrome);
     }
 
     pub(crate) fn tabs_in_sidebar(cx: &gpui::App) -> bool {
@@ -155,19 +165,19 @@ impl Workspace {
 
     /// Whether the Tabs panel (and with it the sidebar footer) is on screen.
     pub(crate) fn tabs_panel_visible(&self) -> bool {
-        self.dock_of_panel("tabs").is_some_and(|position| {
-            let dock = self.dock(position);
+        self.docks.dock_of_panel("tabs").is_some_and(|position| {
+            let dock = self.docks.dock(position);
             dock.is_open() && dock.active_name() == Some("tabs")
         })
     }
 
-    /// Recompute [`Workspace::corner`] for this frame.
+    /// Recompute [`WindowFrame::corner`] for this frame.
     pub(crate) fn update_corner(&mut self, window: &Window, cx: &gpui::App) {
-        self.corner = Self::no_titlebar(cx)
+        self.frame.corner = Self::no_titlebar(cx)
             .then(|| {
                 let platform = Platform::current();
                 let open = |position| {
-                    let dock = self.dock(position);
+                    let dock = self.docks.dock(position);
                     dock.is_open() && !dock.is_empty()
                 };
                 let (side, owner) = window_corner(
@@ -216,11 +226,7 @@ impl Workspace {
                             )
                         })),
                 )
-                .children(
-                    self.window_chrome
-                        .as_ref()
-                        .map(|chrome| chrome.menu.clone()),
-                )
+                .children(self.frame.chrome.as_ref().map(|chrome| chrome.menu.clone()))
         });
         let content = div()
             .id(id)
@@ -233,7 +239,7 @@ impl Workspace {
         } else {
             content.children(buttons).child(controls)
         };
-        match &self.window_chrome {
+        match &self.frame.chrome {
             Some(chrome) => (chrome.drag_region)(content),
             None => content,
         }
@@ -245,7 +251,7 @@ impl Workspace {
         owner: CornerOwner,
         cx: &mut Context<Self>,
     ) -> Option<impl IntoElement> {
-        let corner = self.corner.filter(|corner| corner.owner == owner)?;
+        let corner = self.frame.corner.filter(|corner| corner.owner == owner)?;
         Some(
             self.corner_content("corner-strip", corner, cx)
                 .w_full()
@@ -256,7 +262,8 @@ impl Workspace {
     /// The window-move decoration for surfaces at the window top, only without
     /// a titlebar.
     pub(crate) fn window_drag_region(&self, cx: &gpui::App) -> Option<DragRegion> {
-        self.window_chrome
+        self.frame
+            .chrome
             .as_ref()
             .filter(|_| Self::no_titlebar(cx))
             .map(|chrome| chrome.drag_region.clone())
@@ -292,6 +299,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Option<(ControlsSide, impl IntoElement)> {
         let corner = self
+            .frame
             .corner
             .filter(|corner| corner.owner == CornerOwner::Center)?;
         Some((

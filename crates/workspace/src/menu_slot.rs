@@ -22,7 +22,7 @@ impl Workspace {
     /// Dismiss the shared Spaces picker, committing any inline rename.
     pub(crate) fn close_space_picker(&mut self, cx: &mut Context<Self>) {
         let motion = self.motion(cx);
-        self.space_picker.close(&motion);
+        self.spaces_ui.picker.close(&motion);
         self.commit_space_rename(cx);
         cx.notify();
     }
@@ -30,32 +30,32 @@ impl Workspace {
     /// Dismiss the per-space "..." actions menu.
     pub(crate) fn close_space_actions_menu(&mut self, cx: &mut Context<Self>) {
         let motion = self.motion(cx);
-        self.space_actions_menu.close(&motion);
-        self.space_picker_refocus = true;
+        self.spaces_ui.actions_menu.close(&motion);
+        self.spaces_ui.picker_refocus = true;
         cx.notify();
     }
 
     /// Dismiss the tab context menu.
     pub(crate) fn close_tab_menu(&mut self, cx: &mut Context<Self>) {
         let motion = self.motion(cx);
-        self.context_menu.close(&motion);
+        self.tab_strip.context_menu.close(&motion);
         cx.notify();
     }
 
     /// Dismiss the "+" new-tab dropdown.
     pub(crate) fn close_new_tab_menu(&mut self, cx: &mut Context<Self>) {
         let motion = self.motion(cx);
-        self.new_tab_menu.close(&motion);
-        self.new_tab_submenu = None;
+        self.tab_strip.new_tab_menu.close(&motion);
+        self.tab_strip.new_tab_submenu = None;
         cx.notify();
     }
 
     /// Whether any workspace-owned menu is still on screen (open or fading).
     pub(crate) fn any_menu_mounted(&self) -> bool {
-        self.space_picker.mounted().is_some()
-            || self.space_actions_menu.mounted().is_some()
-            || self.context_menu.mounted().is_some()
-            || self.new_tab_menu.mounted().is_some()
+        self.spaces_ui.picker.mounted().is_some()
+            || self.spaces_ui.actions_menu.mounted().is_some()
+            || self.tab_strip.context_menu.mounted().is_some()
+            || self.tab_strip.new_tab_menu.mounted().is_some()
     }
 
     /// Advance every menu's exit fade; call once at the top of `render`.
@@ -65,15 +65,15 @@ impl Workspace {
     pub(crate) fn tick_menus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let motion = self.motion(cx);
         let steps = [
-            self.space_picker.tick(&motion),
-            self.space_actions_menu.tick(&motion),
-            self.context_menu.tick(&motion),
-            self.new_tab_menu.tick(&motion),
+            self.spaces_ui.picker.tick(&motion),
+            self.spaces_ui.actions_menu.tick(&motion),
+            self.tab_strip.context_menu.tick(&motion),
+            self.tab_strip.new_tab_menu.tick(&motion),
         ];
         let just_closed = steps.contains(&PresenceStep::JustClosed);
         if just_closed
-            && self.rename_tab.is_none()
-            && self.space_rename.is_none()
+            && self.tab_strip.rename_tab.is_none()
+            && self.spaces_ui.rename.is_none()
             && !self.any_menu_mounted()
         {
             self.focus_active(window, cx);

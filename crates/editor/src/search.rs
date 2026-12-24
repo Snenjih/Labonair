@@ -66,31 +66,36 @@ impl SearchOptions {
     }
 }
 
+/// Identifier characters: letters, numbers, and underscore. Shared by every
+/// word motion, word lookup, and whole-word match so they agree on boundaries.
+pub fn is_word_char(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
 /// Return the identifier-style word at or immediately before a Unicode
 /// scalar column. Letters, numbers, and underscores form words.
 pub fn word_at_cursor(line: &str, column: usize) -> Option<String> {
     let characters = line.chars().collect::<Vec<_>>();
     let column = column.min(characters.len());
-    let is_word = |character: char| character.is_alphanumeric() || character == '_';
     let index = if characters
         .get(column)
-        .is_some_and(|character| is_word(*character))
+        .is_some_and(|character| is_word_char(*character))
     {
         column
     } else {
         column.checked_sub(1).filter(|index| {
             characters
                 .get(*index)
-                .is_some_and(|character| is_word(*character))
+                .is_some_and(|character| is_word_char(*character))
         })?
     };
 
     let mut start = index;
-    while start > 0 && is_word(characters[start - 1]) {
+    while start > 0 && is_word_char(characters[start - 1]) {
         start -= 1;
     }
     let mut end = index + 1;
-    while end < characters.len() && is_word(characters[end]) {
+    while end < characters.len() && is_word_char(characters[end]) {
         end += 1;
     }
     Some(characters[start..end].iter().collect())
@@ -453,102 +458,6 @@ pub struct ProjectSearchSnapshot {
     pub selected: Option<usize>,
     pub truncated: bool,
     pub files_scanned: usize,
-    pub replacement_status: ProjectReplaceStatus,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub enum ProjectReplaceStatus {
-    #[default]
-    Idle,
-    Applying,
-    Complete {
-        files_changed: usize,
-        replacements: usize,
-    },
-    Error(String),
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ProjectReplaceRequest {
-    pub generation: u64,
-    pub query: ProjectSearchQuery,
-    pub replacement: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ProjectReplaceResult {
-    pub generation: u64,
-    pub matched_paths: Vec<String>,
-    pub files_changed: usize,
-    pub replacements: usize,
-}
-
-/// Read-only Editor snapshot supplied by the Workspace composition adapter
-/// when planning a project replacement across currently open buffers.
-#[derive(Debug, Clone)]
-pub struct ProjectBufferCandidate {
-    pub path: String,
-    pub snapshot: BufferSnapshot,
-    pub can_edit: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ProjectReplaceTarget {
-    pub path: String,
-    pub revision: crate::Revision,
-    pub replacements: usize,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ProjectReplacePlan {
-    pub generation: u64,
-    pub matched_paths: Vec<String>,
-    pub targets: Vec<ProjectReplaceTarget>,
-    pub replacements: usize,
-}
-
-/// Build a revision-bound plan for open Editor buffers. Matching, editability
-/// checks, and replacement counts remain inside the Editor capability; the
-/// Workspace only maps typed targets back to their live GPUI entities.
-pub fn plan_project_replace(
-    request: &ProjectReplaceRequest,
-    hits: &[ProjectSearchHit],
-    buffers: &[ProjectBufferCandidate],
-) -> Result<ProjectReplacePlan, SearchError> {
-    let matched_paths = hits
-        .iter()
-        .map(|hit| hit.path.clone())
-        .collect::<std::collections::BTreeSet<_>>();
-    let mut targets = Vec::new();
-    let mut replacement_count = 0;
-    for buffer in buffers {
-        if !matched_paths.contains(&buffer.path) {
-            continue;
-        }
-        let edits =
-            replace_project_all_checked(&buffer.snapshot, &request.query, &request.replacement)?;
-        if edits.is_empty() {
-            continue;
-        }
-        if !buffer.can_edit {
-            return Err(SearchError {
-                message: format!("{} is read-only", buffer.path),
-            });
-        }
-        replacement_count += edits.len();
-        targets.push(ProjectReplaceTarget {
-            path: buffer.path.clone(),
-            revision: buffer.snapshot.revision(),
-            replacements: edits.len(),
-        });
-    }
-    targets.sort_by(|left, right| left.path.cmp(&right.path));
-    Ok(ProjectReplacePlan {
-        generation: request.generation,
-        matched_paths: matched_paths.into_iter().collect(),
-        targets,
-        replacements: replacement_count,
-    })
 }
 
 /// Editor-owned lifecycle for asynchronous project search.
@@ -565,7 +474,6 @@ pub struct ProjectSearchSession {
     selected: Option<usize>,
     truncated: bool,
     files_scanned: usize,
-    replacement_status: ProjectReplaceStatus,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -582,7 +490,6 @@ impl ProjectSearchSession {
         self.selected = None;
         self.truncated = false;
         self.files_scanned = 0;
-        self.replacement_status = ProjectReplaceStatus::Idle;
         self.status = if query.text.is_empty() {
             ProjectSearchStatus::Empty
         } else {
@@ -601,7 +508,6 @@ impl ProjectSearchSession {
         self.selected = None;
         self.truncated = false;
         self.files_scanned = 0;
-        self.replacement_status = ProjectReplaceStatus::Idle;
         self.status = ProjectSearchStatus::Idle;
     }
 
@@ -650,57 +556,6 @@ impl ProjectSearchSession {
         self.select(index)
     }
 
-    pub fn begin_replace(
-        &mut self,
-        replacement: impl Into<String>,
-    ) -> Result<ProjectReplaceRequest, SearchError> {
-        let Some(query) = self.query.clone() else {
-            return Err(SearchError {
-                message: "there is no active project search to replace".to_string(),
-            });
-        };
-        if self.truncated {
-            return Err(SearchError {
-                message: "project results are truncated; refine the query before replacing"
-                    .to_string(),
-            });
-        }
-        if self.status != ProjectSearchStatus::Ready {
-            return Err(SearchError {
-                message: "wait for project search results before replacing".to_string(),
-            });
-        }
-        self.replacement_status = ProjectReplaceStatus::Applying;
-        Ok(ProjectReplaceRequest {
-            generation: self.generation,
-            query,
-            replacement: replacement.into(),
-        })
-    }
-
-    pub fn accept_replace(&mut self, result: ProjectReplaceResult) -> bool {
-        if result.generation != self.generation
-            || self.replacement_status != ProjectReplaceStatus::Applying
-        {
-            return false;
-        }
-        self.replacement_status = ProjectReplaceStatus::Complete {
-            files_changed: result.files_changed,
-            replacements: result.replacements,
-        };
-        true
-    }
-
-    pub fn fail_replace(&mut self, generation: u64, message: impl Into<String>) -> bool {
-        if generation != self.generation
-            || self.replacement_status != ProjectReplaceStatus::Applying
-        {
-            return false;
-        }
-        self.replacement_status = ProjectReplaceStatus::Error(message.into());
-        true
-    }
-
     pub fn snapshot(&self) -> ProjectSearchSnapshot {
         ProjectSearchSnapshot {
             query: self.query.clone(),
@@ -710,7 +565,6 @@ impl ProjectSearchSession {
             selected: self.selected,
             truncated: self.truncated,
             files_scanned: self.files_scanned,
-            replacement_status: self.replacement_status.clone(),
         }
     }
 }
@@ -749,10 +603,6 @@ impl std::fmt::Display for SearchError {
 }
 
 impl std::error::Error for SearchError {}
-
-fn is_word_char(c: char) -> bool {
-    c.is_alphanumeric() || c == '_'
-}
 
 /// Find all matches, returning inline-validation errors for invalid regexes.
 pub fn find(snapshot: &BufferSnapshot, query: &SearchQuery) -> Result<SearchResult, SearchError> {
@@ -994,6 +844,16 @@ mod tests {
     }
 
     #[test]
+    fn word_char_is_unicode_alphanumeric_or_underscore() {
+        for c in ['a', 'Z', '5', '_', 'é', 'λ', '漢'] {
+            assert!(is_word_char(c), "{c}");
+        }
+        for c in [' ', '-', '$', ':', '.', '\n'] {
+            assert!(!is_word_char(c), "{c:?}");
+        }
+    }
+
+    #[test]
     fn selection_scope_limits_find_and_replacement_to_fully_contained_matches() {
         let source = snapshot("one hit\ntwo hit\nthree hit");
         let scope = TextRange::new(4, 15);
@@ -1216,93 +1076,6 @@ mod tests {
     }
 
     #[test]
-    fn project_replace_planning_is_open_buffer_scoped_and_preflights_read_only_targets() {
-        let query = ProjectSearchQuery::new(
-            "needle",
-            ProjectSearchOptions::default(),
-            ProjectSearchQuery::DEFAULT_MAX_RESULTS,
-        );
-        let request = ProjectReplaceRequest {
-            generation: 9,
-            query,
-            replacement: "updated".to_string(),
-        };
-        let hits = [
-            ProjectSearchHit::new("src/open.rs", 1, "needle", 0, 6),
-            ProjectSearchHit::new("src/closed.rs", 1, "needle", 0, 6),
-        ];
-        let buffers = [ProjectBufferCandidate {
-            path: "src/open.rs".to_string(),
-            snapshot: snapshot("needle needle"),
-            can_edit: true,
-        }];
-
-        let plan = plan_project_replace(&request, &hits, &buffers).unwrap();
-        assert_eq!(plan.generation, 9);
-        assert_eq!(plan.matched_paths, ["src/closed.rs", "src/open.rs"]);
-        assert_eq!(plan.targets.len(), 1);
-        assert_eq!(plan.targets[0].path, "src/open.rs");
-        assert_eq!(plan.targets[0].replacements, 2);
-        assert_eq!(plan.replacements, 2);
-
-        let read_only = [ProjectBufferCandidate {
-            path: "src/open.rs".to_string(),
-            snapshot: snapshot("needle"),
-            can_edit: false,
-        }];
-        assert!(plan_project_replace(&request, &hits, &read_only)
-            .unwrap_err()
-            .message
-            .contains("read-only"));
-    }
-
-    #[test]
-    fn project_replace_session_is_generation_checked_and_resets_with_new_search() {
-        let mut session = ProjectSearchSession::default();
-        let query = ProjectSearchQuery::new(
-            "needle",
-            ProjectSearchOptions::default(),
-            ProjectSearchQuery::DEFAULT_MAX_RESULTS,
-        );
-        let search = session.begin(query);
-        assert!(session.accept(ProjectSearchResult::new(
-            search.generation,
-            vec![ProjectSearchHit::new("src/main.rs", 1, "needle", 0, 6)],
-            false,
-            1,
-        )));
-        let replace = session.begin_replace("replacement").unwrap();
-        assert_eq!(replace.generation, search.generation);
-        assert_eq!(
-            session.snapshot().replacement_status,
-            ProjectReplaceStatus::Applying
-        );
-        assert!(session.accept_replace(ProjectReplaceResult {
-            generation: replace.generation,
-            matched_paths: vec!["src/main.rs".to_string()],
-            files_changed: 1,
-            replacements: 1,
-        }));
-        assert_eq!(
-            session.snapshot().replacement_status,
-            ProjectReplaceStatus::Complete {
-                files_changed: 1,
-                replacements: 1,
-            }
-        );
-
-        session.begin(ProjectSearchQuery::new(
-            "next",
-            ProjectSearchOptions::default(),
-            ProjectSearchQuery::DEFAULT_MAX_RESULTS,
-        ));
-        assert_eq!(
-            session.snapshot().replacement_status,
-            ProjectReplaceStatus::Idle
-        );
-    }
-
-    #[test]
     fn project_session_rejects_stale_results_and_cancellation() {
         let mut session = ProjectSearchSession::default();
         let first = session.begin(ProjectSearchQuery::new(
@@ -1329,7 +1102,6 @@ mod tests {
         )));
         assert_eq!(session.snapshot().selected, Some(0));
         assert!(session.snapshot().truncated);
-        assert!(session.begin_replace("x").is_err());
         session.cancel();
         assert!(!session.fail(second.generation, "late failure"));
         assert_eq!(session.snapshot().status, ProjectSearchStatus::Idle);

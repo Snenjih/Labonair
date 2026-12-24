@@ -15,49 +15,15 @@ use gpui::{
     MouseDownEvent, ParentElement, SharedString, Stateful, StatefulInteractiveElement, Styled,
     Window,
 };
-use labonair_commands_core::{CommandId, CommandTarget};
 use labonair_ui_kit::{
-    context_menu_with_focus, divider, icon_button_builder, list_header, popover_with_exit, Axis,
-    ButtonSize, IconButtonShape, IconName, ListItem, MenuItem, Palette, PaneLayoutStyle,
+    divider, icon_button_builder, list_header, popover_with_exit, Axis, ButtonSize,
+    IconButtonShape, IconName, ListItem, Palette, PaneLayoutStyle,
 };
 
 use crate::recent_projects;
 use crate::spaces::Space;
 use crate::Workspace;
-use serde_json::{json, Value};
-
-pub(crate) fn dispatch_space_action(
-    workspace: &Workspace,
-    id: crate::spaces::SpaceId,
-    command: CommandId,
-    args: Value,
-    cx: &mut gpui::App,
-) {
-    let Some(space) = workspace
-        .spaces
-        .read(cx)
-        .get(id)
-        .map(|space| space.shared_id)
-    else {
-        return;
-    };
-    if matches!(
-        command,
-        crate::command_ids::SPACE_SWITCH | crate::command_ids::SPACE_JOIN
-    ) {
-        labonair_commands::dispatch_user(cx, command, args);
-    } else {
-        labonair_commands::dispatch_user_to(
-            cx,
-            command,
-            args,
-            CommandTarget {
-                space: Some(crate::command_exec::space_public(space)),
-                ..CommandTarget::default()
-            },
-        );
-    }
-}
+use serde_json::json;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SpacePickerMode {
@@ -153,9 +119,11 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.space_picker.open(SpacePickerState { anchor, mode });
+        self.spaces_ui
+            .picker
+            .open(SpacePickerState { anchor, mode });
         if mode == SpacePickerMode::List {
-            window.focus(&self.space_picker_focus);
+            window.focus(&self.spaces_ui.picker_focus);
         }
         self.close_new_tab_menu(cx);
         self.close_tab_menu(cx);
@@ -163,23 +131,24 @@ impl Workspace {
         self.set_space_picker_mode(mode, window, cx);
     }
 
-    pub(crate) fn open_space_actions_from_keyboard(
+    fn open_space_actions_from_keyboard(
         &mut self,
         id: crate::spaces::SpaceId,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let anchor = self
-            .space_picker
+            .spaces_ui
+            .picker
             .mounted()
             .map_or_else(|| window.mouse_position(), |(state, _)| state.anchor);
-        self.space_actions_menu.open((id, anchor));
-        window.focus(&self.space_menu_focus);
+        self.spaces_ui.actions_menu.open((id, anchor));
+        window.focus(&self.spaces_ui.menu_focus);
         cx.notify();
     }
 
-    pub(crate) fn toggle_space_picker_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((state, _)) = self.space_picker.mounted() else {
+    fn toggle_space_picker_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((state, _)) = self.spaces_ui.picker.mounted() else {
             return;
         };
         let mut state = *state;
@@ -187,7 +156,7 @@ impl Workspace {
             SpacePickerMode::List => SpacePickerMode::New,
             SpacePickerMode::New => SpacePickerMode::List,
         };
-        self.space_picker.open(state);
+        self.spaces_ui.picker.open(state);
         self.set_space_picker_mode(state.mode, window, cx);
     }
 
@@ -198,7 +167,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         if mode == SpacePickerMode::New {
-            self.new_space_search.update(cx, |input, cx| {
+            self.spaces_ui.new_space_search.update(cx, |input, cx| {
                 input.set_value("", window, cx);
                 input.focus(window, cx);
             });
@@ -207,7 +176,7 @@ impl Workspace {
     }
 
     pub(crate) fn space_picker_mode(&self) -> Option<SpacePickerMode> {
-        self.space_picker.mounted().map(|(state, _)| state.mode)
+        self.spaces_ui.picker.mounted().map(|(state, _)| state.mode)
     }
 
     /// Palette rows of the Spaces pickers: each Space with its tab and
@@ -258,14 +227,14 @@ impl Workspace {
         let compact = sidebar && self.pane_style(cx).0 == PaneLayoutStyle::Compact;
         let id = space.id;
         let active = self.spaces.read(cx).active_id() == id && highlight_active;
-        let collapsed = self.collapsed_spaces.contains(&id);
+        let collapsed = self.spaces_ui.collapsed.contains(&id);
         let visible_tab_count = if space.loaded {
             tab_count
         } else {
             space.shared_tab_count as usize
         };
 
-        let name_slot: gpui::AnyElement = match self.space_rename.filter(|rid| *rid == id) {
+        let name_slot: gpui::AnyElement = match self.spaces_ui.rename.filter(|rid| *rid == id) {
             Some(_) => div()
                 .id(("space-rename", id))
                 .on_key_down(cx.listener(Self::on_rename_key))
@@ -300,8 +269,8 @@ impl Workspace {
             .flex_none()
             .on_click(cx.listener(move |this, _, _w, cx| {
                 cx.stop_propagation();
-                if !this.collapsed_spaces.remove(&id) {
-                    this.collapsed_spaces.insert(id);
+                if !this.spaces_ui.collapsed.remove(&id) {
+                    this.spaces_ui.collapsed.insert(id);
                 }
                 cx.notify();
             }))
@@ -310,8 +279,8 @@ impl Workspace {
         let more = space_more_button(("space-more", id), c).on_click(cx.listener(
             move |this, ev: &gpui::ClickEvent, window, cx| {
                 cx.stop_propagation();
-                this.space_actions_menu.open((id, ev.position()));
-                window.focus(&this.space_menu_focus);
+                this.spaces_ui.actions_menu.open((id, ev.position()));
+                window.focus(&this.spaces_ui.menu_focus);
                 cx.notify();
             },
         ));
@@ -362,8 +331,8 @@ impl Workspace {
             .child(name_slot)
             .trailing(trailing)
             .on_click(cx.listener(move |this, _, _w, cx| {
-                if !this.collapsed_spaces.remove(&id) {
-                    this.collapsed_spaces.insert(id);
+                if !this.spaces_ui.collapsed.remove(&id) {
+                    this.spaces_ui.collapsed.insert(id);
                 }
                 cx.notify();
             }))
@@ -414,7 +383,7 @@ impl Workspace {
                 )
                 .on_click(cx.listener(move |this, _, _w, cx| {
                     this.close_space_picker(cx);
-                    this.pending_shared_tab = Some(tab_id);
+                    this.shared.pending_tab = Some(tab_id);
                     let public = this
                         .spaces
                         .read(cx)
@@ -446,16 +415,13 @@ impl Workspace {
     /// opened via a Space, independent of which Spaces are open right now —
     /// so a closed Space's project is still one click away. Renders nothing
     /// when the list is empty.
-    pub(crate) fn render_recent_projects_section(
-        &mut self,
-        cx: &mut Context<Self>,
-    ) -> Vec<gpui::AnyElement> {
+    fn render_recent_projects_section(&mut self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
         let c = Palette::from_theme(self.theme.read(cx));
-        let entries = self.recent_projects.entries().to_vec();
+        let entries = self.spaces_ui.recent_projects.entries().to_vec();
         if entries.is_empty() {
             return Vec::new();
         }
-        let open = self.recent_projects_open;
+        let open = self.spaces_ui.recent_projects_open;
 
         let mut rows: Vec<gpui::AnyElement> = Vec::new();
         rows.push(
@@ -484,7 +450,7 @@ impl Workspace {
                     _ => {}
                 })
                 .on_click(cx.listener(|this, _, _w, cx| {
-                    this.recent_projects_open = !this.recent_projects_open;
+                    this.spaces_ui.recent_projects_open = !this.spaces_ui.recent_projects_open;
                     cx.notify();
                 }))
                 .child(
@@ -514,10 +480,10 @@ impl Workspace {
                     .group_hover("recent-project-row", |s| s.visible())
                     .on_click(cx.listener(move |this, _, _w, cx| {
                         cx.stop_propagation();
-                        this.recent_projects.remove(&remove_root);
+                        this.spaces_ui.recent_projects.remove(&remove_root);
                         recent_projects::save(
                             &crate::WorkspaceDirs::data(cx),
-                            &this.recent_projects,
+                            &this.spaces_ui.recent_projects,
                         );
                         cx.notify();
                     }));
@@ -625,7 +591,7 @@ impl Workspace {
         let view = cx.entity();
         let content = match state.mode {
             SpacePickerMode::List => div()
-                .track_focus(&self.space_picker_focus)
+                .track_focus(&self.spaces_ui.picker_focus)
                 .on_key_down(|event, window, cx| match event.keystroke.key.as_str() {
                     "down" | "enter" => {
                         window.focus_next();
@@ -643,7 +609,7 @@ impl Workspace {
         };
         let dismiss = move |_w: &mut Window, cx: &mut App| {
             view.update(cx, |this, cx| {
-                if this.space_actions_menu.mounted().is_none() {
+                if this.spaces_ui.actions_menu.mounted().is_none() {
                     this.close_space_picker(cx);
                 }
             });
@@ -659,8 +625,14 @@ impl Workspace {
     }
 
     fn render_new_space_content(&mut self, c: Palette, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let matches = self.filtered_recent_projects(cx);
-        let query = self.new_space_search.read(cx).value().trim().to_lowercase();
+        let matches = self.spaces_ui.filtered_recent(&self.spaces, cx);
+        let query = self
+            .spaces_ui
+            .new_space_search
+            .read(cx)
+            .value()
+            .trim()
+            .to_lowercase();
         let summaries = self.server_workspace.read(cx).spaces().to_vec();
         let mut recent_spaces = self
             .spaces
@@ -697,7 +669,7 @@ impl Workspace {
                     "new-space-search-field",
                     c,
                     true,
-                    labonair_ui_kit::search_input(&self.new_space_search, c),
+                    labonair_ui_kit::search_input(&self.spaces_ui.new_space_search, c),
                     None,
                 ))
                 .into_any_element(),
@@ -738,7 +710,7 @@ impl Workspace {
                     .text_size(labonair_ui_kit::ui_text(cx, 13.0))
                     .text_color(c.muted)
                     .child(
-                        if self.recent_projects.entries().is_empty()
+                        if self.spaces_ui.recent_projects.entries().is_empty()
                             && self.spaces.read(cx).spaces().len() <= 1
                         {
                             "No recent projects or spaces"
@@ -814,7 +786,7 @@ impl Workspace {
                 self.render_space_header(space, count, true, false, cx)
                     .into_any_element(),
             );
-            if self.collapsed_spaces.contains(&space.id) {
+            if self.spaces_ui.collapsed.contains(&space.id) {
                 continue;
             }
             rows.extend(self.render_parked_tabs(space, false, cx));
@@ -880,201 +852,6 @@ impl Workspace {
             )
             .into_any_element()
     }
-
-    fn space_reorder_items(
-        &self,
-        id: crate::spaces::SpaceId,
-        view: gpui::Entity<Workspace>,
-        cx: &mut Context<Self>,
-    ) -> Vec<MenuItem> {
-        let spaces = self.spaces.read(cx);
-        let Some(index) = spaces.spaces().iter().position(|space| space.id == id) else {
-            return Vec::new();
-        };
-        let Some(public) = spaces
-            .get(id)
-            .map(|space| crate::command_exec::space_public(space.shared_id))
-        else {
-            return Vec::new();
-        };
-        let mut items = Vec::new();
-        if index > 0 {
-            let v = view.clone();
-            let public = public.clone();
-            items.push(
-                MenuItem::new("space-move-up", "Move up")
-                    .icon(IconName::ChevronUp)
-                    .on_click(move |_, _w, cx| {
-                        v.update(cx, |this, cx| {
-                            this.close_space_actions_menu(cx);
-                            dispatch_space_action(
-                                this,
-                                id,
-                                crate::command_ids::SPACE_REORDER,
-                                json!({"space": public, "index": index - 1}),
-                                cx,
-                            );
-                        })
-                    }),
-            );
-        }
-        if index + 1 < spaces.len() {
-            items.push(
-                MenuItem::new("space-move-down", "Move down")
-                    .icon(IconName::ChevronDown)
-                    .on_click(move |_, _w, cx| {
-                        view.update(cx, |this, cx| {
-                            this.close_space_actions_menu(cx);
-                            dispatch_space_action(
-                                this,
-                                id,
-                                crate::command_ids::SPACE_REORDER,
-                                json!({"space": public, "index": index + 1}),
-                                cx,
-                            );
-                        })
-                    }),
-            );
-        }
-        items
-    }
-
-    fn remove_space_item(id: crate::spaces::SpaceId, view: gpui::Entity<Workspace>) -> MenuItem {
-        MenuItem::new("space-close", "Remove Space").on_click(move |_, _w, cx| {
-            view.update(cx, |this, cx| {
-                this.close_space_actions_menu(cx);
-                this.close_space_picker(cx);
-                dispatch_space_action(this, id, crate::command_ids::SPACE_CLOSE, json!({}), cx);
-            })
-        })
-    }
-
-    /// The per-space "..." menu: create, rename, reorder and remove a Space.
-    pub(crate) fn render_space_actions_menu(
-        &mut self,
-        id: crate::spaces::SpaceId,
-        anchor: gpui::Point<gpui::Pixels>,
-        closing: bool,
-        cx: &mut Context<Self>,
-    ) -> gpui::AnyElement {
-        let c = Palette::from_theme(self.theme.read(cx));
-        let view = cx.entity();
-        let loaded = self
-            .spaces
-            .read(cx)
-            .get(id)
-            .is_some_and(|space| space.loaded);
-        if !loaded {
-            let mut items =
-                vec![MenuItem::new("space-join", "Join shared Space")
-                    .icon(IconName::FolderOpen)
-                    .on_click({
-                        let v = view.clone();
-                        move |_, _w, cx| {
-                            v.update(cx, |this, cx| {
-                                this.close_space_actions_menu(cx);
-                                this.close_space_picker(cx);
-                                let Some(space) = this.spaces.read(cx).get(id).map(|space| {
-                                    crate::command_exec::space_public(space.shared_id)
-                                }) else {
-                                    return;
-                                };
-                                labonair_commands::dispatch_user(
-                                    cx,
-                                    crate::command_ids::SPACE_JOIN,
-                                    json!({"space": space}),
-                                );
-                            })
-                        }
-                    })];
-            items.push(
-                MenuItem::new("space-rename", "Rename")
-                    .icon(IconName::Pencil)
-                    .on_click({
-                        let v = view.clone();
-                        move |_, _w, cx| {
-                            v.update(cx, |this, cx| {
-                                this.close_space_actions_menu(cx);
-                                this.close_space_picker(cx);
-                                this.request_shared_space_rename(id, cx);
-                            })
-                        }
-                    }),
-            );
-            items.extend(self.space_reorder_items(id, view.clone(), cx));
-            if items.len() > 2 {
-                items.push(MenuItem::separator());
-            }
-            items.push(Self::remove_space_item(id, view.clone()));
-            let dismiss = move |_w: &mut Window, cx: &mut App| {
-                view.update(cx, |this, cx| this.close_space_actions_menu(cx));
-            };
-            return context_menu_with_focus(
-                anchor,
-                c,
-                closing,
-                Some(&self.space_menu_focus),
-                dismiss,
-                items,
-            );
-        }
-        let mut items = vec![
-            MenuItem::new("space-new-tab", "New Tab")
-                .icon(IconName::PlusBold)
-                .on_click({
-                    let v = view.clone();
-                    move |_, _w, cx| {
-                        v.update(cx, |this, cx| {
-                            this.close_space_actions_menu(cx);
-                            dispatch_space_action(
-                                this,
-                                id,
-                                crate::command_ids::SPACE_SWITCH,
-                                this.spaces.read(cx).get(id).map_or_else(
-                                    || json!({}),
-                                    |space| json!({"space": crate::command_exec::space_public(space.shared_id)}),
-                                ),
-                                cx,
-                            );
-                            this.close_space_picker(cx);
-                            this.open_new_tab_menu(anchor, cx);
-                        })
-                    }
-                }),
-            MenuItem::new("space-rename", "Rename")
-                .icon(IconName::Pencil)
-                .on_click({
-                    let v = view.clone();
-                    move |_, _w, cx| {
-                        v.update(cx, |this, cx| {
-                            this.close_space_actions_menu(cx);
-                            dispatch_space_action(
-                                this,
-                                id,
-                                crate::command_ids::SPACE_RENAME,
-                                json!({}),
-                                cx,
-                            );
-                        })
-                    }
-                }),
-        ];
-        items.push(MenuItem::separator());
-        items.extend(self.space_reorder_items(id, view.clone(), cx));
-        items.push(MenuItem::separator());
-        items.push(Self::remove_space_item(id, view.clone()));
-        let dismiss = move |_w: &mut Window, cx: &mut App| {
-            view.update(cx, |this, cx| this.close_space_actions_menu(cx));
-        };
-        context_menu_with_focus(
-            anchor,
-            c,
-            closing,
-            Some(&self.space_menu_focus),
-            dismiss,
-            items,
-        )
-    }
 }
 
 pub(crate) fn dispatch_recent_project(root: std::path::PathBuf, cx: &mut gpui::App) {
@@ -1088,6 +865,7 @@ pub(crate) fn dispatch_recent_project(root: std::path::PathBuf, cx: &mut gpui::A
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::space_actions_menu::dispatch_space_action;
 
     use gpui::TestAppContext;
     use labonair_commands_core::{Actor, CommandTarget};
@@ -1134,14 +912,15 @@ mod tests {
         let (fixture, cx) = Fixture::new(cx);
         crate::command_test_support::install(&fixture, cx, &[], &[]);
         cx.cx.update(|app| {
-            app.set_global(labonair_settings::SettingsStore::new(
+            crate::test_fixture::install_settings_store(
+                app,
                 fixture.dirs.config.join("settings.json"),
-            ));
+            );
         });
         let root = std::env::temp_dir().join(format!("labonair-recent-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&root).expect("create recent project directory");
         fixture.workspace.update(cx, |workspace, _| {
-            workspace.recent_projects.record(root.clone());
+            workspace.spaces_ui.recent_projects.record(root.clone());
         });
         cx.cx
             .update(|app| dispatch_recent_project(root.clone(), app));

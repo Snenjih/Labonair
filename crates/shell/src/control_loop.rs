@@ -231,7 +231,7 @@ mod tests {
         cx.update(|cx| {
             let mut commands = Commands::default();
             let gate = reload_released.clone();
-            labonair_settings::config_commands::register_commands_with_reload(
+            labonair_settings_ui::config_commands::register_commands_with_reload(
                 &mut commands,
                 Rc::new(move |cx| {
                     let Some(gate) = gate.borrow_mut().take() else {

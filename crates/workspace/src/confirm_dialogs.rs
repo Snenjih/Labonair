@@ -3,9 +3,11 @@
 
 //! The close and quit confirmations, drawn by the shared ui-kit dialog.
 
-use super::*;
 use crate::close_commands::CloseTarget;
 use crate::host_sessions::PendingHostConfirmation;
+use crate::Workspace;
+use gpui::{App, Context, IntoElement};
+use labonair_ui_kit::Palette;
 use labonair_ui_kit::{confirm_dialog, ConfirmPrompt};
 
 impl Workspace {
@@ -128,7 +130,7 @@ impl Workspace {
         &mut self,
         cx: &mut Context<Self>,
     ) -> Option<impl IntoElement> {
-        let id = self.pending_space_removal.as_ref()?.space;
+        let id = self.spaces_ui.pending_removal.as_ref()?.space;
         let Some(space) = self.spaces.read(cx).get(id).cloned() else {
             self.cancel_space_removal(cx);
             return None;

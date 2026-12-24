@@ -45,7 +45,6 @@ pub mod window_state;
 
 pub use app_shell::AppShell;
 pub use assets::Assets;
-pub use bootstrap::{script_command_client, ScriptCommandClient};
 pub use composition::AppComposition;
 #[cfg(any(debug_assertions, feature = "gallery"))]
 pub use gallery::{open_gallery_window, Gallery};
@@ -65,63 +64,64 @@ pub use labonair_settings::{init as init_settings, init_with_script as init_sett
 pub use labonair_theme::{init_fonts, init_theme};
 pub use labonair_theme_ui::{apply_window_blur, window_background};
 
-/// Apply the latest validated runtime settings contributed by `init.lua`.
-pub fn apply_script_settings(
-    cx: &mut gpui::App,
-    settings: labonair_settings::SettingsContent,
-    source_lines: std::collections::BTreeMap<String, usize>,
-) {
-    labonair_settings::apply_script_layer(cx, settings, source_lines);
-}
+/// Routes script contributions and errors to the Settings, Keymap and
+/// Notifications owners for the Scripting runtime.
+pub struct ShellScriptSink;
 
-/// Route failed transactional script loads through the Notifications owner.
-pub fn notify_script_error(cx: &mut gpui::App, path: &std::path::Path, message: impl Into<String>) {
-    let path = path.display().to_string();
-    let title = path
-        .rsplit(std::path::MAIN_SEPARATOR)
-        .next()
-        .filter(|name| !name.is_empty())
-        .unwrap_or("init.lua")
-        .to_owned();
-    let message = message.into();
-    labonair_notifications::notification_center(cx).update(cx, |center, cx| {
-        center.push(
-            labonair_notifications::Notification::problem_titled(
-                &crate::problems::OPERATION_FAILED,
-                title,
-                message,
-            )
-            .source("Scripting")
-            .details(path)
-            .action("workspace.open-script-error-file", "Open file")
-            .dedupe_key("scripting.init-load-error"),
-            cx,
-        );
-    });
-}
+impl labonair_scripting_ui::ScriptSink for ShellScriptSink {
+    fn apply(
+        &self,
+        cx: &mut gpui::App,
+        settings: labonair_settings::SettingsContent,
+        source_lines: std::collections::BTreeMap<String, usize>,
+        bindings: Vec<serde_json::Value>,
+    ) {
+        labonair_settings::apply_script_layer(cx, settings, source_lines);
+        keymap_loader::update_script_keymap(cx, bindings);
+    }
 
-/// Watch the user configuration tree and an optional external init.lua parent
-/// for script source changes, routing debounced reload intent to the app.
-pub fn watch_user_script_files(
-    cx: &gpui::App,
-    config_dir: std::path::PathBuf,
-    entry: std::path::PathBuf,
-    on_change: impl Fn(&mut gpui::App) + Clone + 'static,
-) {
-    labonair_settings::watch_tree(
-        cx,
-        config_dir.clone(),
-        vec!["lua".into(), "luau".into()],
-        on_change.clone(),
-    );
-    if let Some(parent) = entry.parent() {
-        if parent != config_dir && parent.is_dir() {
-            labonair_settings::watch_tree(
+    fn notify_error(&self, cx: &mut gpui::App, path: &std::path::Path, message: String) {
+        let path = path.display().to_string();
+        let title = path
+            .rsplit(std::path::MAIN_SEPARATOR)
+            .next()
+            .filter(|name| !name.is_empty())
+            .unwrap_or("init.lua")
+            .to_owned();
+        labonair_notifications::notification_center(cx).update(cx, |center, cx| {
+            center.push(
+                labonair_notifications::Notification::problem_titled(
+                    &crate::problems::OPERATION_FAILED,
+                    title,
+                    message,
+                )
+                .source("Scripting")
+                .details(path)
+                .action("workspace.open-script-error-file", "Open file")
+                .dedupe_key("scripting.init-load-error"),
                 cx,
-                parent.to_path_buf(),
-                vec!["lua".into(), "luau".into()],
-                on_change,
             );
+        });
+    }
+
+    fn watch(
+        &self,
+        cx: &gpui::App,
+        config_dir: &std::path::Path,
+        entry: &std::path::Path,
+        on_change: std::rc::Rc<dyn Fn(&mut gpui::App)>,
+    ) {
+        let watched = |cx: &gpui::App, dir: std::path::PathBuf| {
+            let on_change = on_change.clone();
+            labonair_settings::watch_tree(cx, dir, vec!["lua".into(), "luau".into()], move |cx| {
+                on_change(cx)
+            });
+        };
+        watched(cx, config_dir.to_path_buf());
+        if let Some(parent) = entry.parent() {
+            if parent != config_dir && parent.is_dir() {
+                watched(cx, parent.to_path_buf());
+            }
         }
     }
 }

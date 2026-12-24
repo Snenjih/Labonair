@@ -60,7 +60,7 @@ pub(crate) fn snapshot_command(
 /// Whether a resume command continues the most recent session of its program
 /// (`claude --continue`, `codex resume --last`). Commands that name a session
 /// explicitly (`--session <id>`, `-s <id>`) are not "continue latest".
-pub(crate) fn continues_latest(command: &str) -> bool {
+fn continues_latest(command: &str) -> bool {
     let tokens: Vec<&str> = command.split_whitespace().collect();
     let names_session = tokens
         .iter()

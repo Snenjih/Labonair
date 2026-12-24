@@ -14,7 +14,9 @@ use labonair_git::GitService;
 use labonair_ui_kit::ConfirmPrompt;
 use serde_json::{json, Value};
 
-use super::{notify_git_success, GitPanelView, RepoOperation};
+use crate::commit_mode::RepoOperation;
+use crate::operations::notify_git_success;
+use crate::GitPanelView;
 
 pub use labonair_git::command_provider::{
     CHECKOUT, CLEAN, COMMIT, CREATE_BRANCH, DELETE_BRANCH, DISCARD, DISCARD_ALL, FETCH, PULL, PUSH,
@@ -264,7 +266,7 @@ fn execute_after_confirmation(
         let Err(error) = result else {
             return result;
         };
-        if !is_unmerged_branch_error(&error.message) {
+        if !crate::git_text::is_unmerged_branch_error(&error.message) {
             return Err(error);
         }
         let (reply, receiver) = decision_channel();
@@ -471,10 +473,6 @@ fn missing_reference(error: &str) -> bool {
         || error.contains("branch not found")
 }
 
-fn is_unmerged_branch_error(error: &str) -> bool {
-    error.contains("not fully merged") || error.contains("is not an ancestor")
-}
-
 pub(crate) fn map_reference_error(error: String) -> CommandError {
     if missing_reference(&error) {
         CommandError::no_target(error)
@@ -619,8 +617,8 @@ async fn run_panel_command(
                 ))
             } else if let Some(branch) = branch_for_push {
                 let body = format!("Branch ‘{branch}’ published to origin.");
-                let open_url =
-                    remote_url.and_then(|url| super::github_pull_request_url(&url, &branch));
+                let open_url = remote_url
+                    .and_then(|url| crate::git_text::github_pull_request_url(&url, &branch));
                 Some(("Branch published".to_string(), body, open_url))
             } else {
                 Some((

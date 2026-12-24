@@ -14,6 +14,7 @@ pub mod breadcrumbs;
 pub mod buffer;
 pub mod command_ids;
 pub mod command_provider;
+pub mod completion_context;
 pub mod conflict;
 pub mod diagnostics;
 pub mod diff;
@@ -29,9 +30,11 @@ pub mod helix;
 pub mod history;
 pub mod kill_ring;
 pub mod language;
+pub mod language_service_view;
 pub mod language_services;
 pub mod lifecycle;
 mod login_path;
+pub mod lsp_frame;
 pub mod lsp_process;
 pub mod multibuffer;
 pub mod navigation;
@@ -114,11 +117,9 @@ pub use runtime::{
     LanguageServiceRuntimeStatus,
 };
 pub use search::{
-    find, find_all, map_range_through_edits, next_match, next_match_with_wrap,
-    plan_project_replace, replace_all, replace_all_checked, replace_one,
-    replace_project_all_checked, word_at_cursor, Match, ProjectBufferCandidate, ProjectReplacePlan,
-    ProjectReplaceRequest, ProjectReplaceResult, ProjectReplaceStatus, ProjectReplaceTarget,
-    ProjectSearchHit, ProjectSearchOptions, ProjectSearchQuery, ProjectSearchRequest,
+    find, find_all, is_word_char, map_range_through_edits, next_match, next_match_with_wrap,
+    replace_all, replace_all_checked, replace_one, replace_project_all_checked, word_at_cursor,
+    Match, ProjectSearchHit, ProjectSearchOptions, ProjectSearchQuery, ProjectSearchRequest,
     ProjectSearchResult, ProjectSearchSession, ProjectSearchSnapshot, ProjectSearchStatus,
     SearchCaseMode, SearchError, SearchOptions, SearchQuery, SearchResult, SearchScope,
 };

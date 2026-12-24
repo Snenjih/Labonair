@@ -17,9 +17,8 @@
 extern crate self as labonair_settings;
 
 mod appearance_accessors;
-pub mod command_provider;
+mod bool_setting;
 mod concrete;
-pub mod config_commands;
 pub mod project;
 mod registry;
 pub mod schema;
@@ -29,6 +28,7 @@ pub mod surfaces;
 mod tab_chrome;
 mod watch;
 
+pub use bool_setting::BoolSetting;
 pub use concrete::{
     AgentActivityChannels, AgentActivityStatus, ConnectionsSettings, EditorSettings,
     ExplorerSettings, GeneralSettings, ScmSettings, SftpBrowserSettings, TerminalSettings,

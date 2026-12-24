@@ -150,7 +150,7 @@ impl Workspace {
         self.ensure_layout(tab_id, cx);
         // A divider drag whose release did not reach the pane area still
         // sends its sizes.
-        if self.resize_pending.is_some() && !cx.has_active_drag() {
+        if self.shared.resize_pending.is_some() && !cx.has_active_drag() {
             cx.defer_in(window, |this, _, cx| this.commit_pending_resize(cx));
         }
         let Some(layout) = self.layouts.get(&tab_id).cloned() else {
@@ -161,7 +161,7 @@ impl Workspace {
         };
         let (style, metrics) = self.pane_style(cx);
         let c = Palette::from_theme(self.theme.read(cx));
-        let area = self.pane_area.clone();
+        let area = self.pane_ui.area.clone();
         let probe = canvas(
             move |bounds, _window, _cx| {
                 area.set(Some(bounds));
@@ -172,15 +172,16 @@ impl Workspace {
         .size_full();
 
         let zoomed = self
+            .pane_ui
             .zoom
             .zoomed(tab_id)
             .filter(|z| layout.group.find_pane(*z));
-        let mut fresh = self.fresh_pane;
+        let mut fresh = self.pane_ui.fresh_pane;
         if zoomed.is_some() {
-            self.pane_motion.remove(&tab_id);
+            self.pane_ui.motion.remove(&tab_id);
         } else {
             let solved = tiling::solve(&layout.group, self.pane_container_px(), metrics.gap);
-            let step = self.pane_motion.entry(tab_id).or_default().step(
+            let step = self.pane_ui.motion.entry(tab_id).or_default().step(
                 crate::pane_motion::shape(&layout.group),
                 &solved.panes,
                 metrics.gap,
@@ -190,7 +191,7 @@ impl Workspace {
             if c.motion.level == MotionLevel::Full {
                 // The transition replaces the single-pane fade-in; clearing it
                 // keeps the flex tree from fading the pane in a second time.
-                self.fresh_pane = None;
+                self.pane_ui.fresh_pane = None;
                 fresh = None;
             }
             if let Some(placed) = step {
@@ -394,7 +395,7 @@ impl Workspace {
         if let Some(layout) = self.layouts.get_mut(&tab) {
             if layout.set_boundary(axis_id, boundary, fraction) {
                 // The tab shows the drag; the server hears of it on release.
-                self.resize_pending = Some(tab);
+                self.shared.resize_pending = Some(tab);
                 cx.notify();
             }
         }
@@ -578,7 +579,7 @@ impl Workspace {
         }
         // The bar in the window-controls corner makes room for them.
         if let Some(layout) = self.layouts.get(&tab_id) {
-            if let Some(side) = self.corner.map(|corner| corner.side) {
+            if let Some(side) = self.frame.corner.map(|corner| corner.side) {
                 let target = ctx.zoomed.or_else(|| {
                     layout
                         .group
@@ -802,7 +803,7 @@ mod tests {
             );
         });
         fixture.wait(cx, "the pane zoom command", |workspace, _| {
-            workspace.zoom.zoomed(tab) == Some(pane)
+            workspace.pane_ui.zoom.zoomed(tab) == Some(pane)
         });
     }
 }

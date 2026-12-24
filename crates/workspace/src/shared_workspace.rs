@@ -26,9 +26,14 @@ use labonair_workspace_storage::{
 };
 
 use crate::resume::AutoRunGate;
-use crate::tab_intents::{meta_only_change, tab_meta, IntentQueue, TabIntent};
+use crate::shared_state::RestoreAlive;
+use crate::tab_intents::{tab_meta, IntentQueue, TabIntent};
 use labonair_terminal::{SessionHandle, SessionId};
 
+mod plan;
+use plan::{
+    merge_unopened_tabs, plan_changes, reconcile, stale_reads, summary_of, LocalSpace, SentState,
+};
 mod shared_workspace_move;
 
 /// Delay between a local change and the capture or leaf state that publishes it.
@@ -40,7 +45,7 @@ const TRANSITION_QUIET_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// Upper bound the quit/close path blocks on the final commit. On timeout the
 /// app quits anyway; the server keeps the last state it was sent.
-pub(crate) const QUIT_SYNC_TIMEOUT: Duration = Duration::from_millis(500);
+const QUIT_SYNC_TIMEOUT: Duration = Duration::from_millis(500);
 
 /// Run `work` on a helper thread and wait at most `timeout` for it. `None` on
 /// timeout; the thread then finishes on its own (never hangs the caller).
@@ -129,27 +134,6 @@ enum Transition {
     },
 }
 
-/// What this window last sent to the server, until the server's pushes have
-/// caught up. A push equal to it is the echo of this window's own change.
-#[derive(Default)]
-pub(crate) struct SentState {
-    tabs: HashMap<TabId, StoredTab>,
-    order: Option<Vec<TabId>>,
-    name: Option<String>,
-    identity: Option<serde_json::Value>,
-}
-
-impl SentState {
-    fn record(local: &LocalSpace) -> Self {
-        Self {
-            tabs: local.tabs.iter().map(|t| (t.id, t.clone())).collect(),
-            order: Some(local.tabs.iter().map(|t| t.id).collect()),
-            name: Some(local.name.clone()),
-            identity: Some(local.identity.clone()),
-        }
-    }
-}
-
 /// Synchronization state of the held Space.
 #[derive(Default)]
 pub(crate) struct SharedSync {
@@ -202,211 +186,6 @@ pub(crate) struct TabPanes {
     pub observed: labonair_layout::tree_sync::LeafObserver,
 }
 
-/// The open tabs of the held Space as they would be stored.
-pub(crate) struct LocalSpace {
-    name: String,
-    identity: serde_json::Value,
-    tabs: Vec<StoredTab>,
-}
-
-/// The changes that turn `base` into `local`.
-fn plan_changes(base: &StoredSpace, local: &LocalSpace) -> Vec<WorkspaceChange> {
-    let mut changes = Vec::new();
-    let mut current_ids = base.tabs.iter().map(|tab| tab.id).collect::<Vec<_>>();
-    for current in &base.tabs {
-        if !local.tabs.iter().any(|tab| tab.id == current.id) {
-            changes.push(WorkspaceChange::RemoveTab { tab_id: current.id });
-            current_ids.retain(|id| *id != current.id);
-        }
-    }
-    for wanted in &local.tabs {
-        if base
-            .tabs
-            .iter()
-            .any(|current| current.id == wanted.id && current != wanted)
-        {
-            changes.push(WorkspaceChange::UpdateTab {
-                tab: wanted.clone(),
-            });
-        }
-    }
-    for (position, wanted) in local.tabs.iter().enumerate() {
-        if !current_ids.contains(&wanted.id) {
-            let position = position.min(current_ids.len());
-            changes.push(WorkspaceChange::AddTab {
-                tab: wanted.clone(),
-                position: position as u32,
-            });
-            current_ids.insert(position, wanted.id);
-        }
-    }
-    for (position, wanted) in local.tabs.iter().enumerate() {
-        if current_ids.get(position) != Some(&wanted.id) {
-            changes.push(WorkspaceChange::MoveTab {
-                tab_id: wanted.id,
-                position: position as u32,
-            });
-            if let Some(old) = current_ids.iter().position(|id| *id == wanted.id) {
-                current_ids.remove(old);
-            }
-            current_ids.insert(position, wanted.id);
-        }
-    }
-    if local.name != base.name {
-        changes.push(WorkspaceChange::RenameSpace {
-            name: local.name.clone(),
-        });
-    }
-    if local.identity != base.identity {
-        changes.push(WorkspaceChange::SetIdentity {
-            identity: local.identity.clone(),
-        });
-    }
-    changes
-}
-
-/// What applying a pushed Space does to one tab of this window.
-#[derive(Debug, PartialEq, Eq)]
-enum RemoteTabStep {
-    Keep,
-    Open,
-    Replace,
-    /// Only the tab's title or pin state changed: apply it in place.
-    Meta,
-    Close,
-}
-
-/// `base`: the tab as the last reconciled snapshot had it; `sent`: as this
-/// window last sent it; `local`: as it is now; `remote`: as the server has it.
-/// Only what the server changed relative to `base` (and is not this window's
-/// own echo) is applied; local edits made meanwhile are kept and go out with
-/// the next commit. `unopened`: the tab could not be restored before, so its
-/// absence here is no close.
-fn remote_tab_step(
-    base: Option<&StoredTab>,
-    sent: Option<&StoredTab>,
-    local: Option<&StoredTab>,
-    remote: Option<&StoredTab>,
-    unopened: bool,
-) -> RemoteTabStep {
-    match (local, remote) {
-        // Known before, gone now: closed elsewhere. Unknown: opened here
-        // since, its commit is still on its way.
-        (Some(_), None) if base.is_some() => RemoteTabStep::Close,
-        // Unknown before: opened elsewhere. Known: closed here since.
-        (None, Some(_)) if base.is_none() || unopened => RemoteTabStep::Open,
-        (Some(local), Some(remote))
-            if local != remote && base != Some(remote) && sent != Some(remote) =>
-        {
-            if base.is_some_and(|base| meta_only_change(&base.payload, &remote.payload)) {
-                RemoteTabStep::Meta
-            } else {
-                RemoteTabStep::Replace
-            }
-        }
-        _ => RemoteTabStep::Keep,
-    }
-}
-
-/// The reconciliation of the open tabs with a pushed Space.
-#[derive(Debug, Default, PartialEq, Eq)]
-struct Reconcile {
-    /// Open tabs the server no longer has.
-    close: Vec<TabId>,
-    /// Server tabs to restore, in server order; `true` replaces an open tab.
-    restore: Vec<(TabId, bool)>,
-    /// Open tabs whose title or pin state changed on the server.
-    meta: Vec<TabId>,
-    /// Replaced tabs that also had local edits which were not sent yet.
-    edited: Vec<TabId>,
-}
-
-/// `local`: every open tab of the Space with its capture (`None` when it
-/// cannot be captured, which replaces it).
-fn reconcile(
-    base: &StoredSpace,
-    sent: &SentState,
-    local: &[(TabId, Option<StoredTab>)],
-    remote: &StoredSpace,
-    unopened: &HashSet<TabId>,
-) -> Reconcile {
-    let base_tab = |id: TabId| base.tabs.iter().find(|tab| tab.id == id);
-    let mut plan = Reconcile::default();
-    for (id, captured) in local {
-        if remote.tabs.iter().any(|stored| stored.id == *id) {
-            continue;
-        }
-        if remote_tab_step(
-            base_tab(*id),
-            sent.tabs.get(id),
-            captured.as_ref(),
-            None,
-            false,
-        ) == RemoteTabStep::Close
-        {
-            plan.close.push(*id);
-        }
-    }
-    for stored in &remote.tabs {
-        let open = local.iter().find(|(id, _)| *id == stored.id);
-        let step = match open {
-            // A local tab that cannot be captured is replaced.
-            Some((_, None)) => RemoteTabStep::Replace,
-            _ => remote_tab_step(
-                base_tab(stored.id),
-                sent.tabs.get(&stored.id),
-                open.and_then(|(_, captured)| captured.as_ref()),
-                Some(stored),
-                unopened.contains(&stored.id),
-            ),
-        };
-        match step {
-            RemoteTabStep::Keep => continue,
-            RemoteTabStep::Meta => {
-                plan.meta.push(stored.id);
-                continue;
-            }
-            _ => {}
-        }
-        if let Some((_, Some(captured))) = open {
-            if base_tab(stored.id) != Some(captured) {
-                plan.edited.push(stored.id);
-            }
-        }
-        plan.restore.push((stored.id, open.is_some()));
-    }
-    plan
-}
-
-fn summary_of(space: &StoredSpace) -> SpaceSummary {
-    SpaceSummary {
-        id: space.id,
-        name: space.name.clone(),
-        identity: space.identity.clone(),
-        last_used_sequence: space.last_used_sequence,
-        participant_count: space.participant_count,
-        tab_count: space.tabs.len() as u32,
-        revision: space.revision,
-    }
-}
-
-/// Spaces whose saved tabs must be (re)read: known locally, not the held
-/// Space, not cached at their current revision and not being read already.
-fn stale_reads(
-    summaries: &[SpaceSummary],
-    held: Option<SpaceId>,
-    known: impl Fn(SpaceId) -> bool,
-    cache: &HashMap<SpaceId, u64>,
-    inflight: &HashSet<SpaceId>,
-) -> Vec<SpaceId> {
-    summaries
-        .iter()
-        .filter(|s| Some(s.id) != held && known(s.id) && !inflight.contains(&s.id))
-        .filter(|s| cache.get(&s.id) != Some(&s.revision))
-        .map(|s| s.id)
-        .collect()
-}
-
 impl crate::Workspace {
     /// Read the saved tabs of every other Space whose cached copy is out of
     /// date, in the background (`read_space` needs no lease).
@@ -423,29 +202,29 @@ impl crate::Workspace {
                 &summaries,
                 held,
                 |id| spaces.find_shared(id).is_some(),
-                &self.space_read_cache,
-                &self.space_reads_inflight,
+                &self.shared.read_cache,
+                &self.shared.reads_inflight,
             )
         };
         for id in stale {
-            self.space_reads_inflight.insert(id);
+            self.shared.reads_inflight.insert(id);
             let read = self
                 .server_workspace
                 .update(cx, |server, cx| server.read_space(id, cx));
             cx.spawn(async move |this, cx| {
                 let result = read.await;
                 let _ = this.update(cx, |this, cx| {
-                    this.space_reads_inflight.remove(&id);
+                    this.shared.reads_inflight.remove(&id);
                     match result {
                         Ok(space) => {
-                            this.space_read_cache.insert(id, space.revision);
+                            this.shared.read_cache.insert(id, space.revision);
                             this.spaces
                                 .update(cx, |spaces, cx| spaces.set_stored_tabs(&[space], cx));
                             // The catalog may have moved on while reading.
                             this.refresh_parked_tabs(cx);
                         }
                         Err(error) => {
-                            this.space_read_cache.remove(&id);
+                            this.shared.read_cache.remove(&id);
                             tracing::debug!(%error, "reading another Space failed");
                         }
                     }
@@ -472,7 +251,7 @@ impl crate::Workspace {
         let task = self
             .server_workspace
             .update(cx, |server, cx| server.connect(restore, cx));
-        self.shared_sync.push_task = Some(task);
+        self.shared.sync.push_task = Some(task);
     }
 
     /// `Retry` on the "Session server unavailable" notification.
@@ -490,13 +269,13 @@ impl crate::Workspace {
         use crate::server_workspace::{ConnectionState, ServerWorkspaceEvent as Event};
         match event {
             Event::ConnectionChanged => {
-                self.shared_sync.inflight = false;
-                self.shared_sync.awaiting = None;
+                self.shared.sync.inflight = false;
+                self.shared.sync.awaiting = None;
                 self.clear_intents(cx);
                 match self.server_workspace.read(cx).state().clone() {
-                    ConnectionState::Failed(reason) => self.pending_shared_error = Some(reason),
+                    ConnectionState::Failed(reason) => self.shared.pending_error = Some(reason),
                     ConnectionState::Connected => {
-                        if !self.shared_ready {
+                        if !self.shared.phase.is_ready() {
                             self.read_bootstrap(cx);
                         }
                     }
@@ -504,22 +283,18 @@ impl crate::Workspace {
                 }
             }
             Event::SpaceChanged { revision } => {
-                self.shared_sync.queue.reloaded();
-                if self
-                    .shared_sync
-                    .awaiting
-                    .is_some_and(|awaited| *revision >= awaited)
-                {
-                    self.shared_sync.awaiting = None;
+                self.shared.sync.queue.reloaded();
+                if matches!(self.shared.sync.awaiting, Some(awaited) if *revision >= awaited) {
+                    self.shared.sync.awaiting = None;
                 }
-                if self.shared_ready
-                    && (!self.shared_transition_pending || self.shared_sync.pending_move.is_some())
+                if self.shared.phase.is_ready()
+                    && (!self.shared.transition_pending || self.shared.sync.pending_move.is_some())
                 {
-                    self.shared_sync.pending_apply = true;
+                    self.shared.sync.pending_apply = true;
                 }
             }
             Event::SpacesChanged => {
-                if self.shared_ready && !self.shared_transition_pending {
+                if self.shared.phase.is_ready() && !self.shared.transition_pending {
                     let summaries = self.server_workspace.read(cx).spaces().to_vec();
                     if self.redirect_from_deleted_space(&summaries, cx) {
                         cx.notify();
@@ -527,7 +302,8 @@ impl crate::Workspace {
                     }
                     self.spaces
                         .update(cx, |spaces, cx| spaces.sync_catalog(&summaries, cx));
-                    self.space_read_cache
+                    self.shared
+                        .read_cache
                         .retain(|id, _| summaries.iter().any(|s| s.id == *id));
                     self.refresh_parked_tabs(cx);
                 }
@@ -543,7 +319,7 @@ impl crate::Workspace {
         summaries: &[SpaceSummary],
         cx: &mut gpui::Context<Self>,
     ) -> bool {
-        let Some(held) = self.shared_base.as_ref().map(|base| base.id) else {
+        let Some(held) = self.shared.base.as_ref().map(|base| base.id) else {
             return false;
         };
         if summaries.iter().any(|summary| summary.id == held) {
@@ -585,10 +361,9 @@ impl crate::Workspace {
         let Some(space) = self.server_workspace.read(cx).space().map(|s| s.id) else {
             return;
         };
-        if self.shared_bootstrapping {
+        if !self.shared.phase.begin_reading_active_tab() {
             return;
         }
-        self.shared_bootstrapping = true;
         let data_dir = crate::WorkspaceDirs::data(cx);
         let read = cx
             .background_executor()
@@ -596,8 +371,8 @@ impl crate::Workspace {
         cx.spawn(async move |this, cx| {
             let active_tab = read.await;
             let _ = this.update(cx, |this, cx| {
-                this.shared_bootstrapping = false;
-                this.pending_shared_bootstrap = Some(BootstrapState { active_tab });
+                this.shared.phase.finish_reading_active_tab();
+                this.shared.pending_bootstrap = Some(BootstrapState { active_tab });
                 cx.notify();
             });
         })
@@ -620,14 +395,14 @@ impl crate::Workspace {
             spaces.hydrate_shared(&summaries, space.id, cx)
         });
         let Some(local_active) = local_active else {
-            self.pending_shared_error =
+            self.shared.pending_error =
                 Some("the claimed Space was missing from the catalog".into());
             return;
         };
 
-        self.shared_base = Some(space.clone());
-        self.shared_sync.sent = SentState::default();
-        self.shared_ready = true;
+        self.shared.base = Some(space.clone());
+        self.shared.sync.sent = SentState::default();
+        self.shared.phase.mark_ready();
         self.tabs
             .update(cx, |tabs, _| tabs.set_current_space(local_active));
 
@@ -681,7 +456,8 @@ impl crate::Workspace {
         cx: &mut gpui::Context<Self>,
     ) {
         let previous = self
-            .shared_unopened_tabs
+            .shared
+            .unopened_tabs
             .get(&space_id)
             .map(|rows| {
                 rows.iter()
@@ -695,9 +471,9 @@ impl crate::Workspace {
             .filter(|id| !previous.contains(id))
             .collect::<Vec<_>>();
         if tabs.is_empty() {
-            self.shared_unopened_tabs.remove(&space_id);
+            self.shared.unopened_tabs.remove(&space_id);
         } else {
-            self.shared_unopened_tabs.insert(space_id, tabs);
+            self.shared.unopened_tabs.insert(space_id, tabs);
         }
         if !new_ids.is_empty() {
             labonair_notifications::notification_center(cx).update(cx, |center, cx| {
@@ -720,38 +496,36 @@ impl crate::Workspace {
     ) {
         // Every restore pass below may attach hosted panes: fetch the host's
         // session list once, off the UI thread, and apply on the next frame.
-        let restores = self.pending_shared_bootstrap.is_some()
-            || self.shared_sync.pending_apply
-            || self.pending_shared_join.is_some();
-        if restores && self.restore_alive.is_none() {
-            self.prefetch_restore_sessions(cx);
+        let restores = self.shared.pending_bootstrap.is_some()
+            || self.shared.sync.pending_apply
+            || self.shared.pending_join.is_some();
+        if restores && !matches!(self.shared.restore_alive, RestoreAlive::Fetched { .. }) {
+            if matches!(self.shared.restore_alive, RestoreAlive::NotFetched) {
+                self.prefetch_restore_sessions(cx);
+            }
             return;
         }
-        if let Some(state) = self.pending_shared_bootstrap.take() {
+        if let Some(state) = self.shared.pending_bootstrap.take() {
             self.apply_shared_bootstrap(state, window, cx);
         }
         // A lost server is shown by the problem screens of the panes and, without
         // tabs, by the stopped screen (ADR 0007, ADR 0004); no toast.
-        self.pending_shared_error = None;
-        if let Some(join) = self.pending_shared_join.take() {
+        self.shared.pending_error = None;
+        if let Some(join) = self.shared.pending_join.take() {
             self.apply_shared_join(join, window, cx);
         }
-        if std::mem::take(&mut self.shared_sync.pending_apply) {
+        if std::mem::take(&mut self.shared.sync.pending_apply) {
             self.apply_server_space(window, cx);
         }
-        self.restore_alive = None;
-        self.restore_alive_ssh.clear();
+        self.shared.restore_alive.clear();
         self.pump_intents(cx);
     }
 
     /// Fetch the background host's sessions for the pending restore (ADR
-    /// 0025). An error or timeout counts as "no live sessions": panes replay
+    /// 0006). An error or timeout counts as "no live sessions": panes replay
     /// their scrollback, as when the host is not running.
     fn prefetch_restore_sessions(&mut self, cx: &mut gpui::Context<Self>) {
-        if self.restore_alive_inflight {
-            return;
-        }
-        self.restore_alive_inflight = true;
+        self.shared.restore_alive = RestoreAlive::Fetching;
         let control = crate::host_sessions::host_control(cx);
         cx.spawn(async move |this, cx| {
             let alive = control.list().await.unwrap_or_else(|error| {
@@ -763,9 +537,7 @@ impl crate::Workspace {
                 Vec::new()
             });
             let _ = this.update(cx, |this, cx| {
-                this.restore_alive_ssh = ssh;
-                this.restore_alive = Some(alive);
-                this.restore_alive_inflight = false;
+                this.shared.restore_alive = RestoreAlive::fetched(alive, ssh);
                 cx.notify();
             });
         })
@@ -803,7 +575,7 @@ impl crate::Workspace {
                 stored_tabs.push(stored);
             }
         }
-        if let Some(unopened) = self.shared_unopened_tabs.get(&active.shared_id) {
+        if let Some(unopened) = self.shared.unopened_tabs.get(&active.shared_id) {
             merge_unopened_tabs(&mut stored_tabs, unopened, base);
         }
         let identity = serde_json::to_value(active.identity).ok()?;
@@ -822,7 +594,7 @@ impl crate::Workspace {
     ) -> Option<StoredTab> {
         let mut group = self.snapshot_tab(tab, cx)?;
         // Panes and axes this window created get the next free payload id.
-        let sync = self.pane_sync.entry(tab.id).or_default();
+        let sync = self.shared.panes.entry(tab.id).or_default();
         group.tree = labonair_layout::tree_sync::to_payload_tree(&group.tree, &mut sync.map);
         if shield {
             labonair_layout::tree_sync::keep_stored_states(&mut group.tree, &sync.tree);
@@ -833,7 +605,7 @@ impl crate::Workspace {
     /// `(shared Space, shared tab)` of the active tab, when it belongs to the
     /// held Space.
     fn active_shared_tab(&self, cx: &gpui::App) -> Option<(SpaceId, TabId)> {
-        let held = self.shared_base.as_ref()?.id;
+        let held = self.shared.base.as_ref()?.id;
         let tab = self.tabs.read(cx).active()?;
         let space = self.spaces.read(cx).get(tab.space_id)?;
         (space.shared_id == held).then_some((held, tab.shared_id))
@@ -844,10 +616,10 @@ impl crate::Workspace {
         let Some(active) = self.active_shared_tab(cx) else {
             return;
         };
-        if self.shared_sync.persisted_active == Some(active) {
+        if self.shared.sync.persisted_active == Some(active) {
             return;
         }
-        self.shared_sync.persisted_active = Some(active);
+        self.shared.sync.persisted_active = Some(active);
         let data_dir = crate::WorkspaceDirs::data(cx);
         cx.background_executor()
             .spawn(async move { write_active_tab(&data_dir, active.0, active.1) })
@@ -868,11 +640,11 @@ impl crate::Workspace {
     }
 
     fn schedule_flush(&self, slow: bool, cx: &mut gpui::Context<Self>) {
-        self.shared_sync.dirty.set(true);
+        self.shared.sync.dirty.set(true);
         let scheduled = if slow {
-            &self.shared_sync.slow_scheduled
+            &self.shared.sync.slow_scheduled
         } else {
-            &self.shared_sync.fast_scheduled
+            &self.shared.sync.fast_scheduled
         };
         if scheduled.replace(true) {
             return;
@@ -882,9 +654,9 @@ impl crate::Workspace {
             cx.background_executor().timer(delay).await;
             let _ = this.update(cx, |this, cx| {
                 let scheduled = if slow {
-                    &this.shared_sync.slow_scheduled
+                    &this.shared.sync.slow_scheduled
                 } else {
-                    &this.shared_sync.fast_scheduled
+                    &this.shared.sync.fast_scheduled
                 };
                 scheduled.set(false);
                 this.flush_shared(cx);
@@ -898,24 +670,24 @@ impl crate::Workspace {
     /// or Space change is pending, the work is kept for after it.
     fn flush_shared(&mut self, cx: &mut gpui::Context<Self>) {
         self.persist_active_tab(cx);
-        if !self.shared_sync.dirty.get() {
+        if !self.shared.sync.dirty.get() {
             return;
         }
-        if !self.shared_ready
-            || self.shared_transition_pending
-            || self.pending_shared_join.is_some()
-            || self.shared_sync.busy()
-            || self.shared_sync.pending_apply
-            || !self.shared_sync.queue.is_empty()
+        if !self.shared.phase.is_ready()
+            || self.shared.transition_pending
+            || self.shared.pending_join.is_some()
+            || self.shared.sync.busy()
+            || self.shared.sync.pending_apply
+            || !self.shared.sync.queue.is_empty()
         {
             // The event that ends the wait schedules the next flush.
             return;
         }
-        self.shared_sync.dirty.set(false);
+        self.shared.sync.dirty.set(false);
         // Leaf states go as intents; the structure follows once they are in.
         self.queue_leaf_states(cx);
-        if !self.shared_sync.queue.is_empty() {
-            self.shared_sync.dirty.set(true);
+        if !self.shared.sync.queue.is_empty() {
+            self.shared.sync.dirty.set(true);
             self.pump_intents(cx);
             return;
         }
@@ -936,7 +708,7 @@ impl crate::Workspace {
     fn queue_leaf_states(&mut self, cx: &mut gpui::Context<Self>) {
         // (local tab, server tab, stored leaf, live state, differs from the server's)
         let mut seen: Vec<(u64, TabId, u64, serde_json::Value, bool)> = Vec::new();
-        for tab_id in self.pane_sync.keys().copied().collect::<Vec<_>>() {
+        for tab_id in self.shared.panes.keys().copied().collect::<Vec<_>>() {
             let (Some(shared), Some(layout), Some(tab)) = (
                 self.server_tab_id(tab_id, cx),
                 self.layouts.get(&tab_id),
@@ -953,7 +725,8 @@ impl crate::Workspace {
                     continue;
                 };
                 let differs = self
-                    .pane_sync
+                    .shared
+                    .panes
                     .get(&tab_id)
                     .and_then(|sync| labonair_layout::tree_sync::leaf_of(&sync.tree, stored))
                     .is_some_and(|leaf| leaf.kind == live.kind && leaf.state != live.state);
@@ -962,11 +735,12 @@ impl crate::Workspace {
         }
         for (tab_id, shared, stored, state, differs) in seen {
             let changed = self
-                .pane_sync
+                .shared
+                .panes
                 .get_mut(&tab_id)
                 .is_some_and(|sync| sync.observed.changed(stored, &state));
             if changed && differs {
-                self.shared_sync.queue.push(TabIntent::Pane {
+                self.shared.sync.queue.push(TabIntent::Pane {
                     tab: shared,
                     intent: labonair_layout::tree_intent::TreeIntent::SetLeafState {
                         pane: stored,
@@ -984,14 +758,14 @@ impl crate::Workspace {
         shield: bool,
         cx: &mut gpui::Context<Self>,
     ) -> Option<Task<Result<u64, ClientError>>> {
-        let base = self.shared_base.clone()?;
+        let base = self.shared.base.clone()?;
         let local = self.capture_local_space(&base, shield, cx)?;
         let changes = plan_changes(&base, &local);
         if changes.is_empty() {
             return None;
         }
-        self.shared_sync.sent = SentState::record(&local);
-        self.shared_sync.inflight = true;
+        self.shared.sync.sent = SentState::record(&local);
+        self.shared.sync.inflight = true;
         Some(
             self.server_workspace
                 .update(cx, |server, cx| server.apply_changes(changes, cx)),
@@ -999,7 +773,7 @@ impl crate::Workspace {
     }
 
     fn finish_commit(&mut self, result: Result<u64, ClientError>, cx: &mut gpui::Context<Self>) {
-        self.shared_sync.inflight = false;
+        self.shared.sync.inflight = false;
         let mut again = true;
         match result {
             Ok(revision) => {
@@ -1010,11 +784,11 @@ impl crate::Workspace {
                     .read(cx)
                     .space()
                     .map_or(0, |space| space.revision);
-                self.shared_sync.awaiting = (known < revision).then_some(revision);
+                self.shared.sync.awaiting = (known < revision).then_some(revision);
             }
             Err(error) => {
-                self.shared_sync.sent = SentState::default();
-                self.shared_sync.dirty.set(true);
+                self.shared.sync.sent = SentState::default();
+                self.shared.sync.dirty.set(true);
                 if matches!(
                     error,
                     ClientError::Workspace {
@@ -1034,7 +808,7 @@ impl crate::Workspace {
                 }
             }
         }
-        if again && !self.shared_sync.busy() && self.shared_sync.dirty.get() {
+        if again && !self.shared.sync.busy() && self.shared.sync.dirty.get() {
             self.save_session_soon(cx);
         }
         cx.notify();
@@ -1047,13 +821,13 @@ impl crate::Workspace {
     /// changed locally.
     pub(crate) fn server_tab_id(&self, tab_id: u64, cx: &gpui::App) -> Option<TabId> {
         use crate::server_workspace::ConnectionState;
-        if !self.shared_ready
-            || self.shared_transition_pending
+        if !self.shared.phase.is_ready()
+            || self.shared.transition_pending
             || self.server_workspace.read(cx).state() != &ConnectionState::Connected
         {
             return None;
         }
-        let base = self.shared_base.as_ref()?;
+        let base = self.shared.base.as_ref()?;
         let tab = self.tabs.read(cx).get(tab_id)?;
         let space = self.spaces.read(cx).get(tab.space_id)?;
         (space.shared_id == base.id && base.tabs.iter().any(|stored| stored.id == tab.shared_id))
@@ -1063,7 +837,7 @@ impl crate::Workspace {
     /// Queue a tab action. It changes the open tabs only when the server's
     /// push of its commit arrives (ADR 0007 decision 3).
     pub(crate) fn submit_tab_intent(&mut self, intent: TabIntent, cx: &mut gpui::Context<Self>) {
-        self.shared_sync.queue.push(intent);
+        self.shared.sync.queue.push(intent);
         self.pump_intents(cx);
     }
 
@@ -1071,21 +845,21 @@ impl crate::Workspace {
     /// is gone). A terminal tab that will never appear takes its new session
     /// with it.
     fn clear_intents(&mut self, cx: &mut gpui::Context<Self>) {
-        for intent in self.shared_sync.queue.drain() {
+        for intent in self.shared.sync.queue.drain() {
             self.discard_unsent_intent(&intent, cx);
         }
         self.fail_pending_move(CommandError::unavailable(
             "the Workspace changed before the tab move completed",
         ));
         self.fail_all_pane_splits("the Workspace changed before the pane split completed");
-        self.pane_focus_after_push.clear();
+        self.shared.pane_focus_after_push.clear();
     }
 
     /// `intent` will never be applied: end the sessions created for it.
     fn discard_unsent_intent(&mut self, intent: &TabIntent, cx: &mut gpui::Context<Self>) {
         if let TabIntent::Add(tab) = intent {
-            if self.shared_sync.pending_activation == Some(tab.id) {
-                self.shared_sync.pending_activation = None;
+            if self.shared.sync.pending_activation == Some(tab.id) {
+                self.shared.sync.pending_activation = None;
             }
             self.fail_created_tab(
                 tab.id,
@@ -1093,7 +867,7 @@ impl crate::Workspace {
             );
         }
         for key in intent.new_session_keys() {
-            let Some((session_id, handle)) = self.shared_sync.new_sessions.remove(&key) else {
+            let Some((session_id, handle)) = self.shared.sync.new_sessions.remove(&key) else {
                 continue;
             };
             let host_session = handle.host_session_id();
@@ -1115,7 +889,7 @@ impl crate::Workspace {
         cx: &mut gpui::Context<Self>,
     ) {
         self.discard_unsent_intent(intent, cx);
-        self.pane_focus_after_push.clear();
+        self.shared.pane_focus_after_push.clear();
         let what = match intent {
             TabIntent::Add(_) => "open the tab",
             TabIntent::Close(_) => "close the tab",
@@ -1139,7 +913,7 @@ impl crate::Workspace {
         }) else {
             return;
         };
-        let Some(base) = self.shared_base.clone() else {
+        let Some(base) = self.shared.base.clone() else {
             return;
         };
         if space.id != base.id {
@@ -1149,7 +923,7 @@ impl crate::Workspace {
                 spaces.find_shared(space.id).map(|s| s.id)
             });
             if let Some(target_local_id) = local {
-                self.pending_shared_join = Some(JoinState {
+                self.shared.pending_join = Some(JoinState {
                     target_local_id,
                     space,
                     summaries,
@@ -1162,9 +936,9 @@ impl crate::Workspace {
         self.apply_shared_space(base, space, window, cx);
         self.complete_pending_move_if_ready(cx);
         self.defer_project_trust_sync(cx);
-        if !self.shared_sync.busy() {
-            self.shared_sync.sent = SentState::default();
-            if self.shared_sync.dirty.get() {
+        if !self.shared.sync.busy() {
+            self.shared.sync.sent = SentState::default();
+            if self.shared.sync.dirty.get() {
                 self.save_session_soon(cx);
             }
         }
@@ -1203,13 +977,14 @@ impl crate::Workspace {
             .map(|tab| (tab.shared_id, self.capture_shared_tab(tab, true, cx)))
             .collect::<Vec<_>>();
         let unopened: HashSet<TabId> = self
-            .shared_unopened_tabs
+            .shared
+            .unopened_tabs
             .get(&space.id)
             .into_iter()
             .flatten()
             .map(|tab| tab.id)
             .collect();
-        let plan = reconcile(&base, &self.shared_sync.sent, &captured, &space, &unopened);
+        let plan = reconcile(&base, &self.shared.sync.sent, &captured, &space, &unopened);
 
         for shared in &plan.close {
             let Some(local) = local_tabs.iter().find(|tab| tab.shared_id == *shared) else {
@@ -1282,7 +1057,7 @@ impl crate::Workspace {
             };
             if let (Some(group), Some(sync)) = (
                 crate::shared_session::tab_group(stored),
-                self.pane_sync.get_mut(&local),
+                self.shared.panes.get_mut(&local),
             ) {
                 sync.map.note_tree(&group.tree);
                 let ids: HashSet<u64> = labonair_layout::tree_sync::tree_ids(&group.tree)
@@ -1310,7 +1085,7 @@ impl crate::Workspace {
         }
         let order = space.tabs.iter().map(|tab| tab.id).collect::<Vec<_>>();
         let base_order = base.tabs.iter().map(|tab| tab.id).collect::<Vec<_>>();
-        if order != base_order && self.shared_sync.sent.order.as_ref() != Some(&order) {
+        if order != base_order && self.shared.sync.sent.order.as_ref() != Some(&order) {
             self.tabs.update(cx, |tabs, cx| {
                 tabs.reorder_shared_space(local_space_id, &order, cx)
             });
@@ -1318,7 +1093,7 @@ impl crate::Workspace {
 
         // Name and identity follow the server unless the change is this
         // window's own echo.
-        let sent = &self.shared_sync.sent;
+        let sent = &self.shared.sync.sent;
         let local_space = self.spaces.read(cx).get(local_space_id).cloned();
         let local_identity = local_space
             .as_ref()
@@ -1351,7 +1126,7 @@ impl crate::Workspace {
             self.tabs.update(cx, |tabs, cx| tabs.set_active(tab_id, cx));
         }
         // The tab this window just created becomes the active one.
-        if let Some(created) = self.shared_sync.pending_activation {
+        if let Some(created) = self.shared.sync.pending_activation {
             let local = self
                 .tabs
                 .read(cx)
@@ -1360,20 +1135,20 @@ impl crate::Workspace {
                 .find(|tab| tab.shared_id == created)
                 .map(|tab| tab.id);
             if let Some(tab_id) = local {
-                self.shared_sync.pending_activation = None;
-                self.shared_sync.refocus = true;
+                self.shared.sync.pending_activation = None;
+                self.shared.sync.refocus = true;
                 self.tabs.update(cx, |tabs, cx| tabs.set_active(tab_id, cx));
             }
         }
         if self.spaces.read(cx).active_id() == local_space_id {
             self.apply_space_switch(local_space_id, cx);
-            if std::mem::take(&mut self.shared_sync.refocus) {
+            if std::mem::take(&mut self.shared.sync.refocus) {
                 self.focus_active(window, cx);
             }
         }
 
         let tab_removed = space.tabs.len() < base.tabs.len();
-        self.shared_base = Some(space);
+        self.shared.base = Some(space);
         if overwritten {
             labonair_notifications::notification_center(cx).update(cx, |center, cx| {
                 center.push(
@@ -1403,7 +1178,7 @@ impl crate::Workspace {
         failure: &'static str,
         cx: &mut gpui::Context<Self>,
     ) {
-        if self.pending_shared_join.is_some() || self.shared_transition_pending {
+        if self.shared.pending_join.is_some() || self.shared.transition_pending {
             if let Some(target) = target_local_id {
                 self.fail_created_space(
                     target,
@@ -1412,7 +1187,7 @@ impl crate::Workspace {
             }
             return;
         }
-        self.shared_transition_pending = true;
+        self.shared.transition_pending = true;
         let server = self.server_workspace.clone();
         cx.spawn(async move |this, cx| {
             let outcome: Result<JoinState, String> = async {
@@ -1422,8 +1197,8 @@ impl crate::Workspace {
                 while waited < TRANSITION_QUIET_TIMEOUT
                     && this
                         .update(cx, |this, _| {
-                            this.shared_sync.busy()
-                                || this.shared_sync.pending_move.is_some()
+                            this.shared.sync.busy()
+                                || this.shared.sync.pending_move.is_some()
                         })
                         .map_err(|e| e.to_string())?
                 {
@@ -1433,7 +1208,7 @@ impl crate::Workspace {
                     waited += Duration::from_millis(20);
                 }
                 let move_pending = this
-                    .update(cx, |this, _| this.shared_sync.pending_move.is_some())
+                    .update(cx, |this, _| this.shared.sync.pending_move.is_some())
                     .map_err(|e| e.to_string())?;
                 if move_pending {
                     return Err("a tab move is still in progress".into());
@@ -1446,7 +1221,7 @@ impl crate::Workspace {
                     .map_err(|e| e.to_string())?;
                 if let Some(commit) = commit {
                     let result = commit.await;
-                    this.update(cx, |this, _| this.shared_sync.inflight = false)
+                    this.update(cx, |this, _| this.shared.sync.inflight = false)
                         .map_err(|e| e.to_string())?;
                     if let Err(error) = result {
                         tracing::warn!(%error, "the last edits were not committed before leaving the Space");
@@ -1549,10 +1324,10 @@ impl crate::Workspace {
             }
             .await;
             let _ = this.update(cx, |this, cx| {
-                this.shared_transition_pending = false;
+                this.shared.transition_pending = false;
                 this.save_session_soon(cx);
                 match outcome {
-                    Ok(join) => this.pending_shared_join = Some(join),
+                    Ok(join) => this.shared.pending_join = Some(join),
                     Err(error) => {
                         if let Some(target) = target_local_id {
                             this.fail_created_space(
@@ -1648,7 +1423,7 @@ impl crate::Workspace {
             let result = task.await;
             let _ = this.update(cx, |this, cx| {
                 if result.is_ok() {
-                    this.space_read_cache.remove(&shared_id);
+                    this.shared.read_cache.remove(&shared_id);
                     this.spaces.update(cx, |s, cx| {
                         s.close(id, cx);
                     });
@@ -1671,16 +1446,17 @@ impl crate::Workspace {
             return;
         };
         let held = self
-            .shared_base
+            .shared
+            .base
             .as_ref()
             .map(|base| base.id)
-            .filter(|_| self.shared_ready);
+            .filter(|_| self.shared.phase.is_ready());
         let Some(held) = held else {
             // No session server: the Space only exists locally.
             for tab in self.tabs.update(cx, |s, cx| s.close_by_space(id, cx)) {
                 self.retire_closed_tab(&tab, cx);
             }
-            self.editor_diagnostics.remove(&id);
+            self.editor_services.diagnostics.remove(&id);
             self.spaces.update(cx, |s, cx| {
                 s.close(id, cx);
             });
@@ -1694,7 +1470,7 @@ impl crate::Workspace {
             self.focus_active(window, cx);
             return;
         };
-        if self.pending_shared_join.is_some() || self.shared_transition_pending {
+        if self.shared.pending_join.is_some() || self.shared.transition_pending {
             labonair_notifications::notify_err::<()>(
                 "Remove Space",
                 Err("Another Space change is in progress. Try again in a moment.".into()),
@@ -1723,17 +1499,17 @@ impl crate::Workspace {
     /// Space when restore is on) before the process exits; on timeout it logs
     /// and continues (quit never hangs).
     pub fn close_session_server(&mut self, cx: &mut gpui::Context<Self>) {
-        if self.shared_release_started {
+        if self.shared.phase.is_releasing() {
             return;
         }
-        self.shared_release_started = true;
+        self.shared.phase.begin_release();
         let Some(handle) = self.server_workspace.read(cx).quit_handle() else {
             return;
         };
-        let awaited = self.shared_sync.awaiting;
-        let queued = self.shared_sync.queue.drain();
-        let changes = match (self.shared_ready && !self.shared_transition_pending)
-            .then(|| self.shared_base.clone())
+        let awaited = self.shared.sync.awaiting;
+        let queued = self.shared.sync.queue.drain();
+        let changes = match (self.shared.phase.is_ready() && !self.shared.transition_pending)
+            .then(|| self.shared.base.clone())
             .flatten()
         {
             Some(base) => {
@@ -1777,7 +1553,7 @@ impl crate::Workspace {
     /// `Session: Save Now`: capture the open tabs now instead of waiting for
     /// a change.
     pub(crate) fn save_session_now(&mut self, cx: &mut gpui::Context<Self>) {
-        let note = if self.shared_ready {
+        let note = if self.shared.phase.is_ready() {
             self.save_session_soon(cx);
             labonair_notifications::Notification::info("Session", "Saving the open tabs\u{2026}")
         } else {
@@ -1814,9 +1590,9 @@ impl crate::Workspace {
             self.retire_closed_tab(&tab, cx);
         }
         if join.left.is_some() {
-            self.editor_diagnostics.remove(&old_local_id);
+            self.editor_services.diagnostics.remove(&old_local_id);
             if let Some(shared) = old_shared {
-                self.shared_unopened_tabs.remove(&shared);
+                self.shared.unopened_tabs.remove(&shared);
             }
         }
         if let Some(old) = self.spaces.read(cx).get(old_local_id).cloned() {
@@ -1840,9 +1616,9 @@ impl crate::Workspace {
             .unwrap_or(join.space);
         self.spaces
             .update(cx, |spaces, cx| spaces.sync_catalog(&join.summaries, cx));
-        self.shared_base = Some(space.clone());
-        self.shared_sync.sent = SentState::default();
-        self.shared_sync.awaiting = None;
+        self.shared.base = Some(space.clone());
+        self.shared.sync.sent = SentState::default();
+        self.shared.sync.awaiting = None;
         // Actions on tabs of the Space that was left do not apply to this one.
         self.clear_intents(cx);
         self.resolve_created_space(join.target_local_id, cx);
@@ -1858,7 +1634,7 @@ impl crate::Workspace {
         }
         self.apply_space_switch(join.target_local_id, cx);
         self.refresh_parked_tabs(cx);
-        if let Some(wanted) = self.pending_shared_tab.take() {
+        if let Some(wanted) = self.shared.pending_tab.take() {
             let id = self
                 .tabs
                 .read(cx)
@@ -1879,412 +1655,5 @@ impl crate::Workspace {
     }
 }
 
-fn merge_unopened_tabs(
-    visible: &mut Vec<labonair_workspace_storage::StoredTab>,
-    unopened: &[labonair_workspace_storage::StoredTab],
-    base: &StoredSpace,
-) {
-    for tab in unopened {
-        if visible.iter().any(|present| present.id == tab.id) {
-            continue;
-        }
-        let Some(base_position) = base
-            .tabs
-            .iter()
-            .position(|candidate| candidate.id == tab.id)
-        else {
-            visible.push(tab.clone());
-            continue;
-        };
-        let previous = base.tabs[..base_position]
-            .iter()
-            .rev()
-            .find_map(|candidate| {
-                visible
-                    .iter()
-                    .position(|present| present.id == candidate.id)
-            });
-        let next = base.tabs[base_position + 1..].iter().find_map(|candidate| {
-            visible
-                .iter()
-                .position(|present| present.id == candidate.id)
-        });
-        let position = previous
-            .map(|position| position + 1)
-            .or(next)
-            .unwrap_or(visible.len());
-        visible.insert(position, tab.clone());
-    }
-}
-
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::server_workspace::{apply_batch, BatchOutcome};
-    use labonair_workspace_storage::{ChangeBatch, CommittedChange};
-
-    fn tab(payload: &str) -> StoredTab {
-        StoredTab {
-            id: TabId::new(),
-            payload: serde_json::json!({"payload": payload}),
-            scrollback_keys: Vec::new(),
-        }
-    }
-
-    fn space(tabs: Vec<StoredTab>) -> StoredSpace {
-        StoredSpace {
-            id: SpaceId::new(),
-            name: "Default".into(),
-            identity: serde_json::json!({"kind":"standalone"}),
-            revision: 1,
-            last_used_sequence: 1,
-            tabs,
-            participant_count: 1,
-        }
-    }
-
-    #[test]
-    fn reads_only_other_known_spaces_whose_cache_is_stale() {
-        let summary = |revision| SpaceSummary {
-            id: SpaceId::new(),
-            name: "s".into(),
-            identity: serde_json::json!(null),
-            last_used_sequence: 0,
-            participant_count: 0,
-            tab_count: 0,
-            revision,
-        };
-        let (held, fresh, stale, busy, unknown) =
-            (summary(1), summary(2), summary(3), summary(4), summary(5));
-        let all = [
-            held.clone(),
-            fresh.clone(),
-            stale.clone(),
-            busy.clone(),
-            unknown.clone(),
-        ];
-        let cache = HashMap::from([(fresh.id, 2), (stale.id, 2)]);
-        let inflight = HashSet::from([busy.id]);
-        let wanted = stale_reads(
-            &all,
-            Some(held.id),
-            |id| id != unknown.id,
-            &cache,
-            &inflight,
-        );
-        assert_eq!(wanted, vec![stale.id]);
-    }
-
-    fn local_of(space: &StoredSpace, tabs: Vec<StoredTab>) -> LocalSpace {
-        LocalSpace {
-            name: space.name.clone(),
-            identity: space.identity.clone(),
-            tabs,
-        }
-    }
-
-    /// What the server holds after committing `changes` on top of `base`,
-    /// as the pushes deliver it.
-    fn pushed(base: &StoredSpace, changes: Vec<WorkspaceChange>) -> StoredSpace {
-        let committed: Vec<_> = changes
-            .into_iter()
-            .enumerate()
-            .map(|(i, change)| CommittedChange {
-                space_id: base.id,
-                revision: base.revision + 1 + i as u64,
-                change,
-            })
-            .collect();
-        let batch = ChangeBatch {
-            current_revision: committed.last().map_or(base.revision, |c| c.revision),
-            requires_snapshot: false,
-            changes: committed,
-        };
-        let mut remote = base.clone();
-        assert_eq!(apply_batch(&mut remote, &batch), BatchOutcome::Applied);
-        remote
-    }
-
-    fn captured(tabs: &[StoredTab]) -> Vec<(TabId, Option<StoredTab>)> {
-        tabs.iter().map(|t| (t.id, Some(t.clone()))).collect()
-    }
-
-    #[test]
-    fn planned_changes_turn_the_snapshot_into_the_open_tabs() {
-        let (a, b, c) = (tab("a"), tab("b"), tab("c"));
-        let base = space(vec![a.clone(), b.clone()]);
-        let mut a2 = a.clone();
-        a2.payload = serde_json::json!({"payload": "a2"});
-        let d = tab("d");
-        let mut local = local_of(&base, vec![d.clone(), a2.clone(), c.clone()]);
-        local.name = "Renamed".into();
-        let remote = pushed(&base, plan_changes(&base, &local));
-        assert_eq!(remote.tabs, local.tabs);
-        assert_eq!(remote.name, "Renamed");
-        assert!(plan_changes(&remote, &local).is_empty());
-    }
-
-    #[test]
-    fn a_local_action_comes_back_as_its_own_push_without_touching_tabs() {
-        let (a, b) = (tab("a"), tab("b"));
-        let base = space(vec![a.clone()]);
-        let mut a2 = a.clone();
-        a2.payload = serde_json::json!({"payload": "a2"});
-        let local = local_of(&base, vec![a2.clone(), b.clone()]);
-        let sent = SentState::record(&local);
-        let remote = pushed(&base, plan_changes(&base, &local));
-        let plan = reconcile(
-            &base,
-            &sent,
-            &captured(&local.tabs),
-            &remote,
-            &HashSet::new(),
-        );
-        assert_eq!(plan, Reconcile::default());
-        let mut a3 = a2.clone();
-        a3.payload = serde_json::json!({"payload": "a3"});
-        let edited = [a3, b];
-        let plan = reconcile(&base, &sent, &captured(&edited), &remote, &HashSet::new());
-        assert_eq!(plan, Reconcile::default());
-        let closed = local_of(&remote, vec![a2.clone()]);
-        let sent = SentState::record(&closed);
-        let after = pushed(&remote, plan_changes(&remote, &closed));
-        let plan = reconcile(
-            &remote,
-            &sent,
-            &captured(&closed.tabs),
-            &after,
-            &HashSet::new(),
-        );
-        assert_eq!(plan, Reconcile::default());
-    }
-
-    #[test]
-    fn changes_from_another_client_open_replace_and_close_tabs() {
-        let (a, b) = (tab("a"), tab("b"));
-        let base = space(vec![a.clone(), b.clone()]);
-        let none = SentState::default();
-        let mut a2 = a.clone();
-        a2.payload = serde_json::json!({"payload": "a2"});
-        let c = tab("c");
-        let remote = pushed(
-            &base,
-            vec![
-                WorkspaceChange::UpdateTab { tab: a2.clone() },
-                WorkspaceChange::RemoveTab { tab_id: b.id },
-                WorkspaceChange::AddTab {
-                    tab: c.clone(),
-                    position: 1,
-                },
-            ],
-        );
-        let plan = reconcile(
-            &base,
-            &none,
-            &captured(&base.tabs),
-            &remote,
-            &HashSet::new(),
-        );
-        assert_eq!(
-            plan,
-            Reconcile {
-                close: vec![b.id],
-                restore: vec![(a.id, true), (c.id, false)],
-                meta: Vec::new(),
-                edited: Vec::new(),
-            }
-        );
-        let mut edited = a.clone();
-        edited.payload = serde_json::json!({"payload": "mine"});
-        let plan = reconcile(
-            &base,
-            &none,
-            &captured(&[edited, b.clone()]),
-            &remote,
-            &HashSet::new(),
-        );
-        assert_eq!(plan.edited, vec![a.id]);
-    }
-
-    fn meta_tab(title: Option<&str>, pinned: bool, tree: u32) -> StoredTab {
-        StoredTab {
-            id: TabId::new(),
-            payload: serde_json::json!({"title": title, "pinned": pinned, "tree": tree}),
-            scrollback_keys: Vec::new(),
-        }
-    }
-
-    /// Push-first actions: the open tabs still look like the old snapshot when
-    /// the author's own push arrives, and the push alone changes them.
-    #[test]
-    fn the_authors_own_push_closes_renames_and_keeps_everything_else() {
-        let (a, b) = (meta_tab(None, false, 1), meta_tab(None, false, 2));
-        let base = space(vec![a.clone(), b.clone()]);
-        let none = SentState::default();
-        let remote = pushed(&base, vec![WorkspaceChange::RemoveTab { tab_id: b.id }]);
-        let plan = reconcile(
-            &base,
-            &none,
-            &captured(&base.tabs),
-            &remote,
-            &HashSet::new(),
-        );
-        assert_eq!(
-            plan,
-            Reconcile {
-                close: vec![b.id],
-                ..Reconcile::default()
-            }
-        );
-        let mut renamed = a.clone();
-        renamed.payload = serde_json::json!({"title": "Build", "pinned": true, "tree": 1});
-        let remote = pushed(&base, vec![WorkspaceChange::UpdateTab { tab: renamed }]);
-        let mut live = a.clone();
-        live.payload = serde_json::json!({"title": null, "pinned": false, "tree": 1, "cwd": "/x"});
-        let plan = reconcile(
-            &base,
-            &none,
-            &captured(&[live, b.clone()]),
-            &remote,
-            &HashSet::new(),
-        );
-        assert_eq!(
-            plan,
-            Reconcile {
-                meta: vec![a.id],
-                ..Reconcile::default()
-            }
-        );
-        let remote = pushed(
-            &base,
-            vec![WorkspaceChange::MoveTab {
-                tab_id: b.id,
-                position: 0,
-            }],
-        );
-        let plan = reconcile(
-            &base,
-            &none,
-            &captured(&base.tabs),
-            &remote,
-            &HashSet::new(),
-        );
-        assert_eq!(plan, Reconcile::default());
-        let c = meta_tab(None, false, 3);
-        let remote = pushed(
-            &base,
-            vec![WorkspaceChange::AddTab {
-                tab: c.clone(),
-                position: 2,
-            }],
-        );
-        let plan = reconcile(
-            &base,
-            &none,
-            &captured(&base.tabs),
-            &remote,
-            &HashSet::new(),
-        );
-        assert_eq!(plan.restore, vec![(c.id, false)]);
-        let mut open = base.tabs.clone();
-        open.push(c.clone());
-        let plan = reconcile(&remote, &none, &captured(&open), &remote, &HashSet::new());
-        assert_eq!(plan, Reconcile::default());
-        let mut restructured = a.clone();
-        restructured.payload = serde_json::json!({"title": null, "pinned": false, "tree": 9});
-        let remote = pushed(
-            &base,
-            vec![WorkspaceChange::UpdateTab { tab: restructured }],
-        );
-        let plan = reconcile(
-            &base,
-            &none,
-            &captured(&base.tabs),
-            &remote,
-            &HashSet::new(),
-        );
-        assert_eq!(plan.restore, vec![(a.id, true)]);
-        assert!(plan.meta.is_empty());
-    }
-
-    #[test]
-    fn local_edits_that_the_server_has_not_seen_survive_a_push() {
-        let (a, b) = (tab("a"), tab("b"));
-        let base = space(vec![a.clone()]);
-        let remote = pushed(
-            &base,
-            vec![WorkspaceChange::RenameSpace { name: "x".into() }],
-        );
-        let mut a2 = a.clone();
-        a2.payload = serde_json::json!({"payload": "a2"});
-        let plan = reconcile(
-            &base,
-            &SentState::default(),
-            &captured(&[a2, b]),
-            &remote,
-            &HashSet::new(),
-        );
-        assert_eq!(plan, Reconcile::default());
-    }
-
-    #[test]
-    fn remote_tab_steps() {
-        use RemoteTabStep::*;
-        let (old, new) = (tab("old"), tab("new"));
-        let step = remote_tab_step;
-        assert_eq!(step(None, None, Some(&old), None, false), Keep);
-        assert_eq!(step(Some(&old), None, None, Some(&old), false), Keep);
-        assert_eq!(step(Some(&old), None, Some(&new), Some(&old), false), Keep);
-        assert_eq!(
-            step(Some(&old), Some(&new), Some(&old), Some(&new), false),
-            Keep
-        );
-        assert_eq!(step(Some(&old), None, Some(&old), None, false), Close);
-        assert_eq!(step(None, None, None, Some(&new), false), Open);
-        assert_eq!(
-            step(Some(&old), None, Some(&old), Some(&new), false),
-            Replace
-        );
-        assert_eq!(step(Some(&old), None, None, Some(&old), true), Open);
-    }
-
-    #[test]
-    fn active_tab_round_trips_per_space() {
-        let dir = std::env::temp_dir().join(format!("labonair-active-tab-{}", TabId::new()));
-        std::fs::create_dir_all(dir.join("workspace")).unwrap();
-        let (space, tab) = (SpaceId::new(), TabId::new());
-        assert_eq!(read_active_tab(&dir, space), None);
-        write_active_tab(&dir, space, tab);
-        assert_eq!(read_active_tab(&dir, space), Some(tab));
-        // Another Space must not pick up this Space's tab.
-        assert_eq!(read_active_tab(&dir, SpaceId::new()), None);
-        std::fs::remove_dir_all(dir).ok();
-    }
-
-    #[test]
-    fn active_tab_of_two_spaces_does_not_collide() {
-        let dir = std::env::temp_dir().join(format!("labonair-active-tab-{}", TabId::new()));
-        std::fs::create_dir_all(dir.join("workspace")).unwrap();
-        let (a, b, tab_a, tab_b) = (SpaceId::new(), SpaceId::new(), TabId::new(), TabId::new());
-        write_active_tab(&dir, a, tab_a);
-        write_active_tab(&dir, b, tab_b);
-        assert_eq!(read_active_tab(&dir, a), Some(tab_a));
-        assert_eq!(read_active_tab(&dir, b), Some(tab_b));
-
-        std::fs::remove_dir_all(dir).ok();
-    }
-
-    #[test]
-    fn run_bounded_returns_in_time_and_never_hangs() {
-        assert_eq!(run_bounded(Duration::from_secs(2), || 7), Some(7));
-        let slow = run_bounded(Duration::from_millis(50), || {
-            std::thread::sleep(Duration::from_millis(500))
-        });
-        assert!(slow.is_none());
-    }
-
-    #[gpui::test]
-    fn missing_settings_do_not_open_a_startup_terminal(cx: &mut gpui::TestAppContext) {
-        assert!(!cx.update(|cx| startup_opens_terminal(cx)));
-    }
-}
+mod tests;

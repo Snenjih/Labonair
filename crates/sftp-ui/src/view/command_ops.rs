@@ -3,6 +3,9 @@
 
 use std::future::Future;
 
+use super::connection::Conn;
+use super::entries::{sort_entries, Entry};
+use super::paths::{join_path, parent_path, sanitize_entry_name};
 use super::*;
 
 impl SftpView {

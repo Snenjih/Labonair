@@ -242,7 +242,7 @@ fn fixed_bindings() -> Vec<KeyBinding> {
         KeyBinding::new(
             "cmd-,",
             command_action(
-                labonair_settings::command_provider::OPEN,
+                labonair_settings_ui::command_provider::OPEN,
                 serde_json::Value::Null,
             ),
             None,
@@ -402,7 +402,7 @@ fn app_menus() -> Vec<Menu> {
                 MenuItem::action("Additional Terms\u{2026}", ShowAdditionalTerms),
                 command_menu_item(
                     "Settings\u{2026}",
-                    labonair_settings::command_provider::OPEN,
+                    labonair_settings_ui::command_provider::OPEN,
                 ),
                 command_menu_item(
                     "Check for Updates\u{2026}",
@@ -499,7 +499,7 @@ fn app_menus() -> Vec<Menu> {
                 MenuItem::action("Zoom", ZoomWindow),
                 MenuItem::separator(),
                 command_menu_item("Keymap", CommandId::new("keymap::OpenKeymap")),
-                command_menu_item("Settings", labonair_settings::command_provider::OPEN),
+                command_menu_item("Settings", labonair_settings_ui::command_provider::OPEN),
                 MenuItem::separator(),
                 command_menu_item("Next Tab", labonair_workspace::command_ids::TAB_NEXT),
                 command_menu_item("Previous Tab", labonair_workspace::command_ids::TAB_PREV),

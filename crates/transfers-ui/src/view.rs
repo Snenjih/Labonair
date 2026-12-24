@@ -588,23 +588,6 @@ fn printable(ks: &gpui::Keystroke) -> Option<String> {
 
 // ── rendering ──────────────────────────────────────────────────────────────
 
-#[derive(Clone, Copy)]
-struct Colors {
-    fg: gpui::Hsla,
-    muted: gpui::Hsla,
-    accent: gpui::Hsla,
-    border: gpui::Hsla,
-    card: gpui::Hsla,
-    bg: gpui::Hsla,
-    err: gpui::Hsla,
-    warn: gpui::Hsla,
-    ok: gpui::Hsla,
-    info: gpui::Hsla,
-    /// The full token snapshot the ui-kit primitives (`button`, `ListItem`, …)
-    /// are styled from.
-    palette: Palette,
-}
-
 impl Render for TransfersView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if !self.blink_focus_wired {
@@ -626,22 +609,7 @@ impl Render for TransfersView {
                 },
             ));
         }
-        let c = {
-            let t = self.theme.read(cx);
-            Colors {
-                fg: t.foreground(),
-                muted: t.muted_foreground(),
-                accent: t.accent(),
-                border: t.border(),
-                card: t.card(),
-                bg: t.background(),
-                err: t.status_error(),
-                warn: t.status_warning(),
-                ok: t.status_success(),
-                info: t.status_info(),
-                palette: Palette::from_theme(t),
-            }
-        };
+        let c = Palette::from_theme(self.theme.read(cx));
 
         if let Some(modal) = self.render_modal(c, cx) {
             return modal;
@@ -662,7 +630,7 @@ impl Render for TransfersView {
 }
 
 impl TransfersView {
-    fn render_panel(&self, c: Colors, cx: &mut Context<Self>) -> gpui::AnyElement {
+    fn render_panel(&self, c: Palette, cx: &mut Context<Self>) -> gpui::AnyElement {
         let header = div()
             .flex()
             .flex_row()
@@ -679,20 +647,15 @@ impl TransfersView {
                     .child("Transfers"),
             )
             .child(
-                button(
-                    "transfers-clear",
-                    c.palette,
-                    ButtonVariant::Subtle,
-                    ButtonSize::Xs,
-                )
-                .child("Clear completed")
-                .on_click(cx.listener(|_, _: &ClickEvent, _w, cx| {
-                    labonair_commands::dispatch_user(
-                        cx,
-                        crate::command_provider::CLEAR_COMPLETED,
-                        serde_json::Value::Null,
-                    )
-                })),
+                button("transfers-clear", c, ButtonVariant::Subtle, ButtonSize::Xs)
+                    .child("Clear completed")
+                    .on_click(cx.listener(|_, _: &ClickEvent, _w, cx| {
+                        labonair_commands::dispatch_user(
+                            cx,
+                            crate::command_provider::CLEAR_COMPLETED,
+                            serde_json::Value::Null,
+                        )
+                    })),
             );
 
         let mut list = div()
@@ -727,7 +690,7 @@ impl TransfersView {
     fn render_job(
         &self,
         record: &TransferSnapshot,
-        c: Colors,
+        c: Palette,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let job = &record.job;
@@ -736,9 +699,9 @@ impl TransfersView {
         let label = status_label(&job.status);
         let tint = match &job.status {
             TransferStatus::Running => c.info,
-            TransferStatus::Completed => c.ok,
-            TransferStatus::Paused => c.warn,
-            TransferStatus::Failed(_) => c.err,
+            TransferStatus::Completed => c.success,
+            TransferStatus::Paused => c.warning,
+            TransferStatus::Failed(_) => c.error,
             TransferStatus::Cancelled | TransferStatus::Queued => c.muted,
         };
         let arrow = if matches!(job.direction, TransferDirection::Download) {
@@ -766,7 +729,7 @@ impl TransfersView {
             trailing = trailing.child(
                 button(
                     SharedString::from(format!("transfer-logtoggle-{}", id_log)),
-                    c.palette,
+                    c,
                     ButtonVariant::Subtle,
                     ButtonSize::IconXs,
                 )
@@ -783,7 +746,7 @@ impl TransfersView {
             trailing = trailing.child(
                 button(
                     SharedString::from(format!("transfer-cancel-{}", id_cancel)),
-                    c.palette,
+                    c,
                     ButtonVariant::Subtle,
                     ButtonSize::IconXs,
                 )
@@ -798,7 +761,7 @@ impl TransfersView {
             trailing = trailing.child(
                 button(
                     SharedString::from(format!("transfer-takeover-{}", id_takeover)),
-                    c.palette,
+                    c,
                     ButtonVariant::Outlined,
                     ButtonSize::Xs,
                 )
@@ -809,37 +772,34 @@ impl TransfersView {
             );
         }
 
-        let header_row = ListItem::new(
-            SharedString::from(format!("transfer-header-{id}")),
-            c.palette,
-        )
-        .child(indicator(IndicatorSize::Sm, tint))
-        .child(
-            div()
-                .text_size(labonair_ui_kit::ui_text(cx, 12.0))
-                .child(arrow),
-        )
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .text_size(labonair_ui_kit::ui_text(cx, 14.0))
-                .child(SharedString::from(name)),
-        )
-        .child(
-            div()
-                .px_1()
-                .rounded_sm()
-                .text_size(labonair_ui_kit::ui_text(cx, 12.0))
-                .text_color(tint)
-                .child(SharedString::from(if job.skipped_count > 0 {
-                    format!("{label} \u{00b7} {} skipped", job.skipped_count)
-                } else {
-                    label.to_string()
-                })),
-        )
-        .trailing(trailing)
-        .extra(|row| row.cursor_default());
+        let header_row = ListItem::new(SharedString::from(format!("transfer-header-{id}")), c)
+            .child(indicator(IndicatorSize::Sm, tint))
+            .child(
+                div()
+                    .text_size(labonair_ui_kit::ui_text(cx, 12.0))
+                    .child(arrow),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_size(labonair_ui_kit::ui_text(cx, 14.0))
+                    .child(SharedString::from(name)),
+            )
+            .child(
+                div()
+                    .px_1()
+                    .rounded_sm()
+                    .text_size(labonair_ui_kit::ui_text(cx, 12.0))
+                    .text_color(tint)
+                    .child(SharedString::from(if job.skipped_count > 0 {
+                        format!("{label} \u{00b7} {} skipped", job.skipped_count)
+                    } else {
+                        label.to_string()
+                    })),
+            )
+            .trailing(trailing)
+            .extra(|row| row.cursor_default());
 
         let bar = div().h(px(3.0)).w_full().rounded_full().bg(c.border).child(
             div()
@@ -920,7 +880,7 @@ impl TransfersView {
         container.into_any_element()
     }
 
-    fn render_modal(&self, c: Colors, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+    fn render_modal(&self, c: Palette, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         let modal = self.modal.as_ref()?;
         let (job_id, is_file_error) = match modal {
             Modal::Conflict { job_id, .. } => (job_id.clone(), false),
@@ -954,11 +914,11 @@ impl TransfersView {
                 .w(px(420.0))
                 .bg(labonair_theme::store::modal_scrim())
                 .child(
-                    dialog_surface("transfer-modal", c.palette)
+                    dialog_surface("transfer-modal", c)
                         .track_focus(&self.dialog_focus)
                         .w(px(420.0))
-                        .gap(c.palette.space(12.0))
-                        .p(c.palette.space(16.0))
+                        .gap(c.space(12.0))
+                        .p(c.space(16.0))
                         .child(body),
                 )
                 .into_any_element(),
@@ -969,7 +929,7 @@ impl TransfersView {
         &self,
         job_id: &str,
         dest: &str,
-        c: Colors,
+        c: Palette,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let name = base_name(dest).to_string();
@@ -1096,7 +1056,7 @@ impl TransfersView {
         job_id: &str,
         path: &str,
         error: &str,
-        c: Colors,
+        c: Palette,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let mk = |label: &'static str, choice: &'static str, primary: bool| {
@@ -1127,7 +1087,7 @@ impl TransfersView {
                 div()
                     .text_size(labonair_ui_kit::ui_text(cx, 12.0))
                     .font(labonair_ui_kit::code_font(cx))
-                    .text_color(c.err)
+                    .text_color(c.error)
                     .child(SharedString::from(error.to_string())),
             )
             .child(
@@ -1150,7 +1110,7 @@ impl TransfersView {
 fn btn(
     id: &'static str,
     label: &'static str,
-    c: Colors,
+    c: Palette,
     primary: bool,
 ) -> gpui::Stateful<gpui::Div> {
     let variant = if primary {
@@ -1158,7 +1118,7 @@ fn btn(
     } else {
         ButtonVariant::Outlined
     };
-    button(id, c.palette, variant, ButtonSize::Xs).child(label)
+    button(id, c, variant, ButtonSize::Xs).child(label)
 }
 
 // ── tests ──────────────────────────────────────────────────────────────────

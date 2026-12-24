@@ -18,7 +18,7 @@
 pub enum ChangeTag {
     /// Present unchanged in both versions.
     Equal,
-    /// Present only in the old version (removed).
+    /// Present only in the old text (removed).
     Delete,
     /// Present only in the new version (added).
     Insert,

@@ -125,9 +125,9 @@ def todo_markers():
                 yield f"{rel(f)}:{n}: {c.strip()[:100]}"
 
 
-@rule("R6", "no legacy/deprecated/shim wording in comments; history belongs to git")
+@rule("R6", "no legacy/deprecated/shim or history-narrating wording in comments; history belongs to git")
 def compat_words():
-    pat = re.compile(r"\b(legacy|back(ward)?s?[- ]compat\w*|deprecated|compat(ibility)? (type|view|re-export|adapter|snapshot|block|alias)\w*|shims?)\b", re.I)
+    pat = re.compile(r"\b(legacy|back(ward)?s?[- ]compat\w*|deprecated|compat(ibility)? (type|view|re-export|adapter|snapshot|block|alias)\w*|shims?|formerly|this replaced|instead of the old|old version|used to (be|have|hold|do|live|own)|previously (was|held|had|did|lived|owned)|no longer (holds|owns|observes|uses))\b", re.I)
     for f in files(".rs"):
         for n, line in enumerate(f.read_text(encoding="utf8", errors="ignore").splitlines(), 1):
             c = rust_comment(line)
@@ -293,6 +293,33 @@ def ago_formatters():
             if re.search(r'"[^"]*\{[^"]*\bago"', line):
                 yield f"{rel(f)}:{n}: {line.strip()[:100]}"
 
+@rule("R27", "civil dates are computed by `labonair_util::time` only")
+def civil_dates():
+    for f in files(".rs"):
+        if rel(f).startswith("crates/util/"):
+            continue
+        for n, line in production_code(f.read_text(encoding="utf8")):
+            if re.search(r"719_?468", line):
+                yield f"{rel(f)}:{n}: {line.strip()[:100]}"
+
+@rule("R28", "shell quoting lives in `labonair_util::shell` only")
+def shell_quoters():
+    for f in files(".rs"):
+        if rel(f).startswith("crates/util/"):
+            continue
+        for n, line in enumerate(f.read_text(encoding="utf8").splitlines(), 1):
+            if re.search(r"\bfn shell_quote\b|'\\\\''", line):
+                yield f"{rel(f)}:{n}: {line.strip()[:100]}"
+
+@rule("R29", "`crates/settings` holds values only: command registration belongs to the feature owners, so it never references `labonair-commands`")
+def settings_registers_no_commands():
+    for f in files(".rs", ".toml"):
+        if not rel(f).startswith("crates/settings/"):
+            continue
+        for n, line in enumerate(f.read_text(encoding="utf8").splitlines(), 1):
+            if re.search(r"labonair[-_]commands", line):
+                yield f"{rel(f)}:{n}: {line.strip()[:100]}"
+
 @rule("R23", "destructive confirmations use `labonair_ui_kit::confirm_dialog`, not hand-built dialogs")
 def confirm_dialogs():
     surface = re.compile(r"\b(modal_overlay|modal_overlay_with_exit|dialog_surface)\(")
@@ -306,6 +333,7 @@ def confirm_dialogs():
 
 API_WIRE_FILES = (
     "crates/terminal-host/src/protocol.rs",
+    "crates/terminal-host/src/protocol/ssh.rs",
     "crates/terminal-core/src/resume_protocol.rs",
     "crates/layout/src/tree_intent.rs",
     "crates/workspace-storage/src/lib.rs",
@@ -347,33 +375,8 @@ def api_revision_lock():
 SIZE_LIMIT = 2000
 # Files already over the limit may not grow; lower an entry when its file shrinks.
 SIZE_BASELINE = {
-    "crates/workspace/src/workspace.rs": 6815,
-    "crates/panel-scm/src/panel_scm.rs": 5031,
-    "crates/panel-explorer/src/panel_explorer.rs": 4068,
-    "crates/sftp-ui/src/view.rs": 3773,
-    "crates/hosts-ui/src/hosts.rs": 3566,
-    "crates/editor-ui/src/editor/language_services.rs": 3174,
-    "crates/editor/src/lsp_process.rs": 2513,
-    "crates/editor/src/editing.rs": 2929,
-    "crates/panel-snippets/src/panel_snippets.rs": 2817,
-    "crates/panel-scm/src/project_diff.rs": 2798,
-    "crates/settings-ui/src/schema.rs": 2765,
-    "crates/editor-ui/src/preview.rs": 2769,
-    "crates/git-transport/src/mod.rs": 2732,
-    "crates/editor-ui/src/editor.rs": 2701,
-    "crates/hosts-ui/src/hosts/page.rs": 2600,
-    "crates/terminal-host/tests/host.rs": 2621,
-    "crates/terminal-host/src/server.rs": 2533,
-    "crates/scripting/src/lib.rs": 2506,
-    "crates/workspace/src/shared_workspace.rs": 2296,
-    "crates/editor/src/language_services.rs": 2225,
-    "crates/settings-ui/src/view.rs": 2206,
     "crates/editor/src/vim.rs": 2174,
-    "crates/settings-ui/src/panes/generic.rs": 2129,
     "crates/ssh-transport/src/forwards.rs": 2142,
-    "crates/panel-git-graph/src/panel_git_graph.rs": 2088,
-    "crates/ssh-transport/src/client.rs": 2025,
-    "crates/terminal-host/src/protocol.rs": 2006,
 }
 
 
@@ -384,6 +387,63 @@ def file_size():
         allowed = SIZE_BASELINE.get(rel(f), SIZE_LIMIT)
         if n > allowed:
             yield f"{rel(f)}: {n} lines, allowed {allowed}; move code into a module"
+
+APP_SRC_LINES = 252
+
+
+@rule("R30", f"`crates/app/src` is a composition root: at most {APP_SRC_LINES} lines in total, only shrinking")
+def app_stays_thin():
+    total = sum(len(f.read_text(encoding="utf8").splitlines()) for f in files(".rs") if rel(f).startswith("crates/app/src/"))
+    if total > APP_SRC_LINES:
+        yield f"crates/app/src: {total} lines, allowed {APP_SRC_LINES}; move feature logic into its owning crate"
+
+
+SETTINGS_REF = "labonair_" + "settings::"
+# References to the settings crate per crate; lower an entry when a crate sheds references.
+SETTINGS_REF_BASELINE = {
+    "background": 5,
+    "command-palette": 2,
+    "editor-ui": 19,
+    "hosts-ui": 3,
+    "keymap-ui": 5,
+    "notifications": 2,
+    "onboarding": 8,
+    "panel-explorer": 4,
+    "panel-scm": 8,
+    "settings": 8,
+    "settings-macros": 6,
+    "settings-ui": 28,
+    "sftp-ui": 4,
+    "shell": 25,
+    "terminal": 2,
+    "theme-ui": 21,
+    "workspace": 63,
+}
+
+
+@rule("R31", "crates reference `labonair_settings::` no more often than their baseline; crates absent from it have none")
+def settings_refs():
+    counts = {}
+    for f in files(".rs"):
+        parts = rel(f).split("/")
+        if parts[0] == "crates" and len(parts) > 2:
+            counts[parts[1]] = counts.get(parts[1], 0) + f.read_text(encoding="utf8").count(SETTINGS_REF)
+    for crate, n in sorted(counts.items()):
+        allowed = SETTINGS_REF_BASELINE.get(crate, 0)
+        if n > allowed:
+            yield f"crates/{crate}: {n} `{SETTINGS_REF}` references, allowed {allowed}; read settings through the owner's contract"
+
+
+@rule("R32", "feature crates take colors from the ui-kit `Palette`, not a local `struct Colors` copy of its fields")
+def local_color_structs():
+    local = re.compile(r"^\s*(pub(\([a-z]+\))?\s+)?struct Colors\b")
+    for f in files(".rs"):
+        path = rel(f)
+        if not path.startswith("crates/") or path.startswith("crates/ui-kit/"):
+            continue
+        for n, line in enumerate(f.read_text(encoding="utf8").splitlines(), 1):
+            if local.match(line):
+                yield f"{path}:{n}: local `struct Colors`; read the ui-kit `Palette` and derive extra tokens from it"
 
 
 def samples():
@@ -407,7 +467,7 @@ def samples():
         "R4": comments("T20" + "-007", "R12" + " F3", "Phase" + " 4", "WP" + "1.2", "spec" + " §", "DESIGN" + ".md", "Critical" + " Rule", "(this" + " task)")
         + [("a.toml", "# T20" + "-007\n")],
         "R5": comments("TO" + "DO", "FIX" + "ME", "X" + "XX", "HA" + "CK"),
-        "R6": comments("legacy", "backward compatible", "backwards-compat", "deprecated", "compat type", "compatibility aliases", "shim", "shims"),
+        "R6": comments("legacy", "backward compatible", "backwards-compat", "deprecated", "compat type", "compatibility aliases", "shim", "shims", "formerly", "this replaced", "instead of the old", "old version", "used to be", "previously held", "no longer owns"),
         "R26": [
             (".github/workflows/release.yml", "\njobs:\n  build:\n    run: scripts/package-macos.sh\n"),
             (".github/workflows/release.yml", "\njobs:\n  build:\n    run: scripts/check.sh\n    key: ${{ secrets.LABONAIR_UPDATER_PRIVATE_KEY }}\n"),
@@ -425,6 +485,19 @@ def samples():
         "R18": code("fn format_bytes(n: u64) {}"),
         "R20": code("std::process::exit(1);", "process::abort();"),
         "R21": code('format!("{n}m ago")'),
+        "R27": code("let z = days + 719" + "_468;", "let z = days + 719" + "468;"),
+        "R28": code(
+            "pub fn shell_" + "quote(s: &str) -> String {",
+            "let e = format!(\"'{}'\", s.replace('\\'', \"'" + "\\\\''\"));",
+            "let e = format!(\"'{}'\", s.replace(\"'\", \"'" + "\\\\''\"));",
+        ),
+        "R29": [
+            ("crates/settings/src/a.rs", "use labonair_" + "commands::Commands;\n"),
+            ("crates/settings/Cargo.toml", "labonair-" + 'commands-core = { path = "../commands-core" }\n'),
+        ],
+        "R30": [("crates/app/src/main.rs", "x\n" * (APP_SRC_LINES + 1))],
+        "R31": [("crates/x/src/a.rs", SETTINGS_REF + "get();\n")],
+        "R32": code("struct Colors {", "pub(crate) struct Colors {"),
         "R23": [("crates/x/src/a.rs", "modal_overlay(\"d\");\nButtonVariant::TintedError\n")],
     }
 

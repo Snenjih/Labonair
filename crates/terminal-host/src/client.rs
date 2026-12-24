@@ -37,8 +37,8 @@ use crate::protocol::{
 use crate::server::HostPaths;
 use labonair_layout::tree_intent::TreeIntent;
 use labonair_workspace_storage::{
-    ChangeBatch, CommittedChange, LeaveOutcome, SpaceId, SpaceSummary, StoredSpace, TabId,
-    WorkspaceChange, WorkspaceInstanceId,
+    ChangeBatch, CommittedChange, SpaceId, SpaceSummary, StoredSpace, TabId, WorkspaceChange,
+    WorkspaceInstanceId,
 };
 
 /// Upper bound for one request/response round trip.
@@ -780,13 +780,6 @@ impl HostClient {
     pub fn workspace_delete_space(&self, space_id: SpaceId) -> Result<(), ClientError> {
         match self.workspace_call(|req_id| Message::WorkspaceDeleteSpace { req_id, space_id })? {
             Message::WorkspaceLeft { .. } => Ok(()),
-            _ => Err(Self::workspace_unexpected()),
-        }
-    }
-
-    pub fn workspace_leave(&self) -> Result<LeaveOutcome, ClientError> {
-        match self.workspace_call(|req_id| Message::WorkspaceLeave { req_id })? {
-            Message::WorkspaceLeft { outcome, .. } => Ok(outcome),
             _ => Err(Self::workspace_unexpected()),
         }
     }

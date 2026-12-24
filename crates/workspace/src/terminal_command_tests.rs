@@ -148,7 +148,7 @@ fn terminal_kill_session_with_a_running_job_requires_confirmation_for_automation
     assert_eq!(
         fixture
             .workspace
-            .read_with(cx, |workspace, _| workspace.close_prompt()),
+            .read_with(cx, |workspace, _| workspace.closing.prompt()),
         None
     );
 
@@ -167,7 +167,7 @@ fn terminal_kill_session_with_a_running_job_requires_confirmation_for_automation
     assert_eq!(
         fixture
             .workspace
-            .read_with(cx, |workspace, _| workspace.close_prompt()),
+            .read_with(cx, |workspace, _| workspace.closing.prompt()),
         Some(CloseTarget::Tab(tab))
     );
     fixture.workspace.update_in(cx, |workspace, window, cx| {
@@ -196,10 +196,11 @@ fn kill_session_is_unavailable_while_a_space_close_is_waiting(cx: &mut TestAppCo
     });
     fixture.workspace.update(cx, |workspace, cx| {
         let (reply, _receiver) = labonair_commands::decision_channel();
-        workspace.pending_space_removal = Some(crate::close_commands::PendingSpaceRemoval::new(
-            workspace.spaces.read(cx).active_id(),
-            reply,
-        ));
+        workspace.spaces_ui.pending_removal =
+            Some(crate::close_commands::PendingSpaceRemoval::new(
+                workspace.spaces.read(cx).active_id(),
+                reply,
+            ));
     });
 
     let error = command_error(run(

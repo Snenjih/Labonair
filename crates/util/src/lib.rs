@@ -3,6 +3,7 @@
 pub mod fs;
 pub mod fuzzy;
 pub mod hash;
+pub mod shell;
 pub mod size;
 pub mod sync;
 pub mod time;

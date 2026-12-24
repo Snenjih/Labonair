@@ -94,9 +94,10 @@ pub(crate) fn keybind_display(cx: &App) -> KeybindDisplay {
         .unwrap_or_default()
 }
 
-/// ON/OFF state of a `Toggle: …` row, owned by the settings toggle table.
+/// ON/OFF state of a `Toggle: …` row, reported by the command's owner.
 pub(crate) fn toggle_state(id: labonair_commands_core::CommandId, cx: &App) -> Option<bool> {
-    labonair_settings::command_provider::bool_toggle_state(id, cx)
+    cx.try_global::<labonair_commands::Commands>()?
+        .toggle_state(id, cx)
 }
 
 pub(crate) fn wrap_around(cx: &App) -> bool {

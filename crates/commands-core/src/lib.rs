@@ -150,6 +150,16 @@ struct ClassificationDeclarations {
 }
 
 impl CommandDescriptor {
+    /// An application-scope command without arguments or result that flips one
+    /// boolean, registered with `Commands::register_toggle`.
+    pub fn toggle(id: CommandId, title: impl Into<String>, section: impl Into<String>) -> Self {
+        Self::new(id, title, section)
+            .with_icon(CommandIcon::Check)
+            .with_access(Access::Change)
+            .with_scope(Scope::App)
+            .with_result(ResultSchema::none())
+    }
+
     pub fn new(id: CommandId, title: impl Into<String>, section: impl Into<String>) -> Self {
         Self {
             id,

@@ -1034,13 +1034,12 @@ impl Document {
 
     fn word_boundary(&self, p: Position, forward: bool) -> Position {
         let chars: Vec<char> = self.buffer.line(p.line).chars().collect();
-        let is_w = |c: char| c.is_alphanumeric() || c == '_';
         if forward {
             let mut c = p.column;
-            while c < chars.len() && !is_w(chars[c]) {
+            while c < chars.len() && !search::is_word_char(chars[c]) {
                 c += 1;
             }
-            while c < chars.len() && is_w(chars[c]) {
+            while c < chars.len() && search::is_word_char(chars[c]) {
                 c += 1;
             }
             if c == p.column && p.line + 1 < self.buffer.line_count() {
@@ -1052,10 +1051,10 @@ impl Document {
                 return self.prev_position(p);
             }
             let mut c = p.column;
-            while c > 0 && !is_w(chars[c - 1]) {
+            while c > 0 && !search::is_word_char(chars[c - 1]) {
                 c -= 1;
             }
-            while c > 0 && is_w(chars[c - 1]) {
+            while c > 0 && search::is_word_char(chars[c - 1]) {
                 c -= 1;
             }
             Position::new(p.line, c)

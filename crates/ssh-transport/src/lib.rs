@@ -16,12 +16,12 @@ pub mod exec;
 pub mod forwards;
 pub mod host_auth;
 pub mod hosted;
+mod known_hosts;
 pub mod net_error;
 pub mod prompts;
 pub mod pty;
 pub mod remote_files;
 pub mod sftp;
-pub mod shell;
 pub(crate) mod shell_integration;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;

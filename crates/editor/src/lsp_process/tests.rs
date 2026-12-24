@@ -13,6 +13,17 @@ fn framing_handles_split_headers_and_bodies() {
 }
 
 #[test]
+fn oversized_body_is_skipped_across_pushes_and_next_frame_parses() {
+    let mut framer = ContentLengthFramer::new(8);
+    let mut frames = framer.push(b"Content-Length: 23\r\n\r\nContent-Length: 2\r");
+    frames.extend(framer.push(b"\n\r\n{}Content-Length: 2\r\n\r\n{}"));
+    assert_eq!(
+        frames,
+        vec![Err(FrameError::BodyTooLarge(23)), Ok(b"{}".to_vec()),]
+    );
+}
+
+#[test]
 fn malformed_header_recovers_for_next_frame() {
     let mut framer = ContentLengthFramer::default();
     let frames = framer.push(b"Nope: x\r\n\r\nContent-Length: 2\r\n\r\n{} ");

@@ -30,7 +30,7 @@ pub use labonair_commands_core::{
     Scope,
 };
 pub use preview::PreviewHandlerRegistry;
-pub use registry::Commands;
+pub use registry::{Commands, ToggleFlip, ToggleState};
 pub use services::{
     present_confirmation, CommandServices, ConfirmationPresenter, ConfirmationPrompt, ErrorSink,
     HostAccessSource, TargetResolver,

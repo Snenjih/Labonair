@@ -20,6 +20,7 @@ use labonair_editor::{
     GitGutterSnapshot, GitHunkAction, GitProviderFuture, HunkActionSink, Revision,
 };
 use labonair_git::{FileStatus, GitService, WorkspaceGitState};
+use labonair_panel_scm::project_diff::request::relative_path;
 
 /// Context captured by one refresh or mutation. It is replaced when the
 /// workspace changes its explicit project identity.
@@ -410,13 +411,6 @@ pub(crate) fn root_or_file_dir(root: Option<String>, path: &str) -> Option<Strin
     })
 }
 
-pub(crate) fn relative_path(root: &str, path: &str) -> String {
-    Path::new(path)
-        .strip_prefix(root)
-        .map(|relative| relative.to_string_lossy().into_owned())
-        .unwrap_or_else(|_| path.to_string())
-}
-
 fn same_path(left: &str, right: &str) -> bool {
     let left = left.strip_prefix("./").unwrap_or(left);
     let right = right.strip_prefix("./").unwrap_or(right);
@@ -443,12 +437,6 @@ fn diff_mode(state: &WorkspaceGitState, path: &str) -> (bool, bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn relative_paths_are_repo_scoped() {
-        assert_eq!(relative_path("/repo", "/repo/src/lib.rs"), "src/lib.rs");
-        assert_eq!(relative_path("/repo", "src/lib.rs"), "src/lib.rs");
-    }
 
     #[test]
     fn unstaged_changes_win_over_staged_changes() {

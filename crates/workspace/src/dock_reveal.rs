@@ -99,9 +99,12 @@ impl Workspace {
     ) -> Option<AnyElement> {
         let c = Palette::from_theme(self.theme.read(cx));
         // A dock with no panels left (its last panel moved away) is closed.
-        let open = self.dock(pos).is_open() && !self.dock(pos).is_empty();
-        let (size, zoomed) = (f32::from(self.dock(pos).size()), self.dock(pos).is_zoomed());
-        let step = self.dock_reveal[slot(pos)].step(open, Instant::now(), &c.motion);
+        let open = self.docks.dock(pos).is_open() && !self.docks.dock(pos).is_empty();
+        let (size, zoomed) = (
+            f32::from(self.docks.dock(pos).size()),
+            self.docks.dock(pos).is_zoomed(),
+        );
+        let step = self.docks.reveal[slot(pos)].step(open, Instant::now(), &c.motion);
         if !step.mounted {
             return None;
         }

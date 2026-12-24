@@ -250,30 +250,6 @@ impl EditorView {
         accepted
     }
 
-    pub fn project_buffer_candidate(&self) -> Option<ProjectBufferCandidate> {
-        Some(ProjectBufferCandidate {
-            path: self.path()?.to_string_lossy().into_owned(),
-            snapshot: self.doc.snapshot(),
-            can_edit: self.doc.can_edit(),
-        })
-    }
-
-    pub fn plan_project_replace(
-        &self,
-        request: &ProjectReplaceRequest,
-        buffers: &[ProjectBufferCandidate],
-    ) -> Result<ProjectReplacePlan, SearchError> {
-        let snapshot = self.find.project_search.snapshot();
-        if snapshot.generation != request.generation
-            || snapshot.replacement_status != labonair_editor::ProjectReplaceStatus::Applying
-        {
-            return Err(SearchError {
-                message: "project replacement request is stale".to_string(),
-            });
-        }
-        labonair_editor::plan_project_replace(request, &snapshot.hits, buffers)
-    }
-
     pub fn project_search_snapshot(&self) -> ProjectSearchSnapshot {
         self.find.project_search.snapshot()
     }

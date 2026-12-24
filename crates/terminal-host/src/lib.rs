@@ -9,6 +9,7 @@ pub mod client;
 #[cfg(unix)]
 mod instance_lock;
 #[cfg(unix)]
+pub mod limits;
 pub mod link;
 pub mod protocol;
 #[cfg(unix)]

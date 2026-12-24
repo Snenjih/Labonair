@@ -39,7 +39,7 @@ impl Workspace {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> HeaderContribution {
-        match &self.project_diff {
+        match &self.project_diff.view {
             Some(view) => view.update(cx, |view, cx| view.pane_header(cx)),
             None => HeaderContribution::default(),
         }
@@ -59,7 +59,7 @@ impl Workspace {
                 Some(view) => view.clone().into_any_element(),
                 None => placeholder(self, cx),
             },
-            PaneKind::Diff => match &self.project_diff {
+            PaneKind::Diff => match &self.project_diff.view {
                 Some(view) => view.clone().into_any_element(),
                 None => placeholder(self, cx),
             },

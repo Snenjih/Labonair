@@ -17,6 +17,7 @@ Settings does **not** own saved hosts or credentials, theme/icon-theme catalogs,
 | Workspace, session, layout | Workspace | Versioned snapshots, recovery. |
 | Notifications | Notifications | In-memory retained lifecycle and transient presentation; reads the user-scoped Workspace delivery and toast-position values. |
 | Themes, keymap, transfers | Their owning modules | No parallel Settings management category. |
+| Commands that flip or set a setting (`view::Toggle…`, `editor::Toggle…`, `terminal::Toggle…`, font size) | The feature owner (Workspace, Editor UI, Terminal) | Registered over `BoolSetting` accessors; `labonair-settings` registers no commands (guard R29). `settings::*` and `config::*` belong to `labonair-settings-ui`. |
 
 Workspace dock/sidebar state is persisted by `labonair-workspace` in `workspace-layout.json`, not in Settings.
 

@@ -53,7 +53,7 @@ impl Workspace {
     ) {
         // Always consumed and recorded, so neither goes stale.
         let popup_open = labonair_ui_kit::take_popup_on_screen(window, event.position, cx);
-        let moved = self.hover_pointer.replace(event.position) != Some(event.position);
+        let moved = self.pane_ui.hover_pointer.replace(event.position) != Some(event.position);
         let enabled = labonair_settings::WorkspaceSettings::try_get(cx)
             .is_some_and(|settings| settings.focus_follows_mouse());
         if !enabled || !moved {
@@ -67,7 +67,7 @@ impl Workspace {
                 self.pane_view_focus(p, cx)
                     .is_some_and(|handle| handle.is_focused(window))
             })
-            || self.docks().iter().any(|dock| {
+            || self.docks.all().iter().any(|dock| {
                 dock.active_panel()
                     .is_some_and(|panel| panel.focus_handle(cx).is_focused(window))
             });
@@ -85,11 +85,11 @@ impl Workspace {
             dragging: cx.has_active_drag(),
             window_active: window.is_window_active(),
             overlay_open: popup_open
-                || self.close_prompt().is_some()
-                || self.pending_quit.is_some()
-                || self.ssh_connect.read(cx).has_prompt()
-                || self.rename_tab.is_some()
-                || self.space_rename.is_some()
+                || self.closing.prompt().is_some()
+                || self.closing.quit_pending()
+                || self.ssh_ui.connect.read(cx).has_prompt()
+                || self.tab_strip.rename_tab.is_some()
+                || self.spaces_ui.rename.is_some()
                 || self.any_menu_mounted(),
             keyboard_free,
             focused: active == Some(pane) && has_keyboard,
@@ -114,7 +114,11 @@ impl Workspace {
                 .sftp(pane)
                 .map(|s| &s.view)
                 .map(|view| view.focus_handle(cx)),
-            PaneKind::Diff => self.project_diff.as_ref().map(|view| view.focus_handle(cx)),
+            PaneKind::Diff => self
+                .project_diff
+                .view
+                .as_ref()
+                .map(|view| view.focus_handle(cx)),
             PaneKind::GitGraph => self.git_graph.as_ref().map(|view| view.focus_handle(cx)),
             PaneKind::Onboarding => self.onboarding.as_ref().map(|(_, focus)| focus.clone()),
         }

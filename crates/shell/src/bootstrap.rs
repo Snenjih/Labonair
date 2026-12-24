@@ -12,18 +12,9 @@
 //! Ordering is load-bearing: theme preference before the first render,
 //! session snapshot before the default tabs.
 
-use std::{
-    rc::Rc,
-    sync::{
-        atomic::{AtomicBool, Ordering},
-        Arc,
-    },
-    time::Duration,
-};
+use std::{rc::Rc, sync::Arc};
 
-use gpui::{
-    App, AppContext, AsyncApp, Context, Entity, PathPromptOptions, Task, Window, WindowBounds,
-};
+use gpui::{App, AppContext, Context, Entity, PathPromptOptions, Window, WindowBounds};
 use labonair_hosts_ui::{HostManagerEvent, HostManagerServices, HostManagerView};
 use labonair_notifications::{notification_center, Notification, NotificationCenter};
 use labonair_sftp::{SftpBrowserService, SftpSessionService};
@@ -37,8 +28,6 @@ use labonair_transfers_ui::{TransferUiEvent, TransfersView};
 use tokio::runtime::Handle as TokioHandle;
 
 use labonair_command_palette::{CommandPalette, CommandSubmenu, PaletteEvent};
-use labonair_commands::Commands;
-use labonair_commands_core::{Actor, CommandError, CommandTarget};
 use labonair_panel_explorer::{ExplorerEvent, ExplorerView};
 use labonair_panel_git_graph::GitGraphView;
 use labonair_panel_scm::GitPanelView;
@@ -63,86 +52,6 @@ use crate::workspace::{
     QuitKind, Workspace, WorkspaceEvent, WorkspaceRuntime, WorkspaceServices, WorkspaceShared,
 };
 use labonair_background::BackgroundStore;
-
-/// Internal owner-routed command client used by the trusted Lua worker.
-#[derive(Clone, Copy, Default)]
-pub struct ScriptCommandClient;
-
-impl gpui::Global for ScriptCommandClient {}
-
-impl ScriptCommandClient {
-    pub fn invoke(
-        &self,
-        cx: &mut AsyncApp,
-        command: String,
-        args: serde_json::Value,
-        target: CommandTarget,
-        cancel: Arc<AtomicBool>,
-    ) -> Task<Result<serde_json::Value, CommandError>> {
-        let background = cx.background_executor().clone();
-        cx.spawn(async move |cx| {
-            if cancel.load(Ordering::Acquire) {
-                return Err(CommandError::cancelled());
-            }
-            let dispatch = cx
-                .update(|cx| {
-                    let id = cx
-                        .try_global::<Commands>()
-                        .and_then(|commands| commands.descriptor_by_name(&command))
-                        .map(|descriptor| descriptor.id);
-                    match id {
-                        Some(id) => {
-                            labonair_commands::dispatch(cx, id, args, Actor::Automation, target)
-                        }
-                        None => Task::ready(Err(CommandError::unavailable(format!(
-                            "unknown command `{command}`"
-                        )))),
-                    }
-                })
-                .map_err(|_| CommandError::unavailable("the application is shutting down"))?;
-            let cancelled = async move {
-                while !cancel.load(Ordering::Acquire) {
-                    background.timer(Duration::from_millis(10)).await;
-                }
-            };
-            futures::pin_mut!(dispatch);
-            futures::pin_mut!(cancelled);
-            match futures::future::select(dispatch, cancelled).await {
-                futures::future::Either::Left((result, _)) => result,
-                futures::future::Either::Right(((), _)) => Err(CommandError::cancelled()),
-            }
-        })
-    }
-
-    pub fn list(
-        &self,
-        cx: &mut AsyncApp,
-        kind: &'static str,
-        cancel: Arc<AtomicBool>,
-    ) -> Task<Result<serde_json::Value, CommandError>> {
-        let command = match kind {
-            "space" => "space::List",
-            "tab" => "tab::List",
-            "pane" => "pane::List",
-            _ => {
-                return Task::ready(Err(CommandError::bad_args(format!(
-                    "workspace list kind `{kind}` is invalid"
-                ))));
-            }
-        };
-        self.invoke(
-            cx,
-            command.into(),
-            serde_json::json!({}),
-            CommandTarget::default(),
-            cancel,
-        )
-    }
-}
-
-pub fn script_command_client(cx: &gpui::App) -> Option<ScriptCommandClient> {
-    cx.try_global::<ScriptCommandClient>().cloned()
-}
 
 async fn send_control_action(
     sender: &tokio::sync::mpsc::Sender<ControlCommandRequest>,
@@ -698,7 +607,6 @@ pub(crate) fn bootstrap(
     let shell = cx.entity();
     let (control_command_tx, control_command_rx) =
         tokio::sync::mpsc::channel::<ControlCommandRequest>(64);
-    cx.set_global(ScriptCommandClient);
     crate::control_loop::serve(
         control_command_rx,
         crate::control_loop::shell_handler(window.window_handle()),
@@ -762,9 +670,8 @@ pub(crate) fn bootstrap(
         },
     );
     let mut preview_handlers = labonair_commands::PreviewHandlerRegistry::default();
-    // Snippets no longer holds the workspace entity: it runs
-    // snippets through this narrow execution-host contract wired to the
-    // active Workspace.
+    // Snippets run through this narrow execution-host contract wired to the
+    // active Workspace; the snippets panel holds no workspace entity.
     let snippet_exec_host = {
         let ws = workspace.clone();
         labonair_snippets_host::SnippetExecutionHost::new(
@@ -814,9 +721,9 @@ pub(crate) fn bootstrap(
     );
     cx.set_global(preview_handlers);
 
-    // Explorer no longer holds the workspace entity: it opens files,
-    // terminals and previews through this narrow host contract, and the
-    // observer below re-notifies it when the active editor changes.
+    // Explorer holds no workspace entity: it opens files, terminals and
+    // previews through this narrow host contract, and the observer below
+    // re-notifies it when the active editor changes.
     let explorer_remote = Arc::new(crate::explorer_service::SftpExplorerService::new(
         sftp_session_service.clone(),
         sftp_browser_service.clone(),
@@ -902,8 +809,9 @@ pub(crate) fn bootstrap(
         window,
         |this, _, event: &ExplorerEvent, _window, cx| match event {
             ExplorerEvent::OpenDestination => {
-                this.workspace
-                    .update(cx, |workspace, cx| workspace.open_panel("explorer", cx));
+                this.workspace.update(cx, |workspace, cx| {
+                    workspace.docks.open_panel("explorer", cx)
+                });
             }
         },
     )
@@ -1000,7 +908,7 @@ pub(crate) fn bootstrap(
         labonair_workspace::tabs_panel::tabs_panel_registration(&tabs_panel, cx),
     ];
     workspace.update(cx, |workspace, _cx| {
-        let registry = workspace.panel_registry_mut();
+        let registry = workspace.docks.registry_mut();
         for contribution in panel_contributions {
             registry.register(contribution);
         }
@@ -1009,10 +917,10 @@ pub(crate) fn bootstrap(
     // Build the three docks from the workspace-owned layout file.
     let layout = labonair_workspace::layout::load();
     workspace.update(cx, |w, cx| {
-        w.set_primary_dock(layout.primary_position());
-        w.init_docks(&layout.docks_json(), window, cx);
+        w.docks.set_primary(layout.primary_position());
+        w.docks.init(&layout.docks_json(), window, cx);
         // Place / remove the Tabs panel to match `tabsLocation`.
-        w.sync_tabs_in_sidebar(cx);
+        w.docks.sync_tabs_in_sidebar(cx);
     });
 
     // Keep the Tabs panel's dock membership in sync when `tabsLocation`
@@ -1028,7 +936,7 @@ pub(crate) fn bootstrap(
         sync_control_server(&composition, &tokio, control_command_tx.clone(), cx);
         cx.observe_global::<labonair_settings::SettingsStore>(move |_, cx| {
             workspace_for_settings.update(cx, |w, cx| {
-                w.sync_tabs_in_sidebar(cx);
+                w.docks.sync_tabs_in_sidebar(cx);
                 w.reapply_terminal_settings(cx);
                 cx.notify();
             });

@@ -552,7 +552,7 @@ impl Workspace {
             self.move_tab(tab, target, cx);
             return Task::ready(Ok(self.tab_result(tab, cx)));
         }
-        if !self.shared_ready {
+        if !self.shared.phase.is_ready() {
             let moved = self.tabs.update(cx, |tabs, cx| {
                 tabs.move_to_space(tab, target_space, args.index as usize, cx)
             });
@@ -562,12 +562,12 @@ impl Workspace {
             self.save_session_soon(cx);
             return Task::ready(Ok(self.tab_result(tab, cx)));
         }
-        if self.shared_transition_pending || self.pending_shared_join.is_some() {
+        if self.shared.transition_pending || self.shared.pending_join.is_some() {
             return Task::ready(Err(CommandError::unavailable(
                 "a Space change is already in progress",
             )));
         }
-        let Some(base) = self.shared_base.as_ref() else {
+        let Some(base) = self.shared.base.as_ref() else {
             return Task::ready(Err(CommandError::unavailable(
                 "the source Space is not ready",
             )));
@@ -597,13 +597,13 @@ impl Workspace {
             )));
         }
         let public_tab = tab_public(shared_tab);
-        if self.shared_sync.pending_move.is_some() {
+        if self.shared.sync.pending_move.is_some() {
             return Task::ready(Err(CommandError::unavailable(
                 "another cross-Space tab move is still in progress",
             )));
         }
         let (reply, receiver) = oneshot::channel();
-        self.shared_sync.pending_move = Some(AwaitedMove {
+        self.shared.sync.pending_move = Some(AwaitedMove {
             destination: target_space,
             source_space: source_shared,
             shared_tab,
@@ -630,8 +630,8 @@ impl Workspace {
 
     fn reopen_last_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) -> CommandResult {
         let closed = self
-            .closed_tabs
-            .back()
+            .closing
+            .last_closed()
             .cloned()
             .ok_or_else(|| CommandError::no_target("no recently closed tab"))?;
         let reopened = match closed.kind {
@@ -663,7 +663,7 @@ impl Workspace {
         if closed.pinned {
             self.set_tab_pinned(reopened, true, cx);
         }
-        self.closed_tabs.pop_back();
+        self.closing.forget_last_closed();
         Ok(self.tab_result(reopened, cx))
     }
 
@@ -809,7 +809,7 @@ impl Workspace {
             })
             .ok();
         });
-        self.shared_sync.created_tabs.push(AwaitedTab {
+        self.shared.sync.created_tabs.push(AwaitedTab {
             tab,
             reply,
             _timeout: timeout,
@@ -819,7 +819,7 @@ impl Workspace {
 
     /// Answer the commands whose tab the last push opened.
     pub(crate) fn resolve_created_tabs(&mut self, cx: &mut Context<Self>) {
-        for awaited in std::mem::take(&mut self.shared_sync.created_tabs) {
+        for awaited in std::mem::take(&mut self.shared.sync.created_tabs) {
             let local = self
                 .tabs
                 .read(cx)
@@ -834,14 +834,14 @@ impl Workspace {
                     let ids = self.created(tab, pane, cx);
                     let _ = awaited.reply.send(Ok(ids));
                 }
-                None => self.shared_sync.created_tabs.push(awaited),
+                None => self.shared.sync.created_tabs.push(awaited),
             }
         }
     }
 
     /// End the wait for `tab` with `error`.
     pub(crate) fn fail_created_tab(&mut self, tab: TabId, error: CommandError) {
-        let waiting = &mut self.shared_sync.created_tabs;
+        let waiting = &mut self.shared.sync.created_tabs;
         if let Some(index) = waiting.iter().position(|awaited| awaited.tab == tab) {
             let _ = waiting.remove(index).reply.send(Err(error));
         }
@@ -849,7 +849,7 @@ impl Workspace {
 
     /// Open a fresh copy of `tab`: terminal tabs start a new local shell in
     /// the tab's directory, editor tabs reopen the file.
-    pub(crate) fn duplicate_tab(
+    fn duplicate_tab(
         &mut self,
         tab: u64,
         window: &mut Window,
@@ -1231,16 +1231,14 @@ mod tests {
     fn queued_input(fixture: &Fixture, cx: &mut gpui::VisualTestContext) -> Vec<String> {
         fixture.workspace.update(cx, |ws, cx| {
             let ssh_id = ws.panes.ssh_links().next().unwrap().ssh_id.clone();
-            ws.ssh_connect
+            ws.ssh_ui
+                .connect
                 .update(cx, |connect, _| connect.take_queued_input(&ssh_id))
         })
     }
 
     fn cd_line(dir: &str) -> String {
-        format!(
-            "cd {}\n",
-            labonair_explorer_host::shell_quote(std::path::Path::new(dir))
-        )
+        format!("cd {}\n", labonair_util::shell::quote(dir))
     }
 
     #[gpui::test]
@@ -1296,7 +1294,7 @@ mod tests {
         open_ssh(&fixture, cx, "free");
         fixture.workspace.update_in(cx, |ws, window, cx| {
             let ssh_id = ws.panes.ssh_links().next().unwrap().ssh_id.clone();
-            ws.ssh_connect.read(cx).store().update(cx, |store, cx| {
+            ws.ssh_ui.connect.read(cx).store().update(cx, |store, cx| {
                 store.set_state(
                     &ssh_id,
                     crate::ssh_connection::ConnectionState::Connected,
@@ -1478,7 +1476,7 @@ mod tests {
         assert_eq!(error.code, CommandErrorCode::Failed);
         assert!(fixture
             .workspace
-            .read_with(cx, |ws, _| ws.shared_sync.created_tabs.is_empty()));
+            .read_with(cx, |ws, _| ws.shared.sync.created_tabs.is_empty()));
     }
 
     #[gpui::test]

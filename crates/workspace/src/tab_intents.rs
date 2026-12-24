@@ -64,7 +64,7 @@ pub(crate) fn meta_only_change(base: &Value, remote: &Value) -> bool {
 }
 
 /// Rename a tab (`None` clears the user title).
-pub(crate) fn rename_changes(tab: &StoredTab, title: Option<String>) -> Vec<WorkspaceChange> {
+fn rename_changes(tab: &StoredTab, title: Option<String>) -> Vec<WorkspaceChange> {
     let meta = TabMeta {
         title,
         ..tab_meta(&tab.payload)
@@ -79,7 +79,7 @@ pub(crate) fn rename_changes(tab: &StoredTab, title: Option<String>) -> Vec<Work
 
 /// Pin or unpin a tab. Pinned tabs form the front group of their Space, so
 /// the tab also moves to where the pinned/unpinned boundary puts it.
-pub(crate) fn pin_changes(tabs: &[StoredTab], id: TabId, pinned: bool) -> Vec<WorkspaceChange> {
+fn pin_changes(tabs: &[StoredTab], id: TabId, pinned: bool) -> Vec<WorkspaceChange> {
     let Some(tab) = tabs.iter().find(|tab| tab.id == id) else {
         return Vec::new();
     };
@@ -115,11 +115,7 @@ pub(crate) fn pin_changes(tabs: &[StoredTab], id: TabId, pinned: bool) -> Vec<Wo
 }
 
 /// Drop `dragged` where `target` is in the server's tab order.
-pub(crate) fn move_changes(
-    tabs: &[StoredTab],
-    dragged: TabId,
-    target: TabId,
-) -> Vec<WorkspaceChange> {
+fn move_changes(tabs: &[StoredTab], dragged: TabId, target: TabId) -> Vec<WorkspaceChange> {
     let (Some(from), Some(to)) = (
         tabs.iter().position(|t| t.id == dragged),
         tabs.iter().position(|t| t.id == target),

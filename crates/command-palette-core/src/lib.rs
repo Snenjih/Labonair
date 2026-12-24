@@ -12,8 +12,8 @@ pub mod command_ids;
 
 pub use presentation::{KeybindDisplay, PaletteTabRow, PaletteWorkspace};
 pub use submenu::{
-    CommandSubmenu, SubmenuAction, SubmenuDescriptor, SubmenuItem, SubmenuProvider,
-    SubmenuRegistry, SubmenuRegistryError, SubmenuSecondary, SubmenuSnapshot,
+    CommandSubmenu, SubmenuAction, SubmenuDescriptor, SubmenuItem, SubmenuRegistry,
+    SubmenuRegistryError, SubmenuSecondary, SubmenuSnapshot,
 };
 
 #[cfg(test)]
@@ -42,52 +42,29 @@ mod tests {
         assert_eq!(item.search_terms, ["file picker"]);
     }
 
-    #[derive(Clone)]
-    struct TestSubmenu;
-
-    impl SubmenuProvider for TestSubmenu {
-        fn snapshot(&self) -> SubmenuSnapshot {
-            SubmenuSnapshot {
-                descriptor: SubmenuDescriptor::new(
-                    "test.items",
-                    "Test Items",
-                    CommandSubmenu::Tabs,
-                ),
-                items: vec![SubmenuItem::new(
-                    "one",
-                    "One",
-                    SubmenuAction::Run {
-                        id: CommandId::new("test::Pick"),
-                        args: serde_json::json!({"value": "1"}),
-                        target: labonair_commands_core::CommandTarget::default(),
-                    },
-                )],
-            }
+    fn test_snapshot() -> SubmenuSnapshot {
+        SubmenuSnapshot {
+            descriptor: SubmenuDescriptor::new("test.items", "Test Items", CommandSubmenu::Tabs),
+            items: vec![SubmenuItem::new(
+                "one",
+                "One",
+                SubmenuAction::Run {
+                    id: CommandId::new("test::Pick"),
+                    args: serde_json::json!({"value": "1"}),
+                    target: labonair_commands_core::CommandTarget::default(),
+                },
+            )],
         }
-    }
-
-    #[test]
-    fn submenu_provider_returns_typed_immutable_rows() {
-        let provider = TestSubmenu;
-        assert_eq!(provider.snapshot().descriptor.id, "test.items");
-        assert_eq!(
-            provider.snapshot().items[0].action,
-            SubmenuAction::Run {
-                id: CommandId::new("test::Pick"),
-                args: serde_json::json!({"value": "1"}),
-                target: labonair_commands_core::CommandTarget::default(),
-            }
-        );
     }
 
     #[test]
     fn submenu_registry_rejects_duplicate_ids() {
         let mut registry = SubmenuRegistry::default();
         registry
-            .register_provider(&TestSubmenu)
+            .register(test_snapshot())
             .expect("first submenu registration");
         let error = registry
-            .register_provider(&TestSubmenu)
+            .register(test_snapshot())
             .expect_err("duplicate submenu id");
         assert_eq!(error.id(), "test.items");
     }

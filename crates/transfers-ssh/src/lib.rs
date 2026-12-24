@@ -6,6 +6,7 @@
 pub mod adapter;
 
 use labonair_events::EventBus;
+use labonair_ssh_transport::exec::exec_collect;
 use labonair_ssh_transport::net_error::is_network_error;
 use labonair_ssh_transport::remote_files::{
     discard, part_path, promote, resolve_link, Existing, RemoteFiles,
@@ -49,38 +50,18 @@ async fn compute_local_md5_async(
         .map_err(|e| e.to_string())?
 }
 
-/// Same `.wait()`-loop concurrent-drain fix `ssh/exec.rs` established —
-/// replaces the old single blocking `read_to_string` on stdout only.
+/// `None` when the remote has no usable `md5sum`; the transfer then relies on
+/// its size check alone.
 async fn compute_remote_md5(session: &RushSession, remote_path: &str) -> Option<String> {
-    let mut channel = session.handle.channel_open_session().await.ok()?;
-    let escaped = remote_path.replace('\'', "'\\''");
-    channel
-        .exec(true, format!("md5sum '{}'", escaped))
-        .await
-        .ok()?;
-
-    let mut stdout_bytes: Vec<u8> = Vec::new();
-    let mut exit_code: i32 = -1;
-    while let Some(msg) = channel.wait().await {
-        match msg {
-            russh::ChannelMsg::Data { data } => stdout_bytes.extend_from_slice(&data),
-            russh::ChannelMsg::ExtendedData { .. } => {}
-            // `ExitStatus` arrives *after* `Eof` (and before `Close`), so
-            // breaking on Eof/Close here would discard it and leave
-            // `exit_code` stuck at -1 forever, making this function always
-            // return `None` — matches russh's own client_exec_simple.rs
-            // example, which explicitly warns against leaving the loop
-            // early. `channel.wait()` returns `None` on its own once the
-            // channel is fully closed, ending the loop naturally.
-            russh::ChannelMsg::ExitStatus { exit_status } => exit_code = exit_status as i32,
-            _ => {}
-        }
-    }
-    if exit_code != 0 {
+    let command = format!("md5sum -- {}", labonair_util::shell::quote(remote_path));
+    let out = exec_collect(session, command, None).await.ok()?;
+    if out.exit_code != 0 {
         return None;
     }
-    let out = String::from_utf8_lossy(&stdout_bytes);
-    out.split_whitespace().next().map(|s| s.to_string())
+    String::from_utf8_lossy(&out.stdout)
+        .split_whitespace()
+        .next()
+        .map(str::to_string)
 }
 const PROGRESS_EMIT_INTERVAL_MS: u128 = 100;
 

@@ -3,11 +3,11 @@
 
 use crate::net_error::is_network_error;
 use crate::remote_files::{upload_edit, EditStamp, EditUpload};
-use crate::shell::shell_quote;
 use crate::SshState;
 use labonair_errors::LabonairError;
 use labonair_events::EventBus;
 use labonair_ssh::SshRemoteSave;
+use labonair_util::shell;
 use std::sync::Arc;
 use tokio::io::AsyncReadExt;
 
@@ -16,7 +16,10 @@ use tokio::io::AsyncReadExt;
 /// both the remote-edit and one-shot-read (AI attach) code paths.
 const MAX_REMOTE_READ_BYTES: u64 = 5 * 1024 * 1024;
 
-/// Classifies a raw SFTP/exec error. Network-level failures remove the dead
+/// Classifies a raw SFTP error. SFTP handles carry no session identity, so
+/// unlike [`crate::exec::report_transport_failure`] this cannot tell a stale
+/// session from a reconnected one and removes whatever is registered under
+/// `session_id`. Network-level failures remove the dead
 /// session from the unified `SshState` and emit `ssh_connection_lost` — the
 /// same event `pty.rs` emits for PTY sessions and the transfer worker emits
 /// for failed jobs — so every browsing surface (sidebar tree, SFTP tab)
@@ -235,6 +238,30 @@ pub async fn cleanup_remote_edit_temp(local_temp_path: String) -> Result<(), Lab
     std::fs::remove_file(&canonical).map_err(|e| LabonairError::Internal(e.to_string()))
 }
 
+/// Runs one remote command on the session registered under `session_id`. A
+/// transport failure drops that session only while it is still the registered
+/// one (see [`crate::exec::report_transport_failure`]).
+async fn run_remote(
+    state: &SshState,
+    events: &EventBus,
+    session_id: &str,
+    command: String,
+) -> Result<labonair_ssh::SshExecOutput, LabonairError> {
+    let session = (|| -> Result<_, String> { Ok(crate::get_session_arc!(state, session_id)) })()
+        .map_err(LabonairError::Internal)?;
+    crate::exec::exec_collect(&session, command, None)
+        .await
+        .map_err(|error| {
+            let error =
+                crate::exec::report_transport_failure(state, events, session_id, &session, error);
+            if is_network_error(&error) {
+                LabonairError::NetworkError(error)
+            } else {
+                LabonairError::Internal(error)
+            }
+        })
+}
+
 /// Run `du -sh '<path>'` on the remote server and return the human-readable size.
 pub async fn sftp_calculate_size(
     session_id: String,
@@ -242,38 +269,15 @@ pub async fn sftp_calculate_size(
     state: &SshState,
     events: EventBus,
 ) -> Result<String, LabonairError> {
-    async {
-        let session = crate::get_session_arc!(state, &session_id);
-        let mut channel = session
-            .handle
-            .channel_open_session()
-            .await
-            .map_err(|e| e.to_string())?;
-        channel
-            .exec(true, format!("du -sh {}", shell_quote(&path)))
-            .await
-            .map_err(|e| e.to_string())?;
-
-        // Interleaved reading: `du` can write permission diagnostics to stderr
-        // while still streaming its result on stdout.
-        let mut stdout_bytes: Vec<u8> = Vec::new();
-        while let Some(msg) = channel.wait().await {
-            match msg {
-                russh::ChannelMsg::Data { data } => stdout_bytes.extend_from_slice(&data),
-                russh::ChannelMsg::ExtendedData { .. } => {}
-                // `channel.wait()` returns `None` on its own once the
-                // channel is fully closed — no need to break on Eof/Close
-                // explicitly (and doing so would discard any later message,
-                // e.g. ExitStatus, per russh's own client_exec_simple.rs
-                // example).
-                _ => {}
-            }
-        }
-        let stdout = String::from_utf8_lossy(&stdout_bytes);
-        Ok(stdout.split_whitespace().next().unwrap_or("?").to_string())
-    }
-    .await
-    .map_err(|e| handle_sftp_error(&events, state, &session_id, e))
+    let out = run_remote(
+        state,
+        &events,
+        &session_id,
+        format!("du -sh {}", shell::quote(&path)),
+    )
+    .await?;
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    Ok(stdout.split_whitespace().next().unwrap_or("?").to_string())
 }
 
 /// Execute `chown owner:group '<path>'` on the remote server.
@@ -287,46 +291,20 @@ pub async fn sftp_chown(
 ) -> Result<(), LabonairError> {
     let spec = match (owner.is_empty(), group.is_empty()) {
         (true, true) => return Ok(()),
-        (false, false) => format!("{}:{}", shell_quote(&owner), shell_quote(&group)),
-        (false, true) => format!("{}:", shell_quote(&owner)),
-        (true, false) => format!(":{}", shell_quote(&group)),
+        (false, false) => format!("{}:{}", shell::quote(&owner), shell::quote(&group)),
+        (false, true) => format!("{}:", shell::quote(&owner)),
+        (true, false) => format!(":{}", shell::quote(&group)),
     };
-    async {
-        let session = crate::get_session_arc!(state, &session_id);
-        let mut channel = session
-            .handle
-            .channel_open_session()
-            .await
-            .map_err(|e| e.to_string())?;
-        let cmd = format!("chown {} {}", spec, shell_quote(&path));
-        channel.exec(true, cmd).await.map_err(|e| e.to_string())?;
-
-        let mut stderr_bytes: Vec<u8> = Vec::new();
-        let mut exit_code: i32 = -1;
-        while let Some(msg) = channel.wait().await {
-            match msg {
-                russh::ChannelMsg::ExtendedData { data, ext: 1 } => {
-                    stderr_bytes.extend_from_slice(&data)
-                }
-                russh::ChannelMsg::ExtendedData { .. } => {}
-                russh::ChannelMsg::Data { .. } => {}
-                // `ExitStatus` arrives *after* `Eof` (and before `Close`), so
-                // breaking on Eof/Close here would discard it and leave
-                // `exit_code` stuck at -1 forever, making this command always
-                // look like it failed — matches russh's own
-                // client_exec_simple.rs example. `channel.wait()` returns
-                // `None` on its own once the channel is fully closed, ending
-                // the loop naturally.
-                russh::ChannelMsg::ExitStatus { exit_status } => exit_code = exit_status as i32,
-                _ => {}
-            }
-        }
-        let stderr_buf = String::from_utf8_lossy(&stderr_bytes).into_owned();
-        if exit_code != 0 && !stderr_buf.is_empty() {
-            return Err(stderr_buf.trim().to_string());
-        }
-        Ok(())
+    let out = run_remote(
+        state,
+        &events,
+        &session_id,
+        format!("chown {} {}", spec, shell::quote(&path)),
+    )
+    .await?;
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    if out.exit_code != 0 && !stderr.is_empty() {
+        return Err(LabonairError::Internal(stderr.trim().to_string()));
     }
-    .await
-    .map_err(|e| handle_sftp_error(&events, state, &session_id, e))
+    Ok(())
 }

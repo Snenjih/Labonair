@@ -86,7 +86,8 @@ fn focus_pane(order: &mut Vec<PaneId>, pane: PaneId) {
 impl Workspace {
     pub(crate) fn tab_pane_icon_order(&self, tab: u64, panes: &[PaneId]) -> Vec<PaneId> {
         let recency = self
-            .pane_icon_recency
+            .pane_ui
+            .icon_recency
             .get(&tab)
             .map(Vec::as_slice)
             .unwrap_or_default();
@@ -100,7 +101,7 @@ impl Workspace {
         }
         let mut order = self.tab_pane_icon_order(tab, &panes);
         focus_pane(&mut order, pane);
-        self.pane_icon_recency.insert(tab, order);
+        self.pane_ui.icon_recency.insert(tab, order);
     }
 
     pub(crate) fn record_pane_icon_open(&mut self, tab: u64, pane: PaneId) {
@@ -109,7 +110,7 @@ impl Workspace {
         let mut order = self.tab_pane_icon_order(tab, &panes);
         if panes.contains(&pane) {
             open_pane_after(&mut order, active, pane);
-            self.pane_icon_recency.insert(tab, order);
+            self.pane_ui.icon_recency.insert(tab, order);
         }
     }
 
@@ -117,7 +118,7 @@ impl Workspace {
         let panes = self.tab_pane_ids(tab);
         let mut order = self.tab_pane_icon_order(tab, &panes);
         order.retain(|existing| *existing != pane);
-        self.pane_icon_recency.insert(tab, order);
+        self.pane_ui.icon_recency.insert(tab, order);
     }
 }
 

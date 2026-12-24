@@ -41,6 +41,11 @@ fn failed<T: Send + 'static>() -> ssh::BoxFuture<'static, Result<T, LabonairErro
     Box::pin(async { Err(LabonairError::Internal("not available in tests".into())) })
 }
 
+/// Installs the user settings store the headless tests read.
+pub(crate) fn install_settings_store(cx: &mut gpui::App, user_file: PathBuf) {
+    cx.set_global(labonair_settings::SettingsStore::new(user_file));
+}
+
 pub(crate) struct Inert {
     forwards: tokio::sync::watch::Sender<u64>,
     /// What the forward engine reports; publish with [`Inert::set_forwards`].
@@ -787,7 +792,7 @@ impl Fixture {
         let workspace = inner.unwrap();
         // Tests must not start whatever language servers this machine has.
         workspace.update(cx, |ws, _| {
-            ws.language_servers = labonair_editor::LanguageServers::new(
+            ws.editor_services.language_servers = labonair_editor::LanguageServers::new(
                 ws.tokio.clone(),
                 Vec::new(),
                 None,
@@ -806,7 +811,8 @@ impl Fixture {
             _serial: serial,
         };
         fixture.wait(cx, "the startup Space", |ws, cx| {
-            ws.shared_ready && ws.server_workspace.read(cx).state() == &ConnectionState::Connected
+            ws.shared.phase.is_ready()
+                && ws.server_workspace.read(cx).state() == &ConnectionState::Connected
         });
         (fixture, cx)
     }
