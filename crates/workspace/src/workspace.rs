@@ -66,6 +66,7 @@ mod problems;
 mod remote_services;
 mod render;
 mod space_transitions;
+mod ssh_ui;
 pub use labonair_layout::pane;
 pub mod pane_actions;
 mod pane_commands;
@@ -565,8 +566,6 @@ pub struct Workspace {
     pub(crate) resume: crate::host_sessions::ResumeQueue,
 
     pub(crate) remote_services: crate::remote_services::RemoteServices,
-    port_forwards: Entity<PortForwards>,
-    pub(crate) ssh_connect: Entity<SshConnect>,
     pub(crate) project_search: ProjectSearch,
     pub(crate) git: Arc<dyn GitService>,
     pub(crate) editor_services: crate::editor_services::EditorServices,
@@ -574,10 +573,7 @@ pub struct Workspace {
     pub(crate) git_graph_service: Arc<dyn GitGraphService>,
     pub(crate) tokio: TokioHandle,
     pub(crate) host_view: HostView,
-    pub(crate) prompt_shown: bool,
-    /// Injected SSH connection-event source → UI bridge. The source
-    /// owns transport translation; Workspace receives typed events only.
-    pub(crate) _ssh_event_bridge: Entity<SshEventBridge>,
+    pub(crate) ssh_ui: crate::ssh_ui::SshUi,
     /// Periodic session-snapshot writer — covers force-quit; the
     /// window-close hook in `AppShell` covers the normal path.
     pub(crate) transfers: TransferHandle,
@@ -1140,7 +1136,7 @@ impl Workspace {
 
     /// An editor document shown by this tab that no pane outside it keeps alive
     /// has unsaved edits.
-    pub(crate) fn tab_has_dirty_document(&self, id: u64, cx: &App) -> bool {
+    fn tab_has_dirty_document(&self, id: u64, cx: &App) -> bool {
         self.tab_pane_ids(id).iter().any(|pane| {
             self.editor_slot_of_pane(*pane).is_some_and(|slot| {
                 self.editor_unsaved(slot, cx)
@@ -1316,10 +1312,7 @@ impl Workspace {
 
     /// The `CommandContext` the active tab exposes, driving which
     /// context-scoped palette commands are offered.
-    pub(crate) fn active_context(
-        &self,
-        cx: &App,
-    ) -> Option<labonair_commands_core::CommandContext> {
+    fn active_context(&self, cx: &App) -> Option<labonair_commands_core::CommandContext> {
         let (_, pane) = self.active_pane(cx)?;
         let kind = self.pane_kind(pane, cx);
         let is_ssh = self.panes.ssh(pane).is_some();
@@ -1327,12 +1320,12 @@ impl Workspace {
     }
 
     pub(crate) fn ssh_store(&self, cx: &App) -> Entity<ConnectionStatusStore> {
-        self.ssh_connect.read(cx).store()
+        self.ssh_ui.connect.read(cx).store()
     }
 
     /// The port-forward controller.
     pub fn port_forwards(&self) -> Entity<PortForwards> {
-        self.port_forwards.clone()
+        self.ssh_ui.port_forwards.clone()
     }
 
     fn on_port_forwards_event(&mut self, event: &PortForwardsEvent, cx: &mut Context<Self>) {
@@ -1523,8 +1516,11 @@ impl Workspace {
     /// session (`end_hosted_session`); a pane that is switched out or moved
     /// leaves it running (ADR 0008).
     pub(crate) fn release_ssh_link(&mut self, t: SshTab, cx: &mut Context<Self>) {
-        self.ssh_connect.update(cx, |c, cx| c.forget(&t.ssh_id, cx));
-        self.port_forwards
+        self.ssh_ui
+            .connect
+            .update(cx, |c, cx| c.forget(&t.ssh_id, cx));
+        self.ssh_ui
+            .port_forwards
             .update(cx, |f, _| f.release_host(&t.ssh_id));
     }
 

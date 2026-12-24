@@ -44,7 +44,7 @@ const TRANSITION_QUIET_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// Upper bound the quit/close path blocks on the final commit. On timeout the
 /// app quits anyway; the server keeps the last state it was sent.
-pub(crate) const QUIT_SYNC_TIMEOUT: Duration = Duration::from_millis(500);
+const QUIT_SYNC_TIMEOUT: Duration = Duration::from_millis(500);
 
 /// Run `work` on a helper thread and wait at most `timeout` for it. `None` on
 /// timeout; the thread then finishes on its own (never hangs the caller).

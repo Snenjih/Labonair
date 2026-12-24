@@ -18,12 +18,12 @@ use crate::{Workspace, WorkspaceEvent};
 
 impl Workspace {
     /// Ask the shell to toggle the workspace search overlay.
-    pub(crate) fn request_search_toggle(&self, cx: &mut Context<Self>) {
+    fn request_search_toggle(&self, cx: &mut Context<Self>) {
         cx.emit(WorkspaceEvent::ToggleSearch);
     }
 
     /// Ask the shell to toggle the file finder.
-    pub(crate) fn request_file_finder_toggle(&self, cx: &mut Context<Self>) {
+    fn request_file_finder_toggle(&self, cx: &mut Context<Self>) {
         cx.emit(WorkspaceEvent::ToggleFileFinder);
     }
 }

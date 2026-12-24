@@ -48,7 +48,7 @@ impl Workspace {
 
     /// The pane of a connected SSH terminal for `host_id`, if one is open.
     pub fn connected_ssh_terminal(&self, host_id: &str, cx: &App) -> Option<PaneId> {
-        let store = self.ssh_connect.read(cx).store();
+        let store = self.ssh_ui.connect.read(cx).store();
         let store = store.read(cx);
         let active = self.active_pane(cx).map(|(_, pane)| pane);
         self.panes
@@ -98,7 +98,7 @@ impl Workspace {
     /// Change the shell of `ssh_id` into `dir` once it is connected.
     pub(crate) fn queue_remote_cd(&mut self, ssh_id: &str, dir: &str, cx: &mut Context<Self>) {
         let quoted = labonair_util::shell::quote(dir);
-        self.ssh_connect.update(cx, |c, _| {
+        self.ssh_ui.connect.update(cx, |c, _| {
             c.run_when_connected(ssh_id, format!("cd {quoted}"))
         });
     }
@@ -134,7 +134,8 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Option<String> {
         if let Some(ssh_id) = self.connect_host(host_id, window, cx) {
-            self.ssh_connect
+            self.ssh_ui
+                .connect
                 .update(cx, |c, _| c.run_when_connected(&ssh_id, command));
             Some(ssh_id)
         } else {

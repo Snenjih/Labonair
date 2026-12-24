@@ -849,7 +849,7 @@ impl Workspace {
 
     /// Open a fresh copy of `tab`: terminal tabs start a new local shell in
     /// the tab's directory, editor tabs reopen the file.
-    pub(crate) fn duplicate_tab(
+    fn duplicate_tab(
         &mut self,
         tab: u64,
         window: &mut Window,
@@ -1231,7 +1231,8 @@ mod tests {
     fn queued_input(fixture: &Fixture, cx: &mut gpui::VisualTestContext) -> Vec<String> {
         fixture.workspace.update(cx, |ws, cx| {
             let ssh_id = ws.panes.ssh_links().next().unwrap().ssh_id.clone();
-            ws.ssh_connect
+            ws.ssh_ui
+                .connect
                 .update(cx, |connect, _| connect.take_queued_input(&ssh_id))
         })
     }
@@ -1293,7 +1294,7 @@ mod tests {
         open_ssh(&fixture, cx, "free");
         fixture.workspace.update_in(cx, |ws, window, cx| {
             let ssh_id = ws.panes.ssh_links().next().unwrap().ssh_id.clone();
-            ws.ssh_connect.read(cx).store().update(cx, |store, cx| {
+            ws.ssh_ui.connect.read(cx).store().update(cx, |store, cx| {
                 store.set_state(
                     &ssh_id,
                     crate::ssh_connection::ConnectionState::Connected,

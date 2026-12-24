@@ -30,11 +30,11 @@ use crate::pane_view::PaneDragChip;
 use crate::{DraggedPane, Workspace};
 
 /// How long the pointer must rest on a tab before the list opens.
-pub(crate) const HOVER_DELAY: Duration = Duration::from_millis(350);
+const HOVER_DELAY: Duration = Duration::from_millis(350);
 /// Delay when another tab's list is already open (switching feels immediate).
-pub(crate) const SWITCH_DELAY: Duration = Duration::from_millis(80);
+const SWITCH_DELAY: Duration = Duration::from_millis(80);
 /// How long the list survives after the pointer left both the tab and itself.
-pub(crate) const LEAVE_GRACE: Duration = Duration::from_millis(220);
+const LEAVE_GRACE: Duration = Duration::from_millis(220);
 
 const LIST_WIDTH: Pixels = px(240.0);
 
@@ -48,23 +48,23 @@ pub(crate) struct HoverIntent {
 
 impl HoverIntent {
     /// The pointer entered `tab`; returns the generation a delayed open carries.
-    pub(crate) fn enter_tab(&mut self, tab: u64) -> u64 {
+    fn enter_tab(&mut self, tab: u64) -> u64 {
         self.over_tab = Some(tab);
         self.bump()
     }
 
     /// The pointer left the tab; returns the generation a delayed close carries.
-    pub(crate) fn leave_tab(&mut self) -> u64 {
+    fn leave_tab(&mut self) -> u64 {
         self.over_tab = None;
         self.bump()
     }
 
-    pub(crate) fn enter_list(&mut self) -> u64 {
+    fn enter_list(&mut self) -> u64 {
         self.over_list = true;
         self.bump()
     }
 
-    pub(crate) fn leave_list(&mut self) -> u64 {
+    fn leave_list(&mut self) -> u64 {
         self.over_list = false;
         self.bump()
     }
@@ -77,12 +77,12 @@ impl HoverIntent {
     }
 
     /// Whether a delayed open for `tab` scheduled at `generation` still applies.
-    pub(crate) fn open_due(&self, generation: u64, tab: u64) -> bool {
+    fn open_due(&self, generation: u64, tab: u64) -> bool {
         self.generation == generation && self.over_tab == Some(tab)
     }
 
     /// Whether a delayed close scheduled at `generation` still applies.
-    pub(crate) fn close_due(&self, generation: u64) -> bool {
+    fn close_due(&self, generation: u64) -> bool {
         self.generation == generation && self.over_tab.is_none() && !self.over_list
     }
 
@@ -128,7 +128,7 @@ impl Workspace {
             popover_open: self.spaces_ui.picker.mounted().is_some()
                 || self.tab_strip.rename_tab.is_some()
                 || self.close_prompt().is_some()
-                || self.ssh_connect.read(cx).has_prompt(),
+                || self.ssh_ui.connect.read(cx).has_prompt(),
         }
     }
 
@@ -193,7 +193,7 @@ impl Workspace {
     }
 
     /// Hide the hover list (fade out) and forget the hover intent.
-    pub(crate) fn close_tab_hover(&mut self, cx: &mut Context<Self>) {
+    fn close_tab_hover(&mut self, cx: &mut Context<Self>) {
         let motion = self.motion(cx);
         self.tab_strip.tab_hover.intent.reset();
         self.tab_strip.tab_hover.slot.close(&motion);

@@ -118,8 +118,12 @@ impl Workspace {
             project_diff_host_id: None,
             project_diff_target: None,
             diff_compare_mark: None,
-            port_forwards,
-            ssh_connect,
+            ssh_ui: crate::ssh_ui::SshUi {
+                connect: ssh_connect,
+                port_forwards,
+                prompt_shown: false,
+                _event_bridge: ssh_event_bridge,
+            },
             project_search: ProjectSearch::new(search_tokio),
             status_items: crate::status_items_state::StatusItems::new(),
             context: context::WorkspaceContext::standalone(),
@@ -148,8 +152,6 @@ impl Workspace {
             },
             tokio,
             host_view,
-            prompt_shown: false,
-            _ssh_event_bridge: ssh_event_bridge,
             transfers,
             last_project_settings_rejection_signature: None,
         };
@@ -158,7 +160,7 @@ impl Workspace {
         this.cleanup_scrollback(cx);
         this.save_session_soon(cx);
         this.handle_notification_actions(window, cx);
-        this.port_forwards.read(cx).sync_policy(cx);
+        this.ssh_ui.port_forwards.read(cx).sync_policy(cx);
         this
     }
 
@@ -190,7 +192,7 @@ impl Workspace {
         .detach();
         if cx.has_global::<labonair_settings::SettingsStore>() {
             cx.observe_global::<labonair_settings::SettingsStore>(|this, cx| {
-                this.port_forwards.read(cx).sync_policy(cx);
+                this.ssh_ui.port_forwards.read(cx).sync_policy(cx);
                 cx.notify()
             })
             .detach();

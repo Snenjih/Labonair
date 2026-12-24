@@ -1038,7 +1038,8 @@ fn ssh_prompts_answer_cancel_and_leave_with_their_pane(cx: &mut TestAppContext) 
             is_held: false,
         };
         fixture.workspace.update_in(cx, |ws, window, cx| {
-            ws.ssh_connect
+            ws.ssh_ui
+                .connect
                 .update(cx, |c, cx| c.on_prompt_key(&event, window, cx))
         });
     };
@@ -1086,7 +1087,7 @@ fn ssh_prompts_answer_cancel_and_leave_with_their_pane(cx: &mut TestAppContext) 
     fixture.wait(cx, "the tab to close", |ws, cx| ws.tabs.read(cx).is_empty());
     assert_eq!(state(cx), None);
     fixture.workspace.read_with(cx, |ws, cx| {
-        assert!(!ws.ssh_connect.read(cx).has_prompt());
+        assert!(!ws.ssh_ui.connect.read(cx).has_prompt());
         assert_no_pane_state(ws, cx);
     });
 }

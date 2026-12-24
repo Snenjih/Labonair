@@ -387,7 +387,7 @@ impl SshConnect {
         cx.notify();
     }
 
-    pub(crate) fn submit_prompt(&mut self, cx: &mut Context<Self>) {
+    fn submit_prompt(&mut self, cx: &mut Context<Self>) {
         let Some(prompt) = self.prompt.take() else {
             return;
         };

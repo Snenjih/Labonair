@@ -42,7 +42,7 @@ impl ResumeQueue {
         self.panes.push(pane);
     }
 
-    pub(crate) fn next_step(&mut self, server_down: bool) -> ResumeStep {
+    fn next_step(&mut self, server_down: bool) -> ResumeStep {
         if self.panes.is_empty() {
             return ResumeStep::Idle;
         }
@@ -100,7 +100,7 @@ pub(crate) fn hosted_menu_specs() -> Vec<(&'static str, &'static str, HostedActi
 }
 
 /// Plain-text summary for `Copy Session Info`: ids and state only.
-pub(crate) fn session_info_text(
+fn session_info_text(
     host_id: u64,
     label: &str,
     cwd: Option<&str>,
@@ -494,7 +494,7 @@ impl Workspace {
 impl Workspace {
     /// `Terminal: Background Host — Restart`: ask first (it ends the sessions
     /// of every window), then [`Self::restart_host_now`] on confirmation.
-    pub(crate) fn restart_host_command(&mut self, cx: &mut Context<Self>) {
+    fn restart_host_command(&mut self, cx: &mut Context<Self>) {
         labonair_commands::dispatch_user(
             cx,
             labonair_terminal::command_ids::RESTART_BACKGROUND_HOST,
@@ -626,7 +626,7 @@ impl Workspace {
     }
 
     /// Stop the background host with all its sessions and start a fresh one.
-    pub(crate) fn restart_host_now(&self, cx: &mut Context<Self>) -> Task<CommandResult> {
+    fn restart_host_now(&self, cx: &mut Context<Self>) -> Task<CommandResult> {
         let control = host_control(cx);
         cx.spawn(async move |_, cx| match control.restart().await {
             Ok(()) => {

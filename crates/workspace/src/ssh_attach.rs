@@ -25,17 +25,20 @@ use crate::{
 
 impl Workspace {
     pub(crate) fn handle_ssh_event(&mut self, ev: SshConnectionEvent, cx: &mut Context<Self>) {
-        self.ssh_connect
+        self.ssh_ui
+            .connect
             .update(cx, |c, cx| c.handle_event(ev.clone(), cx));
         match ev {
             SshConnectionEvent::SessionEstablished { session_id, .. } => {
                 if let Some(host) = self.panes.ssh_by_id(&session_id).map(|t| t.host_id.clone()) {
                     self.set_host_status(&host, HostStatus::Connected, cx);
-                    self.port_forwards
+                    self.ssh_ui
+                        .port_forwards
                         .update(cx, |f, cx| f.attach_host(&session_id, &host, cx));
                 }
                 let queued = self
-                    .ssh_connect
+                    .ssh_ui
+                    .connect
                     .update(cx, |c, _| c.take_queued_input(&session_id));
                 let handle = self
                     .panes
@@ -52,7 +55,8 @@ impl Workspace {
                 if let Some(host) = self.panes.ssh_by_id(&session_id).map(|t| t.host_id.clone()) {
                     self.set_host_status(&host, HostStatus::Failed, cx);
                 }
-                self.port_forwards
+                self.ssh_ui
+                    .port_forwards
                     .update(cx, |f, _| f.release_host(&session_id));
                 if let Some(view) = self.sftp_view_of(&session_id) {
                     view.update(cx, |view, cx| view.connection_lost(cx));
@@ -103,7 +107,7 @@ impl Workspace {
             SshConnectEvent::RestartHostThenRetry { ssh_id, is_sftp } => {
                 let retry_id = ssh_id.clone();
                 let is_sftp = *is_sftp;
-                let ssh_connect = self.ssh_connect.clone();
+                let ssh_connect = self.ssh_ui.connect.clone();
                 let task = labonair_commands::dispatch(
                     cx,
                     labonair_terminal::command_ids::RESTART_BACKGROUND_HOST,
@@ -140,12 +144,7 @@ impl Workspace {
         cx.notify();
     }
 
-    pub(crate) fn set_host_status(
-        &mut self,
-        host_id: &str,
-        status: HostStatus,
-        cx: &mut Context<Self>,
-    ) {
+    fn set_host_status(&mut self, host_id: &str, status: HostStatus, cx: &mut Context<Self>) {
         self.host_view.set_status(host_id, status, cx);
     }
 
@@ -188,7 +187,8 @@ impl Workspace {
             None => self.host_view.route_labels(&host_id, cx),
         };
         if let Some(ids) = route_override {
-            self.ssh_connect
+            self.ssh_ui
+                .connect
                 .update(cx, |c, _| c.set_route_override(&ssh_id, ids));
         }
         let tab_title = ssh_route_title(&host_label, &route);
@@ -261,7 +261,7 @@ impl Workspace {
     /// A registry session for the SSH pane `ssh_id` whose connection will live
     /// in the background host, reached when the pane connects. The pane tag is the SSH session id: it is how a
     /// restart finds the session again.
-    pub(crate) fn new_hosted_ssh_session(
+    fn new_hosted_ssh_session(
         &self,
         ssh_id: &str,
         colors: TerminalColors,
@@ -354,7 +354,8 @@ impl Workspace {
             tab_id,
             pane_id,
         });
-        self.ssh_connect
+        self.ssh_ui
+            .connect
             .update(cx, |c, _| c.set_target(&ssh_id, host_id.clone(), feed));
         self.ssh_store(cx).update(cx, |s, cx| {
             s.begin(
@@ -369,7 +370,8 @@ impl Workspace {
         match adopted {
             None => {
                 self.set_host_status(&host_id, HostStatus::Connecting, cx);
-                self.ssh_connect
+                self.ssh_ui
+                    .connect
                     .update(cx, |c, cx| c.connect(ssh_id, None, None, cx));
             }
             Some((connected, attached)) => cx
@@ -436,9 +438,11 @@ impl Workspace {
         let Some((ssh_id, session_id, feed, handle)) = self.new_ssh_session(&host_id, cx) else {
             return;
         };
-        self.port_forwards
+        self.ssh_ui
+            .port_forwards
             .update(cx, |f, _| f.release_host(&old_ssh_id));
-        self.ssh_connect
+        self.ssh_ui
+            .connect
             .update(cx, |c, cx| c.forget(&old_ssh_id, cx));
         self.registry.close(old_session);
         self.tabs.update(cx, |s, cx| {

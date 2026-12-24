@@ -315,7 +315,7 @@ impl Workspace {
     }
 
     /// The Space with this public id; only Spaces with public ids can be named.
-    pub(crate) fn space_with_public_id(&self, id: &str, cx: &App) -> Result<SpaceId, CommandError> {
+    fn space_with_public_id(&self, id: &str, cx: &App) -> Result<SpaceId, CommandError> {
         if !self.shared.ready {
             return Err(CommandError::unavailable(
                 "Spaces have no public ids while shared storage is unavailable",

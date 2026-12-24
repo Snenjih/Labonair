@@ -218,7 +218,7 @@ impl Workspace {
 
     /// Send the sizes the user just set (a divider drag ended, a nudge) as
     /// resize intents. The tab already shows them; the push confirms them.
-    pub(crate) fn commit_pane_sizes(&mut self, tab: u64, cx: &mut Context<Self>) {
+    fn commit_pane_sizes(&mut self, tab: u64, cx: &mut Context<Self>) {
         let Some(shared) = self.pane_intent_tab(tab, cx) else {
             return;
         };

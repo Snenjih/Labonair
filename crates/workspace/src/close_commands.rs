@@ -439,7 +439,7 @@ impl Workspace {
         })
     }
 
-    pub(crate) fn other_pane_targets(&self, keep: PaneId) -> Vec<CloseTarget> {
+    fn other_pane_targets(&self, keep: PaneId) -> Vec<CloseTarget> {
         let Some(tab) = self.tab_of_pane(keep) else {
             return Vec::new();
         };
@@ -457,7 +457,7 @@ impl Workspace {
         }
     }
 
-    pub(crate) fn close_target_pending(&self, target: CloseTarget) -> bool {
+    fn close_target_pending(&self, target: CloseTarget) -> bool {
         self.closing.is_waiting(target)
     }
 
@@ -482,11 +482,7 @@ impl Workspace {
         Ok(())
     }
 
-    pub(crate) fn close_target_requires_confirmation(
-        &self,
-        target: CloseTarget,
-        cx: &gpui::App,
-    ) -> bool {
+    fn close_target_requires_confirmation(&self, target: CloseTarget, cx: &gpui::App) -> bool {
         match target {
             CloseTarget::Tab(id) => self.close_requires_confirmation(id, cx),
             CloseTarget::Pane(id) => self.pane_close_needs_confirmation(id, cx),
@@ -565,7 +561,7 @@ impl Workspace {
 
     /// Close `targets` in order, stopping at each one that asks. The returned
     /// receivers resolve as the closes are answered.
-    pub(crate) fn queue_closes(
+    fn queue_closes(
         &mut self,
         targets: Vec<CloseTarget>,
         window: &mut Window,

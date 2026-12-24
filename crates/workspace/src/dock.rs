@@ -183,7 +183,7 @@ impl Dock {
     /// open dock closes the dock; anything else activates `name` and opens the
     /// dock.
     #[cfg(test)]
-    pub(crate) fn toggle_panel(&mut self, name: &str) {
+    fn toggle_panel(&mut self, name: &str) {
         if self.open && self.active_name() == Some(name) {
             self.open = false;
         } else if self.activate_panel(name) {

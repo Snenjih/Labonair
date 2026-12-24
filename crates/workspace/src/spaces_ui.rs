@@ -26,7 +26,7 @@ use crate::spaces::Space;
 use crate::Workspace;
 use serde_json::{json, Value};
 
-pub(crate) fn dispatch_space_action(
+fn dispatch_space_action(
     workspace: &Workspace,
     id: crate::spaces::SpaceId,
     command: CommandId,
@@ -165,7 +165,7 @@ impl Workspace {
         self.set_space_picker_mode(mode, window, cx);
     }
 
-    pub(crate) fn open_space_actions_from_keyboard(
+    fn open_space_actions_from_keyboard(
         &mut self,
         id: crate::spaces::SpaceId,
         window: &mut Window,
@@ -181,7 +181,7 @@ impl Workspace {
         cx.notify();
     }
 
-    pub(crate) fn toggle_space_picker_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn toggle_space_picker_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some((state, _)) = self.spaces_ui.picker.mounted() else {
             return;
         };
@@ -449,10 +449,7 @@ impl Workspace {
     /// opened via a Space, independent of which Spaces are open right now —
     /// so a closed Space's project is still one click away. Renders nothing
     /// when the list is empty.
-    pub(crate) fn render_recent_projects_section(
-        &mut self,
-        cx: &mut Context<Self>,
-    ) -> Vec<gpui::AnyElement> {
+    fn render_recent_projects_section(&mut self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
         let c = Palette::from_theme(self.theme.read(cx));
         let entries = self.spaces_ui.recent_projects.entries().to_vec();
         if entries.is_empty() {

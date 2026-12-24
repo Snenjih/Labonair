@@ -14,7 +14,7 @@ use labonair_ui_kit::{icon_button_builder, ButtonSize, IconName, Palette};
 
 use crate::Workspace;
 
-pub(crate) fn panel_toggle_icon(icon: PanelIcon) -> IconName {
+fn panel_toggle_icon(icon: PanelIcon) -> IconName {
     match icon {
         PanelIcon::Explorer => IconName::FileTree,
         PanelIcon::SourceControl => IconName::GitBranch,

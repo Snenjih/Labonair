@@ -355,11 +355,11 @@ impl Render for Workspace {
                     .map(|e| e.state == ConnectionState::Error)
             })
             .unwrap_or(false);
-        let want_prompt = self.ssh_connect.read(cx).has_prompt() || active_failed;
-        if want_prompt && !self.prompt_shown {
-            window.focus(self.ssh_connect.read(cx).focus_handle());
+        let want_prompt = self.ssh_ui.connect.read(cx).has_prompt() || active_failed;
+        if want_prompt && !self.ssh_ui.prompt_shown {
+            window.focus(self.ssh_ui.connect.read(cx).focus_handle());
         }
-        self.prompt_shown = want_prompt;
+        self.ssh_ui.prompt_shown = want_prompt;
 
         self.update_corner(window, cx);
         let content = self.render_content(window, cx);

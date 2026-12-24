@@ -38,7 +38,7 @@ use crate::{relative_path_under_root, DraggedPane, DraggedTab, NewTabSubmenu, Wo
 use labonair_terminal::agent::AgentStatus;
 use serde_json::{json, Value};
 
-pub(crate) fn dispatch_tab_action(
+fn dispatch_tab_action(
     workspace: &Workspace,
     tab_id: u64,
     command: CommandId,
@@ -59,7 +59,7 @@ pub(crate) fn dispatch_tab_action(
     );
 }
 
-pub(crate) fn dispatch_tab_select(workspace: &Workspace, tab_id: u64, cx: &mut App) {
+fn dispatch_tab_select(workspace: &Workspace, tab_id: u64, cx: &mut App) {
     let Some(tab) = workspace.tabs.read(cx).get(tab_id).map(|tab| tab.shared_id) else {
         return;
     };
@@ -407,11 +407,7 @@ pub(crate) struct TabStripState {
 /// drop would be rejected (same tab, different Space, pinned/unpinned mix).
 /// `tabs` is `(id, space id, pinned)` in store order. Mirrors
 /// `TabStore::reorder`, which moves the dragged tab into the target's slot.
-pub(crate) fn drop_side(
-    tabs: &[(u64, u64, bool)],
-    dragged: u64,
-    target: u64,
-) -> Option<TabDropSide> {
+fn drop_side(tabs: &[(u64, u64, bool)], dragged: u64, target: u64) -> Option<TabDropSide> {
     let from = tabs.iter().position(|t| t.0 == dragged)?;
     let to = tabs.iter().position(|t| t.0 == target)?;
     let (a, b) = (tabs[from], tabs[to]);
@@ -458,12 +454,7 @@ impl Workspace {
     /// Render one tab block. `sidebar == true` lays it out for the vertical
     /// Tabs sidebar panel (full width, click-anchored menus, top-edge drop
     /// marker); `false` is the horizontal tab strip.
-    pub(crate) fn render_tab(
-        &self,
-        tab: &Tab,
-        sidebar: bool,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    fn render_tab(&self, tab: &Tab, sidebar: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme.read(cx);
         let c = Palette::from_theme(theme);
         let tab_bar_height = Self::tab_bar_height(&c);
@@ -916,7 +907,7 @@ impl Workspace {
     }
 
     /// Open the tab context menu for `id` at `anchor`.
-    pub(crate) fn open_tab_menu(
+    fn open_tab_menu(
         &mut self,
         id: u64,
         anchor: gpui::Point<gpui::Pixels>,

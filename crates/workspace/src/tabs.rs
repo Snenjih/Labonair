@@ -334,7 +334,7 @@ impl TabStore {
     /// Close every tab of a given kind. Returns removed tabs. May empty the
     /// store.
     #[cfg(test)]
-    pub(crate) fn close_by_kind(&mut self, kind: PaneKind, cx: &mut Context<Self>) -> Vec<Tab> {
+    fn close_by_kind(&mut self, kind: PaneKind, cx: &mut Context<Self>) -> Vec<Tab> {
         let (removed, kept): (Vec<Tab>, Vec<Tab>) = std::mem::take(&mut self.tabs)
             .into_iter()
             .partition(|t| t.kind == kind);
@@ -364,7 +364,7 @@ impl TabStore {
     /// Close every tab, leaving the store empty. Returns all removed tabs so
     /// the caller can tear down their sessions.
     #[cfg(test)]
-    pub(crate) fn close_all(&mut self, cx: &mut Context<Self>) -> Vec<Tab> {
+    fn close_all(&mut self, cx: &mut Context<Self>) -> Vec<Tab> {
         let removed = std::mem::take(&mut self.tabs);
         if !removed.is_empty() {
             self.active_id = 0;

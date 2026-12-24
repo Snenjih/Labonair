@@ -68,7 +68,8 @@ impl Workspace {
                         .get(session_id)
                         .map(|e| e.host_id.clone())
                     {
-                        self.port_forwards
+                        self.ssh_ui
+                            .port_forwards
                             .update(cx, |f, cx| f.attach_host(session_id, &host_id, cx));
                     }
                 }
@@ -156,7 +157,7 @@ impl Workspace {
     }
 
     /// Open the temp copy of a remote file; an already open one is focused.
-    pub(crate) fn stage_remote_edit(
+    fn stage_remote_edit(
         &mut self,
         session_id: String,
         remote_path: String,
@@ -173,7 +174,7 @@ impl Workspace {
         }
     }
 
-    pub(crate) fn stage_remote_edit_for_command(
+    fn stage_remote_edit_for_command(
         &mut self,
         session_id: String,
         remote_path: String,

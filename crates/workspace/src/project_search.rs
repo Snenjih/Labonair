@@ -172,7 +172,7 @@ impl ProjectSearch {
     }
 }
 
-pub(crate) fn search_blocking(
+fn search_blocking(
     root: PathBuf,
     request: ProjectSearchRequest,
     open_file_paths: Vec<String>,
@@ -205,10 +205,7 @@ pub(crate) fn search_blocking(
 
 /// Map open editor paths into stable root-relative filters. Missing paths and
 /// paths that resolve outside the project root are excluded.
-pub(crate) fn relative_open_paths(
-    root: &Path,
-    candidates: impl IntoIterator<Item = PathBuf>,
-) -> Vec<String> {
+fn relative_open_paths(root: &Path, candidates: impl IntoIterator<Item = PathBuf>) -> Vec<String> {
     let Ok(canonical_root) = std::fs::canonicalize(root) else {
         return Vec::new();
     };

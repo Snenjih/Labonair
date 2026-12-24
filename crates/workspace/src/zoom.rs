@@ -47,7 +47,7 @@ impl ZoomState {
 
     /// Drop zoom entries whose pane is no longer in its tab's tree.
     #[cfg(test)]
-    pub(crate) fn retain_live(&mut self, live: impl Fn(u64, PaneId) -> bool) {
+    fn retain_live(&mut self, live: impl Fn(u64, PaneId) -> bool) {
         self.by_tab.retain(|tab, pane| live(*tab, *pane));
     }
 }

@@ -47,7 +47,7 @@ impl Workspace {
                 .filter(|e| e.state.is_blocking())
                 .cloned()
             {
-                return self.ssh_connect.update(cx, |c, cx| c.screen(entry, cx));
+                return self.ssh_ui.connect.update(cx, |c, cx| c.screen(entry, cx));
             }
         }
         match self.panes.sftp(pane).map(|s| &s.view) {
@@ -144,7 +144,8 @@ impl Workspace {
             return;
         };
         let sftp_handle = view.read(cx).sftp_handle();
-        self.port_forwards
+        self.ssh_ui
+            .port_forwards
             .update(cx, |f, _| f.release_host(&session_id));
         self.ssh_store(cx)
             .update(cx, |s, cx| s.remove(&session_id, cx));

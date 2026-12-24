@@ -380,7 +380,7 @@ impl Workspace {
     }
 
     /// Whether another pane (in any tab) shows the document of `slot`.
-    pub(crate) fn document_shown_elsewhere(&self, slot: u64, except: PaneId) -> bool {
+    fn document_shown_elsewhere(&self, slot: u64, except: PaneId) -> bool {
         self.layouts
             .values()
             .flat_map(|l| l.leaves())

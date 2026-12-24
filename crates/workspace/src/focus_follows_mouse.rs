@@ -87,7 +87,7 @@ impl Workspace {
             overlay_open: popup_open
                 || self.close_prompt().is_some()
                 || self.closing.quit_pending()
-                || self.ssh_connect.read(cx).has_prompt()
+                || self.ssh_ui.connect.read(cx).has_prompt()
                 || self.tab_strip.rename_tab.is_some()
                 || self.spaces_ui.rename.is_some()
                 || self.any_menu_mounted(),

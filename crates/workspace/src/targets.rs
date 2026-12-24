@@ -145,7 +145,7 @@ fn one<'a, T>(
 }
 
 /// The tab `selector` names within `space` (all Spaces when `None`).
-pub(crate) fn resolve_tab<'a>(
+fn resolve_tab<'a>(
     tabs: &'a [TabCandidate],
     space: Option<&str>,
     selector: &str,
@@ -168,7 +168,7 @@ pub(crate) fn resolve_tab<'a>(
 
 /// The pane a non-space-only `target` names. An empty target is the focused
 /// pane of `active_tab`; a space alone only resolves for the active tab.
-pub(crate) fn resolve_pane<'a>(
+fn resolve_pane<'a>(
     panes: &'a [PaneCandidate],
     target: &CommandTarget,
     active_tab: Option<u64>,
@@ -201,7 +201,7 @@ impl Workspace {
     /// hosts behind every pane in the space. A tab scope reaches the hosts behind
     /// every pane of the tab; the pane scopes reach the host behind the resolved
     /// pane.
-    pub(crate) fn resolve_target(
+    fn resolve_target(
         &self,
         scope: Scope,
         target: &CommandTarget,
@@ -333,11 +333,7 @@ impl Workspace {
 
     /// `space:` targets need shared storage, and only the Space this window
     /// has open can be named.
-    pub(crate) fn check_space_target(
-        &self,
-        target: &CommandTarget,
-        cx: &App,
-    ) -> Result<(), CommandError> {
+    fn check_space_target(&self, target: &CommandTarget, cx: &App) -> Result<(), CommandError> {
         let Some(wanted) = &target.space else {
             return Ok(());
         };
