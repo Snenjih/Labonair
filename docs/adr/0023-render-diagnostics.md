@@ -24,4 +24,4 @@ GPUI draws one scene per window and re-renders every view without a cached style
 - Feature crates that render a probed view depend on `labonair-render-diagnostics`; the crate depends only on settings, theme and ui-kit.
 - The shell and titlebar are probed for the table but never flash: the shell is the whole window and the titlebar returns different root elements per layout.
 - A new probed view adds one `render_probe` line and one `flash_layer` child.
-- `scripts/lint-repo.py` rule R25 keeps clock reads and recorder state inside the owner crate.
+- `scripts/lint-repo.py` rule R27 keeps clock reads and recorder state inside the owner crate.
