@@ -4601,7 +4601,9 @@ dependencies = [
 name = "labonair-ssh-transport"
 version = "0.1.1"
 dependencies = [
+ "base64",
  "dirs 6.0.0",
+ "hmac 0.13.0",
  "labonair-errors",
  "labonair-events",
  "labonair-filesystem",
@@ -4617,6 +4619,7 @@ dependencies = [
  "russh-sftp",
  "serde",
  "serde_json",
+ "sha1",
  "socket2",
  "tokio",
  "tokio-util",

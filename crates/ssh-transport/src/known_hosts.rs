@@ -80,8 +80,27 @@ pub(crate) fn replace_known_host(
         .map_err(|e| failed(e.to_string()))
 }
 
+/// Whether one `known_hosts` host pattern names `name`. Hashed patterns are
+/// `|1|base64(salt)|base64(HMAC-SHA1(salt, name))`.
+fn names_host(pattern: &str, name: &str) -> bool {
+    use base64::Engine as _;
+    use hmac::{Hmac, KeyInit as _, Mac as _};
+    let Some(hashed) = pattern.strip_prefix("|1|") else {
+        return pattern == name;
+    };
+    let decode = |part: &str| base64::engine::general_purpose::STANDARD.decode(part).ok();
+    let Some((salt, hash)) = hashed
+        .split_once('|')
+        .and_then(|(salt, hash)| Some((decode(salt)?, decode(hash)?)))
+    else {
+        return false;
+    };
+    Hmac::<sha1::Sha1>::new_from_slice(&salt)
+        .is_ok_and(|mac| mac.chain_update(name).verify_slice(&hash).is_ok())
+}
+
 /// `content` with `name` removed from every line, dropping lines left without
-/// a host name. Every returned line ends in a newline; an empty result is
+/// a host name. `@revoked` and `@cert-authority` lines are never touched. Every returned line ends in a newline; an empty result is
 /// empty.
 fn without_host(content: &str, name: &str) -> String {
     content
@@ -94,10 +113,10 @@ fn without_host(content: &str, name: &str) -> String {
             let Some((hosts, rest)) = trimmed.split_once(char::is_whitespace) else {
                 return Some(line.to_string());
             };
-            if !hosts.split(',').any(|h| h == name) {
+            if hosts.starts_with('@') || !hosts.split(',').any(|h| names_host(h, name)) {
                 return Some(line.to_string());
             }
-            let others: Vec<&str> = hosts.split(',').filter(|h| *h != name).collect();
+            let others: Vec<&str> = hosts.split(',').filter(|h| !names_host(h, name)).collect();
             (!others.is_empty()).then(|| format!("{} {rest}", others.join(",")))
         })
         .map(|line| line + "\n")
@@ -219,5 +238,46 @@ mod tests {
         assert!(result.is_err());
         assert_eq!(content, original);
         assert_eq!(leftovers, 1);
+    }
+
+    const HASHED_H: &str = "|1|AAECAwQFBgcICQoLDA0ODxAREhM=|P52femGmyhHsNXzeKdYpm86Fs/c=";
+    const HASHED_H_2222: &str = "|1|AAECAwQFBgcICQoLDA0ODxAREhM=|Avm5UpIGgve3xVXVINJ50c+pB5g=";
+
+    #[test]
+    fn replacing_drops_the_hashed_entry_of_that_host_only() {
+        let ed = russh::keys::PublicKey::from_openssh(PUB).unwrap();
+        let rsa = russh::keys::PublicKey::from_openssh(RSA).unwrap();
+        let path = known_hosts_file(&format!("{HASHED_H} {PUB}\n{HASHED_H_2222} {PUB}\n"));
+        replace_known_host(&path, "h", 22, &rsa).unwrap();
+        let content = std::fs::read_to_string(&path).unwrap();
+        assert!(!content.contains(&format!("{HASHED_H} ")));
+        assert!(content.contains(&format!("{HASHED_H_2222} {PUB}\n")));
+        assert_eq!(
+            check_known_host(&path, "h", 22, &rsa),
+            Ok(KnownHostStatus::Match)
+        );
+        assert_eq!(
+            check_known_host(&path, "h", 2222, &ed),
+            Ok(KnownHostStatus::Match)
+        );
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn hashed_pattern_beside_a_plain_one_loses_only_the_matching_name() {
+        let line = format!("{HASHED_H},alias {PUB}\n");
+        assert_eq!(without_host(&line, "h"), format!("alias {PUB}\n"));
+        assert_eq!(without_host(&line, "other"), line);
+    }
+
+    #[test]
+    fn marker_lines_are_kept_when_the_host_is_replaced() {
+        let content = format!(
+            "@revoked h {PUB}\n@cert-authority h {PUB}\n@revoked {HASHED_H} {PUB}\nh {PUB}\n"
+        );
+        assert_eq!(
+            without_host(&content, "h"),
+            format!("@revoked h {PUB}\n@cert-authority h {PUB}\n@revoked {HASHED_H} {PUB}\n")
+        );
     }
 }

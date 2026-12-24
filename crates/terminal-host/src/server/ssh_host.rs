@@ -939,8 +939,8 @@ impl State {
         self: &Arc<Self>,
         runtime: &SshRuntime,
         params: &SshConnectParams,
+        dims: TermDimensions,
     ) -> Result<Arc<Session>, String> {
-        let dims = ssh_grid(params)?;
         let id = match params.id {
             Some(id) if lock(&self.sessions).contains_key(&id) => {
                 return Err(format!("session {id} already exists"));
@@ -1040,7 +1040,7 @@ async fn connect(
     if params.session_id.is_empty() || params.host_id.is_empty() {
         return Err(invalid("session_id and host_id are required"));
     }
-    ssh_grid(&params).map_err(|message| invalid(&message))?;
+    let dims = ssh_grid(&params).map_err(|message| invalid(&message))?;
     (runtime.services.install_host)(&params.host).map_err(WireError::plain)?;
     // The app re-connecting a tab: the old connection (usually lost) goes.
     let previous = lock(&state.ssh_index).get(&params.session_id).copied();
@@ -1054,7 +1054,7 @@ async fn connect(
         hub.pending_trust.remove(&params.session_id);
     }
     let session = state
-        .create_ssh_session(runtime, &params)
+        .create_ssh_session(runtime, &params, dims)
         .map_err(WireError::plain)?;
     let id = session.id;
     let sink: SharedSshEventSink = Arc::new(HostedSink {
