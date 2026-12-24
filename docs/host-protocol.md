@@ -132,7 +132,7 @@ Rules:
 | | `WorkspaceApply` | c to d | `req_id`, `space_id`, `expected_revision`, `change`; requires the lease on `space_id` |
 | | `WorkspaceMoveTab` | c to d | `req_id`, `source_space`, `expected_source_revision`, `destination_space`, `tab_id`, `position`; requires the source lease. The host atomically removes the tab from the source and adds it to the destination; the destination may be occupied. It clamps the position to keep pinned tabs before unpinned tabs |
 | | `WorkspaceTreeIntent` | c to d | `req_id`, `space_id`, `tab_id`, `expected_revision`, `intent`; requires the lease. Host applies the intent to the tab payload (a `PaneGroupSnapshot`), commits `UpdateTab` (or `RemoveTab`), answers `WorkspaceApplied`, and pushes `WorkspaceChanged` like `WorkspaceApply`. Unknown tab, malformed payload or invalid intent: `Rejected` with the reason; stale revision / lost lease use the usual workspace errors |
-| | `WorkspaceLeave` | c to d | `req_id`; leaves the held Space, deleting it if empty (the app removes Spaces with `WorkspaceDeleteSpace`) |
+| | `WorkspaceLeave` | c to d | `req_id`; leaves the held Space, deleting it if empty. The daemon accepts it; the host client never sends it (the app ends a lease by closing the connection and removes Spaces with `WorkspaceDeleteSpace`) |
 | | `WorkspaceScrollbackRefs` | c to d | `req_id`, `except?` (`[space_id, tab_id]`); answered by `WorkspaceScrollbackKeys`; no lease needed |
 | | `WorkspaceClaimed` | d to c | Answers claim/join/create: `req_id`, `space`, `generation` |
 | | `WorkspaceSpaces` | d to c | `req_id`, `spaces` |
@@ -167,7 +167,8 @@ Workspace Spaces are stored by the daemon in `<host dir>/workspace.db`
 (`labonair-workspace-storage`). A lease is bound to the connection that claimed
 it: the daemon never renews on a timer and releases the lease when the
 connection closes (the Space and its tabs stay; the claim's `restore` flag
-decides whether an unleased store is kept) or on `WorkspaceLeave`.
+decides whether an unleased store is kept) or on `WorkspaceLeave` (accepted
+by the daemon, not sent by the host client).
 
 ### The link owner and host control
 
