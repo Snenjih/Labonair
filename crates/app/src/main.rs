@@ -15,7 +15,6 @@ mod dock_icon;
 use labonair_shell::{window_state, AppComposition, AppShell};
 use tracing_subscriber::EnvFilter;
 
-/// Keeps the dedicated Lua worker and watched entry point alive for the app.
 /// `tracing` logging: default-off for noisy deps, `debug` for our crates, all
 /// overridable via `RUST_LOG`.
 fn init_logging() {
