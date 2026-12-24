@@ -1814,6 +1814,7 @@ impl Render for ExplorerView {
         let _span =
             tracing::trace_span!(target: "labonair::perf", "render", view = "explorer_panel")
                 .entered();
+        let probe = labonair_render_diagnostics::render_probe("explorer_panel", window, cx);
         let motion = Palette::from_theme(self.theme.read(cx)).motion;
         self.confirm_delete.tick(&motion);
         let c = {
@@ -2205,7 +2206,7 @@ impl Render for ExplorerView {
             container = container.child(self.render_delete_confirm(target, closing, c, cx));
         }
 
-        container.into_any_element()
+        container.children(probe.flash_layer()).into_any_element()
     }
 }
 

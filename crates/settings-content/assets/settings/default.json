@@ -321,7 +321,11 @@
     // After the first key of a chord, list the possible continuations.
     "showKeySequenceHints": true,
     // Block the first quit attempt while a terminal/SSH shell is running.
-    "confirmQuitWithActiveSessions": true
+    "confirmQuitWithActiveSessions": true,
+    // Show the per-view render table over the window.
+    "renderDiagnosticsOverlay": false,
+    // Flash every view that was invalidated and re-rendered.
+    "renderDiagnosticsFlash": false
   },
 
   "connections": {

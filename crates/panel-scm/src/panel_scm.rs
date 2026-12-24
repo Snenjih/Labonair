@@ -3858,6 +3858,7 @@ impl Render for GitPanelView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let _span =
             tracing::trace_span!(target: "labonair::perf", "render", view = "scm_panel").entered();
+        let probe = labonair_render_diagnostics::render_probe("scm_panel", window, cx);
         let c = self.colors(cx);
         self.ensure_commit_input(window, cx);
 
@@ -3982,6 +3983,7 @@ impl Render for GitPanelView {
             .children(self.render_file_menu(cx))
             .children(self.render_panel_menu(c, cx))
             .children(confirmation)
+            .children(probe.flash_layer())
     }
 }
 

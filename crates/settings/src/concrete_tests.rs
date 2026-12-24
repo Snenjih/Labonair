@@ -227,6 +227,22 @@ fn terminal_cursor_force_style_and_font_fallbacks_defaults_and_overrides() {
 }
 
 #[test]
+fn render_diagnostics_default_off_and_can_be_enabled() {
+    let defaults = WorkspaceSettings::from_settings(&SettingsContent::default());
+    assert!(!defaults.render_diagnostics_overlay());
+    assert!(!defaults.render_diagnostics_flash());
+
+    let mut content = SettingsContent::default();
+    content.workspace.render_diagnostics_overlay = Some(true);
+    let settings = WorkspaceSettings::from_settings(&content);
+    assert!(settings.render_diagnostics_overlay());
+    assert!(!settings.render_diagnostics_flash());
+
+    content.workspace.render_diagnostics_flash = Some(true);
+    assert!(WorkspaceSettings::from_settings(&content).render_diagnostics_flash());
+}
+
+#[test]
 fn workspace_pane_behaviour_defaults_off_and_can_be_enabled() {
     let defaults = WorkspaceSettings::from_settings(&SettingsContent::default());
     assert!(!defaults.focus_follows_mouse());

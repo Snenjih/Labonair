@@ -51,6 +51,20 @@ Every core render emits a `render` span with a `view` field (`shell`, `titlebar`
 | Panel toggle / split resize | Workspace and the affected dock/panel only | trace spans |
 | Settings field change | Settings recompute, active theme only if relevant, affected view | trace spans |
 
+Views without a cached style re-render on every window draw, so the shell, Workspace and status bar spans appear on every draw, not only when their state changed. Read the "Expected renders" column as the views that were invalidated and use the per-view diagnostics below to tell them apart.
+
+### Per-view render diagnostics
+
+GPUI draws one scene per window (one `CAMetalLayer`) and re-renders every view without a cached style on each draw, so there is no frame rate per area. The measurable unit is the `render` call of a view. Turn the diagnostics on from the palette (`Toggle: Render Diagnostics Overlay`, `Toggle: Repaint Flash`) or with `workspace.renderDiagnosticsOverlay` / `workspace.renderDiagnosticsFlash` ([ADR 0023](adr/0023-render-diagnostics.md)); both are off by default and cost one global lookup per render while off.
+
+| Column | Meaning |
+|---|---|
+| Render/s | `render` calls in the last second. Close to the draw rate for every view, because a draw re-renders all uncached views; the overlay's own refresh timer adds a few per second. |
+| Invalid/s | Renders of a view that was invalidated (`notify` on it or a descendant) since the previous frame. This is the column that points at the cause: the changed leaf and its ancestors count, siblings do not. |
+| Last ms, Avg ms | Duration of the view's `render` body (last render, and mean over the window). Layout, paint and GPU time are not included. |
+
+Probed views: `shell`, `titlebar`, `workspace`, `status_bar`, `explorer_panel`, `scm_panel`, `git_graph_panel`, `snippets_panel`, `terminal`, `editor`. The repaint flash tints a view for 300 ms after it was invalidated; the shell and titlebar are measured but do not flash. To find what keeps repainting an idle window, turn the overlay on, leave the window alone and read which `Invalid/s` stays above zero. Use the Metal HUD for frame rate, GPU time and memory: `MTL_HUD_ENABLED=1 scripts/dev.sh`.
+
 The graphical sign-off is still open: run the above on macOS, attach traces plus `dhat`/`heaptrack` samples for tab switch and terminal typing, and replace the pending states with measured milliseconds and peak bytes.
 
 ## 3. Manual regression checklist (before a release)

@@ -1063,6 +1063,7 @@ impl Focusable for EditorView {
 
 impl Render for EditorView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let render_probe = labonair_render_diagnostics::render_probe("editor", window, cx);
         if self.lsp.synced_server_status != Some(self.lsp.snapshot.status) {
             let weak = cx.weak_entity();
             cx.defer(move |cx| {
@@ -2252,6 +2253,7 @@ impl Render for EditorView {
                     }
                 }
             }))
+            .children(render_probe.flash_layer())
     }
 }
 

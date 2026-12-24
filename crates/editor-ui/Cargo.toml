@@ -26,6 +26,7 @@ labonair-panel = { path = "../panel" }
 labonair-settings = { path = "../settings" }
 labonair-settings-json = { path = "../settings-json" }
 labonair-theme = { path = "../theme" }
+labonair-render-diagnostics = { path = "../render-diagnostics" }
 labonair-ui-kit = { path = "../ui-kit" }
 tokio = { workspace = true }
 tracing = { workspace = true }

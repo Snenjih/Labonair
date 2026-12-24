@@ -39,6 +39,7 @@ tokio = { workspace = true }
 labonair-theme = { path = "../theme" }
 labonair-theme-ui = { path = "../theme-ui" }
 labonair-background = { path = "../background" }
+labonair-render-diagnostics = { path = "../render-diagnostics" }
 labonair-ui-kit = { path = "../ui-kit" }
 labonair-activity-ui = { path = "../activity-ui" }
 labonair-notifications = { path = "../notifications" }

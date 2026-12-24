@@ -304,6 +304,26 @@ def confirm_dialogs():
             if "ButtonVariant::TintedError" in line and any(surface.search(l) for l in lines[max(0, n - 60) : n]):
                 yield f"{rel(f)}:{n + 1}: destructive button in a hand-built dialog; use `confirm_dialog`"
 
+@rule("R27", "render diagnostics state and clock reads stay in `labonair-render-diagnostics`, and a probe checks its switches before reading the clock")
+def render_diagnostics_ownership():
+    owner = "crates/render-diagnostics/"
+    state = re.compile(r"\b(RenderRecorder|RenderDiagnostics::new|\.set_modes\()")
+    for f in files(".rs"):
+        if rel(f).startswith(("vendor/", "reference/", owner)):
+            continue
+        for n, line in enumerate(f.read_text(encoding="utf8").splitlines(), 1):
+            if state.search(line) and not line.lstrip().startswith("//"):
+                yield f"{rel(f)}:{n}: diagnostics state belongs to `labonair-render-diagnostics`; call `render_probe`"
+    probe = ROOT / owner / "src/probe.rs"
+    if probe.exists():
+        text = probe.read_text(encoding="utf8")
+        begin = text.find("pub fn begin(")
+        off = text.find("return RenderProbe { active: None }", begin)
+        clock = text.find("Instant::now()", begin)
+        if begin == -1 or off == -1 or clock == -1 or clock < off:
+            yield f"{owner}src/probe.rs: `begin` must return the empty probe before its first `Instant::now()`"
+
+
 API_WIRE_FILES = (
     "crates/terminal-host/src/protocol.rs",
     "crates/terminal-core/src/resume_protocol.rs",
@@ -374,6 +394,7 @@ SIZE_BASELINE = {
     "crates/panel-git-graph/src/panel_git_graph.rs": 2088,
     "crates/ssh-transport/src/client.rs": 2025,
     "crates/terminal-host/src/protocol.rs": 2006,
+    "crates/workspace/src/views/terminal.rs": 2030,
 }
 
 
@@ -425,6 +446,7 @@ def samples():
         "R18": code("fn format_bytes(n: u64) {}"),
         "R20": code("std::process::exit(1);", "process::abort();"),
         "R21": code('format!("{n}m ago")'),
+        "R27": code("let r = RenderRecorder" + "::default();", "d.set_modes" + "(true, true);"),
         "R23": [("crates/x/src/a.rs", "modal_overlay(\"d\");\nButtonVariant::TintedError\n")],
     }
 

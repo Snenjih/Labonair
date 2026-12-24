@@ -263,9 +263,10 @@ impl Titlebar {
 }
 
 impl Render for Titlebar {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let _span =
             tracing::trace_span!(target: "labonair::perf", "render", view = "titlebar").entered();
+        let _probe = labonair_render_diagnostics::render_probe("titlebar", window, cx);
         match ThemeSettings::try_get(cx)
             .map(|settings| settings.tabs_chrome_layout())
             .unwrap_or(TabsChromeLayout::Top)

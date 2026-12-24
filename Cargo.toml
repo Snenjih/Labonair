@@ -7,6 +7,7 @@ members = [
     "crates/ui-kit",
     "crates/notifications",
     "crates/notifications-core",
+    "crates/render-diagnostics",
     "crates/problems",
     "crates/activity",
     "crates/activity-ui",

@@ -93,6 +93,10 @@ Port forwards ([ADR 0009](adr/0009-jump-routes-and-port-forwards.md)) contribute
 
 `labonair-activity::ActivityRegistry` is the sole owner of "work is running" state shown in the statusbar. A feature announces work with `ActivityCenter::begin` and clears it with `finish`; a failure with no other surface begins as `ActivityKind::Failure` and stays until dismissed. Entries may carry a `key` (one language server shared by many editors announces once), a `show_after` delay (short runs never flash the bar), progress, and data-only cancel/click action ids interpreted by the owner via `ActivityActionEvent`; closures are never stored. Failures that already publish a notification do not also publish an activity. Transfers are excluded and keep their badge.
 
+## Render diagnostics
+
+Not a registry: one owner, no providers. `labonair-render-diagnostics` holds the `RenderDiagnostics` global; views report through `render_probe` and nothing is registered ([ADR 0023](adr/0023-render-diagnostics.md)). The shell composes its table overlay at the window root beside the toast overlay.
+
 ## Notification center
 
 `labonair-notifications-core` is the single user-message registry. It accepts structured notifications (kind, title, summary, optional details, source, timestamp, actions, optional toast presentation, deduplication metadata), keeps records until dismissed or cleared, and exposes read state for the statusbar badge. It renders no UI and runs no timers. The GPUI adapter stores no closures: owner actions return later as stable action IDs, while typed external-URL targets are handled by the notifications adapter.
