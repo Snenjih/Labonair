@@ -21,6 +21,7 @@ pub mod registry;
 pub mod store;
 mod ui_theme_impl;
 
+pub use labonair_theme_tokens::tokens::EditorSurface;
 pub use labonair_theme_tokens::{
     composite_over, contrast_ratio, oklch, oklch_a, parse_color, relative_luminance, to_hex,
     to_rgb8, transparent, ActiveTheme, ActiveThemeExt, Animation, AnimationLevel, AnsiColors,
