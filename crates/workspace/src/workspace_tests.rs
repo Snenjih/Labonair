@@ -398,13 +398,16 @@ fn a_stalled_host_does_not_block_restoring_or_restarting(cx: &mut TestAppContext
             host_session_id: Some(1),
             host_kind: HostKind::Detached,
         };
-        ws.shared.restore_alive_ssh = vec![HostedSshSession {
-            wire_id: 1,
-            ssh_id: "tag".into(),
-            host_id: "host".into(),
-            connected: true,
-            pane_tag: Some("tag".into()),
-        }];
+        ws.shared.restore_alive = crate::shared_state::RestoreAlive::fetched(
+            Vec::new(),
+            vec![HostedSshSession {
+                wire_id: 1,
+                ssh_id: "tag".into(),
+                host_id: "host".into(),
+                connected: true,
+                pane_tag: Some("tag".into()),
+            }],
+        );
         assert!(ws.restore_hosted_ssh_pane(tab, pane, "host", &stored, window, cx));
         ws.open_adopted_tab(&background, window, cx, None);
         let local = PaneSessionSnapshot {
@@ -416,11 +419,14 @@ fn a_stalled_host_does_not_block_restoring_or_restarting(cx: &mut TestAppContext
             host_session_id: Some(2),
             host_kind: HostKind::Detached,
         };
-        ws.shared.restore_alive = Some(vec![BackgroundSession {
-            id: 2,
-            pane_tag: Some("local-tag".into()),
-            ..background.clone()
-        }]);
+        ws.shared.restore_alive = crate::shared_state::RestoreAlive::fetched(
+            vec![BackgroundSession {
+                id: 2,
+                pane_tag: Some("local-tag".into()),
+                ..background.clone()
+            }],
+            Vec::new(),
+        );
         let mut gate = crate::resume::AutoRunGate::default();
         assert!(ws.restore_hosted_pane(tab, pane, &local, &mut gate, window, cx));
         ws.start_host_new_shell(Some(pane), window, cx);

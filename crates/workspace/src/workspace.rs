@@ -685,7 +685,7 @@ impl Workspace {
     pub(crate) fn cleanup_scrollback(&self, cx: &mut Context<Self>) {
         // Without the server's view of every Space nothing can be called
         // unreferenced; retain the files rather than delete someone's.
-        if !self.shared.ready {
+        if !self.shared.phase.is_ready() {
             return;
         }
         let retention = terminal_settings(cx).scrollback_retention_secs();

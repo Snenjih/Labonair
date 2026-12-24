@@ -316,7 +316,8 @@ impl Workspace {
 
     pub(crate) fn space_id_of(&self, space: SpaceId, cx: &App) -> Option<String> {
         self.shared
-            .ready
+            .phase
+            .is_ready()
             .then(|| self.spaces.read(cx).get(space))
             .flatten()
             .map(|space| space_public(space.shared_id))
@@ -337,7 +338,7 @@ impl Workspace {
         let Some(wanted) = &target.space else {
             return Ok(());
         };
-        if !self.shared.ready {
+        if !self.shared.phase.is_ready() {
             return Err(CommandError::unavailable(
                 "Spaces have no public ids while shared storage is unavailable",
             ));

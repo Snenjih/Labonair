@@ -552,7 +552,7 @@ impl Workspace {
             self.move_tab(tab, target, cx);
             return Task::ready(Ok(self.tab_result(tab, cx)));
         }
-        if !self.shared.ready {
+        if !self.shared.phase.is_ready() {
             let moved = self.tabs.update(cx, |tabs, cx| {
                 tabs.move_to_space(tab, target_space, args.index as usize, cx)
             });

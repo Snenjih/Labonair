@@ -273,7 +273,7 @@ impl Workspace {
     /// Create a Space. With shared storage the server names it, so the answer
     /// waits until the new Space is open.
     fn new_space_command(&mut self, cx: &mut Context<Self>) -> Created {
-        let shared = self.shared.ready;
+        let shared = self.shared.phase.is_ready();
         let space = self.create_space_standalone(cx);
         if !shared {
             return Created::Ready(self.space_result(space, cx));
@@ -316,7 +316,7 @@ impl Workspace {
 
     /// The Space with this public id; only Spaces with public ids can be named.
     fn space_with_public_id(&self, id: &str, cx: &App) -> Result<SpaceId, CommandError> {
-        if !self.shared.ready {
+        if !self.shared.phase.is_ready() {
             return Err(CommandError::unavailable(
                 "Spaces have no public ids while shared storage is unavailable",
             ));

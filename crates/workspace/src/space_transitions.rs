@@ -81,7 +81,7 @@ impl Workspace {
             return;
         };
         let current_shared = self.shared.base.as_ref().map(|base| base.id);
-        if self.shared.ready
+        if self.shared.phase.is_ready()
             && (!target_space.loaded || current_shared != Some(target_space.shared_id))
         {
             self.request_shared_space_join(target, cx);
@@ -163,7 +163,7 @@ impl Workspace {
                 cx,
             )
         });
-        if self.shared.ready {
+        if self.shared.phase.is_ready() {
             self.request_shared_space_create(id, cx);
         } else {
             self.switch_space(id, cx);
@@ -187,7 +187,7 @@ impl Workspace {
         let id = self.spaces.update(cx, |s, cx| {
             s.create(name, context::WorkspaceIdentity::project(root.clone()), cx)
         });
-        if self.shared.ready {
+        if self.shared.phase.is_ready() {
             self.request_shared_space_create(id, cx);
         } else {
             self.switch_space(id, cx);

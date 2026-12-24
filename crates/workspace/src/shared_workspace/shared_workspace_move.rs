@@ -13,7 +13,7 @@ impl crate::Workspace {
     /// previous commit's push has been applied, so it starts at the newest
     /// revision.
     pub(crate) fn pump_intents(&mut self, cx: &mut gpui::Context<Self>) {
-        while self.shared.ready
+        while self.shared.phase.is_ready()
             && (!self.shared.transition_pending || self.shared.sync.pending_move.is_some())
             && self.shared.pending_join.is_none()
             && !self.shared.sync.busy()

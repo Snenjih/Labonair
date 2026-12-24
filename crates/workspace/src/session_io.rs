@@ -610,7 +610,7 @@ impl Workspace {
         let (session_id, handle, scrollback_id) = match created {
             Some(created) => created,
             None => {
-                let alive = self.shared.restore_alive.as_deref().unwrap_or_default();
+                let alive = self.shared.restore_alive.background();
                 let HostRestore::Attach(host_session_id) =
                     decide_restore(t.host_session_id, t.scrollback_id.as_deref(), alive)
                 else {
@@ -779,7 +779,7 @@ impl Workspace {
         else {
             return false;
         };
-        let Some(alive) = live_ssh_session(&self.shared.restore_alive_ssh, wire_id, &tag, host_id)
+        let Some(alive) = live_ssh_session(self.shared.restore_alive.ssh(), wire_id, &tag, host_id)
         else {
             return false;
         };

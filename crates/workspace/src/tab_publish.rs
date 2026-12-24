@@ -15,7 +15,7 @@ impl Workspace {
     /// Whether a tab can be added through the server right now.
     pub(crate) fn can_publish_now(&self, cx: &gpui::App) -> bool {
         use crate::server_workspace::ConnectionState;
-        self.shared.ready
+        self.shared.phase.is_ready()
             && !self.shared.transition_pending
             && self.shared.pending_join.is_none()
             && self.server_workspace.read(cx).state() == &ConnectionState::Connected

@@ -26,6 +26,7 @@ use labonair_workspace_storage::{
 };
 
 use crate::resume::AutoRunGate;
+use crate::shared_state::RestoreAlive;
 use crate::tab_intents::{tab_meta, IntentQueue, TabIntent};
 use labonair_terminal::{SessionHandle, SessionId};
 
@@ -274,7 +275,7 @@ impl crate::Workspace {
                 match self.server_workspace.read(cx).state().clone() {
                     ConnectionState::Failed(reason) => self.shared.pending_error = Some(reason),
                     ConnectionState::Connected => {
-                        if !self.shared.ready {
+                        if !self.shared.phase.is_ready() {
                             self.read_bootstrap(cx);
                         }
                     }
@@ -286,14 +287,14 @@ impl crate::Workspace {
                 if matches!(self.shared.sync.awaiting, Some(awaited) if *revision >= awaited) {
                     self.shared.sync.awaiting = None;
                 }
-                if self.shared.ready
+                if self.shared.phase.is_ready()
                     && (!self.shared.transition_pending || self.shared.sync.pending_move.is_some())
                 {
                     self.shared.sync.pending_apply = true;
                 }
             }
             Event::SpacesChanged => {
-                if self.shared.ready && !self.shared.transition_pending {
+                if self.shared.phase.is_ready() && !self.shared.transition_pending {
                     let summaries = self.server_workspace.read(cx).spaces().to_vec();
                     if self.redirect_from_deleted_space(&summaries, cx) {
                         cx.notify();
@@ -360,10 +361,9 @@ impl crate::Workspace {
         let Some(space) = self.server_workspace.read(cx).space().map(|s| s.id) else {
             return;
         };
-        if self.shared.bootstrapping {
+        if !self.shared.phase.begin_reading_active_tab() {
             return;
         }
-        self.shared.bootstrapping = true;
         let data_dir = crate::WorkspaceDirs::data(cx);
         let read = cx
             .background_executor()
@@ -371,7 +371,7 @@ impl crate::Workspace {
         cx.spawn(async move |this, cx| {
             let active_tab = read.await;
             let _ = this.update(cx, |this, cx| {
-                this.shared.bootstrapping = false;
+                this.shared.phase.finish_reading_active_tab();
                 this.shared.pending_bootstrap = Some(BootstrapState { active_tab });
                 cx.notify();
             });
@@ -402,7 +402,7 @@ impl crate::Workspace {
 
         self.shared.base = Some(space.clone());
         self.shared.sync.sent = SentState::default();
-        self.shared.ready = true;
+        self.shared.phase.mark_ready();
         self.tabs
             .update(cx, |tabs, _| tabs.set_current_space(local_active));
 
@@ -499,7 +499,7 @@ impl crate::Workspace {
         let restores = self.shared.pending_bootstrap.is_some()
             || self.shared.sync.pending_apply
             || self.shared.pending_join.is_some();
-        if restores && self.shared.restore_alive.is_none() {
+        if restores && matches!(self.shared.restore_alive, RestoreAlive::NotFetched) {
             self.prefetch_restore_sessions(cx);
             return;
         }
@@ -515,19 +515,15 @@ impl crate::Workspace {
         if std::mem::take(&mut self.shared.sync.pending_apply) {
             self.apply_server_space(window, cx);
         }
-        self.shared.restore_alive = None;
-        self.shared.restore_alive_ssh.clear();
+        self.shared.restore_alive.clear();
         self.pump_intents(cx);
     }
 
     /// Fetch the background host's sessions for the pending restore (ADR
-    /// 0025). An error or timeout counts as "no live sessions": panes replay
+    /// 0006). An error or timeout counts as "no live sessions": panes replay
     /// their scrollback, as when the host is not running.
     fn prefetch_restore_sessions(&mut self, cx: &mut gpui::Context<Self>) {
-        if self.shared.restore_alive_inflight {
-            return;
-        }
-        self.shared.restore_alive_inflight = true;
+        self.shared.restore_alive = RestoreAlive::Fetching;
         let control = crate::host_sessions::host_control(cx);
         cx.spawn(async move |this, cx| {
             let alive = control.list().await.unwrap_or_else(|error| {
@@ -539,9 +535,7 @@ impl crate::Workspace {
                 Vec::new()
             });
             let _ = this.update(cx, |this, cx| {
-                this.shared.restore_alive_ssh = ssh;
-                this.shared.restore_alive = Some(alive);
-                this.shared.restore_alive_inflight = false;
+                this.shared.restore_alive = RestoreAlive::fetched(alive, ssh);
                 cx.notify();
             });
         })
@@ -677,7 +671,7 @@ impl crate::Workspace {
         if !self.shared.sync.dirty.get() {
             return;
         }
-        if !self.shared.ready
+        if !self.shared.phase.is_ready()
             || self.shared.transition_pending
             || self.shared.pending_join.is_some()
             || self.shared.sync.busy()
@@ -825,7 +819,7 @@ impl crate::Workspace {
     /// changed locally.
     pub(crate) fn server_tab_id(&self, tab_id: u64, cx: &gpui::App) -> Option<TabId> {
         use crate::server_workspace::ConnectionState;
-        if !self.shared.ready
+        if !self.shared.phase.is_ready()
             || self.shared.transition_pending
             || self.server_workspace.read(cx).state() != &ConnectionState::Connected
         {
@@ -1454,7 +1448,7 @@ impl crate::Workspace {
             .base
             .as_ref()
             .map(|base| base.id)
-            .filter(|_| self.shared.ready);
+            .filter(|_| self.shared.phase.is_ready());
         let Some(held) = held else {
             // No session server: the Space only exists locally.
             for tab in self.tabs.update(cx, |s, cx| s.close_by_space(id, cx)) {
@@ -1503,16 +1497,16 @@ impl crate::Workspace {
     /// Space when restore is on) before the process exits; on timeout it logs
     /// and continues (quit never hangs).
     pub fn close_session_server(&mut self, cx: &mut gpui::Context<Self>) {
-        if self.shared.release_started {
+        if self.shared.phase.is_releasing() {
             return;
         }
-        self.shared.release_started = true;
+        self.shared.phase.begin_release();
         let Some(handle) = self.server_workspace.read(cx).quit_handle() else {
             return;
         };
         let awaited = self.shared.sync.awaiting;
         let queued = self.shared.sync.queue.drain();
-        let changes = match (self.shared.ready && !self.shared.transition_pending)
+        let changes = match (self.shared.phase.is_ready() && !self.shared.transition_pending)
             .then(|| self.shared.base.clone())
             .flatten()
         {
@@ -1557,7 +1551,7 @@ impl crate::Workspace {
     /// `Session: Save Now`: capture the open tabs now instead of waiting for
     /// a change.
     pub(crate) fn save_session_now(&mut self, cx: &mut gpui::Context<Self>) {
-        let note = if self.shared.ready {
+        let note = if self.shared.phase.is_ready() {
             self.save_session_soon(cx);
             labonair_notifications::Notification::info("Session", "Saving the open tabs\u{2026}")
         } else {
