@@ -101,14 +101,14 @@ fn selecting_for_compare_without_an_editor_clears_the_previous_selection(cx: &mu
     let (fixture, cx) = Fixture::new(cx);
     install(&fixture, cx, &[], &[]);
     let error = fixture.workspace.update(cx, |workspace, cx| {
-        workspace.diff_compare_mark = Some("previous.rs".to_string());
+        workspace.project_diff.compare_mark = Some("previous.rs".to_string());
         workspace
             .select_for_diff_compare(cx)
             .expect_err("no editor file is active")
     });
     assert_eq!(error.code, CommandErrorCode::NoTarget);
     fixture.workspace.read_with(cx, |workspace, _| {
-        assert!(workspace.diff_compare_mark.is_none())
+        assert!(workspace.project_diff.compare_mark.is_none())
     });
 }
 

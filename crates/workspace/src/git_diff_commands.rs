@@ -378,13 +378,13 @@ impl Workspace {
         host_id: Option<String>,
         cx: &mut Context<Self>,
     ) {
-        self.project_diff_host_id = host_id.clone();
-        self.project_diff_target = (!req.repo_root.is_empty()).then(|| GitCommandTarget {
+        self.project_diff.host_id = host_id.clone();
+        self.project_diff.target = (!req.repo_root.is_empty()).then(|| GitCommandTarget {
             root: req.repo_root.clone(),
             session_id: req.session_id.clone(),
             host_id,
         });
-        let view = match &self.project_diff {
+        let view = match &self.project_diff.view {
             Some(v) => v.clone(),
             None => {
                 let theme = self.theme.clone();
@@ -417,7 +417,7 @@ impl Workspace {
                     }
                 })
                 .detach();
-                self.project_diff = Some(v.clone());
+                self.project_diff.view = Some(v.clone());
                 v
             }
         };
@@ -568,7 +568,7 @@ impl Workspace {
         cx: &App,
     ) -> Result<GitCommandTarget, CommandError> {
         if repo.is_none() && host.is_none() {
-            if let Some(target) = self.project_diff_target.clone() {
+            if let Some(target) = self.project_diff.target.clone() {
                 if target.session_id.is_some()
                     && target.host_id.is_none()
                     && actor == Actor::Automation
@@ -588,7 +588,7 @@ impl Workspace {
         host: Option<&str>,
         actor: Actor,
     ) -> labonair_commands_core::CommandResult {
-        match (self.project_diff_host_id.as_deref(), host) {
+        match (self.project_diff.host_id.as_deref(), host) {
             (Some(expected), Some(actual)) if expected == actual => Ok(serde_json::Value::Null),
             (Some(_), Some(_)) => Err(CommandError::unavailable(
                 "the open Project Diff belongs to another SSH host",
@@ -642,6 +642,7 @@ impl Workspace {
         };
         let since = self
             .project_diff
+            .view
             .as_ref()
             .is_some_and(|view| view.read(cx).is_since());
         if since {
@@ -721,8 +722,8 @@ impl Workspace {
         &mut self,
         cx: &mut Context<Self>,
     ) -> labonair_commands_core::CommandResult {
-        self.diff_compare_mark = self.active_editor_path(cx);
-        if self.diff_compare_mark.is_none() {
+        self.project_diff.compare_mark = self.active_editor_path(cx);
+        if self.project_diff.compare_mark.is_none() {
             return Err(CommandError::no_target("no file in the active editor"));
         }
         Ok(serde_json::Value::Null)
@@ -734,9 +735,10 @@ impl Workspace {
         &mut self,
         cx: &mut Context<Self>,
     ) -> Task<labonair_commands_core::CommandResult> {
-        let (Some(old_path), Some(new_path)) =
-            (self.diff_compare_mark.clone(), self.active_editor_path(cx))
-        else {
+        let (Some(old_path), Some(new_path)) = (
+            self.project_diff.compare_mark.clone(),
+            self.active_editor_path(cx),
+        ) else {
             return Task::ready(Err(CommandError::no_target(
                 "select a file for compare first, then run this in another file",
             )));
@@ -860,6 +862,7 @@ impl Workspace {
         self.validate_project_diff_host(host, actor)?;
         let view = self
             .project_diff
+            .view
             .clone()
             .ok_or_else(|| CommandError::no_target("no Project Diff is open"))?;
         view.update(cx, |view, cx| view.perform(action, cx));
@@ -1303,7 +1306,7 @@ mod tests {
 
         assert_eq!(dispatch_user(cx, command_ids::GIT_DIFF), Ok(Value::Null));
         fixture.wait(cx, "the Project Diff tab", |workspace, cx| {
-            workspace.project_diff.is_some()
+            workspace.project_diff.view.is_some()
                 && !workspace
                     .tabs
                     .read(cx)
@@ -1361,7 +1364,7 @@ mod tests {
             Ok(Value::Null)
         );
         fixture.wait(cx, "the Project Diff tab", |workspace, cx| {
-            workspace.project_diff.is_some()
+            workspace.project_diff.view.is_some()
                 && !workspace
                     .tabs
                     .read(cx)
@@ -1400,7 +1403,7 @@ mod tests {
             Ok(Value::Null)
         );
         fixture.wait(cx, "the Project Diff tab", |workspace, cx| {
-            workspace.project_diff.is_some()
+            workspace.project_diff.view.is_some()
                 && !workspace
                     .tabs
                     .read(cx)
@@ -1425,7 +1428,7 @@ mod tests {
             Ok(Value::Null)
         );
         fixture.wait(cx, "the Project Diff tab", |workspace, cx| {
-            workspace.project_diff.is_some()
+            workspace.project_diff.view.is_some()
                 && !workspace
                     .tabs
                     .read(cx)
@@ -1489,6 +1492,7 @@ mod tests {
         fixture.wait(cx, "the working-tree diff", |workspace, cx| {
             workspace
                 .project_diff
+                .view
                 .as_ref()
                 .is_some_and(|view| !view.read(cx).is_since())
         });

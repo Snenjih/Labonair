@@ -63,6 +63,7 @@ pub mod menu_slot;
 pub mod modal_layer;
 mod pane_ui;
 mod problems;
+mod project_diff_state;
 mod remote_services;
 mod render;
 mod space_transitions;
@@ -538,11 +539,7 @@ pub struct Workspace {
     /// The single workspace Diff item, lazily created for the `Diff` tab.
     /// Git commands re-point this view (working tree ↔ commit) rather than
     /// opening duplicate Diff tabs.
-    pub(crate) project_diff: Option<Entity<labonair_panel_scm::project_diff::ProjectDiffView>>,
-    project_diff_host_id: Option<String>,
-    project_diff_target: Option<crate::git_diff_commands::GitCommandTarget>,
-    /// File marked by "Select for Compare" (absolute path).
-    diff_compare_mark: Option<String>,
+    pub(crate) project_diff: crate::project_diff_state::ProjectDiffState,
     pub status_items: crate::status_items_state::StatusItems,
     pub docks: crate::docks::Docks,
     pub(crate) frame: crate::window_corner::WindowFrame,

@@ -114,7 +114,11 @@ impl Workspace {
                 .sftp(pane)
                 .map(|s| &s.view)
                 .map(|view| view.focus_handle(cx)),
-            PaneKind::Diff => self.project_diff.as_ref().map(|view| view.focus_handle(cx)),
+            PaneKind::Diff => self
+                .project_diff
+                .view
+                .as_ref()
+                .map(|view| view.focus_handle(cx)),
             PaneKind::GitGraph => self.git_graph.as_ref().map(|view| view.focus_handle(cx)),
             PaneKind::Onboarding => self.onboarding.as_ref().map(|(_, focus)| focus.clone()),
         }

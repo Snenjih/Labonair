@@ -277,7 +277,7 @@ impl Workspace {
                 }
             }
             PaneKind::Diff => {
-                if let Some(view) = &self.project_diff {
+                if let Some(view) = &self.project_diff.view {
                     window.focus(&gpui::Focusable::focus_handle(view.read(cx), cx));
                     return;
                 }

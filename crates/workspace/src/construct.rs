@@ -114,10 +114,7 @@ impl Workspace {
             git_graph: None,
             onboarding: None,
             hosts,
-            project_diff: None,
-            project_diff_host_id: None,
-            project_diff_target: None,
-            diff_compare_mark: None,
+            project_diff: crate::project_diff_state::ProjectDiffState::default(),
             ssh_ui: crate::ssh_ui::SshUi {
                 connect: ssh_connect,
                 port_forwards,
