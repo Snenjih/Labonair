@@ -375,26 +375,8 @@ def api_revision_lock():
 SIZE_LIMIT = 2000
 # Files already over the limit may not grow; lower an entry when its file shrinks.
 SIZE_BASELINE = {
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
     "crates/editor/src/vim.rs": 2174,
-
     "crates/ssh-transport/src/forwards.rs": 2142,
-
-
 }
 
 
