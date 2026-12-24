@@ -52,3 +52,56 @@ pub fn register_commands(
         )),
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use labonair_commands_core::{Access, Scope};
+
+    const TOGGLE_IDS: [&str; 27] = [
+        "view::ToggleZenMode",
+        "view::ToggleZenModeStatusbar",
+        "view::ToggleDimInactivePanes",
+        "view::TogglePaneHighlight",
+        "view::ToggleReduceMotion",
+        "view::ToggleTranslucentSurfaces",
+        "editor::ToggleRelativeLineNumbers",
+        "editor::ToggleIndentGuides",
+        "editor::ToggleStickyContext",
+        "editor::ToggleBracketMatching",
+        "editor::ToggleGitGutter",
+        "editor::ToggleGitBlame",
+        "editor::ToggleDiagnostics",
+        "editor::ToggleErrorLens",
+        "editor::ToggleSemanticTokens",
+        "editor::ToggleFormatOnSave",
+        "editor::ToggleAutoSave",
+        "editor::ToggleTrimTrailingWhitespace",
+        "terminal::ToggleCopyOnSelect",
+        "terminal::ToggleRightClickPastes",
+        "terminal::ToggleBell",
+        "terminal::ToggleConfirmClose",
+        "editor::ToggleWordWrap",
+        "editor::ToggleLineNumbers",
+        "terminal::ToggleCursorBlink",
+        "editor::ToggleVimMode",
+        "editor::ToggleHelixMode",
+    ];
+
+    #[test]
+    fn the_public_toggle_command_ids_stay_registered_as_toggles() {
+        let descriptors = super::command_descriptors()
+            .into_iter()
+            .chain(labonair_editor_ui::settings_commands::command_descriptors())
+            .chain(labonair_terminal::settings_commands::command_descriptors())
+            .collect::<Vec<_>>();
+        for id in TOGGLE_IDS {
+            let matching = descriptors
+                .iter()
+                .filter(|descriptor| descriptor.id.to_string() == id)
+                .collect::<Vec<_>>();
+            assert_eq!(matching.len(), 1, "{id} must be described exactly once");
+            assert_eq!(matching[0].access, Access::Change, "{id}");
+            assert_eq!(matching[0].scope, Scope::App, "{id}");
+        }
+    }
+}
