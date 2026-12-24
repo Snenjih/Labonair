@@ -5,7 +5,21 @@
 //! spawning and adopting sessions, building terminal views, respawning panes and
 //! running snippets in them.
 
-use super::*;
+use crate::pane::PaneId;
+use crate::ssh_connection::ConnectionState;
+use crate::views::terminal::TerminalView;
+use crate::{
+    adopted_session_options, local_terminal_environment, report_session_host_unavailable,
+    terminal_emulator_config, terminal_settings, AdoptedSession, PaneEntry, Workspace,
+    WorkspaceDirs, SERVER_STOPPED_REASON,
+};
+use gpui::AppContext as _;
+use gpui::{App, Context, Entity, Window};
+use labonair_settings::{content::terminal::CursorStyle as PrefCursorStyle, TerminalSettings};
+use labonair_terminal::TerminalColorsExt as _;
+use labonair_terminal::{
+    DaemonHost, SessionHandle, SessionId, SessionOptions, TermDimensions, TerminalColors,
+};
 
 impl Workspace {
     /// Open a new local terminal tab.

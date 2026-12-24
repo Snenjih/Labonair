@@ -5,8 +5,18 @@
 //! building and watching `EditorView`s, editor Git review actions and the tab
 //! markers derived from editor state.
 
-use super::*;
 use crate::git_diff_commands::working_tree_diff_request;
+use crate::pane_kind::PaneKind;
+use crate::project_search::root_safe_path;
+use crate::tabs::{TabData, TabDiagnosticStatus, TabGitStatus};
+use crate::{EditorCommandDispatchResult, Workspace};
+use gpui::AppContext as _;
+use gpui::{App, Context, Entity, Window};
+use labonair_commands_core::{CommandError, CommandId, CommandTarget};
+use labonair_editor::{
+    FileFinderCandidate, GitGutterSnapshot, GitGutterState, GitHunkStatus, Revision,
+};
+use labonair_editor_ui::{EditorEvent, EditorView};
 
 fn editor_tab_git_status(
     snapshot: &GitGutterSnapshot,
@@ -668,6 +678,7 @@ mod tests {
         Diagnostic, DiagnosticSeverity, LanguageServerId, LspPosition, LspRange,
     };
     use labonair_editor::{GitGutterSnapshot, GitGutterState, GitHunk, GitHunkStatus, Revision};
+    use std::path::Path;
 
     fn git_hunk(status: GitHunkStatus) -> GitHunk {
         GitHunk {

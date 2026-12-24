@@ -3,9 +3,11 @@
 
 //! The close and quit confirmations, drawn by the shared ui-kit dialog.
 
-use super::*;
 use crate::close_commands::CloseTarget;
 use crate::host_sessions::PendingHostConfirmation;
+use crate::Workspace;
+use gpui::{App, Context, IntoElement};
+use labonair_ui_kit::Palette;
 use labonair_ui_kit::{confirm_dialog, ConfirmPrompt};
 
 impl Workspace {

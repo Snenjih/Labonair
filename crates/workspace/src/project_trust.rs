@@ -5,7 +5,12 @@
 //! editor capability owns the answers; Workspace only knows which folders are
 //! open and presents the question.
 
-use super::*;
+use crate::spaces::SpaceId;
+use crate::Workspace;
+use gpui::IntoElement as _;
+use gpui::{App, Context, FocusHandle, Window};
+use labonair_ui_kit::{ButtonVariant, Palette};
+use std::path::Path;
 
 use labonair_ui_kit::{choice_dialog, Choice, ChoiceDismiss, ChoicePrompt};
 

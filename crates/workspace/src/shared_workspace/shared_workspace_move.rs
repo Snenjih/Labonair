@@ -3,8 +3,10 @@
 
 //! Queued cross-Space tab moves.
 
-use super::*;
-use crate::tab_intents::{After, Plan, SendOutcome};
+use crate::tab_intents::{After, Plan, SendOutcome, TabIntent};
+use labonair_commands_core::CommandError;
+use labonair_terminal_host::client::ClientError;
+use labonair_terminal_host::protocol::ErrorKind;
 
 impl crate::Workspace {
     /// Send the next queued action when nothing else is in flight and the

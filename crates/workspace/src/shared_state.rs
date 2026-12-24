@@ -50,8 +50,7 @@ pub(crate) struct SharedState {
     /// (split, close, move) is applied, by tab.
     pub(crate) pane_focus_after_push: HashMap<u64, crate::pane_intents::PushFocus>,
     /// Commands waiting for their pane split to arrive in the server's push.
-    pub(crate) awaited_pane_splits:
-        HashMap<TabId, VecDeque<crate::pane_commands::AwaitedPaneSplit>>,
+    pub(crate) awaited_pane_splits: HashMap<TabId, VecDeque<crate::pane_split::AwaitedPaneSplit>>,
     /// A divider drag in this tab is in progress or just ended: its sizes are
     /// sent to the server when the pointer is released.
     pub(crate) resize_pending: Option<u64>,

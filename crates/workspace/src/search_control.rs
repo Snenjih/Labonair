@@ -5,9 +5,22 @@
 //! overlay drives and forwards buffer, scrollback and project search
 //! operations to it.
 
-use super::*;
+use crate::pane_kind::PaneKind;
+use crate::project_search::root_safe_path;
+use crate::{SearchTarget, Workspace};
+use gpui::{App, Context, Entity, Window};
+use labonair_editor::{
+    MultiBuffer, MultiBufferSaveOutcome, MultiBufferSaveRequest, Position, ProjectSearchHit,
+    ProjectSearchQuery, ProjectSearchSnapshot, SearchError, SearchQuery, TextRange,
+};
+use labonair_editor_ui::EditorView;
 
 impl Workspace {
+    fn active_tab_editor(&self, cx: &App) -> Option<&Entity<EditorView>> {
+        let id = self.tabs.read(cx).active_id();
+        self.editors.get(&self.editor_slot_for_tab(id))
+    }
+
     /// Which surface the `Cmd+F` search overlay targets for the
     /// active tab.
     pub(crate) fn active_search_target(&self, cx: &App) -> SearchTarget {
@@ -22,40 +35,31 @@ impl Workspace {
 
     /// One-line pre-fill for the search overlay (editor selection only).
     pub(crate) fn search_seed(&self, cx: &App) -> Option<String> {
-        let id = self.tabs.read(cx).active_id();
-        self.editors
-            .get(&self.editor_slot_for_tab(id))
+        self.active_tab_editor(cx)
             .and_then(|e| e.read(cx).search_seed())
     }
 
     /// Original active-buffer selection captured when the search overlay opens.
     pub(crate) fn search_selection_range(&self, cx: &App) -> Option<TextRange> {
-        let id = self.tabs.read(cx).active_id();
-        self.editors
-            .get(&self.editor_slot_for_tab(id))
+        self.active_tab_editor(cx)
             .and_then(|editor| editor.read(cx).search_selection_range())
     }
 
     /// Active range for the Editor-owned buffer-search selection toggle.
     pub(crate) fn search_selection_scope(&self, cx: &App) -> Option<TextRange> {
-        let id = self.tabs.read(cx).active_id();
-        self.editors
-            .get(&self.editor_slot_for_tab(id))
+        self.active_tab_editor(cx)
             .and_then(|editor| editor.read(cx).search_selection_scope())
     }
 
     /// Current `(match_index, total)` for the active Editor buffer query.
     pub(crate) fn buffer_search_count(&self, cx: &App) -> Option<(usize, usize)> {
-        let id = self.tabs.read(cx).active_id();
-        self.editors
-            .get(&self.editor_slot_for_tab(id))
+        self.active_tab_editor(cx)
             .map(|editor| editor.read(cx).search_count())
     }
 
     /// Toggle the Editor-owned buffer-search selection scope.
     pub(crate) fn toggle_search_selection_scope(&mut self, cx: &mut Context<Self>) -> bool {
-        let id = self.tabs.read(cx).active_id();
-        let Some(editor) = self.editors.get(&self.editor_slot_for_tab(id)).cloned() else {
+        let Some(editor) = self.active_tab_editor(cx).cloned() else {
             return false;
         };
         editor.update(cx, |editor, cx| editor.toggle_search_selection_scope(cx))
@@ -69,8 +73,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Option<Result<(usize, usize), SearchError>> {
         self.project_search.cancel();
-        let id = self.tabs.read(cx).active_id();
-        if let Some(e) = self.editors.get(&self.editor_slot_for_tab(id)).cloned() {
+        if let Some(e) = self.active_tab_editor(cx).cloned() {
             return Some(e.update(cx, |e, cx| e.search_set(query, cx)));
         }
         let view = self.active_pane_view(cx)?;
@@ -175,8 +178,7 @@ impl Workspace {
             }
         };
         self.open_file(path.to_string_lossy().into_owned(), false, window, cx);
-        let id = self.tabs.read(cx).active_id();
-        if let Some(editor) = self.editors.get(&self.editor_slot_for_tab(id)).cloned() {
+        if let Some(editor) = self.active_tab_editor(cx).cloned() {
             editor.update(cx, |editor, cx| {
                 editor.goto_position(
                     Position::new(hit.line.saturating_sub(1) as usize, hit.start_column),
@@ -192,8 +194,7 @@ impl Workspace {
         forward: bool,
         cx: &mut Context<Self>,
     ) -> Option<Result<(usize, usize), SearchError>> {
-        let id = self.tabs.read(cx).active_id();
-        if let Some(e) = self.editors.get(&self.editor_slot_for_tab(id)).cloned() {
+        if let Some(e) = self.active_tab_editor(cx).cloned() {
             return Some(e.update(cx, |e, cx| e.search_step(forward, cx)));
         }
         let view = self.active_pane_view(cx)?;

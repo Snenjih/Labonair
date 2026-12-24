@@ -4,7 +4,11 @@
 //! Where the [`Workspace`] currently is: the active pane's location, cwd and anchor,
 //! the filesystem, Git and Explorer roots derived from them.
 
-use super::*;
+use crate::cwd_breadcrumb::ActiveLocation;
+use crate::pane::PaneId;
+use crate::{context, Workspace};
+use gpui::{App, Context};
+use labonair_editor::{FileFinderQuery, FileFinderResult};
 
 /// The roots last seen for focused panes that report none of their own
 /// (editors, SFTP), so Git and file surfaces keep their root instead of

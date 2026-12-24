@@ -71,6 +71,7 @@ mod ssh_ui;
 pub use labonair_layout::pane;
 pub mod pane_actions;
 mod pane_commands;
+mod pane_split;
 mod query_commands;
 pub(crate) use labonair_layout::pane_dnd;
 pub(crate) mod pane_drop;
@@ -105,6 +106,7 @@ mod sftp_remote;
 mod shared_session;
 mod shared_state;
 mod shared_workspace;
+mod space_actions_menu;
 mod space_commands;
 pub mod spaces;
 pub mod spaces_state;
@@ -126,7 +128,9 @@ mod terminal_sessions;
 mod view_toggle_commands;
 pub use tab_preview::tab_preview;
 mod tab_intents;
+mod tab_menus;
 mod tab_publish;
+mod tab_sidebar;
 pub mod tab_strip;
 mod targets;
 pub use command_registry::{command_descriptors, register_commands};
@@ -148,68 +152,50 @@ pub mod theme {
     pub use labonair_theme::store::*;
 }
 
-use crate::cwd_breadcrumb::ActiveLocation;
 use crate::pane_kind::PaneKind;
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::ssh_event_bridge::SshEventBridge;
-use gpui::prelude::FluentBuilder;
 use gpui::{
-    div, px, App, AppContext, ClickEvent, Context, DragMoveEvent, Entity, EventEmitter,
-    ExternalPaths, FocusHandle, Focusable, InteractiveElement, IntoElement, KeyDownEvent,
-    MouseButton, MouseDownEvent, ParentElement, Render, SharedString, StatefulInteractiveElement,
-    Styled, Subscription, Task, Window,
+    div, App, AppContext, Context, Entity, EventEmitter, FocusHandle, IntoElement, KeyDownEvent,
+    Render, SharedString, Subscription, Task, Window,
 };
-use labonair_commands_core::{CommandError, CommandId, CommandTarget};
+use labonair_commands_core::CommandId;
 use labonair_git::{GitGraphService, GitService};
 use labonair_sftp::{SftpBrowserService, SftpSessionService};
 use labonair_ssh::{
     SshConnectionService, SshEventSource, SshForwardService, SshRemoteCommandService,
     SshRemoteFileService,
 };
-use labonair_terminal::{
-    DaemonHost, RemoteFeed, SessionHandle, SessionId, SessionOptions, TermDimensions,
-    TerminalColors, TerminalColorsExt, TerminalRegistry,
-};
+use labonair_terminal::{RemoteFeed, SessionHandle, SessionId, SessionOptions, TerminalRegistry};
 use labonair_terminal_host::proxy::DaemonServices;
 use labonair_transfers::TransferHandle;
 use tokio::runtime::Handle as TokioHandle;
 
-use crate::dock::{position_slug, RESIZE_HANDLE_SIZE};
-use crate::editor_git_bridge::{EditorGitContext, WorkspaceGitBridge};
-
 use crate::pane::{PaneId, WorkspaceLayout};
 use crate::pane_record::Panes;
 use crate::port_forwards::{PortForwards, PortForwardsEvent};
-use crate::project_search::{root_safe_path, ProjectSearch};
-use crate::remote_edits::{
-    complete_remote_edit_open, RemoteEditEvent, RemoteEditOpenAck, RemoteEdits,
-};
-use crate::spaces::{SpaceId, SpaceStore, DEFAULT_SPACE_ID};
-use crate::ssh_connect::SshConnect;
-use crate::ssh_connection::{ConnectionState, ConnectionStatusStore};
-use crate::tabs::{Tab, TabData, TabDiagnosticStatus, TabGitStatus, TabStore};
+use crate::project_search::ProjectSearch;
+use crate::remote_edits::{RemoteEditOpenAck, RemoteEdits};
+use crate::spaces::{SpaceId, SpaceStore};
+use crate::ssh_connection::ConnectionStatusStore;
+use crate::tabs::{Tab, TabData, TabStore};
 use crate::theme::ThemeStore;
 use crate::views::terminal::TerminalView;
 use labonair_background_host::BackgroundHost;
-use labonair_editor::{
-    FileFinderCandidate, FileFinderQuery, FileFinderResult, GitGutterSnapshot, GitGutterState,
-    GitHunkStatus, LanguageServers, LanguageServiceRuntime, MultiBuffer, MultiBufferSaveOutcome,
-    MultiBufferSaveRequest, Position, ProjectSearchHit, ProjectSearchQuery, ProjectSearchSnapshot,
-    Revision, SearchError, SearchQuery, TextRange,
-};
-use labonair_editor_ui::{EditorEvent, EditorView};
+use labonair_editor::Position;
+use labonair_editor_ui::EditorView;
 use labonair_hosts::HostPickerRow;
 use labonair_hosts_host::HostView;
 use labonair_hosts_ui::HostManagerView;
 use labonair_panel_git_graph::GitGraphView;
-use labonair_settings::content::general::StartupTab;
-use labonair_settings::content::terminal::CursorStyle as PrefCursorStyle;
-use labonair_settings::{ConnectionsSettings, GeneralSettings, Settings as _, TerminalSettings};
-use labonair_ui_kit::{ButtonSize, ButtonVariant, InputEvent, InputState, Palette};
+use labonair_settings::{
+    content::terminal::CursorStyle as PrefCursorStyle, ConnectionsSettings, Settings as _,
+    TerminalSettings,
+};
+use labonair_ui_kit::InputState;
 
 fn relative_path_under_root(path: &Path, root: &Path) -> Option<String> {
     let relative = path.strip_prefix(root).ok()?;
@@ -509,11 +495,11 @@ pub struct Workspace {
     pub(crate) spaces: Entity<SpaceStore>,
     /// Client of the session server's Workspace API (ADR 0007): the server
     /// holds the Spaces and tabs, this window sends changes and applies pushes.
-    pub server_workspace: Entity<crate::server_workspace::ServerWorkspace>,
+    pub(crate) server_workspace: Entity<crate::server_workspace::ServerWorkspace>,
     pub(crate) shared: crate::shared_state::SharedState,
     /// Host sessions a tab is being opened for; no sweep may end them.
     pub(crate) attaching_sessions: std::collections::HashSet<u64>,
-    pub spaces_ui: crate::spaces_state::SpacesUi,
+    pub(crate) spaces_ui: crate::spaces_state::SpacesUi,
     pub(crate) theme: Entity<ThemeStore>,
     pub(crate) background: BackgroundHost,
     /// Split-pane tree per `Workspace` tab id — survives tab switches so the

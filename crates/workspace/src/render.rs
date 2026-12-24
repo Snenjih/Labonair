@@ -5,7 +5,23 @@
 //! server-stopped surfaces, the overlay layer and the escape-key handling of
 //! its prompts.
 
-use super::*;
+use crate::dock::{position_slug, RESIZE_HANDLE_SIZE};
+use crate::remote_edits::complete_remote_edit_open;
+use crate::ssh_connection::ConnectionState;
+use crate::workspace_events::WorkspaceEvent;
+use crate::{problems, DragGhost, PendingOpen, Workspace};
+use gpui::prelude::FluentBuilder as _;
+use gpui::AppContext as _;
+use gpui::InteractiveElement as _;
+use gpui::ParentElement as _;
+use gpui::StatefulInteractiveElement as _;
+use gpui::Styled as _;
+use gpui::{
+    div, px, App, ClickEvent, Context, DragMoveEvent, ExternalPaths, FocusHandle, Focusable,
+    IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, Render, SharedString, Window,
+};
+use labonair_settings::{Settings as _, ThemeSettings};
+use labonair_ui_kit::{ButtonSize, ButtonVariant, Palette};
 
 impl Workspace {
     fn render_content(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
@@ -199,8 +215,7 @@ impl Workspace {
         let is_bottom = pos == DockPosition::Bottom;
         let integrated = Self::tabs_in_sidebar(cx)
             && self.docks.dock(pos).active_name() == Some("tabs")
-            && labonair_settings::ThemeSettings::try_get(cx)
-                .is_some_and(|s| s.sidebar_style() == "integrated");
+            && ThemeSettings::try_get(cx).is_some_and(|s| s.sidebar_style() == "integrated");
         let (size, zoomed, body) = {
             let dock = self.docks.dock(pos);
             let body: Option<gpui::AnyElement> = dock

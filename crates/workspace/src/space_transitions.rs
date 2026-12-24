@@ -5,7 +5,11 @@
 //! the active Space, switching and creating Spaces and the folder-picker
 //! requests.
 
-use super::*;
+use crate::editor_git_bridge::EditorGitContext;
+use crate::spaces::SpaceId;
+use crate::workspace_events::WorkspaceEvent;
+use crate::{context, Workspace};
+use gpui::Context;
 
 impl Workspace {
     /// Apply one explicit project/standalone identity transition.

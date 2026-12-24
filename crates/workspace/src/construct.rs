@@ -5,8 +5,36 @@
 //! tasks, SSH-facing entities and name inputs it is wired from, and the
 //! startup restore pass.
 
-use super::*;
+use crate::editor_git_bridge::WorkspaceGitBridge;
 use crate::editor_services::EditorServices;
+use crate::pane_record::Panes;
+use crate::port_forwards::PortForwards;
+use crate::project_search::ProjectSearch;
+use crate::remote_edits::{RemoteEditEvent, RemoteEdits};
+use crate::spaces::{SpaceStore, DEFAULT_SPACE_ID};
+use crate::ssh_connect::SshConnect;
+use crate::ssh_event_bridge::SshEventBridge;
+use crate::tabs::TabStore;
+use crate::theme::ThemeStore;
+use crate::workspace_events::WorkspaceEvent;
+use crate::{
+    agent_integration, context, forward_notify, program_notifications, project_trust,
+    recent_projects, PendingOpen, Workspace, WorkspaceRuntime, WorkspaceServices, WorkspaceShared,
+    AGENT_SYNC_INTERVAL, META_SYNC_INTERVAL,
+};
+use gpui::AppContext as _;
+use gpui::{Context, Entity, Subscription, Task, Window};
+use labonair_background_host::BackgroundHost;
+use labonair_editor::{LanguageServers, LanguageServiceRuntime};
+use labonair_git::GitService;
+use labonair_hosts_host::HostView;
+use labonair_settings::{content::general::StartupTab, GeneralSettings, Settings as _};
+use labonair_ssh::{SshConnectionService, SshForwardService, SshRemoteFileService};
+use labonair_ui_kit::{InputEvent, InputState};
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::Arc;
+use tokio::runtime::Handle as TokioHandle;
 
 struct SshSurfaces {
     ssh_connect: Entity<SshConnect>,
