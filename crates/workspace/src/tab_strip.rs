@@ -1058,7 +1058,8 @@ impl Workspace {
         });
         // While the panel is off screen the window corner carries the menu.
         let menu = self
-            .window_chrome
+            .frame
+            .chrome
             .as_ref()
             .filter(|_| in_sidebar && self.tabs_panel_visible())
             .map(|chrome| chrome.menu.clone());

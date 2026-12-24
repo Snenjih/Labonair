@@ -1460,7 +1460,7 @@ impl crate::Workspace {
             for tab in self.tabs.update(cx, |s, cx| s.close_by_space(id, cx)) {
                 self.retire_closed_tab(&tab, cx);
             }
-            self.editor_diagnostics.remove(&id);
+            self.editor_services.diagnostics.remove(&id);
             self.spaces.update(cx, |s, cx| {
                 s.close(id, cx);
             });
@@ -1594,7 +1594,7 @@ impl crate::Workspace {
             self.retire_closed_tab(&tab, cx);
         }
         if join.left.is_some() {
-            self.editor_diagnostics.remove(&old_local_id);
+            self.editor_services.diagnostics.remove(&old_local_id);
             if let Some(shared) = old_shared {
                 self.shared.unopened_tabs.remove(&shared);
             }

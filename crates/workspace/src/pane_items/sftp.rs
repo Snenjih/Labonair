@@ -115,10 +115,10 @@ impl Workspace {
         let view = cx.new(|cx| {
             SftpView::new(
                 SftpServices {
-                    ssh: self.ssh.clone(),
-                    ssh_remote: self.ssh_remote.clone(),
-                    sftp_session: self.sftp_session.clone(),
-                    sftp_browser: self.sftp_browser.clone(),
+                    ssh: self.remote_services.ssh.clone(),
+                    ssh_remote: self.remote_services.ssh_remote.clone(),
+                    sftp_session: self.remote_services.sftp_session.clone(),
+                    sftp_browser: self.remote_services.sftp_browser.clone(),
                     transfers,
                     commands,
                 },
@@ -148,8 +148,8 @@ impl Workspace {
             .update(cx, |f, _| f.release_host(&session_id));
         self.ssh_store(cx)
             .update(cx, |s, cx| s.remove(&session_id, cx));
-        let sftp = self.sftp_session.clone();
-        let ssh = self.ssh.clone();
+        let sftp = self.remote_services.sftp_session.clone();
+        let ssh = self.remote_services.ssh.clone();
         self.tokio.spawn(async move {
             if let Some(handle) = sftp_handle {
                 let _ = sftp.close(handle).await;

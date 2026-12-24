@@ -433,17 +433,22 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Entity<EditorView> {
         let theme = self.theme.clone();
-        let bridge = self.editor_git_bridge.clone();
-        let language_services = self.editor_language_services.clone();
+        let bridge = self.editor_services.git_bridge.clone();
+        let language_services = self.editor_services.language_services.clone();
         let space_id = self
             .tabs
             .read(cx)
             .get(tab_id)
             .map(|tab| tab.space_id)
             .unwrap_or_else(|| self.spaces.read(cx).active_id());
-        let diagnostics = self.editor_diagnostics.entry(space_id).or_default().clone();
+        let diagnostics = self
+            .editor_services
+            .diagnostics
+            .entry(space_id)
+            .or_default()
+            .clone();
         let workspace = cx.entity();
-        let language_servers = self.language_servers.clone();
+        let language_servers = self.editor_services.language_servers.clone();
         language_servers.set_open_projects(self.project_folders(cx));
         cx.new(|cx| {
             let mut view =
@@ -470,7 +475,7 @@ impl Workspace {
     /// Project Diff item. Git state discovery runs on the injected service's
     /// async boundary; no Git I/O occurs while rendering.
     pub(crate) fn drain_editor_git_actions(&mut self, cx: &mut Context<Self>) {
-        for queued in self.editor_git_bridge.take_review_actions() {
+        for queued in self.editor_services.git_bridge.take_review_actions() {
             let action = queued.action;
             let target = match &action {
                 labonair_editor::GitHunkAction::OpenProjectDiff { target }
@@ -507,7 +512,7 @@ impl Workspace {
                     Err(error) => Err(error.to_string()),
                 };
                 let _ = this.update(cx, |this, cx| {
-                    if this.editor_git_bridge.context() != context {
+                    if this.editor_services.git_bridge.context() != context {
                         return;
                     }
                     match result {

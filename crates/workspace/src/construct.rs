@@ -6,6 +6,7 @@
 //! startup restore pass.
 
 use super::*;
+use crate::editor_services::EditorServices;
 
 struct SshSurfaces {
     ssh_connect: Entity<SshConnect>,
@@ -17,12 +18,6 @@ struct NameInputs {
     rename_input: Entity<InputState>,
     new_space_search: Entity<InputState>,
     subscriptions: [Subscription; 2],
-}
-
-struct EditorRuntime {
-    git_bridge: Arc<WorkspaceGitBridge>,
-    language_services: Arc<LanguageServiceRuntime>,
-    language_servers: LanguageServers,
 }
 
 impl Workspace {
@@ -91,12 +86,7 @@ impl Workspace {
             new_space_search,
             subscriptions: _input_subs,
         } = Self::build_name_inputs(window, cx);
-        let EditorRuntime {
-            git_bridge: editor_git_bridge,
-            language_services: editor_language_services,
-            language_servers,
-        } = Self::build_editor_runtime(&git, &tokio, &data_dir);
-        let editor_diagnostics = HashMap::new();
+        let editor_services = Self::build_editor_services(&git, &tokio, &data_dir);
         let mut this = Self {
             daemon_services,
             registry,
@@ -134,9 +124,8 @@ impl Workspace {
             status_items: crate::status_items_state::StatusItems::new(),
             context: context::WorkspaceContext::standalone(),
             docks: crate::docks::Docks::new(),
-            window_chrome: None,
+            frame: Default::default(),
             pane_registry: Default::default(),
-            corner: None,
             remote_edits,
             pending_open: Vec::new(),
             pending_host_confirmation: None,
@@ -148,16 +137,15 @@ impl Workspace {
             _meta_sync: meta_sync,
             resume: Default::default(),
             git,
-            editor_git_bridge,
-            editor_language_services,
-            language_servers,
+            editor_services,
             project_trust: project_trust::ProjectTrust::new(cx),
-            editor_diagnostics,
             git_graph_service,
-            ssh,
-            ssh_remote,
-            sftp_session,
-            sftp_browser,
+            remote_services: crate::remote_services::RemoteServices {
+                ssh,
+                ssh_remote,
+                sftp_session,
+                sftp_browser,
+            },
             tokio,
             host_view,
             prompt_shown: false,
@@ -323,27 +311,28 @@ impl Workspace {
         }
     }
 
-    fn build_editor_runtime(
+    fn build_editor_services(
         git: &Arc<dyn GitService>,
         tokio: &TokioHandle,
         data_dir: &Path,
-    ) -> EditorRuntime {
+    ) -> EditorServices {
         let git_bridge = Arc::new(WorkspaceGitBridge::new(git.clone(), tokio.clone()));
         let language_services = Arc::new(LanguageServiceRuntime::default());
         language_services.set_tokio_handle(tokio.clone());
         let language_servers =
             LanguageServers::system(tokio.clone(), data_dir.join("trusted_projects.json"));
-        EditorRuntime {
+        EditorServices {
             git_bridge,
             language_services,
             language_servers,
+            diagnostics: HashMap::new(),
         }
     }
 
     fn flush_on_app_quit(&self, cx: &mut Context<Self>) {
         cx.on_app_quit(|this, cx| {
             this.docks.flush(cx);
-            let servers = this.language_servers.shutdown_all();
+            let servers = this.editor_services.language_servers.shutdown_all();
             async move {
                 let _ = servers.await;
             }

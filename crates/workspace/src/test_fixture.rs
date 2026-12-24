@@ -787,7 +787,7 @@ impl Fixture {
         let workspace = inner.unwrap();
         // Tests must not start whatever language servers this machine has.
         workspace.update(cx, |ws, _| {
-            ws.language_servers = labonair_editor::LanguageServers::new(
+            ws.editor_services.language_servers = labonair_editor::LanguageServers::new(
                 ws.tokio.clone(),
                 Vec::new(),
                 None,

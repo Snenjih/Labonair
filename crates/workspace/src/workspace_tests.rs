@@ -1232,7 +1232,7 @@ fn open_with_fake_server(
     let file = fixture.dirs.data.join("with space.rs");
     std::fs::write(&file, "fn main() {}\n").unwrap();
     fixture.workspace.update_in(cx, |ws, window, cx| {
-        ws.language_servers = labonair_editor::LanguageServers::new(
+        ws.editor_services.language_servers = labonair_editor::LanguageServers::new(
             ws.tokio.clone(),
             vec![spec],
             None,
@@ -1341,7 +1341,7 @@ fn trust_project(
     };
     let trust = ws_trust_file(&fixture.dirs);
     fixture.workspace.update(cx, |ws, _| {
-        ws.language_servers =
+        ws.editor_services.language_servers =
             labonair_editor::LanguageServers::new(ws.tokio.clone(), vec![spec], None, trust);
     });
     project
@@ -1448,7 +1448,10 @@ fn a_declined_project_gets_no_server_and_is_not_asked_again(cx: &mut TestAppCont
         .workspace
         .update(cx, |ws, cx| ws.answer_project_trust(false, cx));
     fixture.wait(cx, "the stored answer", |ws, _| {
-        ws.language_servers.undecided_project(&project).is_none()
+        ws.editor_services
+            .language_servers
+            .undecided_project(&project)
+            .is_none()
     });
     open_and_expect_server(&fixture, cx, &project.join("main.ts"), &marker, false);
 }

@@ -224,14 +224,16 @@ impl Workspace {
     }
 
     fn sync_editor_git_context(&self) {
-        self.editor_git_bridge.set_context(EditorGitContext {
-            root: self
-                .context
-                .identity()
-                .project_root()
-                .map(|root| root.to_string_lossy().into_owned()),
-            session_id: None,
-        });
+        self.editor_services
+            .git_bridge
+            .set_context(EditorGitContext {
+                root: self
+                    .context
+                    .identity()
+                    .project_root()
+                    .map(|root| root.to_string_lossy().into_owned()),
+                session_id: None,
+            });
     }
 
     /// Request an explicit project-folder selection from the application

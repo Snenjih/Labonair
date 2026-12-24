@@ -579,7 +579,7 @@ impl Workspace {
         }
         // The bar in the window-controls corner makes room for them.
         if let Some(layout) = self.layouts.get(&tab_id) {
-            if let Some(side) = self.corner.map(|corner| corner.side) {
+            if let Some(side) = self.frame.corner.map(|corner| corner.side) {
                 let target = ctx.zoomed.or_else(|| {
                     layout
                         .group

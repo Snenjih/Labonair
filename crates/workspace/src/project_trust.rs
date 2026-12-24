@@ -56,7 +56,9 @@ impl Workspace {
         let folders = self.project_folders(cx);
         if folders != self.project_trust.folders {
             self.project_trust.folders = folders.clone();
-            self.language_servers.set_open_projects(folders);
+            self.editor_services
+                .language_servers
+                .set_open_projects(folders);
             self.refresh_language_servers(cx);
         }
         let active = self
@@ -72,7 +74,7 @@ impl Workspace {
         let Some((_, root)) = active.clone() else {
             return;
         };
-        let servers = self.language_servers.clone();
+        let servers = self.editor_services.language_servers.clone();
         let undecided = cx
             .background_executor()
             .spawn(async move { servers.undecided_project(&root) });
@@ -100,7 +102,7 @@ impl Workspace {
         let Some(folder) = self.project_trust.prompt.take() else {
             return;
         };
-        let servers = self.language_servers.clone();
+        let servers = self.editor_services.language_servers.clone();
         let stored = cx
             .background_executor()
             .spawn(async move { servers.decide_project(&folder, trusted) });

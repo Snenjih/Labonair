@@ -47,6 +47,7 @@ pub mod dock_status_item;
 pub mod docks;
 mod editor_commands;
 pub mod editor_git_bridge;
+mod editor_services;
 mod editor_views;
 pub mod file_finder;
 mod focus_follows_mouse;
@@ -62,6 +63,7 @@ pub mod menu_slot;
 pub mod modal_layer;
 mod pane_ui;
 mod problems;
+mod remote_services;
 mod render;
 mod space_transitions;
 pub use labonair_layout::pane;
@@ -194,8 +196,8 @@ use labonair_background_host::BackgroundHost;
 use labonair_editor::{
     FileFinderCandidate, FileFinderQuery, FileFinderResult, GitGutterSnapshot, GitGutterState,
     GitHunkStatus, LanguageServers, LanguageServiceRuntime, MultiBuffer, MultiBufferSaveOutcome,
-    MultiBufferSaveRequest, Position, ProjectDiagnosticRegistry, ProjectSearchHit,
-    ProjectSearchQuery, ProjectSearchSnapshot, Revision, SearchError, SearchQuery, TextRange,
+    MultiBufferSaveRequest, Position, ProjectSearchHit, ProjectSearchQuery, ProjectSearchSnapshot,
+    Revision, SearchError, SearchQuery, TextRange,
 };
 use labonair_editor_ui::{EditorEvent, EditorView};
 use labonair_hosts::HostPickerRow;
@@ -542,12 +544,8 @@ pub struct Workspace {
     diff_compare_mark: Option<String>,
     pub status_items: crate::status_items_state::StatusItems,
     pub docks: crate::docks::Docks,
-    /// Global menu and window-drag behavior lent by the composition root for
-    /// no-titlebar layouts (ADR 0002).
-    pub(crate) window_chrome: Option<crate::window_corner::WindowChrome>,
+    pub(crate) frame: crate::window_corner::WindowFrame,
     pub(crate) pane_registry: crate::pane_registry::PaneRegistry,
-    /// This frame's window-controls inset; `None` while the titlebar is shown.
-    pub(crate) corner: Option<crate::window_corner::CornerInset>,
     pub(crate) remote_edits: Entity<RemoteEdits>,
     /// File-open requests queued by SFTP views, drained in `render`.
     pub(crate) pending_open: Vec<PendingOpen>,
@@ -566,25 +564,13 @@ pub struct Workspace {
     pub(crate) _meta_sync: Task<()>,
     pub(crate) resume: crate::host_sessions::ResumeQueue,
 
-    pub(crate) ssh: Arc<dyn SshConnectionService>,
-    pub(crate) ssh_remote: Arc<dyn SshRemoteCommandService>,
+    pub(crate) remote_services: crate::remote_services::RemoteServices,
     port_forwards: Entity<PortForwards>,
     pub(crate) ssh_connect: Entity<SshConnect>,
     pub(crate) project_search: ProjectSearch,
-    pub(crate) sftp_session: Arc<dyn SftpSessionService>,
-    pub(crate) sftp_browser: Arc<dyn SftpBrowserService>,
     pub(crate) git: Arc<dyn GitService>,
-    /// Workspace-owned adapter for editor Git projections and typed hunk
-    /// actions. Git remains the sole repository/index owner.
-    pub(crate) editor_git_bridge: Arc<WorkspaceGitBridge>,
-    /// Shared Editor-owned language-service composition runtime. Workspace
-    /// stores only the injected handle; process/document state stays in the
-    /// editor capability.
-    pub(crate) editor_language_services: Arc<LanguageServiceRuntime>,
-    pub(crate) language_servers: LanguageServers,
+    pub(crate) editor_services: crate::editor_services::EditorServices,
     pub(crate) project_trust: project_trust::ProjectTrust,
-    /// Shared typed projection of diagnostics from the open Editor buffers.
-    pub(crate) editor_diagnostics: HashMap<SpaceId, ProjectDiagnosticRegistry>,
     pub(crate) git_graph_service: Arc<dyn GitGraphService>,
     pub(crate) tokio: TokioHandle,
     pub(crate) host_view: HostView,
