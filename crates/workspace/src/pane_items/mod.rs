@@ -337,7 +337,7 @@ impl Workspace {
         closing: Option<crate::host_sessions::ClosingTab>,
         cx: &mut Context<Self>,
     ) {
-        self.zoom.pane_closed(pane);
+        self.pane_ui.zoom.pane_closed(pane);
         let ends = closing.and_then(|closing| self.hosted_session_to_end(pane, closing, cx));
         let record = self.panes.remove(pane).unwrap_or_default();
         self.retire_terminal_pane(record.terminal, record.ssh, cx);

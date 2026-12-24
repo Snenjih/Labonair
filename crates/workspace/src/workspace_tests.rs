@@ -117,7 +117,7 @@ fn assert_no_pane_state(ws: &Workspace, cx: &gpui::App) {
     assert_eq!(ws.panes.records().count(), 0, "pane records");
     assert!(ws.layouts.is_empty(), "layouts");
     assert!(ws.shared.panes.is_empty(), "pane_sync");
-    assert!(ws.pane_motion.is_empty(), "pane_motion");
+    assert!(ws.pane_ui.motion.is_empty(), "pane_motion");
     assert!(ws.editors.is_empty(), "editors");
 }
 

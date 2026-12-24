@@ -25,6 +25,7 @@ use labonair_ui_kit::{
     TabDropSide, TabIcon, TabItemBuilder, TabLayout, TabShape, TabStyle, Tooltip,
 };
 
+use crate::menu_slot::MenuSlot;
 use crate::pane::PaneId;
 use crate::pane_dnd::Payload;
 use crate::pane_drop::tab_join_highlight;
@@ -374,7 +375,8 @@ pub(crate) fn unloaded_tab_icon(kind: PaneKind, ssh: bool, cx: &App) -> TabIcon 
     TabIconRegistry::read(cx).resolve(&query)
 }
 
-/// Strip-local view state: scroll handles and the drag-over marker.
+/// Strip-local view state: scroll handles, the drag-over marker, the tab
+/// menus and the tab being renamed.
 #[derive(Default)]
 pub(crate) struct TabStripState {
     /// Horizontal tab strip.
@@ -387,6 +389,18 @@ pub(crate) struct TabStripState {
     /// The block a tab drag hovers and the side an insertion would land on.
     /// Only meaningful while a drag is active.
     pub drop_target: Option<(u64, TabDropSide)>,
+    /// Open tab context menu: `(tab id, anchor position)`.
+    pub(crate) context_menu: MenuSlot<(u64, gpui::Point<gpui::Pixels>)>,
+    /// Anchor position of the open "+" new-tab dropdown, if any.
+    pub(crate) new_tab_menu: MenuSlot<gpui::Point<gpui::Pixels>>,
+    /// Which of the new-tab dropdown's `SSH ▸` / `SFTP ▸` submenus is open.
+    /// Held here (not as pure `:hover` state) so the two flyouts are mutually
+    /// exclusive and can't overlap. Only meaningful while `new_tab_menu`.
+    pub(crate) new_tab_submenu: Option<NewTabSubmenu>,
+    /// Tab whose title is being edited in the shared name input.
+    pub(crate) rename_tab: Option<u64>,
+    /// Hover list of a pane-group tab (one shared popover).
+    pub(crate) tab_hover: crate::tab_hover::TabHover,
 }
 
 /// Which side of `target` a reorder of `dragged` lands on, or `None` when the
@@ -468,7 +482,7 @@ impl Workspace {
         let label = display.label.clone();
         let fill = tab_look(cx).fills(sidebar, tab.pinned);
 
-        let label_content = match self.rename_tab.filter(|rid| *rid == id) {
+        let label_content = match self.tab_strip.rename_tab.filter(|rid| *rid == id) {
             Some(_) => div()
                 .on_key_down(cx.listener(Self::on_rename_key))
                 .on_mouse_down(
@@ -553,7 +567,7 @@ impl Workspace {
             });
         }
         let icon = display.icons[0];
-        let renaming = self.rename_tab == Some(id);
+        let renaming = self.tab_strip.rename_tab == Some(id);
         let (join, strip_end) = self.tab_drop_hints(id, cx);
         let marker = self
             .tab_strip
@@ -908,7 +922,7 @@ impl Workspace {
         anchor: gpui::Point<gpui::Pixels>,
         cx: &mut Context<Self>,
     ) {
-        self.context_menu.open((id, anchor));
+        self.tab_strip.context_menu.open((id, anchor));
         self.close_new_tab_menu(cx);
         self.close_space_picker(cx);
     }
@@ -919,8 +933,8 @@ impl Workspace {
         anchor: gpui::Point<gpui::Pixels>,
         cx: &mut Context<Self>,
     ) {
-        self.new_tab_menu.open(anchor);
-        self.new_tab_submenu = None;
+        self.tab_strip.new_tab_menu.open(anchor);
+        self.tab_strip.new_tab_submenu = None;
         self.close_tab_menu(cx);
         self.close_space_picker(cx);
     }
@@ -1077,7 +1091,7 @@ impl Workspace {
     ) -> impl IntoElement {
         let recent = self.recent_host_picker_rows(cx, 5);
         let view = cx.entity();
-        let open_sub = self.new_tab_submenu;
+        let open_sub = self.tab_strip.new_tab_submenu;
 
         // Hover wiring for a controlled `SSH ▸` / `SFTP ▸` submenu: entering
         // the trigger or its flyout opens that one (which closes the other,
@@ -1089,13 +1103,13 @@ impl Workspace {
             move |src: SubmenuHoverSource, hovered: bool, _w: &mut Window, cx: &mut App| {
                 v.update(cx, |this, cx| {
                     let changed = if hovered {
-                        let was = this.new_tab_submenu;
-                        this.new_tab_submenu = Some(which);
+                        let was = this.tab_strip.new_tab_submenu;
+                        this.tab_strip.new_tab_submenu = Some(which);
                         was != Some(which)
                     } else if src == SubmenuHoverSource::Flyout
-                        && this.new_tab_submenu == Some(which)
+                        && this.tab_strip.new_tab_submenu == Some(which)
                     {
-                        this.new_tab_submenu = None;
+                        this.tab_strip.new_tab_submenu = None;
                         true
                     } else {
                         false

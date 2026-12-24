@@ -379,7 +379,7 @@ fn register_navigation(
     commands.register(
         zoom_descriptor(),
         pane_handler(workspace, |workspace, tab, pane, call, window, cx| {
-            let zoomed = workspace.zoom.zoomed(tab) == Some(pane);
+            let zoomed = workspace.pane_ui.zoom.zoomed(tab) == Some(pane);
             let wanted = match call.args.get("on") {
                 None | Some(Value::Null) => !zoomed,
                 Some(on) => on
@@ -1374,7 +1374,7 @@ mod tests {
     fn zoomed(fixture: &Fixture, cx: &mut VisualTestContext, pane: PaneId) -> bool {
         fixture.workspace.read_with(cx, |ws, _| {
             let tab = ws.tab_of_pane(pane).unwrap();
-            ws.zoom.zoomed(tab) == Some(pane)
+            ws.pane_ui.zoom.zoomed(tab) == Some(pane)
         })
     }
 

@@ -78,7 +78,7 @@ impl Workspace {
 
     /// The painted pane area as a pixel rectangle in window coordinates.
     pub(crate) fn pane_container_px(&self) -> PxRect {
-        match self.pane_area.get() {
+        match self.pane_ui.area.get() {
             Some(b) => PxRect::new(
                 f32::from(b.origin.x),
                 f32::from(b.origin.y),
@@ -255,8 +255,8 @@ impl Workspace {
         }
         self.layouts.insert(tab, candidate);
         self.record_pane_icon_open(tab, new_id);
-        self.zoom.clear(tab);
-        self.fresh_pane = Some(new_id);
+        self.pane_ui.zoom.clear(tab);
+        self.pane_ui.fresh_pane = Some(new_id);
         self.sync_tab_kind(tab, cx);
         if focus {
             // A targeted split may be in another tab; the default one is not.
@@ -341,8 +341,8 @@ impl Workspace {
         self.record_pane_icon_focus(tab, pane);
         // Focusing a pane other than the zoomed one (focus-move keys) ends the
         // zoom, so the active pane is always the visible one.
-        if self.zoom.zoomed(tab).is_some_and(|z| z != pane) {
-            self.zoom.clear(tab);
+        if self.pane_ui.zoom.zoomed(tab).is_some_and(|z| z != pane) {
+            self.pane_ui.zoom.clear(tab);
         }
         if self.tabs.read(cx).active_id() != tab {
             self.tabs.update(cx, |s, cx| s.set_active(tab, cx));
@@ -443,7 +443,7 @@ impl Workspace {
         match outcome {
             CloseOutcome::LastPane => self.request_close(tab, window, cx),
             CloseOutcome::Closed { new_active } => {
-                self.zoom.clear(tab);
+                self.pane_ui.zoom.clear(tab);
                 let closing = self
                     .tabs
                     .read(cx)
@@ -521,7 +521,7 @@ impl Workspace {
             layout.set_active(pane);
         }
         self.record_pane_icon_focus(tab, pane);
-        self.zoom.toggle(tab, pane);
+        self.pane_ui.zoom.toggle(tab, pane);
         self.focus_pane(pane, window, cx);
         cx.notify();
     }
@@ -549,7 +549,7 @@ impl Workspace {
         let mut alloc = crate::pane::next_id;
         if let Some(layout) = self.layouts.get_mut(&tab) {
             if layout.move_pane(pane, target, DropZone::Centre, &mut alloc) {
-                self.zoom.clear(tab);
+                self.pane_ui.zoom.clear(tab);
                 self.sync_tab_kind(tab, cx);
                 self.focus_pane(pane, window, cx);
                 cx.notify();

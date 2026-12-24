@@ -53,7 +53,7 @@ impl Workspace {
     ) {
         // Always consumed and recorded, so neither goes stale.
         let popup_open = labonair_ui_kit::take_popup_on_screen(window, event.position, cx);
-        let moved = self.hover_pointer.replace(event.position) != Some(event.position);
+        let moved = self.pane_ui.hover_pointer.replace(event.position) != Some(event.position);
         let enabled = labonair_settings::WorkspaceSettings::try_get(cx)
             .is_some_and(|settings| settings.focus_follows_mouse());
         if !enabled || !moved {
@@ -88,7 +88,7 @@ impl Workspace {
                 || self.close_prompt().is_some()
                 || self.closing.quit_pending()
                 || self.ssh_connect.read(cx).has_prompt()
-                || self.rename_tab.is_some()
+                || self.tab_strip.rename_tab.is_some()
                 || self.spaces_ui.rename.is_some()
                 || self.any_menu_mounted(),
             keyboard_free,

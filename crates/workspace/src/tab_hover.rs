@@ -121,12 +121,12 @@ impl Workspace {
     /// Suppression inputs for the hover list.
     fn tab_hover_gate(&self, cx: &App) -> HoverGate {
         HoverGate {
-            context_menu_open: self.context_menu.mounted().is_some()
-                || self.new_tab_menu.mounted().is_some()
+            context_menu_open: self.tab_strip.context_menu.mounted().is_some()
+                || self.tab_strip.new_tab_menu.mounted().is_some()
                 || self.spaces_ui.actions_menu.mounted().is_some(),
             dragging: cx.has_active_drag(),
             popover_open: self.spaces_ui.picker.mounted().is_some()
-                || self.rename_tab.is_some()
+                || self.tab_strip.rename_tab.is_some()
                 || self.close_prompt().is_some()
                 || self.ssh_connect.read(cx).has_prompt(),
         }
@@ -146,11 +146,11 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         if hovered {
-            let generation = self.tab_hover.intent.enter_tab(tab);
+            let generation = self.tab_strip.tab_hover.intent.enter_tab(tab);
             if !self.tab_hover_allowed(tab, cx) {
                 return;
             }
-            let delay = if self.tab_hover.slot.is_open() {
+            let delay = if self.tab_strip.tab_hover.slot.is_open() {
                 SWITCH_DELAY
             } else {
                 HOVER_DELAY
@@ -158,30 +158,33 @@ impl Workspace {
             cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(delay).await;
                 let _ = this.update(cx, |this, cx| {
-                    if !this.tab_hover.intent.open_due(generation, tab)
+                    if !this.tab_strip.tab_hover.intent.open_due(generation, tab)
                         || !this.tab_hover_allowed(tab, cx)
                     {
                         return;
                     }
-                    this.tab_hover.slot.open(HoverTarget { tab, anchor });
+                    this.tab_strip
+                        .tab_hover
+                        .slot
+                        .open(HoverTarget { tab, anchor });
                     cx.notify();
                 });
             })
             .detach();
         } else {
-            let generation = self.tab_hover.intent.leave_tab();
+            let generation = self.tab_strip.tab_hover.intent.leave_tab();
             self.schedule_tab_hover_close(generation, cx);
         }
     }
 
     fn schedule_tab_hover_close(&mut self, generation: u64, cx: &mut Context<Self>) {
-        if !self.tab_hover.slot.is_open() {
+        if !self.tab_strip.tab_hover.slot.is_open() {
             return;
         }
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(LEAVE_GRACE).await;
             let _ = this.update(cx, |this, cx| {
-                if this.tab_hover.intent.close_due(generation) {
+                if this.tab_strip.tab_hover.intent.close_due(generation) {
                     this.close_tab_hover(cx);
                 }
             });
@@ -192,8 +195,8 @@ impl Workspace {
     /// Hide the hover list (fade out) and forget the hover intent.
     pub(crate) fn close_tab_hover(&mut self, cx: &mut Context<Self>) {
         let motion = self.motion(cx);
-        self.tab_hover.intent.reset();
-        self.tab_hover.slot.close(&motion);
+        self.tab_strip.tab_hover.intent.reset();
+        self.tab_strip.tab_hover.slot.close(&motion);
         cx.notify();
     }
 
@@ -202,15 +205,15 @@ impl Workspace {
     /// the tab no longer has several panes. Call once per render.
     pub(crate) fn render_tab_hover(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let motion = self.motion(cx);
-        self.tab_hover.slot.tick(&motion);
+        self.tab_strip.tab_hover.slot.tick(&motion);
         let (target, closing) = {
-            let (target, closing) = self.tab_hover.slot.mounted()?;
+            let (target, closing) = self.tab_strip.tab_hover.slot.mounted()?;
             (*target, closing)
         };
         if !closing && !self.tab_hover_allowed(target.tab, cx) {
             self.close_tab_hover(cx);
         }
-        let closing = closing || !self.tab_hover.slot.is_open();
+        let closing = closing || !self.tab_strip.tab_hover.slot.is_open();
         let active = self.layouts.get(&target.tab).and_then(|l| l.active);
         let entries = pane_list(&self.tab_pane_ids(target.tab), &self.panes, active);
         let c = Palette::from_theme(self.theme.read(cx));
@@ -271,9 +274,9 @@ impl Workspace {
             .p(px(4.0))
             .on_hover(cx.listener(|this, hovered: &bool, _window, cx| {
                 let generation = if *hovered {
-                    this.tab_hover.intent.enter_list()
+                    this.tab_strip.tab_hover.intent.enter_list()
                 } else {
-                    this.tab_hover.intent.leave_list()
+                    this.tab_strip.tab_hover.intent.leave_list()
                 };
                 if !*hovered {
                     this.schedule_tab_hover_close(generation, cx);

@@ -60,6 +60,7 @@ pub mod host_status_item;
 pub mod layout;
 pub mod menu_slot;
 pub mod modal_layer;
+mod pane_ui;
 mod problems;
 mod render;
 mod space_transitions;
@@ -175,7 +176,7 @@ use tokio::runtime::Handle as TokioHandle;
 
 use crate::dock::{position_slug, RESIZE_HANDLE_SIZE};
 use crate::editor_git_bridge::{EditorGitContext, WorkspaceGitBridge};
-use crate::menu_slot::MenuSlot;
+
 use crate::pane::{PaneId, WorkspaceLayout};
 use crate::pane_record::Panes;
 use crate::port_forwards::{PortForwards, PortForwardsEvent};
@@ -514,26 +515,11 @@ pub struct Workspace {
     /// Split-pane tree per `Workspace` tab id — survives tab switches so the
     /// layout is never lost.
     pub(crate) layouts: HashMap<u64, WorkspaceLayout>,
-    /// Window-local recency of panes for each tab's stacked icon display.
-    pub(crate) pane_icon_recency: HashMap<u64, Vec<PaneId>>,
     /// Everything each pane owns, by pane id (pane ids are process-unique).
     pub(crate) panes: Panes,
     pub(crate) agent_attention: crate::agent_attention::AgentAttention,
     pub(crate) sticky_roots: crate::active_location::StickyRoots,
-    /// Per-tab zoom overlay (runtime only).
-    pub(crate) zoom: crate::zoom::ZoomState,
-    /// The pane created by the last split: the only one that fades in (the
-    /// split source must stay visible, it was fullscreen a frame ago).
-    pub(crate) fresh_pane: Option<crate::pane::PaneId>,
-    /// Drag-over state of tab / pane drags (drop zones, tab hints).
-    pub(crate) pane_dnd: crate::pane_drop::PaneDnd,
-    /// Last pointer position seen over a pane (`focus_follows_mouse`).
-    pub(crate) hover_pointer: Option<gpui::Point<gpui::Pixels>>,
-    /// Hover list of a pane-group tab (one shared popover).
-    pub(crate) tab_hover: crate::tab_hover::TabHover,
-    /// Pane area of the active tab in window coordinates, measured during
-    /// paint and read by split / focus / resize logic.
-    pub(crate) pane_area: std::rc::Rc<std::cell::Cell<Option<gpui::Bounds<gpui::Pixels>>>>,
+    pub(crate) pane_ui: crate::pane_ui::PaneUi,
     /// Editor view per `Editor` tab id.
     pub(crate) editors: HashMap<u64, Entity<EditorView>>,
     /// The shared commit-graph view, lazily created for the `GitGraph` tab.
@@ -567,20 +553,8 @@ pub struct Workspace {
     pub(crate) pending_open: Vec<PendingOpen>,
     /// A terminal host command waiting for the user's confirmation.
     pub(crate) pending_host_confirmation: Option<host_sessions::PendingHostConfirmation>,
-    /// Open tab context menu: `(tab id, anchor position)`.
-    pub(crate) context_menu: MenuSlot<(u64, gpui::Point<gpui::Pixels>)>,
-    /// Anchor position of the open "+" new-tab dropdown, if any.
-    pub(crate) new_tab_menu: MenuSlot<gpui::Point<gpui::Pixels>>,
     /// Strip scroll handles and the tab drag-over marker.
     pub(crate) tab_strip: crate::tab_strip::TabStripState,
-    /// Open/move/close transition state of each tab's panes.
-    pub(crate) pane_motion: HashMap<u64, crate::pane_motion::PaneMotion>,
-    /// Which of the new-tab dropdown's `SSH ▸` / `SFTP ▸` submenus is open.
-    /// Held here (not as pure `:hover` state) so the two flyouts are mutually
-    /// exclusive and can't overlap. Only meaningful while `new_tab_menu`.
-    pub(crate) new_tab_submenu: Option<NewTabSubmenu>,
-    /// Tab whose title is being edited in `rename_input`.
-    pub(crate) rename_tab: Option<u64>,
     /// The one inline name field: a tab and a Space are never renamed at once.
     pub(crate) rename_input: Entity<InputState>,
     _input_subs: [Subscription; 2],
@@ -1146,7 +1120,7 @@ impl Workspace {
     }
 
     fn select_tab(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
-        if self.rename_tab.is_some() {
+        if self.tab_strip.rename_tab.is_some() {
             self.commit_tab_rename(cx);
         }
         self.tabs.update(cx, |s, cx| s.set_active(id, cx));
@@ -1544,10 +1518,10 @@ impl Workspace {
         closing: Option<host_sessions::ClosingTab>,
         cx: &mut Context<Self>,
     ) {
-        self.zoom.clear(tab.id);
+        self.pane_ui.zoom.clear(tab.id);
         self.shared.panes.remove(&tab.id);
-        self.pane_motion.remove(&tab.id);
-        self.pane_icon_recency.remove(&tab.id);
+        self.pane_ui.motion.remove(&tab.id);
+        self.pane_ui.icon_recency.remove(&tab.id);
         let panes = self
             .layouts
             .remove(&tab.id)
@@ -1661,7 +1635,7 @@ impl Workspace {
             .map(|t| t.label().to_string())
             .unwrap_or_default();
         self.spaces_ui.rename = None;
-        self.rename_tab = Some(id);
+        self.tab_strip.rename_tab = Some(id);
         self.edit_name(current, window, cx);
     }
 
@@ -1674,7 +1648,7 @@ impl Workspace {
             .get(id)
             .map(|s| s.name.clone())
             .unwrap_or_default();
-        self.rename_tab = None;
+        self.tab_strip.rename_tab = None;
         self.spaces_ui.rename = Some(id);
         self.edit_name(current, window, cx);
     }
@@ -1688,7 +1662,7 @@ impl Workspace {
     }
 
     fn commit_tab_rename(&mut self, cx: &mut Context<Self>) {
-        if let Some(id) = self.rename_tab.take() {
+        if let Some(id) = self.tab_strip.rename_tab.take() {
             let value = self.rename_input.read(cx).value();
             let trimmed = value.trim();
             let title = (!trimmed.is_empty()).then(|| trimmed.to_string());
@@ -1717,7 +1691,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         if ev.keystroke.key == "escape" {
-            self.rename_tab = None;
+            self.tab_strip.rename_tab = None;
             self.spaces_ui.rename = None;
             cx.stop_propagation();
             cx.notify();

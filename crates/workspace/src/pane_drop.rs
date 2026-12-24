@@ -118,8 +118,8 @@ impl Workspace {
     // ── hover state ────────────────────────────────────────────────────
 
     pub(crate) fn clear_pane_dnd(&mut self, cx: &mut Context<Self>) {
-        self.pane_dnd = PaneDnd {
-            spring_gen: self.pane_dnd.spring_gen.wrapping_add(1),
+        self.pane_ui.dnd = PaneDnd {
+            spring_gen: self.pane_ui.dnd.spring_gen.wrapping_add(1),
             ..PaneDnd::default()
         };
         self.tab_strip.drop_target = None;
@@ -224,7 +224,7 @@ impl Workspace {
         cx: &App,
     ) -> Option<DropHover> {
         let layout = self.layouts.get(&tab)?;
-        if self.zoom.zoomed(tab).is_some() || !self.payload_allowed(payload, tab, cx) {
+        if self.pane_ui.zoom.zoomed(tab).is_some() || !self.payload_allowed(payload, tab, cx) {
             return None;
         }
         let (_, metrics) = self.pane_style(cx);
@@ -263,10 +263,10 @@ impl Workspace {
     ) {
         let next = bounds
             .contains(&pos)
-            .then(|| self.drop_hover(tab, payload, pos, self.pane_dnd.hover, cx))
+            .then(|| self.drop_hover(tab, payload, pos, self.pane_ui.dnd.hover, cx))
             .flatten();
-        if self.pane_dnd.hover != next {
-            self.pane_dnd.hover = next;
+        if self.pane_ui.dnd.hover != next {
+            self.pane_ui.dnd.hover = next;
             cx.notify();
         }
     }
@@ -316,7 +316,8 @@ impl Workspace {
     /// layout or steals events from the panes below.
     fn render_drop_overlay(&self, tab_id: u64, cx: &App) -> Option<AnyElement> {
         let hover = self
-            .pane_dnd
+            .pane_ui
+            .dnd
             .hover
             .filter(|h| h.tab == tab_id && cx.has_active_drag())?;
         let c = Palette::from_theme(self.theme.read(cx));
@@ -412,13 +413,13 @@ impl Workspace {
             (join, Some(tab))
         } else {
             (
-                self.pane_dnd.tab_join.filter(|(t, _)| *t != tab),
-                self.pane_dnd.over_block.filter(|t| *t != tab),
+                self.pane_ui.dnd.tab_join.filter(|(t, _)| *t != tab),
+                self.pane_ui.dnd.over_block.filter(|t| *t != tab),
             )
         };
-        if join != self.pane_dnd.tab_join || over != self.pane_dnd.over_block {
-            self.pane_dnd.tab_join = join;
-            self.pane_dnd.over_block = over;
+        if join != self.pane_ui.dnd.tab_join || over != self.pane_ui.dnd.over_block {
+            self.pane_ui.dnd.tab_join = join;
+            self.pane_ui.dnd.over_block = over;
             cx.notify();
         }
     }
@@ -467,9 +468,9 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         if !hovered {
-            if self.pane_dnd.spring == Some(tab) {
-                self.pane_dnd.spring = None;
-                self.pane_dnd.spring_gen = self.pane_dnd.spring_gen.wrapping_add(1);
+            if self.pane_ui.dnd.spring == Some(tab) {
+                self.pane_ui.dnd.spring = None;
+                self.pane_ui.dnd.spring_gen = self.pane_ui.dnd.spring_gen.wrapping_add(1);
             }
             return;
         }
@@ -477,23 +478,23 @@ impl Workspace {
             Payload::Pane { tab, .. } | Payload::Tab { tab } => tab,
         };
         let active = self.tabs.read(cx).active_id();
-        if self.pane_dnd.spring == Some(tab)
+        if self.pane_ui.dnd.spring == Some(tab)
             || !spring_candidate(payload, tab, active, self.same_space(src, tab, cx))
         {
             return;
         }
-        self.pane_dnd.spring = Some(tab);
-        self.pane_dnd.spring_gen = self.pane_dnd.spring_gen.wrapping_add(1);
-        let generation = self.pane_dnd.spring_gen;
+        self.pane_ui.dnd.spring = Some(tab);
+        self.pane_ui.dnd.spring_gen = self.pane_ui.dnd.spring_gen.wrapping_add(1);
+        let generation = self.pane_ui.dnd.spring_gen;
         cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(SPRING_DELAY).await;
             let _ = this.update_in(cx, |this, window, cx| {
-                let due = this.pane_dnd.spring_gen == generation
-                    && this.pane_dnd.spring == Some(tab)
+                let due = this.pane_ui.dnd.spring_gen == generation
+                    && this.pane_ui.dnd.spring == Some(tab)
                     && cx.has_active_drag();
                 if due {
-                    this.pane_dnd.spring = None;
-                    this.pane_dnd.hover = None;
+                    this.pane_ui.dnd.spring = None;
+                    this.pane_ui.dnd.hover = None;
                     this.select_tab(tab, window, cx);
                 }
             });
@@ -520,8 +521,8 @@ impl Workspace {
                 self.tabs.read(cx).tabs_in_space(space).last().map(|t| t.id)
             })
             .flatten();
-        if next != self.pane_dnd.strip_end {
-            self.pane_dnd.strip_end = next;
+        if next != self.pane_ui.dnd.strip_end {
+            self.pane_ui.dnd.strip_end = next;
             cx.notify();
         }
     }
@@ -726,8 +727,8 @@ impl Workspace {
             }
         }
         self.record_pane_icon_focus(dst, focus);
-        self.zoom.clear(src);
-        self.zoom.clear(dst);
+        self.pane_ui.zoom.clear(src);
+        self.pane_ui.zoom.clear(dst);
         self.resync_tab(dst, cx);
         if src != dst && self.layouts.contains_key(&src) {
             self.resync_tab(src, cx);
@@ -743,12 +744,12 @@ impl Workspace {
     /// (they live on in the target tab).
     fn remove_emptied_tab(&mut self, tab: u64, cx: &mut Context<Self>) {
         self.layouts.remove(&tab);
-        self.pane_icon_recency.remove(&tab);
-        self.zoom.clear(tab);
+        self.pane_ui.icon_recency.remove(&tab);
+        self.pane_ui.zoom.clear(tab);
         self.closing
             .resolve(crate::close_commands::CloseTarget::Tab(tab));
-        if self.rename_tab == Some(tab) {
-            self.rename_tab = None;
+        if self.tab_strip.rename_tab == Some(tab) {
+            self.tab_strip.rename_tab = None;
         }
         self.tabs.update(cx, |tabs, cx| {
             tabs.close(tab, cx);
@@ -819,7 +820,7 @@ impl Workspace {
                 ssh.tab_id = new_tab;
             }
         }
-        self.zoom.clear(src);
+        self.pane_ui.zoom.clear(src);
         self.resync_tab(src, cx);
         self.resync_tab(new_tab, cx);
         self.focus_pane(pane, window, cx);
@@ -831,12 +832,14 @@ impl Workspace {
     pub(crate) fn tab_drop_hints(&self, id: u64, cx: &App) -> (Option<Verdict>, bool) {
         let dragging = cx.has_active_drag();
         let join = self
-            .pane_dnd
+            .pane_ui
+            .dnd
             .tab_join
             .filter(|(t, _)| dragging && *t == id)
             .map(|(_, verdict)| verdict);
-        let end =
-            dragging && self.pane_dnd.over_block.is_none() && self.pane_dnd.strip_end == Some(id);
+        let end = dragging
+            && self.pane_ui.dnd.over_block.is_none()
+            && self.pane_ui.dnd.strip_end == Some(id);
         (join, end)
     }
 }

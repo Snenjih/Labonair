@@ -381,6 +381,7 @@ impl Render for Workspace {
         let trust_prompt = self.render_project_trust(window, cx);
         self.tick_menus(window, cx);
         let context_menu = self
+            .tab_strip
             .context_menu
             .mounted()
             .map(|(&(id, pos), closing)| (id, pos, closing))
@@ -389,6 +390,7 @@ impl Render for Workspace {
                     .into_any_element()
             });
         let new_tab_menu = self
+            .tab_strip
             .new_tab_menu
             .mounted()
             .map(|(&pos, closing)| (pos, closing))

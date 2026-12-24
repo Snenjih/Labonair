@@ -161,7 +161,7 @@ impl Workspace {
         };
         let (style, metrics) = self.pane_style(cx);
         let c = Palette::from_theme(self.theme.read(cx));
-        let area = self.pane_area.clone();
+        let area = self.pane_ui.area.clone();
         let probe = canvas(
             move |bounds, _window, _cx| {
                 area.set(Some(bounds));
@@ -172,15 +172,16 @@ impl Workspace {
         .size_full();
 
         let zoomed = self
+            .pane_ui
             .zoom
             .zoomed(tab_id)
             .filter(|z| layout.group.find_pane(*z));
-        let mut fresh = self.fresh_pane;
+        let mut fresh = self.pane_ui.fresh_pane;
         if zoomed.is_some() {
-            self.pane_motion.remove(&tab_id);
+            self.pane_ui.motion.remove(&tab_id);
         } else {
             let solved = tiling::solve(&layout.group, self.pane_container_px(), metrics.gap);
-            let step = self.pane_motion.entry(tab_id).or_default().step(
+            let step = self.pane_ui.motion.entry(tab_id).or_default().step(
                 crate::pane_motion::shape(&layout.group),
                 &solved.panes,
                 metrics.gap,
@@ -190,7 +191,7 @@ impl Workspace {
             if c.motion.level == MotionLevel::Full {
                 // The transition replaces the single-pane fade-in; clearing it
                 // keeps the flex tree from fading the pane in a second time.
-                self.fresh_pane = None;
+                self.pane_ui.fresh_pane = None;
                 fresh = None;
             }
             if let Some(placed) = step {
@@ -802,7 +803,7 @@ mod tests {
             );
         });
         fixture.wait(cx, "the pane zoom command", |workspace, _| {
-            workspace.zoom.zoomed(tab) == Some(pane)
+            workspace.pane_ui.zoom.zoomed(tab) == Some(pane)
         });
     }
 }

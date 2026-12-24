@@ -285,9 +285,9 @@ impl Workspace {
             });
         if let Some(pane) = focus {
             self.record_pane_icon_focus(tab_id, pane);
-            self.zoom.clear(tab_id);
+            self.pane_ui.zoom.clear(tab_id);
             if Some(pane) == added_pane {
-                self.fresh_pane = Some(pane);
+                self.pane_ui.fresh_pane = Some(pane);
             }
             if self.tabs.read(cx).active_id() == tab_id {
                 self.focus_pane(pane, window, cx);

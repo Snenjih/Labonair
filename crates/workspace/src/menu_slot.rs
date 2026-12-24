@@ -38,15 +38,15 @@ impl Workspace {
     /// Dismiss the tab context menu.
     pub(crate) fn close_tab_menu(&mut self, cx: &mut Context<Self>) {
         let motion = self.motion(cx);
-        self.context_menu.close(&motion);
+        self.tab_strip.context_menu.close(&motion);
         cx.notify();
     }
 
     /// Dismiss the "+" new-tab dropdown.
     pub(crate) fn close_new_tab_menu(&mut self, cx: &mut Context<Self>) {
         let motion = self.motion(cx);
-        self.new_tab_menu.close(&motion);
-        self.new_tab_submenu = None;
+        self.tab_strip.new_tab_menu.close(&motion);
+        self.tab_strip.new_tab_submenu = None;
         cx.notify();
     }
 
@@ -54,8 +54,8 @@ impl Workspace {
     pub(crate) fn any_menu_mounted(&self) -> bool {
         self.spaces_ui.picker.mounted().is_some()
             || self.spaces_ui.actions_menu.mounted().is_some()
-            || self.context_menu.mounted().is_some()
-            || self.new_tab_menu.mounted().is_some()
+            || self.tab_strip.context_menu.mounted().is_some()
+            || self.tab_strip.new_tab_menu.mounted().is_some()
     }
 
     /// Advance every menu's exit fade; call once at the top of `render`.
@@ -67,12 +67,12 @@ impl Workspace {
         let steps = [
             self.spaces_ui.picker.tick(&motion),
             self.spaces_ui.actions_menu.tick(&motion),
-            self.context_menu.tick(&motion),
-            self.new_tab_menu.tick(&motion),
+            self.tab_strip.context_menu.tick(&motion),
+            self.tab_strip.new_tab_menu.tick(&motion),
         ];
         let just_closed = steps.contains(&PresenceStep::JustClosed);
         if just_closed
-            && self.rename_tab.is_none()
+            && self.tab_strip.rename_tab.is_none()
             && self.spaces_ui.rename.is_none()
             && !self.any_menu_mounted()
         {
