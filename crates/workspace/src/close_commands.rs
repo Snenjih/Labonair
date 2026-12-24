@@ -841,7 +841,9 @@ mod tests {
             on_tab(&public),
         );
         cx.run_until_parked();
-        fixture.workspace.update(cx, |ws, _| ws.closing.drop_all());
+        fixture
+            .workspace
+            .update(cx, |ws, _| drop(ws.closing.pop_front()));
         cx.run_until_parked();
         let error = answer.borrow_mut().take().unwrap().unwrap_err();
         assert_eq!(error.code, CommandErrorCode::Cancelled);

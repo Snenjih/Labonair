@@ -103,11 +103,6 @@ impl Closing {
         }
     }
 
-    #[cfg(test)]
-    pub(crate) fn drop_all(&mut self) {
-        self.pending.clear();
-    }
-
     pub(crate) fn ask_quit(&mut self, kind: QuitKind) {
         self.quit = Some(kind);
     }

@@ -171,7 +171,7 @@ impl Workspace {
         })
     }
 
-    /// Recompute [`Workspace::corner`] for this frame.
+    /// Recompute [`WindowFrame::corner`] for this frame.
     pub(crate) fn update_corner(&mut self, window: &Window, cx: &gpui::App) {
         self.frame.corner = Self::no_titlebar(cx)
             .then(|| {
