@@ -103,32 +103,26 @@ impl TodoStore {
             .map_or(&[], |v| v.as_slice())
     }
 
-    /// Replace a session's list wholesale (the `todo_write` semantics). Returns
-    /// the validated list on success.
+    /// Replace a session's list wholesale (the `todo_write` semantics). The
+    /// in-memory list is updated even when persisting fails; the error then
+    /// reports that the list will not survive a restart.
     pub fn set_todos(&mut self, session_id: &str, todos: Vec<Todo>) -> Result<(), String> {
         validate_todos(&todos)?;
         self.file.by_session.insert(session_id.to_string(), todos);
-        self.write();
-        Ok(())
+        self.write()
     }
 
-    pub fn clear(&mut self, session_id: &str) {
-        if self.file.by_session.remove(session_id).is_some() {
-            self.write();
-        }
-    }
-
-    fn write(&self) {
+    fn write(&self) -> Result<(), String> {
         if !self.autosave {
-            return;
+            return Ok(());
         }
-        let Ok(json) = serde_json::to_string_pretty(&self.file) else {
-            return;
-        };
+        let json = serde_json::to_string_pretty(&self.file).map_err(|e| e.to_string())?;
         if let Some(dir) = self.path.parent() {
-            let _ = std::fs::create_dir_all(dir);
+            std::fs::create_dir_all(dir)
+                .map_err(|e| format!("todos not saved ({}): {e}", self.path.display()))?;
         }
-        let _ = labonair_util::fs::atomic_write(&self.path, json.as_ref(), None);
+        labonair_util::fs::atomic_write(&self.path, json.as_ref(), None)
+            .map_err(|e| format!("todos not saved ({}): {e}", self.path.display()))
     }
 }
 
@@ -192,5 +186,18 @@ mod tests {
             )
             .is_err());
         assert_eq!(s.get("s")[0].title, "keep");
+    }
+
+    #[test]
+    fn persistence_failure_reaches_the_caller() {
+        let blocker = std::env::temp_dir().join(format!("blk-{}", uuid::Uuid::new_v4()));
+        std::fs::write(&blocker, b"file").unwrap();
+        let mut s = TodoStore::load(blocker.join("todos.json"));
+        let err = s
+            .set_todos("s", vec![t("a", TodoStatus::Pending)])
+            .unwrap_err();
+        assert!(err.contains("todos not saved"), "{err}");
+        assert_eq!(s.get("s")[0].title, "a");
+        let _ = std::fs::remove_file(&blocker);
     }
 }
