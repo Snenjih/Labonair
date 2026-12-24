@@ -940,8 +940,7 @@ impl State {
         runtime: &SshRuntime,
         params: &SshConnectParams,
     ) -> Result<Arc<Session>, String> {
-        let cols = params.initial_cols.unwrap_or(DEFAULT_SSH_COLS);
-        let rows = params.initial_rows.unwrap_or(DEFAULT_SSH_ROWS);
+        let dims = ssh_grid(params)?;
         let id = match params.id {
             Some(id) if lock(&self.sessions).contains_key(&id) => {
                 return Err(format!("session {id} already exists"));
@@ -959,12 +958,7 @@ impl State {
             scrollback: scrollback_lines,
             ..Default::default()
         };
-        let emulator = TerminalEmulator::new_with(
-            colors,
-            TermDimensions::new(cols as usize, rows as usize),
-            event_tx,
-            config,
-        );
+        let emulator = TerminalEmulator::new_with(colors, dims, event_tx, config);
         let (cmd, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
         spawn_pty_task(
             Arc::clone(&runtime.services.pty),
@@ -1005,6 +999,18 @@ impl State {
     }
 }
 
+/// The grid of an SSH shell, bounded like every client-requested size.
+fn ssh_grid(params: &SshConnectParams) -> Result<TermDimensions, String> {
+    let dimension = |value: Option<u32>, default: u32| {
+        let value = value.unwrap_or(default);
+        u16::try_from(value)
+            .map_err(|_| format!("terminal size component {value} exceeds the grid limit"))
+    };
+    let cols = dimension(params.initial_cols, DEFAULT_SSH_COLS)?;
+    let rows = dimension(params.initial_rows, DEFAULT_SSH_ROWS)?;
+    crate::limits::grid_dims(cols, rows)
+}
+
 fn invalid(message: &str) -> WireError {
     WireError {
         code: Some("InvalidInput".into()),
@@ -1034,6 +1040,7 @@ async fn connect(
     if params.session_id.is_empty() || params.host_id.is_empty() {
         return Err(invalid("session_id and host_id are required"));
     }
+    ssh_grid(&params).map_err(|message| invalid(&message))?;
     (runtime.services.install_host)(&params.host).map_err(WireError::plain)?;
     // The app re-connecting a tab: the old connection (usually lost) goes.
     let previous = lock(&state.ssh_index).get(&params.session_id).copied();

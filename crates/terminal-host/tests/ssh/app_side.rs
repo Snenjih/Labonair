@@ -750,3 +750,26 @@ async fn without_a_host_only_new_work_tries_to_start_one() {
         .unwrap();
     assert_eq!(starts.lock().unwrap().as_slice(), [true, false]);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_oversized_or_overflowing_connect_grid_is_rejected_before_any_session_exists() {
+    use labonair_terminal_host::limits::{MAX_GRID_COLS, MAX_GRID_ROWS};
+    let fake = Fake::new();
+    let host = Harness::start(Some(fake.services())).await;
+    let (daemon, _bus) = proxy(&host).await;
+    let oversized = [
+        (u32::MAX, 24),
+        (80, u32::MAX),
+        (u32::from(MAX_GRID_COLS) + 1, 24),
+        (80, u32::from(MAX_GRID_ROWS) + 1),
+    ];
+    for (cols, rows) in oversized {
+        let mut req = request("tab-1", "prompt-host");
+        req.initial_cols = Some(cols);
+        req.initial_rows = Some(rows);
+        let result = daemon.connect(req, Arc::new(Collect::default())).await;
+        assert!(result.is_err(), "connect {cols}x{rows}: {result:?}");
+        assert!(!daemon.owns("tab-1"));
+    }
+    host.shutdown().await;
+}
