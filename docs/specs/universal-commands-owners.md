@@ -37,7 +37,7 @@ Alle übrigen Owner (Einstellungen, Themes, Git, Explorer, Hosts, Forwards, SFTP
 
 | Pfad | Fakt | Schicksal |
 |---|---|---|
-| `command-palette/src/settings_read.rs:98` | Palette liest Toggle-Status über `bool_toggle_state` | bleibt, liest Registry-Daten |
+| `command-palette/src/settings_read.rs` (`toggle_state`) | Palette liest den Toggle-Status vom Owner über die Registry | bleibt, liest Registry-Daten |
 | `theme/src/command_provider.rs`, `theme-ui/src/command_provider.rs:20-110` | `set-app-theme`, `set-icon-theme`, `set-color-mode`, `set-editor-theme`, `preview` | UC-20b/28, Vorschau bleibt (UC-31b) |
 | `shell/src/commands.rs` | `CommandDispatcher.commands` (Shell-`CommandFn`): `OpenComponentGallery` (debug), `ToggleFullScreen`, Pfad-Installer, Agent-Skill-Installer (die einzigen Handler, die schon `cx.spawn` nutzen); `OpenKeymapJson` | UC-21 |
 | `panel-scm/src/panel_scm.rs` | ~81 Handler, 16 direkte Methoden (`stage_paths :1663` … `delete_branch :2159`), `PendingConfirm::{DiscardAll, Clean, ForcePush}` (`:1043`, In-Panel-Confirm), `ScmEvent::{OpenProjectDiff, OpenGitGraph}` (`:1025`) | UC-22a bis 22c |
@@ -46,7 +46,7 @@ Alle übrigen Owner (Einstellungen, Themes, Git, Explorer, Hosts, Forwards, SFTP
 | `panel-explorer/src/panel_explorer.rs` | 28 Handler, `ExplorerEvent::OpenDestination :69`, Menü-Closures `ExpAct :77`, `reveal_active_file :975`, `paste_into :1418`, `copy_path :1881`, `confirm_delete_now :1778`, `confirm_dialog :2923` | UC-23 |
 | `hosts-ui/src/hosts*.rs`, `hosts/page.rs:2514` | 58 Handler, `HostManagerEvent` (`hosts.rs:59`), `HostPickerHandler`/`HostCommandHandler`/`HostOpenHandler` (`command_provider.rs:17-25`), `delete_host :1284`, `duplicate_host :1254`, `delete_group :1676`, `delete_credential :1870` | UC-24 |
 | `forwards/src/palette.rs:55-100`, `forwards-ui`, `workspace/src/port_forwards.rs`, `forward_attachments.rs`, `command_provider.rs:128-190` | `ForwardsUiEvent`, `ForwardEditorEvent`, `ForwardPromptEvent`, Palette-Kinds `open-editor`, `toggle`, `close`, `edit-route`, `open-ssh-via` | UC-25 |
-| `sftp-ui/src/view.rs:534` `SftpEvent`, `view/delete_confirm.rs:27`, `delete :1475` | | UC-26 |
+| `sftp-ui/src/view.rs` `SftpEvent`, `view/delete_confirm.rs`, `view/command_ops.rs` (`request_delete_confirmation`, `command_delete_now`) | | UC-26 |
 | `transfers-ui/src/view.rs` | `cancel :416`, `clear_completed :434`, `TransferUiEvent::Completed :106` (bleibt Event) | UC-26 |
 | `panel-snippets/src/panel_snippets.rs` | `save_form :655`, `delete_snippet :728`, `duplicate_snippet :743`, `delete_group :846`, `apply_run_event :623` (eigener Run-Pfad neben `snippets::Run`), kein Delete-Dialog | UC-27 |
 | `theme-ui/src/settings_views.rs:676` | Theme deinstallieren mit `confirm_dialog_floating` | UC-28 |
