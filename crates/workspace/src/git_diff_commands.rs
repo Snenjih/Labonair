@@ -13,33 +13,13 @@ use labonair_commands_core::{
     CommandIcon, CommandId, CommandRegistryError, ResultSchema, Scope,
 };
 use labonair_git::GitService;
+use labonair_panel_scm::project_diff::request::{self, default_base_branch, DiffRequestError};
 
 use crate::command_ids;
 use crate::pane_kind::PaneKind;
 use crate::{TabData, Workspace, WorkspaceEvent};
 
-/// The branch "Changes since…" compares against by default.
-fn default_base_branch(branches: &[labonair_git::Branch]) -> Option<String> {
-    let local = |name: &str| {
-        branches
-            .iter()
-            .any(|b| !b.is_remote && !b.is_current && b.name == name)
-    };
-    ["main", "master"]
-        .into_iter()
-        .find(|name| local(name))
-        .map(str::to_string)
-        .or_else(|| {
-            branches
-                .iter()
-                .find(|b| !b.is_remote && !b.is_current)
-                .map(|b| b.name.clone())
-        })
-}
-
-/// Build a working-tree style [`ProjectDiffRequest`](labonair_panel::ProjectDiffRequest)
-/// for `source`. A `target` (path under or relative to the repo) is guaranteed
-/// to be in the file list and becomes the initial selection.
+/// Map a panel-scm request failure onto the command error surface.
 pub(crate) async fn working_tree_diff_request(
     git: Arc<dyn GitService>,
     root: String,
@@ -47,92 +27,14 @@ pub(crate) async fn working_tree_diff_request(
     source: labonair_panel::DiffSource,
     target: Option<String>,
 ) -> Result<labonair_panel::ProjectDiffRequest, CommandError> {
-    if !git
-        .is_repo(root.clone(), session.clone())
+    request::working_tree_diff_request(git, root, session, source, target)
         .await
-        .map_err(CommandError::failed)?
-    {
-        return Err(CommandError::unavailable(
-            "the active workspace is not a Git repository",
-        ));
-    }
-    let repo_root = git
-        .repo_root(root, session.clone())
-        .await
-        .map_err(CommandError::failed)?;
-    let state = git
-        .workspace_state(repo_root.clone(), session.clone())
-        .await
-        .map_err(CommandError::failed)?;
-    let mut files = editor_git_files(&state);
-    match source {
-        labonair_panel::DiffSource::Staged => files.retain(|file| file.staged),
-        labonair_panel::DiffSource::Unstaged => files.retain(|file| !file.staged),
-        _ => {}
-    }
-    let selected = target.map(|target| {
-        let selected = crate::editor_git_bridge::relative_path(&repo_root, &target);
-        if !files.iter().any(|file| file.path == selected) {
-            files.push(labonair_panel::ProjectDiffFile {
-                path: selected.clone(),
-                staged: false,
-                untracked: false,
-                conflicted: false,
-            });
-        }
-        selected
-    });
-    Ok(labonair_panel::ProjectDiffRequest {
-        repo_root,
-        session_id: session,
-        source,
-        files,
-        selected,
-        mode: labonair_panel::ProjectDiffMode::Unified,
-    })
-}
-
-fn editor_git_files(
-    state: &labonair_git::WorkspaceGitState,
-) -> Vec<labonair_panel::ProjectDiffFile> {
-    let mut files = Vec::new();
-    files.extend(
-        state
-            .status
-            .staged
-            .iter()
-            .map(|file| labonair_panel::ProjectDiffFile {
-                path: file.path.clone(),
-                staged: true,
-                untracked: false,
-                conflicted: file.conflicted,
-            }),
-    );
-    files.extend(
-        state
-            .status
-            .unstaged
-            .iter()
-            .map(|file| labonair_panel::ProjectDiffFile {
-                path: file.path.clone(),
-                staged: false,
-                untracked: false,
-                conflicted: file.conflicted,
-            }),
-    );
-    files.extend(
-        state
-            .status
-            .untracked
-            .iter()
-            .map(|file| labonair_panel::ProjectDiffFile {
-                path: file.path.clone(),
-                staged: false,
-                untracked: true,
-                conflicted: false,
-            }),
-    );
-    files
+        .map_err(|error| match error {
+            DiffRequestError::NotARepo => {
+                CommandError::unavailable("the active workspace is not a Git repository")
+            }
+            DiffRequestError::Git(message) => CommandError::failed(message),
+        })
 }
 
 fn descriptor(id: CommandId, title: &str, section: &str) -> CommandDescriptor {

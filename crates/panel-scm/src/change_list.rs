@@ -6,7 +6,6 @@
 use crate::git_change_row::StageState;
 use crate::git_text::status_letter;
 use labonair_git::{FileStatus, GitStatus};
-use labonair_panel::ProjectDiffFile;
 
 /// Conflicted entries can be filed into both `staged` and `unstaged` by the
 /// porcelain parser; dedupe them into their own bucket so a conflicted file
@@ -252,28 +251,6 @@ pub(crate) fn flatten_git_tree(
     }
     if out.is_empty() {
         out.push(GitListEntry::EmptyState);
-    }
-    out
-}
-
-/// Every file path across all sections, in section order — the ordered change
-/// list handed to the Project Diff item.
-pub(crate) fn all_change_files(
-    sections: &[(Section, &'static str, &[FileStatus])],
-) -> Vec<ProjectDiffFile> {
-    let mut out = Vec::new();
-    for (section, _title, files) in sections {
-        let staged = matches!(section, Section::Staged);
-        let untracked = matches!(section, Section::Untracked);
-        let conflicted = matches!(section, Section::Conflicts);
-        for f in *files {
-            out.push(ProjectDiffFile {
-                path: f.path.clone(),
-                staged,
-                untracked,
-                conflicted,
-            });
-        }
     }
     out
 }

@@ -3,7 +3,7 @@
 
 //! Selection in the change list and the hand-off to the workspace Project Diff item.
 
-use crate::change_list::{all_change_files, bucketize, Section, Sections};
+use crate::project_diff::request::diff_files;
 use crate::{GitPanelView, Selected};
 use gpui::Context;
 use labonair_commands::CommandId;
@@ -12,17 +12,10 @@ use labonair_panel::{DiffSource, ProjectDiffFile};
 impl GitPanelView {
     /// The ordered change list for the current status, as Project-Diff files.
     fn change_files(&self) -> Vec<ProjectDiffFile> {
-        let Some(state) = &self.state else {
-            return Vec::new();
-        };
-        let b = bucketize(&state.status);
-        let sections: Sections<'_> = [
-            (Section::Conflicts, "Conflicts", &b.conflicted),
-            (Section::Staged, "Staged", &b.staged),
-            (Section::Unstaged, "Changes", &b.unstaged),
-            (Section::Untracked, "Untracked", &b.untracked),
-        ];
-        all_change_files(&sections)
+        self.state
+            .as_ref()
+            .map(|state| diff_files(&state.status))
+            .unwrap_or_default()
     }
 
     pub(crate) fn emit_project_diff(&mut self, selected: Option<String>, cx: &mut Context<Self>) {
