@@ -333,6 +333,7 @@ def confirm_dialogs():
 
 API_WIRE_FILES = (
     "crates/terminal-host/src/protocol.rs",
+    "crates/terminal-host/src/protocol/ssh.rs",
     "crates/terminal-core/src/resume_protocol.rs",
     "crates/layout/src/tree_intent.rs",
     "crates/workspace-storage/src/lib.rs",
@@ -374,26 +375,26 @@ def api_revision_lock():
 SIZE_LIMIT = 2000
 # Files already over the limit may not grow; lower an entry when its file shrinks.
 SIZE_BASELINE = {
-    "crates/panel-explorer/src/panel_explorer.rs": 3141,
-    "crates/editor/src/lsp_process.rs": 2401,
-    "crates/editor/src/editing.rs": 2899,
-    "crates/panel-snippets/src/panel_snippets.rs": 2632,
-    "crates/panel-scm/src/project_diff.rs": 2710,
-    "crates/settings-ui/src/schema.rs": 2313,
-    "crates/editor-ui/src/preview.rs": 2525,
-    "crates/git-transport/src/mod.rs": 2557,
-    "crates/editor-ui/src/editor.rs": 2623,
-    "crates/hosts-ui/src/hosts/page.rs": 2327,
-    "crates/terminal-host/src/server.rs": 2532,
-    "crates/scripting/src/lib.rs": 1886,
-    "crates/workspace/src/shared_workspace.rs": 2292,
-    "crates/editor/src/language_services.rs": 2222,
-    "crates/settings-ui/src/view.rs": 2100,
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
     "crates/editor/src/vim.rs": 2174,
-    "crates/settings-ui/src/panes/generic.rs": 2077,
+
     "crates/ssh-transport/src/forwards.rs": 2142,
-    "crates/panel-git-graph/src/panel_git_graph.rs": 2032,
-    "crates/terminal-host/src/protocol.rs": 1997,
+
+
 }
 
 
