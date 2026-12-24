@@ -299,7 +299,7 @@ def civil_dates():
         if rel(f).startswith("crates/util/"):
             continue
         for n, line in production_code(f.read_text(encoding="utf8")):
-            if "719_468" in line:
+            if re.search(r"719_?468", line):
                 yield f"{rel(f)}:{n}: {line.strip()[:100]}"
 
 @rule("R28", "shell quoting lives in `labonair_util::shell` only")
@@ -308,7 +308,7 @@ def shell_quoters():
         if rel(f).startswith("crates/util/"):
             continue
         for n, line in enumerate(f.read_text(encoding="utf8").splitlines(), 1):
-            if re.search(r"\bfn shell_quote\b", line):
+            if re.search(r"\bfn shell_quote\b|replace\(\s*'\\''|'\\\\''", line):
                 yield f"{rel(f)}:{n}: {line.strip()[:100]}"
 
 @rule("R29", "`crates/settings` holds values only: command registration belongs to the feature owners, so it never references `labonair-commands`")
@@ -485,8 +485,12 @@ def samples():
         "R18": code("fn format_bytes(n: u64) {}"),
         "R20": code("std::process::exit(1);", "process::abort();"),
         "R21": code('format!("{n}m ago")'),
-        "R27": code("let z = days + 719" + "_468;"),
-        "R28": code("pub fn shell_" + "quote(s: &str) -> String {"),
+        "R27": code("let z = days + 719" + "_468;", "let z = days + 719" + "468;"),
+        "R28": code(
+            "pub fn shell_" + "quote(s: &str) -> String {",
+            "let e = p.replace('\\'" + "', \"x\");",
+            "let e = format!(\"'{}'\", s.replace(\"'\", \"'" + "\\\\''\"));",
+        ),
         "R29": [
             ("crates/settings/src/a.rs", "use labonair_" + "commands::Commands;\n"),
             ("crates/settings/Cargo.toml", "labonair-" + 'commands-core = { path = "../commands-core" }\n'),

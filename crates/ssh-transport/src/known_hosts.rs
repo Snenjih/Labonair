@@ -53,7 +53,9 @@ pub(crate) fn check_known_host(
     Ok(KnownHostStatus::NotFound)
 }
 
-/// Replaces what `known_hosts` records for exactly this host and port.
+/// Replaces what `known_hosts` records for exactly this host and port. The
+/// old entry is dropped and the new one added in a single atomic rewrite, so
+/// a failure never leaves the host without its recorded key.
 pub(crate) fn replace_known_host(
     path: &std::path::Path,
     host_address: &str,
@@ -66,20 +68,23 @@ pub(crate) fn replace_known_host(
         format!("[{host_address}]:{port}")
     };
     let failed = |e: String| format!("cannot update known_hosts {}: {e}", path.display());
-    drop_known_host_entry(path, &name).map_err(|e| failed(e.to_string()))?;
-    russh::keys::known_hosts::learn_known_hosts_path(host_address, port, pubkey, path)
+    let content = match std::fs::read_to_string(path) {
+        Ok(content) => content,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(failed(e.to_string())),
+    };
+    let key = pubkey.to_openssh().map_err(|e| failed(e.to_string()))?;
+    let mut rewritten = without_host(&content, &name);
+    rewritten.push_str(&format!("{name} {key}\n"));
+    labonair_util::fs::atomic_write(path, rewritten.as_bytes(), None)
         .map_err(|e| failed(e.to_string()))
 }
 
-/// Removes `name` from every `known_hosts` line, dropping lines left without
-/// a host name. The rewrite is atomic, so a failure leaves the file intact.
-fn drop_known_host_entry(path: &std::path::Path, name: &str) -> std::io::Result<()> {
-    let content = match std::fs::read_to_string(path) {
-        Ok(content) => content,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(e) => return Err(e),
-    };
-    let kept: Vec<String> = content
+/// `content` with `name` removed from every line, dropping lines left without
+/// a host name. Every returned line ends in a newline; an empty result is
+/// empty.
+fn without_host(content: &str, name: &str) -> String {
+    content
         .lines()
         .filter_map(|line| {
             let trimmed = line.trim_start();
@@ -95,8 +100,8 @@ fn drop_known_host_entry(path: &std::path::Path, name: &str) -> std::io::Result<
             let others: Vec<&str> = hosts.split(',').filter(|h| *h != name).collect();
             (!others.is_empty()).then(|| format!("{} {rest}", others.join(",")))
         })
-        .collect();
-    labonair_util::fs::atomic_write(path, (kept.join("\n") + "\n").as_bytes(), None)
+        .map(|line| line + "\n")
+        .collect()
 }
 
 #[cfg(test)]
@@ -133,6 +138,38 @@ mod tests {
             check_known_host(&path, "other", 22, &rsa),
             Ok(KnownHostStatus::NotFound)
         );
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn replacing_swaps_the_key_in_one_rewrite_and_keeps_other_hosts() {
+        let ed = russh::keys::PublicKey::from_openssh(PUB).unwrap();
+        let rsa = russh::keys::PublicKey::from_openssh(RSA).unwrap();
+        let path = known_hosts_file(&format!("# note\nh,alias {PUB}\n[h]:2222 {PUB}\n"));
+        replace_known_host(&path, "h", 22, &rsa).unwrap();
+        assert_eq!(
+            check_known_host(&path, "h", 22, &rsa),
+            Ok(KnownHostStatus::Match)
+        );
+        assert_eq!(
+            check_known_host(&path, "alias", 22, &ed),
+            Ok(KnownHostStatus::Match)
+        );
+        assert_eq!(
+            check_known_host(&path, "h", 2222, &ed),
+            Ok(KnownHostStatus::Match)
+        );
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn replacing_the_only_entry_leaves_no_blank_line() {
+        let rsa = russh::keys::PublicKey::from_openssh(RSA).unwrap();
+        let path = known_hosts_file(&format!("h {PUB}\n"));
+        replace_known_host(&path, "h", 22, &rsa).unwrap();
+        let content = std::fs::read_to_string(&path).unwrap();
+        assert!(content.starts_with("h ssh-rsa ") && content.matches('\n').count() == 1);
+        assert_eq!(without_host(&format!("h {PUB}\n"), "h"), "");
         std::fs::remove_file(path).unwrap();
     }
 

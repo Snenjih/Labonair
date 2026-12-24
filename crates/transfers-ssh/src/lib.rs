@@ -53,10 +53,8 @@ async fn compute_local_md5_async(
 /// `None` when the remote has no usable `md5sum`; the transfer then relies on
 /// its size check alone.
 async fn compute_remote_md5(session: &RushSession, remote_path: &str) -> Option<String> {
-    let escaped = remote_path.replace('\'', "'\\''");
-    let out = exec_collect(session, format!("md5sum '{escaped}'"), None)
-        .await
-        .ok()?;
+    let command = format!("md5sum -- {}", labonair_util::shell::quote(remote_path));
+    let out = exec_collect(session, command, None).await.ok()?;
     if out.exit_code != 0 {
         return None;
     }
