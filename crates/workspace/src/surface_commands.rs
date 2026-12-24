@@ -557,9 +557,10 @@ mod tests {
         let (fixture, cx) = Fixture::new(cx);
         install(&fixture, cx, &[], &[]);
         cx.cx.update(|app| {
-            app.set_global(labonair_settings::SettingsStore::new(
+            crate::test_fixture::install_settings_store(
+                app,
                 fixture.dirs.config.join("settings.json"),
-            ));
+            );
         });
         let dir =
             std::env::temp_dir().join(format!("labonair-open-project-{}", std::process::id()));

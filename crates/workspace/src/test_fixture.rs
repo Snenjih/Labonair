@@ -41,6 +41,11 @@ fn failed<T: Send + 'static>() -> ssh::BoxFuture<'static, Result<T, LabonairErro
     Box::pin(async { Err(LabonairError::Internal("not available in tests".into())) })
 }
 
+/// Installs the user settings store the headless tests read.
+pub(crate) fn install_settings_store(cx: &mut gpui::App, user_file: PathBuf) {
+    cx.set_global(labonair_settings::SettingsStore::new(user_file));
+}
+
 pub(crate) struct Inert {
     forwards: tokio::sync::watch::Sender<u64>,
     /// What the forward engine reports; publish with [`Inert::set_forwards`].

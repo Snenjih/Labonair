@@ -128,7 +128,7 @@ fn trust_project(
 ) -> std::path::PathBuf {
     cx.update(|_, cx| {
         let user = fixture.dirs.config.join("settings.json");
-        cx.set_global(labonair_settings::SettingsStore::new(user));
+        crate::test_fixture::install_settings_store(cx, user);
     });
     let project = fixture.root.join("project");
     std::fs::create_dir_all(&project).unwrap();

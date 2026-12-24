@@ -912,9 +912,10 @@ mod tests {
         let (fixture, cx) = Fixture::new(cx);
         crate::command_test_support::install(&fixture, cx, &[], &[]);
         cx.cx.update(|app| {
-            app.set_global(labonair_settings::SettingsStore::new(
+            crate::test_fixture::install_settings_store(
+                app,
                 fixture.dirs.config.join("settings.json"),
-            ));
+            );
         });
         let root = std::env::temp_dir().join(format!("labonair-recent-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&root).expect("create recent project directory");

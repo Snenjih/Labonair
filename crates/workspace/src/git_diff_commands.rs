@@ -1170,9 +1170,10 @@ mod tests {
     ) {
         let root = fixture.root.to_string_lossy().into_owned();
         cx.update(|_, app| {
-            app.set_global(labonair_settings::SettingsStore::new(
+            crate::test_fixture::install_settings_store(
+                app,
                 fixture.dirs.config.join("settings.json"),
-            ));
+            );
         });
         fixture.services.set_git_workspace(root.clone(), state);
         fixture.workspace.update(cx, |workspace, cx| {

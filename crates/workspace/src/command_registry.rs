@@ -55,7 +55,9 @@ pub fn register_commands(
 
 #[cfg(test)]
 mod tests {
-    use labonair_commands_core::{Access, Scope};
+    use crate::view_toggle_commands;
+    use labonair_commands::Commands;
+    use labonair_commands_core::{Access, Actor, CommandId, CommandTarget, Scope};
 
     const TOGGLE_IDS: [&str; 27] = [
         "view::ToggleZenMode",
@@ -103,5 +105,63 @@ mod tests {
             assert_eq!(matching[0].access, Access::Change, "{id}");
             assert_eq!(matching[0].scope, Scope::App, "{id}");
         }
+    }
+
+    #[gpui::test]
+    fn every_public_toggle_command_flips_its_setting(cx: &mut gpui::TestAppContext) {
+        let directory = std::env::temp_dir().join(format!(
+            "labonair-workspace-toggles-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&directory).expect("create settings directory");
+        let path = directory.join(labonair_settings_json::config_file::CONFIG_FILE);
+        std::fs::write(&path, "{}\n").expect("create settings file");
+        let mut commands = Commands::default();
+        view_toggle_commands::register_commands(&mut commands).expect("register view toggles");
+        labonair_editor_ui::settings_commands::register_commands(&mut commands)
+            .expect("register editor toggles");
+        labonair_terminal::settings_commands::register_commands(&mut commands)
+            .expect("register terminal toggles");
+        cx.update(|cx| {
+            crate::test_fixture::install_settings_store(cx, path);
+            cx.set_global(commands);
+        });
+
+        for id in TOGGLE_IDS {
+            let id = CommandId::new(id);
+            let state = |cx: &mut gpui::TestAppContext| {
+                cx.update(|cx| {
+                    cx.global::<Commands>()
+                        .toggle_state(id, cx)
+                        .expect("toggle state is readable")
+                })
+            };
+            let before = state(cx);
+            let (sender, receiver) = std::sync::mpsc::channel();
+            cx.update(|cx| {
+                let task = labonair_commands::dispatch(
+                    cx,
+                    id,
+                    serde_json::Value::Null,
+                    Actor::User,
+                    CommandTarget::default(),
+                );
+                cx.spawn(async move |_| {
+                    let _ = sender.send(task.await);
+                })
+                .detach();
+            });
+            cx.run_until_parked();
+            assert_eq!(
+                receiver
+                    .try_recv()
+                    .expect("command answered")
+                    .expect("toggle command succeeds"),
+                serde_json::Value::Null,
+                "{id:?}"
+            );
+            assert_ne!(before, state(cx), "{id:?}");
+        }
+        std::fs::remove_dir_all(directory).expect("remove settings directory");
     }
 }
