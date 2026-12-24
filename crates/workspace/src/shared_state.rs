@@ -73,7 +73,8 @@ impl Phase {
                 true
             }
             Self::Starting { .. } => false,
-            Self::Ready | Self::Releasing { .. } => true,
+            Self::Ready => true,
+            Self::Releasing { .. } => false,
         }
     }
 

@@ -499,8 +499,10 @@ impl crate::Workspace {
         let restores = self.shared.pending_bootstrap.is_some()
             || self.shared.sync.pending_apply
             || self.shared.pending_join.is_some();
-        if restores && matches!(self.shared.restore_alive, RestoreAlive::NotFetched) {
-            self.prefetch_restore_sessions(cx);
+        if restores && !matches!(self.shared.restore_alive, RestoreAlive::Fetched { .. }) {
+            if matches!(self.shared.restore_alive, RestoreAlive::NotFetched) {
+                self.prefetch_restore_sessions(cx);
+            }
             return;
         }
         if let Some(state) = self.shared.pending_bootstrap.take() {

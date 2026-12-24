@@ -361,6 +361,24 @@ fn saving_again_retries_a_failed_upload(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_pending_restore_waits_while_the_live_session_fetch_is_running(cx: &mut TestAppContext) {
+    let (fixture, cx) = Fixture::new(cx);
+    fixture.workspace.update_in(cx, |ws, window, cx| {
+        ws.shared.sync.pending_apply = true;
+        ws.shared.restore_alive = crate::shared_state::RestoreAlive::Fetching;
+        ws.apply_pending_shared_state(window, cx);
+        assert!(
+            ws.shared.sync.pending_apply,
+            "the pass must wait for the fetch"
+        );
+        assert!(matches!(
+            ws.shared.restore_alive,
+            crate::shared_state::RestoreAlive::Fetching
+        ));
+    });
+}
+
+#[gpui::test]
 fn a_stalled_host_does_not_block_restoring_or_restarting(cx: &mut TestAppContext) {
     let (mut fixture, cx) = Fixture::new(cx);
     let tab = open_terminal(&fixture, cx);
