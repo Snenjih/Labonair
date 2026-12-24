@@ -364,7 +364,8 @@ impl Render for Workspace {
         self.update_corner(window, cx);
         let content = self.render_content(window, cx);
         let confirm = self
-            .close_prompt()
+            .closing
+            .prompt()
             .map(|target| self.render_confirm(target, cx).into_any_element());
         let quit_confirm = self
             .closing
@@ -496,7 +497,7 @@ impl Workspace {
         } else if self.pending_host_confirmation.is_some() && ks.key == "escape" {
             self.cancel_host_confirmation(window, cx);
             cx.stop_propagation();
-        } else if self.close_prompt().is_some() && ks.key == "escape" {
+        } else if self.closing.prompt().is_some() && ks.key == "escape" {
             self.cancel_pending_close(window, cx);
             cx.stop_propagation();
         }

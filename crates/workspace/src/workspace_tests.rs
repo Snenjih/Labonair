@@ -480,7 +480,7 @@ fn a_remote_edit_stays_unsaved_until_the_server_accepts_it(cx: &mut TestAppConte
             fixture.workspace.update_in(cx, |ws, window, cx| {
                 ws.request_close(slot, window, cx);
                 assert_eq!(
-                    ws.close_prompt(),
+                    ws.closing.prompt(),
                     Some(crate::close_commands::CloseTarget::Tab(slot))
                 );
                 ws.cancel_pending_close(window, cx);

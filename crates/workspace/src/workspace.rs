@@ -571,8 +571,6 @@ pub struct Workspace {
     pub(crate) tokio: TokioHandle,
     pub(crate) host_view: HostView,
     pub(crate) ssh_ui: crate::ssh_ui::SshUi,
-    /// Periodic session-snapshot writer — covers force-quit; the
-    /// window-close hook in `AppShell` covers the normal path.
     pub(crate) transfers: TransferHandle,
 
     /// Signature of the rejected project-settings keys already reported for

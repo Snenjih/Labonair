@@ -85,7 +85,7 @@ impl Workspace {
             dragging: cx.has_active_drag(),
             window_active: window.is_window_active(),
             overlay_open: popup_open
-                || self.close_prompt().is_some()
+                || self.closing.prompt().is_some()
                 || self.closing.quit_pending()
                 || self.ssh_ui.connect.read(cx).has_prompt()
                 || self.tab_strip.rename_tab.is_some()

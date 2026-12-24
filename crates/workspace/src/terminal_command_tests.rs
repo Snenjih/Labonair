@@ -148,7 +148,7 @@ fn terminal_kill_session_with_a_running_job_requires_confirmation_for_automation
     assert_eq!(
         fixture
             .workspace
-            .read_with(cx, |workspace, _| workspace.close_prompt()),
+            .read_with(cx, |workspace, _| workspace.closing.prompt()),
         None
     );
 
@@ -167,7 +167,7 @@ fn terminal_kill_session_with_a_running_job_requires_confirmation_for_automation
     assert_eq!(
         fixture
             .workspace
-            .read_with(cx, |workspace, _| workspace.close_prompt()),
+            .read_with(cx, |workspace, _| workspace.closing.prompt()),
         Some(CloseTarget::Tab(tab))
     );
     fixture.workspace.update_in(cx, |workspace, window, cx| {

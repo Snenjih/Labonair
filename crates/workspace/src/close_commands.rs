@@ -423,11 +423,6 @@ impl Workspace {
         }
     }
 
-    /// The open close dialog's target.
-    pub(crate) fn close_prompt(&self) -> Option<CloseTarget> {
-        self.closing.prompt()
-    }
-
     /// What closing `pane` removes: its tab when it is the last pane.
     pub(crate) fn close_target_of_pane(&self, pane: PaneId) -> Option<CloseTarget> {
         let tab = self.tab_of_pane(pane)?;
@@ -457,10 +452,6 @@ impl Workspace {
         }
     }
 
-    fn close_target_pending(&self, target: CloseTarget) -> bool {
-        self.closing.is_waiting(target)
-    }
-
     pub(crate) fn check_close_target_for_command(
         &self,
         target: CloseTarget,
@@ -471,7 +462,7 @@ impl Workspace {
                 "a Space removal is already waiting for an answer",
             ));
         }
-        if self.close_target_pending(target) {
+        if self.closing.is_waiting(target) {
             return Err(CommandError::unavailable(
                 "a close of this target is already waiting for an answer",
             ));
@@ -537,7 +528,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> DecisionReceiver {
         let (reply, receiver) = decision_channel();
-        if self.close_prompt() == Some(target) {
+        if self.closing.prompt() == Some(target) {
             self.confirm_close(target, window, cx);
             reply.send(Decision::Confirmed);
         } else if self.close_target_requires_confirmation(target, cx) {
@@ -582,7 +573,7 @@ impl Workspace {
     /// Close the queued targets that need no answer; stop at the first that
     /// does and show its dialog. An emptied queue finishes a Space close.
     pub(crate) fn advance_pending_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        while let Some(target) = self.close_prompt() {
+        while let Some(target) = self.closing.prompt() {
             let exists = self.close_target_exists(target, cx);
             if exists && self.close_target_requires_confirmation(target, cx) {
                 window.focus(&self.focus_handle);
@@ -605,7 +596,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.close_prompt() != Some(target) {
+        if self.closing.prompt() != Some(target) {
             return;
         }
         let Some(entry) = self.closing.pop_front() else {
@@ -696,7 +687,7 @@ mod tests {
     }
 
     fn prompt(fixture: &Fixture, cx: &mut gpui::VisualTestContext) -> Option<CloseTarget> {
-        fixture.workspace.read_with(cx, |ws, _| ws.close_prompt())
+        fixture.workspace.read_with(cx, |ws, _| ws.closing.prompt())
     }
 
     #[gpui::test]
@@ -1019,7 +1010,7 @@ mod tests {
         );
         fixture.workspace.read_with(cx, |ws, _| {
             assert!(ws.spaces_ui.pending_removal.is_some());
-            assert_eq!(ws.close_prompt(), None, "one dialog, not one per tab");
+            assert_eq!(ws.closing.prompt(), None, "one dialog, not one per tab");
         });
 
         fixture
