@@ -21,7 +21,8 @@ Accepted
 9. **Closing controller.** `closing::Closing` owns the closes waiting for the close dialog (`queue`, `prompt`, `resolve`, `cancel_all`), the open quit confirmation and the recently closed tabs offered for reopening. Behavior that closes panes and tabs stays in `close_commands` and `tab_commands`.
 10. **AgentAttention controller.** `agent_attention::AgentAttention` owns the keep-awake assertion and its cooldown deadline, the Dock badge, the pane each agent notification targets and the periodic agent sync task. The caller passes what it read from settings and panes (`sync_keep_awake(cooldown, agent_working)`).
 11. **StickyRoots.** `active_location::StickyRoots` remembers the last Explorer target and local cwd for focused panes that report neither; only `active_location` reads and writes it.
-12. **Behavior modules.** Behavior that coordinates several controllers and Workspace's panes and tabs stays in `impl Workspace` blocks, one module per responsibility, so no controller needs a handle on `Workspace`. Behavior modules own no state: for example the `editors` map is read by many modules by tab id, so it stays a `Workspace` field. Controllers (rules 5-8) and behavior modules are two distinct patterns. The modules:
+12. **ResumeQueue.** `host_sessions::ResumeQueue` holds the panes whose lost session resumes on the next render and whether a server reconnect was already requested; `next_step(server_down)` returns the typed `ResumeStep` the caller acts on.
+13. **Behavior modules.** Behavior that coordinates several controllers and Workspace's panes and tabs stays in `impl Workspace` blocks, one module per responsibility, so no controller needs a handle on `Workspace`. Behavior modules own no state: for example the `editors` map is read by many modules by tab id, so it stays a `Workspace` field. Controllers (rules 5-8) and behavior modules are two distinct patterns. The modules:
    - `sftp_remote`: SFTP events, remote-file opening and the editor tabs on remote-edit copies.
    - `ssh_attach`: SSH connection events, connecting a host, attaching and reconnecting SSH terminal panes.
    - `editor_views`: opening files and document links, building and watching `EditorView`s, editor Git review actions, unsaved markers.
@@ -32,7 +33,7 @@ Accepted
    - `terminal_sessions`: opening terminal tabs, spawning and adopting sessions, terminal views, respawning panes, snippets.
    - `shared_workspace`: reconciling the open tabs with the session server (capture, commit, apply pushes, Space transitions); `shared_workspace/plan` holds the pure planning (`plan_changes`, `reconcile`, `SentState`) and `shared_workspace/shared_workspace_move` the queued cross-Space moves.
    - `active_location`: the active pane's location, cwd and anchor, and the filesystem, Git and Explorer roots derived from them.
-13. `workspace.rs` stays under the repo-wide file size limit enforced by `scripts/lint-repo.py`; new behavior goes into the owning controller or behavior module.
+14. `workspace.rs` stays under the repo-wide file size limit enforced by `scripts/lint-repo.py`; new behavior goes into the owning controller or behavior module.
 
 ## Consequences
 

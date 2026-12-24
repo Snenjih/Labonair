@@ -311,18 +311,6 @@ impl Render for Workspace {
         // keep `labonair-settings`'s active project root in sync
         // with the explicit workspace identity (cheap no-op unless it
         // changed — see the method doc).
-        // Drain host-manager connect requests here — `connect_host` needs a
-        // `&mut Window` and `cx.subscribe` does not provide one.
-        if !self.pending_connect.is_empty() {
-            for host_id in std::mem::take(&mut self.pending_connect) {
-                let _ = self.connect_host(host_id, window, cx);
-            }
-        }
-        if !self.pending_sftp.is_empty() {
-            for host_id in std::mem::take(&mut self.pending_sftp) {
-                self.open_sftp_tab(host_id, window, cx);
-            }
-        }
         if !self.pending_open.is_empty() {
             for open in std::mem::take(&mut self.pending_open) {
                 match open {

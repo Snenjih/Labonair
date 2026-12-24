@@ -563,8 +563,6 @@ pub struct Workspace {
     /// This frame's window-controls inset; `None` while the titlebar is shown.
     pub(crate) corner: Option<crate::window_corner::CornerInset>,
     pub(crate) remote_edits: Entity<RemoteEdits>,
-    /// SFTP tabs queued by the host manager, drained in `render`.
-    pub(crate) pending_sftp: Vec<String>,
     /// File-open requests queued by SFTP views, drained in `render`.
     pub(crate) pending_open: Vec<PendingOpen>,
     /// A terminal host command waiting for the user's confirmation.
@@ -592,10 +590,7 @@ pub struct Workspace {
     /// most once per metadata refresh rather than twice per statusbar pass.
     pub(crate) preview_url_cache: Option<Option<String>>,
     pub(crate) _meta_sync: Task<()>,
-    /// Panes whose lost session is resumed on the next render (needs a window).
-    pub(crate) pending_resume: Vec<PaneId>,
-    /// A server reconnect was requested for the pending resumes.
-    pub(crate) resume_waits_for_server: bool,
+    pub(crate) resume: crate::host_sessions::ResumeQueue,
 
     pub(crate) ssh: Arc<dyn SshConnectionService>,
     pub(crate) ssh_remote: Arc<dyn SshRemoteCommandService>,
@@ -619,9 +614,6 @@ pub struct Workspace {
     pub(crate) git_graph_service: Arc<dyn GitGraphService>,
     pub(crate) tokio: TokioHandle,
     pub(crate) host_view: HostView,
-    /// Host ids queued by the host manager for connection, drained in `render`
-    /// (where a `&mut Window` is available).
-    pub(crate) pending_connect: Vec<String>,
     pub(crate) prompt_shown: bool,
     /// Injected SSH connection-event source → UI bridge. The source
     /// owns transport translation; Workspace receives typed events only.
@@ -1399,20 +1391,6 @@ impl Workspace {
         self.host_view.recent_picker_rows(n, cx)
     }
 
-    /// Open (or re-focus) an SFTP browser tab for `host_id`.
-    pub(crate) fn open_sftp_tab(
-        &mut self,
-        host_id: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if let Err(error) = self.open_sftp_target(host_id, window, cx) {
-            labonair_notifications::notify_err::<()>("Workspace", Err(error.to_string()), cx);
-        }
-    }
-
-    /// Queue a Hosts request emitted by the management window, which has no
-    /// access to the workspace window handle.
     /// Open (or reuse) an SSH terminal tab for `host_id` (`+` dropdown / menu).
     #[cfg(test)]
     pub(crate) fn open_ssh_tab(

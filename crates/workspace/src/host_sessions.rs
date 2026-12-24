@@ -22,6 +22,42 @@ use crate::session_lifecycle::{
 use crate::tabs::Tab;
 use crate::{terminal_settings, AdoptedSession, PaneEntry, Workspace};
 
+/// What the next render does for panes whose lost session waits for a resume.
+pub(crate) enum ResumeStep {
+    Idle,
+    /// Ask for one server reconnect; the pending panes stay queued.
+    Reconnect,
+    Resume(Vec<PaneId>),
+}
+
+/// Panes whose lost session is resumed on the next render (needs a window).
+#[derive(Default)]
+pub(crate) struct ResumeQueue {
+    panes: Vec<PaneId>,
+    reconnect_requested: bool,
+}
+
+impl ResumeQueue {
+    pub(crate) fn queue(&mut self, pane: PaneId) {
+        self.panes.push(pane);
+    }
+
+    pub(crate) fn next_step(&mut self, server_down: bool) -> ResumeStep {
+        if self.panes.is_empty() {
+            return ResumeStep::Idle;
+        }
+        if server_down {
+            return if std::mem::replace(&mut self.reconnect_requested, true) {
+                ResumeStep::Idle
+            } else {
+                ResumeStep::Reconnect
+            };
+        }
+        self.reconnect_requested = false;
+        ResumeStep::Resume(std::mem::take(&mut self.panes))
+    }
+}
+
 pub(crate) enum PendingHostConfirmation {
     RestartBackgroundHost(oneshot::Sender<CommandResult>),
     QuitAndStopAllSessions(DecisionSender),
@@ -779,7 +815,7 @@ impl Workspace {
         // created without it. The pane resumes once the server is up.
         if self.session_server_down(cx) {
             self.retry_session_server(cx);
-            self.pending_resume.push(pane);
+            self.resume.queue(pane);
             cx.notify();
             return;
         }
@@ -833,7 +869,7 @@ impl Workspace {
         for (id, record) in self.panes.records_mut() {
             let lost = lost.contains(&id);
             if lost && !record.auto_resumed {
-                self.pending_resume.push(id);
+                self.resume.queue(id);
             }
             record.auto_resumed = lost;
         }
@@ -841,21 +877,16 @@ impl Workspace {
 
     /// Resume the queued panes in a new shell with their scrollback.
     pub(crate) fn resume_lost_sessions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.pending_resume.is_empty() {
-            return;
-        }
-        if self.session_server_down(cx) {
-            // Reconnect once; the render after the connection change retries.
-            if !self.resume_waits_for_server {
-                self.resume_waits_for_server = true;
-                self.retry_session_server(cx);
-            }
-            return;
-        }
-        self.resume_waits_for_server = false;
-        for pane in std::mem::take(&mut self.pending_resume) {
-            if let Some(tab) = self.tab_of_pane(pane) {
-                self.respawn_terminal_pane(tab, pane, window, cx);
+        match self.resume.next_step(self.session_server_down(cx)) {
+            ResumeStep::Idle => {}
+            // The render after the connection change retries.
+            ResumeStep::Reconnect => self.retry_session_server(cx),
+            ResumeStep::Resume(panes) => {
+                for pane in panes {
+                    if let Some(tab) = self.tab_of_pane(pane) {
+                        self.respawn_terminal_pane(tab, pane, window, cx);
+                    }
+                }
             }
         }
     }
