@@ -4,6 +4,7 @@
 //! Rendering of one change-list entry inside the virtualised list.
 
 use crate::change_list::{GitListEntry, Section};
+use crate::chrome::WidthClass;
 use crate::git_change_row::{git_change_row, StageState};
 use crate::git_text::{dir_prefix, short_path};
 use crate::{GitPanelView, Selected};
@@ -34,6 +35,7 @@ pub(crate) fn git_list_element(
     c: Palette,
     modified: gpui::Hsla,
     row_h: Pixels,
+    width: WidthClass,
     view: &Entity<GitPanelView>,
     cx: &App,
 ) -> gpui::AnyElement {
@@ -202,7 +204,6 @@ pub(crate) fn git_list_element(
             )
             .depth(*depth)
             .selected(*selected)
-            .secondary(SharedString::from(dir_prefix(path)))
             .tooltip(SharedString::from(path.clone()))
             .on_toggle_stage(move |want_staged: &bool, _w, cx| {
                 let want_staged = *want_staged;
@@ -227,6 +228,9 @@ pub(crate) fn git_list_element(
                 let it = view.read(cx).theme.read(cx).icon_theme();
                 (file_icon_path(it, &short_path(path)), it.color_icons)
             };
+            if !width.is_narrow() {
+                row = row.secondary(SharedString::from(dir_prefix(path)));
+            }
             row = row
                 .icon_path(Some(file_icon))
                 .color_icon(color_icons)
