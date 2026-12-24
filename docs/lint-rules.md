@@ -44,7 +44,7 @@ Each rule exists because the problem happened once. When a fix introduces a new 
 | R25 | Text properties in a `.focus(..)` or `.active(..)` style: GPUI replaces the element's whole text style at layout, so a focused or pressed label jumps to the default size |
 | R26 | Release bundle not gated by `scripts/check.sh` in job `build`, or the updater key readable outside the `release` job (supply chain) |
 | R27 | Days-to-civil date conversion copied outside `labonair_util::time`, with formats drifting apart |
-| R28 | Shell quoting reimplemented outside `labonair_util::shell` (a `shell_quote` fn or the `'\''` escape), with always-quote and quote-when-needed variants drifting apart |
+| R28 | Shell quoting reimplemented outside `labonair_util::shell` (a `shell_quote` fn or the `"'\\''"` escape literal; a plain `replace('\'', …)` for other formats is allowed), with always-quote and quote-when-needed variants drifting apart |
 | R29 | `crates/settings` referencing `labonair-commands`, which would make the value service register commands for features it does not own |
 | R30 | Feature logic accumulating in `crates/app/src` (composition root; total line cap that only shrinks) |
 | R31 | Crates reading `labonair_settings::` directly more and more (per-crate reference baseline that only shrinks; crates outside the baseline have none) |

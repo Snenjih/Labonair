@@ -308,7 +308,7 @@ def shell_quoters():
         if rel(f).startswith("crates/util/"):
             continue
         for n, line in enumerate(f.read_text(encoding="utf8").splitlines(), 1):
-            if re.search(r"\bfn shell_quote\b|replace\(\s*'\\''|'\\\\''", line):
+            if re.search(r"\bfn shell_quote\b|'\\\\''", line):
                 yield f"{rel(f)}:{n}: {line.strip()[:100]}"
 
 @rule("R29", "`crates/settings` holds values only: command registration belongs to the feature owners, so it never references `labonair-commands`")
@@ -488,7 +488,7 @@ def samples():
         "R27": code("let z = days + 719" + "_468;", "let z = days + 719" + "468;"),
         "R28": code(
             "pub fn shell_" + "quote(s: &str) -> String {",
-            "let e = p.replace('\\'" + "', \"x\");",
+            "let e = format!(\"'{}'\", s.replace('\\'', \"'" + "\\\\''\"));",
             "let e = format!(\"'{}'\", s.replace(\"'\", \"'" + "\\\\''\"));",
         ),
         "R29": [
