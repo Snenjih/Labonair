@@ -14,10 +14,11 @@ use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    div, px, App, AppContext as _, ClickEvent, Context, DismissEvent, Entity, EventEmitter,
-    FocusHandle, Focusable, FontWeight, HighlightStyle, InteractiveElement, IntoElement,
-    KeyDownEvent, MouseButton, MouseDownEvent, ParentElement, Render, ScrollHandle, SharedString,
-    StatefulInteractiveElement, Styled, StyledText, Subscription, Window,
+    div, list, px, AnyElement, App, AppContext as _, ClickEvent, Context, DismissEvent, Entity,
+    EventEmitter, FocusHandle, Focusable, FontWeight, HighlightStyle, InteractiveElement,
+    IntoElement, KeyDownEvent, ListAlignment, ListState, MouseButton, MouseDownEvent,
+    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, StyledText,
+    Subscription, Window,
 };
 
 use labonair_command_palette_core::CommandSubmenu;
@@ -111,9 +112,43 @@ pub struct CommandPalette<W, Th> {
     /// Revert action of the page whose row preview is currently applied.
     preview_reset: Option<PreviewRequest>,
     last_preview: Option<PreviewRequest>,
-    list_scroll: ScrollHandle,
+    list_state: ListState,
+    list_layout: ListLayout,
     scroll_to_selected: bool,
     focus: FocusHandle,
+}
+
+/// One virtualized list entry: section headers and separators are entries
+/// next to the result rows (by index into `PageRows::rows`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ListEntry {
+    Separator,
+    Header(SharedString),
+    Row(usize),
+}
+
+/// The flattened entries for one `PageRows`, rebuilt only when the rows or the
+/// grouping preference change.
+#[derive(Default)]
+struct ListLayout {
+    source: Option<(Rc<PageRows>, bool)>,
+    entries: Vec<ListEntry>,
+}
+
+fn build_entries(sections: &[&SharedString], grouped: bool) -> Vec<ListEntry> {
+    let mut entries = Vec::with_capacity(sections.len() + 8);
+    let mut last_section: Option<&SharedString> = None;
+    for (i, section) in sections.iter().enumerate() {
+        if grouped && last_section != Some(*section) {
+            if i > 0 {
+                entries.push(ListEntry::Separator);
+            }
+            entries.push(ListEntry::Header((*section).clone()));
+            last_section = Some(*section);
+        }
+        entries.push(ListEntry::Row(i));
+    }
+    entries
 }
 
 impl<W: 'static, Th: 'static> EventEmitter<PaletteEvent> for CommandPalette<W, Th> {}
@@ -168,7 +203,8 @@ where
             rows_cache: RefCell::new(None),
             preview_reset: None,
             last_preview: None,
-            list_scroll: ScrollHandle::new(),
+            list_state: ListState::new(0, ListAlignment::Top, px(240.0)),
+            list_layout: ListLayout::default(),
             scroll_to_selected: false,
             focus: cx.focus_handle(),
         }
@@ -692,10 +728,7 @@ where
         let rows = &page_rows.rows;
         let selected = self.selected.min(rows.len().saturating_sub(1));
 
-        let (list, selected_child) = self.render_list(rows, &page_rows.empty, selected, k, c, cx);
-        if std::mem::take(&mut self.scroll_to_selected) {
-            self.list_scroll.scroll_to_item(selected_child);
-        }
+        let list = self.render_list(&page_rows, selected, k, c, cx);
         let header = self.render_header(k, c, cx);
         let footer = self.render_footer(rows.get(selected), k, c);
 
@@ -747,61 +780,86 @@ where
     W: PaletteWorkspace + 'static,
     Th: UiTheme + 'static,
 {
-    /// The scrolling result list. Also returns the child index of the
-    /// selected row (headers and separators are children too) so the caller
-    /// can scroll it into view.
+    /// The virtualized result list: only the visible entries are built.
     fn render_list(
-        &self,
-        rows: &[PaletteRow],
-        empty: &SharedString,
+        &mut self,
+        page_rows: &Rc<PageRows>,
         selected: usize,
         k: f32,
         c: Palette,
         cx: &mut Context<Self>,
-    ) -> (gpui::Stateful<gpui::Div>, usize) {
-        let mut list = div()
-            .id("palette-list")
-            .flex()
-            .flex_col()
+    ) -> AnyElement {
+        let body = if page_rows.rows.is_empty() {
+            empty_state(page_rows.empty.clone(), c)
+                .py(c.space(24.0 * k))
+                .text_size(c.text(12.0 * k))
+                .into_any_element()
+        } else {
+            let grouped = prefs::group_sections(cx);
+            let stale = match &self.list_layout.source {
+                Some((source, was_grouped)) => {
+                    !Rc::ptr_eq(source, page_rows) || *was_grouped != grouped
+                }
+                None => true,
+            };
+            if stale {
+                let sections: Vec<&SharedString> =
+                    page_rows.rows.iter().map(|row| &row.section).collect();
+                self.list_layout.entries = build_entries(&sections, grouped);
+                self.list_layout.source = Some((page_rows.clone(), grouped));
+                self.list_state.reset(self.list_layout.entries.len());
+            }
+            if std::mem::take(&mut self.scroll_to_selected) {
+                if let Some(index) = self
+                    .list_layout
+                    .entries
+                    .iter()
+                    .position(|entry| *entry == ListEntry::Row(selected))
+                {
+                    self.list_state.scroll_to_reveal_item(index);
+                }
+            }
+            let view = cx.entity();
+            let page_rows = page_rows.clone();
+            list(self.list_state.clone(), move |index, _window, app| {
+                view.update(app, |this, cx| {
+                    this.render_entry(index, &page_rows.rows, selected, k, c, cx)
+                })
+            })
+            .size_full()
+            .into_any_element()
+        };
+        div()
             .size_full()
             .p(c.space(8.0 * k))
-            .overflow_y_scroll()
-            .track_scroll(&self.list_scroll);
-        if rows.is_empty() {
-            list = list.child(
-                empty_state(empty.clone(), c)
-                    .py(c.space(24.0 * k))
-                    .text_size(c.text(12.0 * k)),
-            );
-        }
-        let grouped = prefs::group_sections(cx);
-        let mut last_section: Option<&SharedString> = None;
-        let mut child_index = 0usize;
-        let mut selected_child = 0usize;
-        for (i, row) in rows.iter().enumerate() {
-            if grouped && last_section != Some(&row.section) {
-                // A hairline between sections (not before the first one).
-                if i > 0 {
-                    list = list.child(list_separator(c.border.opacity(0.5)).flex_none());
-                    child_index += 1;
-                }
-                list = list.child(
-                    list_header(row.section.to_uppercase(), c.muted.opacity(0.85))
-                        .flex_none()
-                        .px(c.space(12.0 * k))
-                        .text_size(c.text(10.0 * k))
-                        .font_weight(FontWeight::MEDIUM),
-                );
-                child_index += 1;
-                last_section = Some(&row.section);
+            .child(body)
+            .into_any_element()
+    }
+
+    fn render_entry(
+        &self,
+        index: usize,
+        rows: &[PaletteRow],
+        selected: usize,
+        k: f32,
+        c: Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let content = match self.list_layout.entries.get(index) {
+            None => return div().into_any_element(),
+            Some(ListEntry::Separator) => list_separator(c.border.opacity(0.5)).into_any_element(),
+            Some(ListEntry::Header(section)) => {
+                list_header(section.to_uppercase(), c.muted.opacity(0.85))
+                    .px(c.space(12.0 * k))
+                    .text_size(c.text(10.0 * k))
+                    .font_weight(FontWeight::MEDIUM)
+                    .into_any_element()
             }
-            if i == selected {
-                selected_child = child_index;
-            }
-            list = list.child(self.render_row(i, row, i == selected, k, c, cx));
-            child_index += 1;
-        }
-        (list, selected_child)
+            Some(ListEntry::Row(i)) => self
+                .render_row(*i, &rows[*i], *i == selected, k, c, cx)
+                .into_any_element(),
+        };
+        div().w_full().child(content).into_any_element()
     }
 
     fn render_row(
@@ -1436,6 +1494,27 @@ mod tests {
         let second = cx.debug_bounds("palette-row-1").expect("row 1 rendered");
         assert!(first.size.height >= px(46.0), "row height {:?}", first.size);
         assert!(second.origin.y - first.origin.y >= px(46.0));
+    }
+
+    #[test]
+    fn entries_add_headers_and_separators_between_sections() {
+        let (a, b): (SharedString, SharedString) = ("A".into(), "B".into());
+        let rows = [&a, &a, &b];
+        assert_eq!(
+            build_entries(&rows, true),
+            vec![
+                ListEntry::Header("A".into()),
+                ListEntry::Row(0),
+                ListEntry::Row(1),
+                ListEntry::Separator,
+                ListEntry::Header("B".into()),
+                ListEntry::Row(2),
+            ]
+        );
+        assert_eq!(
+            build_entries(&rows, false),
+            vec![ListEntry::Row(0), ListEntry::Row(1), ListEntry::Row(2)]
+        );
     }
 
     #[gpui::test]
