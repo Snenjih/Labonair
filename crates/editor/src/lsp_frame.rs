@@ -1,6 +1,11 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Snenjih
+
 //! Content-Length framing for LSP stdio transports.
 
 const DEFAULT_MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
+/// Longest header block accepted before its separator; independent of the body limit.
+const MAX_HEADER_BYTES: usize = 16 * 1024;
 
 /// Errors produced while recovering Content-Length framed messages.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -40,8 +45,7 @@ impl ContentLengthFramer {
         self.buffer.extend_from_slice(&bytes[skipped..]);
         let mut frames = Vec::new();
         loop {
-            if find_header_separator(&self.buffer).is_none()
-                && self.buffer.len() > self.max_body_size.min(DEFAULT_MAX_FRAME_BYTES)
+            if find_header_separator(&self.buffer).is_none() && self.buffer.len() > MAX_HEADER_BYTES
             {
                 self.buffer.clear();
                 frames.push(Err(FrameError::HeaderTooLarge));
@@ -95,12 +99,10 @@ impl ContentLengthFramer {
 
     /// Reports an incomplete header or body when the transport reaches EOF.
     pub fn finish(&mut self) -> Option<FrameError> {
-        if self.buffer.is_empty() {
-            None
-        } else {
-            self.buffer.clear();
-            Some(FrameError::TruncatedInput)
-        }
+        let truncated = !self.buffer.is_empty() || self.skip_remaining > 0;
+        self.buffer.clear();
+        self.skip_remaining = 0;
+        truncated.then_some(FrameError::TruncatedInput)
     }
 }
 
@@ -118,5 +120,40 @@ fn find_header_separator(bytes: &[u8]) -> Option<(usize, usize)> {
         (Some(a), _) => Some((a, 4)),
         (_, Some(b)) => Some((b, 2)),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_header_split_across_pushes_survives_a_small_body_limit() {
+        let mut framer = ContentLengthFramer::new(4);
+        assert!(framer.push(b"Content-Length").is_empty());
+        assert_eq!(framer.push(b": 2\r\n\r\n{}"), vec![Ok(b"{}".to_vec())]);
+    }
+
+    #[test]
+    fn an_oversized_header_block_is_rejected() {
+        let mut framer = ContentLengthFramer::default();
+        let frames = framer.push(&vec![b'a'; MAX_HEADER_BYTES + 1]);
+        assert_eq!(frames, vec![Err(FrameError::HeaderTooLarge)]);
+    }
+
+    #[test]
+    fn eof_while_skipping_an_oversized_body_is_truncated_input() {
+        let mut framer = ContentLengthFramer::new(4);
+        let frames = framer.push(b"Content-Length: 10\r\n\r\nabc");
+        assert_eq!(frames, vec![Err(FrameError::BodyTooLarge(10))]);
+        assert_eq!(framer.finish(), Some(FrameError::TruncatedInput));
+        assert_eq!(framer.finish(), None);
+    }
+
+    #[test]
+    fn eof_between_frames_is_clean() {
+        let mut framer = ContentLengthFramer::default();
+        assert_eq!(framer.push(b"Content-Length: 2\r\n\r\n{}").len(), 1);
+        assert_eq!(framer.finish(), None);
     }
 }
