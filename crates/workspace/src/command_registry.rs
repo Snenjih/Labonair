@@ -88,7 +88,7 @@ mod tests {
     ];
 
     #[test]
-    fn the_public_toggle_command_ids_stay_registered_as_toggles() {
+    fn the_public_toggle_command_ids_stay_described_once_as_app_changes() {
         let descriptors = super::command_descriptors()
             .into_iter()
             .chain(labonair_editor_ui::settings_commands::command_descriptors())
