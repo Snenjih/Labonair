@@ -271,7 +271,11 @@ pub(super) fn symbol_at_position(
     snapshot: &labonair_editor::BufferSnapshot,
     position: Position,
 ) -> Option<String> {
-    labonair_editor::word_at_cursor(&snapshot.line(position.line), position.column)
+    let line = snapshot.line(position.line);
+    if position.column > line.chars().count() {
+        return None;
+    }
+    labonair_editor::word_at_cursor(&line, position.column)
 }
 
 pub(super) fn find_scrollbar_marker_offsets(
@@ -1413,6 +1417,7 @@ mod tests {
             Some("λfoo")
         );
         assert_eq!(symbol_at_position(&snapshot, Position::new(1, 0)), None);
+        assert_eq!(symbol_at_position(&snapshot, Position::new(0, 9)), None);
     }
 
     #[test]
