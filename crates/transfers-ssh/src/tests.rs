@@ -31,6 +31,16 @@ impl Harness {
         src: String,
         dest: String,
     ) -> Result<(), String> {
+        self.run_job(remote, direction, src, dest).await.0
+    }
+
+    async fn run_job(
+        &self,
+        remote: &DirRemote,
+        direction: TransferDirection,
+        src: String,
+        dest: String,
+    ) -> (Result<(), String>, TransferJob) {
         let mut job = TransferJob {
             id: "job".into(),
             session_id: "session".into(),
@@ -50,7 +60,8 @@ impl Harness {
             cancel: &self.cancel,
             settings: &self.settings,
         };
-        run_job(&mut job, remote, None, ctx).await
+        let result = run_job(&mut job, remote, None, ctx).await;
+        (result, job)
     }
 }
 
@@ -233,4 +244,29 @@ async fn hostile_name_in_a_remote_directory_aborts() {
         .unwrap_err();
     assert!(error.contains("unsafe file name"), "{error}");
     assert_eq!(dir.names(), ["src"]);
+}
+
+#[tokio::test]
+async fn folder_upload_progress_never_exceeds_the_scanned_total() {
+    let root = Scratch::new();
+    std::fs::create_dir(root.path("src")).unwrap();
+    std::fs::create_dir(root.path("dest")).unwrap();
+    let target = root.file("outside", &big());
+    std::os::unix::fs::symlink(&target, root.path("src/link")).unwrap();
+    root.file("src/plain", &big());
+    let (result, job) = Harness::new("overwrite")
+        .run_job(
+            &DirRemote::default(),
+            TransferDirection::Upload,
+            root.path("src"),
+            root.path("dest"),
+        )
+        .await;
+    result.unwrap();
+    assert!(
+        job.bytes_transferred <= job.bytes_total,
+        "{} > {}",
+        job.bytes_transferred,
+        job.bytes_total
+    );
 }

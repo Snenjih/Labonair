@@ -509,6 +509,17 @@ async fn walk_local_tree(root: &std::path::Path) -> Result<Vec<TreeEntry>, Strin
                 format!("{rel_prefix}/{name}")
             };
             let file_type = entry.file_type().await.map_err(|e| e.to_string())?;
+            // The upload opens the link target, so the size and kind that
+            // count are the target's. Links to directories and dangling links
+            // are not followed: a directory link can form a cycle.
+            let followed = if file_type.is_symlink() {
+                match tokio::fs::metadata(entry.path()).await {
+                    Ok(meta) if !meta.is_dir() => Some(meta),
+                    _ => continue,
+                }
+            } else {
+                None
+            };
             if file_type.is_dir() {
                 out.push(TreeEntry {
                     rel_path: rel.clone(),
@@ -517,7 +528,10 @@ async fn walk_local_tree(root: &std::path::Path) -> Result<Vec<TreeEntry>, Strin
                 });
                 stack.push((rel, entry.path()));
             } else {
-                let meta = entry.metadata().await.map_err(|e| e.to_string())?;
+                let meta = match followed {
+                    Some(meta) => meta,
+                    None => entry.metadata().await.map_err(|e| e.to_string())?,
+                };
                 out.push(TreeEntry {
                     rel_path: rel,
                     is_dir: false,
@@ -984,6 +998,7 @@ impl Folder {
     async fn record(
         &mut self,
         result: Result<(), String>,
+        bytes_before: u64,
         job: &mut TransferJob,
         rel_path: &str,
         ctx: Ctx<'_>,
@@ -992,6 +1007,9 @@ impl Folder {
             self.file_count += 1;
             return Ok(());
         };
+        self.progress.written_total = bytes_before;
+        self.progress.last_bytes = self.progress.last_bytes.min(bytes_before);
+        job.bytes_transferred = bytes_before;
         ctx.check_cancelled()?;
         match self.policy {
             FileErrorPolicy::Abort => return Err(e),
@@ -1116,8 +1134,9 @@ async fn download_directory<R: RemoteFiles>(
             existing: Existing::Replace,
             checksum: None,
         };
+        let before = folder.progress.written_total;
         let result = download_to(remote, file, job, &mut folder.progress, ctx).await;
-        folder.record(result, job, &entry.rel_path, ctx).await?;
+        folder.record(result, before, job, &entry.rel_path, ctx).await?;
     }
     emit_step(ctx.events, &job.id, folder.summary("Downloaded", job));
     Ok(())
@@ -1169,8 +1188,9 @@ async fn upload_directory<R: RemoteFiles>(
             existing: Existing::Replace,
             checksum: None,
         };
+        let before = folder.progress.written_total;
         let result = upload_to(remote, file, job, &mut folder.progress, ctx).await;
-        folder.record(result, job, &entry.rel_path, ctx).await?;
+        folder.record(result, before, job, &entry.rel_path, ctx).await?;
     }
     emit_step(ctx.events, &job.id, folder.summary("Uploaded", job));
     Ok(())
