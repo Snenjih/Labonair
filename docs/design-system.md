@@ -84,6 +84,8 @@ The comfortable pane layout (`appearance.paneLayout = comfortable`, default; "Ca
 4. **Neutral state overlays.** Borderless controls hover to `float.hover` and press to `float.pressed` (alpha black on light, white on dark). Icon-only buttons are soft squares (`edge / 2.6` radius).
 5. **Focus is opt-in.** The only focus outline is `appearance.paneHighlight` (optionally on a tab's single pane); its colour is a fixed hex or the theme's `core.primary`. The unfocused bar keeps its title at 72 % opacity. Dividers show a 3x36 px grip pill (`muted` at 60 %) while hovered instead of tinting the gap.
 
+**Panels follow the layout through `Palette`.** `Palette::pane_layout` (`is_framed`, `dock_surface`, `flush_fill`) is the only way a dock panel learns the interface style; panels never read `metrics().pane_layout` (guard R33). Cards: a panel paints no root fill, list rows are rounded `radius.md` and inset 4 px, inline forms are inset bordered blocks, secondary buttons are `Outlined`. Flush: the panel paints its `sidebar` fill, rows are square and edge to edge, inline forms and the commit message are full-width sections with hairlines, secondary buttons are `Subtle`. The Source Control panel measures its own width (`WidthClass`: below 260 px icons only, 260 to 360 px regular, from 360 px wide) and drops, in order: ref chip and diff stat, short hash, directory path, button labels.
+
 ### Shadow tiers
 
 All shadows are `Theme::shadows` tiers, read through `Palette` helpers (`row_shadow`, `pane_shadow(focused)`, `popover_shadow`, `modal_shadow`). Each tier is a tight contact layer plus a wide soft ambient layer; a card's ambient layer uses negative spread so it never leaks past the edge. Light themes tint toward the canvas (`60, 40, 50`); dark themes use black.

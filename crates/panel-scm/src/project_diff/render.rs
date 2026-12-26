@@ -314,6 +314,71 @@ impl ProjectDiffView {
             })
     }
 
+    /// The header title: what is being compared, named by kind, hash or
+    /// branches and subject, with the full text in a tooltip.
+    fn render_title(&self, c: Palette) -> gpui::AnyElement {
+        let parts = self.title_parts();
+        let full = SharedString::from(parts.plain());
+        let badge = |text: &'static str| {
+            div()
+                .flex_none()
+                .px(px(6.0))
+                .rounded_sm()
+                .bg(c.muted_bg)
+                .text_size(c.text(10.5))
+                .text_color(c.muted)
+                .child(SharedString::from(text))
+        };
+        let chip = |text: String| {
+            div()
+                .min_w_0()
+                .flex_shrink()
+                .truncate()
+                .px(px(6.0))
+                .rounded_sm()
+                .bg(c.accent.opacity(0.14))
+                .text_color(c.accent)
+                .child(SharedString::from(text))
+        };
+        let row = div()
+            .id("pd-title")
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .min_w_0()
+            .overflow_hidden()
+            .whitespace_nowrap();
+        let row = match parts {
+            TitleParts::Revision {
+                kind,
+                short,
+                subject,
+            } => row
+                .child(badge(kind))
+                .child(div().flex_none().child(chip(short)))
+                .when(!subject.is_empty(), |row| {
+                    row.child(
+                        div()
+                            .min_w_0()
+                            .flex_shrink()
+                            .truncate()
+                            .text_color(c.fg)
+                            .child(SharedString::from(subject)),
+                    )
+                }),
+            TitleParts::Branches { base, head } => row
+                .child(badge("Branch"))
+                .child(chip(base))
+                .child(IconName::ArrowRight.svg(c.muted).size(px(12.0)).flex_none())
+                .child(chip(head)),
+            TitleParts::Plain(text) => row
+                .text_color(c.muted)
+                .child(div().min_w_0().truncate().child(SharedString::from(text))),
+        };
+        row.tooltip(move |window, cx| labonair_ui_kit::Tooltip::new(full.clone()).build(window, cx))
+            .into_any_element()
+    }
+
     /// The diff's entries in its pane header.
     pub fn pane_header(&mut self, cx: &mut Context<Self>) -> HeaderContribution {
         let c = Palette::from_theme(self.theme.read(cx));
@@ -343,15 +408,7 @@ impl ProjectDiffView {
         };
 
         let mut header = HeaderContribution {
-            detail: Some(
-                div()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_color(c.muted)
-                    .child(SharedString::from(self.header_title()))
-                    .into_any_element(),
-            ),
+            detail: Some(self.render_title(c)),
             items: Vec::new(),
         };
         if let DiffSource::Since { base } = &self.source {

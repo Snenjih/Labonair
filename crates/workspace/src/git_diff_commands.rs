@@ -857,7 +857,7 @@ impl Workspace {
                 session_id: session,
                 source: labonair_panel::DiffSource::Stash {
                     hash,
-                    subject: format!("Stash · {message}"),
+                    subject: message.to_string(),
                 },
                 files: Vec::new(),
                 selected: None,
@@ -905,11 +905,7 @@ impl Workspace {
             Ok(labonair_panel::ProjectDiffRequest {
                 repo_root,
                 session_id: session,
-                source: labonair_panel::DiffSource::Branch {
-                    subject: format!("{base} → {head}"),
-                    base,
-                    head,
-                },
+                source: labonair_panel::DiffSource::Branch { base, head },
                 files: Vec::new(),
                 selected: None,
                 mode: labonair_panel::ProjectDiffMode::Unified,

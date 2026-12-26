@@ -476,12 +476,8 @@ impl Render for GitGraphView {
             .flex()
             .flex_col()
             .size_full()
-            // Framed docks: the card supplies the (glass) surface; Compact paints it.
-            .when(
-                self.theme.read(cx).metrics().pane_layout
-                    != labonair_theme::PaneLayout::Comfortable,
-                |el| el.bg(c.palette.bg),
-            )
+            // Framed docks: the card supplies the (glass) surface; flush paints it.
+            .when_some(c.palette.flush_fill(c.palette.bg), |el, fill| el.bg(fill))
             .text_color(c.palette.fg)
             .font(self.theme.read(cx).ui_font())
             .child(

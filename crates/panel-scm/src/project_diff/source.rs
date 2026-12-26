@@ -18,6 +18,69 @@ pub(super) fn branch_choices(branches: &[labonair_git::Branch]) -> Vec<String> {
     names.into_iter().map(|(_, name)| name).collect()
 }
 
+/// What the diff header names: the kind of comparison and its anchors.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum TitleParts {
+    /// A single commit or stash: kind badge, short hash chip, subject.
+    Revision {
+        kind: &'static str,
+        short: String,
+        subject: String,
+    },
+    /// Two branches compared through their merge base.
+    Branches {
+        base: String,
+        head: String,
+    },
+    Plain(String),
+}
+
+pub(super) fn title_parts(source: &DiffSource) -> TitleParts {
+    match source {
+        DiffSource::Commit { hash, subject } | DiffSource::Stash { hash, subject } => {
+            TitleParts::Revision {
+                kind: if matches!(source, DiffSource::Commit { .. }) {
+                    "Commit"
+                } else {
+                    "Stash"
+                },
+                short: hash.chars().take(7).collect(),
+                subject: subject.clone(),
+            }
+        }
+        DiffSource::Branch { base, head } => TitleParts::Branches {
+            base: base.clone(),
+            head: head.clone(),
+        },
+        DiffSource::WorkingTree => TitleParts::Plain("Uncommitted Changes".to_string()),
+        DiffSource::Staged => TitleParts::Plain("Staged Changes".to_string()),
+        DiffSource::Unstaged => TitleParts::Plain("Unstaged Changes".to_string()),
+        DiffSource::File { path } => TitleParts::Plain(format!("Changes: {path}")),
+        DiffSource::Text { title, .. } => TitleParts::Plain(title.clone()),
+        DiffSource::Since { base } => TitleParts::Plain(format!("Changes since {base}")),
+    }
+}
+
+impl TitleParts {
+    /// The one-line form used for tooltips and accessibility.
+    pub(super) fn plain(&self) -> String {
+        match self {
+            TitleParts::Revision {
+                kind,
+                short,
+                subject,
+            } if subject.is_empty() => format!("{kind} {short}"),
+            TitleParts::Revision {
+                kind,
+                short,
+                subject,
+            } => format!("{kind} {short}  {subject}"),
+            TitleParts::Branches { base, head } => format!("Branch {base} \u{2192} {head}"),
+            TitleParts::Plain(text) => text.clone(),
+        }
+    }
+}
+
 pub(super) fn stage_failure(unstage: bool) -> &'static str {
     if unstage {
         "Unstage failed"

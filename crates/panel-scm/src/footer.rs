@@ -3,6 +3,7 @@
 
 //! Repository status footer and shared panel chrome helpers.
 
+use crate::chrome::action_variant;
 use crate::commit_mode::RepoOperation;
 use crate::{GitPanelView, PanelMenu};
 use gpui::{
@@ -64,6 +65,7 @@ impl GitPanelView {
             .border_t_1()
             .border_color(c.sidebar_border);
 
+        let narrow = self.width_class.is_narrow();
         let repo_name = self
             .repo_root
             .as_deref()
@@ -74,12 +76,20 @@ impl GitPanelView {
         } else {
             &state.current_branch
         };
+        let branch_label = if narrow {
+            branch_name.to_string()
+        } else {
+            format!("{repo_name} / {branch_name}")
+        };
         let branch_button = icon_button_builder("git-branch-toggle", c, IconName::GitBranch)
             .size(ButtonSize::Xs)
             .selected(self.branch_picker_open)
-            .label(format!("{repo_name} / {branch_name}"))
+            .tooltip(format!("{repo_name} / {branch_name}"))
+            .label(branch_label)
             .render()
-            .max_w(px(220.0))
+            .flex_1()
+            .min_w_0()
+            .justify_start()
             .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
                 this.branch_picker_open = !this.branch_picker_open;
                 cx.notify();
@@ -89,24 +99,31 @@ impl GitPanelView {
         } else {
             "Publish"
         };
-        let push_text = if status.ahead > 0 {
-            format!("\u{2191} {} {push_label}", status.ahead)
-        } else {
-            push_label.to_string()
+        let push_text = match (narrow, status.ahead) {
+            (true, 0) => None,
+            (true, ahead) => Some(ahead.to_string()),
+            (false, 0) => Some(push_label.to_string()),
+            (false, ahead) => Some(format!("{ahead} {push_label}")),
         };
-        let push_button = self.tool_btn_as(
-            ButtonVariant::Outlined,
-            "git-push",
-            push_text,
-            c,
-            cx,
-            |this, _w, cx| this.dispatch_push(cx),
-        );
+        let push_button = {
+            let button = icon_button_builder("git-push", c, IconName::ArrowUp)
+                .variant(action_variant(&c))
+                .size(ButtonSize::Xs)
+                .tooltip(push_label);
+            match push_text {
+                Some(text) => button.label(text),
+                None => button,
+            }
+            .render()
+            .flex_none()
+            .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| this.dispatch_push(cx)))
+        };
         let push_menu = icon_button_builder("git-repo-menu", c, IconName::ChevronDown)
-            .variant(ButtonVariant::Outlined)
+            .variant(action_variant(&c))
             .size(ButtonSize::IconXs)
             .tooltip("Repository menu")
             .render()
+            .flex_none()
             .on_click(cx.listener(|this, ev: &ClickEvent, _w, cx| {
                 this.panel_menu = Some((PanelMenu::Repo, ev.position()));
                 cx.notify();
@@ -117,19 +134,22 @@ impl GitPanelView {
             .items_center()
             .gap(px(4.0))
             .h(px(36.0))
-            .px(px(8.0))
+            .px(px(6.0))
             .text_size(c.text(11.0))
-            .child(branch_button)
-            .child(div().flex_1());
-        if self.repo_op.is_busy() {
-            row = row.child(div().text_size(c.text(10.0)).text_color(c.muted).child(
-                SharedString::from(match self.repo_op {
-                    RepoOperation::Fetching => "fetching\u{2026}",
-                    RepoOperation::Pulling => "pulling\u{2026}",
-                    RepoOperation::Pushing => "pushing\u{2026}",
-                    _ => "working\u{2026}",
-                }),
-            ));
+            .child(branch_button);
+        if self.repo_op.is_busy() && !narrow {
+            row = row.child(
+                div()
+                    .flex_none()
+                    .text_size(c.text(10.0))
+                    .text_color(c.muted)
+                    .child(SharedString::from(match self.repo_op {
+                        RepoOperation::Fetching => "fetching\u{2026}",
+                        RepoOperation::Pulling => "pulling\u{2026}",
+                        RepoOperation::Pushing => "pushing\u{2026}",
+                        _ => "working\u{2026}",
+                    })),
+            );
         }
         row = row.child(push_button).child(push_menu);
         bar = bar.child(row);
@@ -194,7 +214,7 @@ impl GitPanelView {
                     if color == c.error {
                         ButtonVariant::TintedError
                     } else {
-                        ButtonVariant::Outlined
+                        action_variant(&c)
                     },
                     ButtonSize::Xs,
                 )
