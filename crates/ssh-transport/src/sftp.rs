@@ -280,7 +280,7 @@ pub async fn sftp_calculate_size(
     Ok(stdout.split_whitespace().next().unwrap_or("?").to_string())
 }
 
-/// Run `cp -R -- '<from>' '<to>'` on the remote server. `-n` keeps an
+/// Run `cp -R -n -- '<from>' '<to>'` on the remote server. `-n` keeps an
 /// existing target from being overwritten if the caller's listing was stale.
 pub async fn sftp_copy(
     session_id: String,

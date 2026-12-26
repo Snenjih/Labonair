@@ -141,6 +141,12 @@ impl SftpView {
             }
             Side::Remote => {
                 let Some(handle) = self.sftp_handle.clone() else {
+                    self.notify_operation_error(
+                        "Remote file operation failed",
+                        "The SFTP session is not connected.".to_string(),
+                        "sftp:remote-operation:disconnected",
+                        cx,
+                    );
                     return;
                 };
                 let browser = self.sftp_browser.clone();
