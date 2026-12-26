@@ -1136,7 +1136,9 @@ async fn download_directory<R: RemoteFiles>(
         };
         let before = folder.progress.written_total;
         let result = download_to(remote, file, job, &mut folder.progress, ctx).await;
-        folder.record(result, before, job, &entry.rel_path, ctx).await?;
+        folder
+            .record(result, before, job, &entry.rel_path, ctx)
+            .await?;
     }
     emit_step(ctx.events, &job.id, folder.summary("Downloaded", job));
     Ok(())
@@ -1190,7 +1192,9 @@ async fn upload_directory<R: RemoteFiles>(
         };
         let before = folder.progress.written_total;
         let result = upload_to(remote, file, job, &mut folder.progress, ctx).await;
-        folder.record(result, before, job, &entry.rel_path, ctx).await?;
+        folder
+            .record(result, before, job, &entry.rel_path, ctx)
+            .await?;
     }
     emit_step(ctx.events, &job.id, folder.summary("Uploaded", job));
     Ok(())

@@ -56,7 +56,7 @@ pub(crate) fn unique_copy_name(name: &str, taken: &[String]) -> String {
         } else {
             format!("{stem} copy {n}{ext}")
         };
-        if !taken.iter().any(|t| *t == candidate) {
+        if !taken.contains(&candidate) {
             return candidate;
         }
         n += 1;

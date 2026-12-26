@@ -68,11 +68,10 @@ pub(crate) enum FieldControl {
     Select(&'static [(&'static str, &'static str)]),
     FontFamily,
     Text,
-    /// The SFTP browser's ordered visible-column list. The value is a JSON
-    /// array of column tokens (`["size","modified","permissions"]`); the
-    /// renderer offers a checkbox + reorder control over the fixed set of
-    /// columns.
-    SftpColumns,
+    /// An ordered subset of a fixed option set. The value is a JSON array of
+    /// option tokens in display order; the renderer offers a checkbox and
+    /// reorder buttons per option.
+    OrderedChoices(&'static OrderedChoices),
     /// A short closed choice shown as a segmented control (`(token, label)`
     /// pairs, like [`Self::Select`]).
     Segmented(&'static [(&'static str, &'static str)]),
@@ -95,6 +94,25 @@ pub(crate) enum FieldControl {
     /// can be moved and removed, a family is added from the system font list,
     /// and names that are not installed are marked.
     FontFamilyList,
+}
+
+/// The option set of a [`FieldControl::OrderedChoices`] field.
+pub(crate) struct OrderedChoices {
+    /// `(token, label)` pairs.
+    pub options: &'static [(&'static str, &'static str)],
+    /// Tokens shown when the stored value is absent or unreadable.
+    pub default: &'static [&'static str],
+    /// Hint rendered under the list.
+    pub note: &'static str,
+}
+
+impl OrderedChoices {
+    pub(crate) fn label_of(&self, token: &str) -> &'static str {
+        self.options
+            .iter()
+            .find(|(t, _)| *t == token)
+            .map_or("", |(_, label)| label)
+    }
 }
 
 /// One preview tile of a [`FieldControl::Tiles`] field. `token` is the stored

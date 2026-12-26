@@ -8,7 +8,7 @@ use crate::view::SftpView;
 use gpui::{App, Context};
 use labonair_settings::{
     enqueue_user_settings_write, Settings as _, SettingsContent, SettingsStore,
-    SftpBrowserSettings, SftpColumn, SftpPaneLayout,
+    SftpBrowserSettings, SftpColumn, SftpPaneLayout, SftpQuickAction,
 };
 
 /// Ordinal of a column in [`SftpColumn::ALL`] — the index into
@@ -41,6 +41,7 @@ fn default_column_width(col: SftpColumn) -> f32 {
 /// Snapshot of the `fileManager` settings the SFTP browser reads.
 pub(super) struct BrowserPrefs {
     pub(super) columns: Vec<SftpColumn>,
+    pub(super) quick_actions: Vec<SftpQuickAction>,
     pub(super) zebra: bool,
     pub(super) show_up_folder: bool,
     pub(super) relative_times: bool,
@@ -59,6 +60,7 @@ pub(crate) fn sftp_browser_settings(cx: &App) -> BrowserPrefs {
         .unwrap_or_else(|| SftpBrowserSettings::from_settings(&SettingsContent::default()));
     BrowserPrefs {
         columns: s.columns(),
+        quick_actions: s.quick_actions(),
         zebra: s.zebra_striping(),
         show_up_folder: s.show_up_folder(),
         relative_times: s.relative_times(),
@@ -79,6 +81,7 @@ impl SftpView {
     pub(crate) fn apply_settings(&mut self, cx: &mut Context<Self>) {
         let s = sftp_browser_settings(cx);
         self.columns = s.columns;
+        self.quick_actions = s.quick_actions;
         self.zebra = s.zebra;
         self.show_up_folder = s.show_up_folder;
         self.relative_times = s.relative_times;

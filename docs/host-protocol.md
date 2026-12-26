@@ -38,7 +38,7 @@ New frame kinds raise `API_REVISION`.
 
 | Constant | Value | Meaning |
 |---|---|---|
-| `API_REVISION` | 18 | Revision this build speaks. Equal revisions are compatible, any other pair is not (ADR 0006) |
+| `API_REVISION` | 19 | Revision this build speaks. Equal revisions are compatible, any other pair is not (ADR 0006) |
 | `MAX_SCROLLBACK_LINES` | 200 000 | Per-session scrollback cap (ADR 0006) |
 
 Raise `API_REVISION` for every change of a message, a wire type or its meaning. `scripts/lint-repo.py` (rule R24) compares a hash of `protocol.rs`, `resume_protocol.rs`, `tree_intent.rs` and the wire types of `labonair-workspace-storage`, `labonair-ssh` and `labonair-transfers` with `crates/terminal-host/api-revision.lock`; after a reviewed change run `python3 -I scripts/lint-repo.py --update-api-lock` (it refuses while `API_REVISION` is unchanged; `--no-wire-change` records that the edit touched no message, wire type or meaning). `Hello` and `HelloAck` stay readable by every revision: all their fields are optional on the wire.
@@ -193,7 +193,7 @@ Client: when `HostClient::reconnect` sees a new host lifetime (`pid`, `started_a
 | Events | `SubscribeEvents`, `UnsubscribeEvents` |
 | SSH connection | `SshConnect`, `SshDisconnect`, `SshTrustHost`, `SshAnswerPrompt` |
 | Forwards | `SshForwardOpen`, `SshForwardClose`, `SshForwardRestart`, `SshForwardAnswerPrompt`, `SshForwardAttachHost`, `SshForwardDetachHost`, `SshForwardList`, `SshForwardSetPolicy` |
-| SSH PTY and exec | `SshPtyWrite`, `SshPtyResize`, `SshExec`, `SshChown`, `SshCalculateSize`, `SshPrepareRemoteEdit`, `SshSaveRemoteEdit`, `SshCleanupRemoteEditTemp` |
+| SSH PTY and exec | `SshPtyWrite`, `SshPtyResize`, `SshExec`, `SshChown`, `SshCalculateSize`, `SshCopy`, `SshPrepareRemoteEdit`, `SshSaveRemoteEdit`, `SshCleanupRemoteEditTemp` |
 | SFTP | `SftpOpen`, `SftpClose`, `SftpReadDir`, `SftpRename`, `SftpDelete`, `SftpMkdir`, `SftpCreateFile`, `SftpChmod` |
 | Transfers | `TransferEnqueue`, `TransferCancel`, `TransferResolve`, `TransferRecoverConflict`, `TransferConfigure`, `ListTransfers` |
 | Listing | `ListSshSessions` |

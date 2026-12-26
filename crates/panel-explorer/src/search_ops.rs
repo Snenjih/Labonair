@@ -6,6 +6,78 @@
 use super::*;
 
 impl ExplorerView {
+    fn quick_action_label(&self, action: ExplorerQuickAction) -> &'static str {
+        match action {
+            ExplorerQuickAction::ToggleHidden if self.model.show_hidden => "Hide hidden files",
+            other => other.label(),
+        }
+    }
+
+    fn quick_action_icon(&self, action: ExplorerQuickAction) -> IconName {
+        match action {
+            ExplorerQuickAction::Search => IconName::MagnifyingGlass,
+            ExplorerQuickAction::NewFile => IconName::File,
+            ExplorerQuickAction::NewFolder => IconName::Folder,
+            ExplorerQuickAction::Refresh => IconName::RotateCw,
+            ExplorerQuickAction::ToggleHidden if self.model.show_hidden => IconName::EyeOff,
+            ExplorerQuickAction::ToggleHidden => IconName::Eye,
+        }
+    }
+
+    pub(super) fn run_quick_action(
+        &mut self,
+        action: ExplorerQuickAction,
+        root: &std::path::Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match action {
+            ExplorerQuickAction::Search => self.toggle_search(window, cx),
+            ExplorerQuickAction::NewFile => self.dispatch_command(
+                command_provider::NEW_FILE,
+                serde_json::json!({"dir": path_argument(root)}),
+                cx,
+            ),
+            ExplorerQuickAction::NewFolder => self.dispatch_command(
+                command_provider::NEW_FOLDER,
+                serde_json::json!({"dir": path_argument(root)}),
+                cx,
+            ),
+            ExplorerQuickAction::Refresh => self.dispatch_command(
+                command_provider::REFRESH,
+                serde_json::json!({"root": path_argument(root)}),
+                cx,
+            ),
+            ExplorerQuickAction::ToggleHidden => self.toggle_show_hidden(cx),
+        }
+    }
+
+    pub(super) fn quick_action_button(
+        &self,
+        action: ExplorerQuickAction,
+        root: &std::path::Path,
+        c: Palette,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let root = root.to_path_buf();
+        let mut button = icon_button_builder(
+            SharedString::from(format!("explorer-{}", action.token())),
+            c,
+            self.quick_action_icon(action),
+        )
+        .size(ButtonSize::IconXs)
+        .tooltip(self.quick_action_label(action));
+        if action == ExplorerQuickAction::Search {
+            button = button.selected(self.search_open);
+        }
+        button
+            .render()
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                this.run_quick_action(action, &root, window, cx)
+            }))
+            .into_any_element()
+    }
+
     /// Reference-aligned compact search strip. The native tree is already
     /// lazy-loaded, so filtering the loaded rows is instantaneous and does
     /// not turn a toolbar gesture into filesystem I/O.
@@ -82,9 +154,9 @@ impl ExplorerView {
         out
     }
 
-    /// The `…` overflow menu — the actions dropped from the
-    /// permanent toolbar. Tree-option toggles live in Settings (typed fields,
-    /// generated UI) per the settings design contract.
+    /// The `…` overflow menu — the configured quick actions when the toolbar
+    /// is too narrow to show them inline. Tree-option toggles live in Settings
+    /// (typed fields, generated UI) per the settings design contract.
     pub(super) fn render_overflow_menu(
         &self,
         pos: Point<Pixels>,
@@ -102,65 +174,22 @@ impl ExplorerView {
                 });
             })
         };
-        let r1 = root.clone();
-        let r2 = root.clone();
-        let r3 = root.clone();
-        let items: Vec<MenuItem> = vec![
-            MenuItem::new("of-new-file", "New File")
-                .icon(IconName::File)
+        let items: Vec<MenuItem> = Self::settings(cx)
+            .quick_actions()
+            .into_iter()
+            .map(|action| {
+                let root = root.clone();
+                MenuItem::new(
+                    format!("of-{}", action.token()),
+                    self.quick_action_label(action),
+                )
+                .icon(self.quick_action_icon(action))
                 .on_click(win(
                     &view,
-                    Box::new(move |this, _w, cx| {
-                        this.dispatch_command(
-                            command_provider::NEW_FILE,
-                            serde_json::json!({"dir": path_argument(&r1)}),
-                            cx,
-                        )
-                    }),
-                )),
-            MenuItem::new("of-new-dir", "New Folder")
-                .icon(IconName::Folder)
-                .on_click(win(
-                    &view,
-                    Box::new(move |this, _w, cx| {
-                        this.dispatch_command(
-                            command_provider::NEW_FOLDER,
-                            serde_json::json!({"dir": path_argument(&r2)}),
-                            cx,
-                        )
-                    }),
-                )),
-            MenuItem::new("of-refresh", "Refresh")
-                .icon(IconName::RotateCw)
-                .on_click(win(
-                    &view,
-                    Box::new(move |this, _w, cx| {
-                        this.dispatch_command(
-                            command_provider::REFRESH,
-                            serde_json::json!({"root": path_argument(&r3)}),
-                            cx,
-                        )
-                    }),
-                )),
-            MenuItem::separator(),
-            MenuItem::new(
-                "of-hidden",
-                if self.model.show_hidden {
-                    "Hide Hidden Files"
-                } else {
-                    "Show Hidden Files"
-                },
-            )
-            .icon(if self.model.show_hidden {
-                IconName::EyeOff
-            } else {
-                IconName::Eye
+                    Box::new(move |this, w, cx| this.run_quick_action(action, &root, w, cx)),
+                ))
             })
-            .on_click(win(
-                &view,
-                Box::new(move |this, _w, cx| this.toggle_show_hidden(cx)),
-            )),
-        ];
+            .collect();
         let v = view.clone();
         let dismiss = move |_w: &mut Window, cx: &mut App| {
             v.update(cx, |this, cx| {

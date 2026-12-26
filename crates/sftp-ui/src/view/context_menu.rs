@@ -342,14 +342,7 @@ impl SftpView {
                     Some(e) => parent_path(&e.path),
                     None => self.pane(side).path.clone(),
                 };
-                if side == Side::Remote {
-                    let id = self.commands.new_ssh;
-                    let args = json!({ "host": self.host_id.clone(), "cwd": cwd });
-                    (self.commands.dispatch_app)(id, args, cx);
-                } else {
-                    let id = self.commands.new_terminal;
-                    (self.commands.dispatch_app)(id, json!({ "cwd": cwd }), cx);
-                }
+                self.open_terminal(side, cwd, cx);
             }
             Refresh => self.dispatch_sftp_command(command_provider::REFRESH, Value::Null, cx),
             SelectAll => self.select_all(side, cx),

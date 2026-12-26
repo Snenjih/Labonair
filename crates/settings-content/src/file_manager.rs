@@ -24,6 +24,94 @@ impl MergeFrom for SftpColumn {
     }
 }
 
+macro_rules! quick_actions {
+    ($(#[$meta:meta])* $name:ident { $($variant:ident => ($token:literal, $label:literal)),+ $(,)? }) => {
+        $(#[$meta])*
+        #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+        #[serde(rename_all = "kebab-case")]
+        pub enum $name {
+            $($variant),+
+        }
+
+        impl MergeFrom for $name {
+            fn merge_from(&mut self, other: &Self) {
+                *self = *other;
+            }
+        }
+
+        impl $name {
+            /// Every action, in the canonical order the settings list shows.
+            pub const ALL: &'static [$name] = &[$($name::$variant),+];
+
+            /// Serde token (matches `rename_all = "kebab-case"`).
+            pub fn token(self) -> &'static str {
+                match self {
+                    $($name::$variant => $token),+
+                }
+            }
+
+            /// Human label for tooltips and the settings editor.
+            pub fn label(self) -> &'static str {
+                match self {
+                    $($name::$variant => $label),+
+                }
+            }
+
+            pub fn from_token(tok: &str) -> Option<Self> {
+                Self::ALL.iter().copied().find(|a| a.token() == tok)
+            }
+        }
+    };
+}
+
+quick_actions! {
+    /// A button of the SFTP pane toolbar. The setting lists the shown ones in
+    /// display order.
+    SftpQuickAction {
+        EditPath => ("edit-path", "Edit path"),
+        Search => ("search", "Filter files"),
+        NewFolder => ("new-folder", "New folder"),
+        NewFile => ("new-file", "New file"),
+        Refresh => ("refresh", "Refresh"),
+        ToggleHidden => ("toggle-hidden", "Show hidden files"),
+        Terminal => ("terminal", "Open terminal here"),
+    }
+}
+
+quick_actions! {
+    /// A button of the Explorer toolbar. The setting lists the shown ones in
+    /// display order.
+    ExplorerQuickAction {
+        Search => ("search", "Search"),
+        NewFile => ("new-file", "New file"),
+        NewFolder => ("new-folder", "New folder"),
+        Refresh => ("refresh", "Refresh"),
+        ToggleHidden => ("toggle-hidden", "Show hidden files"),
+    }
+}
+
+/// Default SFTP pane toolbar buttons, in order.
+pub fn default_sftp_quick_actions() -> Vec<SftpQuickAction> {
+    vec![
+        SftpQuickAction::EditPath,
+        SftpQuickAction::Search,
+        SftpQuickAction::Refresh,
+        SftpQuickAction::ToggleHidden,
+        SftpQuickAction::Terminal,
+    ]
+}
+
+/// Default Explorer toolbar buttons, in order.
+pub fn default_explorer_quick_actions() -> Vec<ExplorerQuickAction> {
+    vec![
+        ExplorerQuickAction::Search,
+        ExplorerQuickAction::NewFile,
+        ExplorerQuickAction::NewFolder,
+        ExplorerQuickAction::Refresh,
+        ExplorerQuickAction::ToggleHidden,
+    ]
+}
+
 /// Which SFTP panes the file manager shows.
 #[derive(
     Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema,
@@ -121,6 +209,8 @@ pub struct FileManagerContent {
     pub explorer_fold_single_child_dirs: Option<bool>,
     /// Show Git status decorations (tint + letter) on Explorer rows.
     pub explorer_git_decorations: Option<bool>,
+    /// Which buttons the Explorer toolbar shows, in display order.
+    pub explorer_quick_actions: Option<Vec<ExplorerQuickAction>>,
     /// Show the Source-Control change list as a directory tree when `true` or
     /// flat status buckets when `false`.
     pub scm_file_tree: Option<bool>,
@@ -147,6 +237,8 @@ pub struct FileManagerContent {
     /// Per-column pixel widths, keyed by [`SftpColumn::token`]. A column with
     /// no entry falls back to its built-in default width.
     pub sftp_column_widths: Option<std::collections::BTreeMap<String, f32>>,
+    /// Which buttons each SFTP pane toolbar shows, in display order.
+    pub sftp_quick_actions: Option<Vec<SftpQuickAction>>,
 }
 
 impl FileManagerContent {
@@ -158,6 +250,7 @@ impl FileManagerContent {
             explorer_auto_reveal_active_file: Some(false),
             explorer_fold_single_child_dirs: Some(false),
             explorer_git_decorations: Some(true),
+            explorer_quick_actions: Some(default_explorer_quick_actions()),
             scm_file_tree: Some(false),
             sftp_show_hidden_files: Some(false),
             sftp_show_up_folder: Some(true),
@@ -167,6 +260,7 @@ impl FileManagerContent {
             sftp_split_ratio: Some(0.5),
             sftp_pane_layout: Some(SftpPaneLayout::Both),
             sftp_column_widths: Some(std::collections::BTreeMap::new()),
+            sftp_quick_actions: Some(default_sftp_quick_actions()),
         }
     }
 }

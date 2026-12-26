@@ -18,7 +18,9 @@ use labonair_settings_content::{
         EditorMinimapThumbBorder, EditorMinimapVisibility, EditorModalMode,
         EditorScrollbarVisibility, MultiCursorModifier, SearchSeedBehavior, VimCursorShape,
     },
-    file_manager::{FileManagerContent, SftpColumn, SftpPaneLayout},
+    file_manager::{
+        ExplorerQuickAction, FileManagerContent, SftpColumn, SftpPaneLayout, SftpQuickAction,
+    },
     general::{ControlSocketSetting, GeneralContent, ServerLifetime, StartupTab, ThemePref},
     terminal::{CursorStyle, FastScrollModifier, TerminalContent},
     typography::FontConfig,
@@ -1332,7 +1334,23 @@ impl ScmSettings {
     }
 }
 
+/// `items` without repeated entries, first occurrence wins.
+fn distinct<T: PartialEq>(items: Vec<T>) -> Vec<T> {
+    let mut out: Vec<T> = Vec::with_capacity(items.len());
+    for item in items {
+        if !out.contains(&item) {
+            out.push(item);
+        }
+    }
+    out
+}
+
 impl ExplorerSettings {
+    /// Explorer toolbar buttons, in display order, without repeats.
+    pub fn quick_actions(&self) -> Vec<ExplorerQuickAction> {
+        distinct(self.0.explorer_quick_actions.clone().unwrap_or_default())
+    }
+
     pub fn content(&self) -> &FileManagerContent {
         &self.0
     }
@@ -1404,6 +1422,11 @@ impl SftpBrowserSettings {
             }
         }
         seen
+    }
+
+    /// Toolbar buttons of each pane, in display order, without repeats.
+    pub fn quick_actions(&self) -> Vec<SftpQuickAction> {
+        distinct(self.0.sftp_quick_actions.clone().unwrap_or_default())
     }
 
     /// Local-pane fraction of the draggable split between the local and

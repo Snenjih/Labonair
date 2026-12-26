@@ -263,6 +263,7 @@
     "explorerAutoRevealActiveFile": false,
     "explorerFoldSingleChildDirs": false,
     "explorerGitDecorations": true,
+    "explorerQuickActions": ["search", "new-file", "new-folder", "refresh", "toggle-hidden"],
     "scmFileTree": false,
 
     // SFTP dual-pane browser
@@ -273,7 +274,8 @@
     "sftpColumns": ["size", "modified", "permissions"],
     "sftpSplitRatio": 0.5,
     "sftpPaneLayout": "both",
-    "sftpColumnWidths": {}
+    "sftpColumnWidths": {},
+    "sftpQuickActions": ["edit-path", "search", "refresh", "toggle-hidden", "terminal"]
   },
 
   "workspace": {
