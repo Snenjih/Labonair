@@ -378,6 +378,7 @@ impl Render for StatusBar {
         };
         let left = self.cluster(StatusSide::Left, cx);
         let right = self.cluster(StatusSide::Right, cx);
+        let probe = labonair_ui_kit::render_probe::enter("status_bar", cx);
 
         div()
             .track_focus(&self.focus)
@@ -415,5 +416,6 @@ impl Render for StatusBar {
                     .gap_1()
                     .children(right),
             )
+            .children(probe)
     }
 }

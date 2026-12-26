@@ -5,6 +5,7 @@
 
 use std::rc::Rc;
 
+use gpui::App;
 use labonair_commands::Commands;
 use labonair_commands_core::{CommandDescriptor, CommandIcon, CommandId, CommandRegistryError};
 use labonair_settings::content::appearance::Animations;
@@ -99,9 +100,25 @@ fn descriptor(toggle: &ViewToggle) -> CommandDescriptor {
     }
 }
 
+const RENDER_OVERLAY: CommandId = CommandId::new("view::ToggleRenderOverlay");
+
+fn render_overlay_descriptor() -> CommandDescriptor {
+    CommandDescriptor::toggle(RENDER_OVERLAY, "Toggle: Render Overlay", "View")
+        .with_icon(CommandIcon::Eye)
+}
+
+fn toggle_render_overlay(cx: &mut App) {
+    let enabled = labonair_ui_kit::render_probe::is_enabled(cx);
+    labonair_ui_kit::render_probe::set_enabled(!enabled, cx);
+}
+
 /// The descriptors [`register_commands`] registers.
 pub(crate) fn command_descriptors() -> Vec<CommandDescriptor> {
-    TOGGLES.iter().map(descriptor).collect()
+    TOGGLES
+        .iter()
+        .map(descriptor)
+        .chain([render_overlay_descriptor()])
+        .collect()
 }
 
 /// Registers the appearance toggles, each reporting its ON/OFF state.
@@ -113,6 +130,14 @@ pub(crate) fn register_commands(commands: &mut Commands) -> Result<(), CommandRe
             Rc::new(|cx| toggle.setting.flip(cx)),
         )?;
     }
+    commands.register_toggle(
+        render_overlay_descriptor(),
+        Rc::new(|cx| Some(labonair_ui_kit::render_probe::is_enabled(cx))),
+        Rc::new(|cx| {
+            toggle_render_overlay(cx);
+            Ok(())
+        }),
+    )?;
     Ok(())
 }
 
@@ -148,7 +173,28 @@ mod tests {
         for toggle in TOGGLES {
             assert!(commands.descriptor(toggle.id).is_some(), "{:?}", toggle.id);
         }
-        assert_eq!(commands.descriptors().len(), 6);
+        assert_eq!(commands.descriptors().len(), TOGGLES.len() + 1);
+    }
+
+    #[gpui::test]
+    fn render_overlay_command_flips_the_probe_without_touching_settings(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let mut commands = Commands::default();
+        register_commands(&mut commands).expect("view toggles register");
+        cx.update(|cx| {
+            assert_eq!(commands.toggle_state(RENDER_OVERLAY, cx), Some(false));
+            cx.set_global(commands);
+        });
+        for expected in [true, false] {
+            cx.update(|cx| {
+                toggle_render_overlay(cx);
+                assert_eq!(
+                    cx.global::<Commands>().toggle_state(RENDER_OVERLAY, cx),
+                    Some(expected)
+                );
+            });
+        }
     }
 
     #[test]

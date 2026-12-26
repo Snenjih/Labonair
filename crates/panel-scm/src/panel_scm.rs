@@ -351,7 +351,8 @@ impl Render for GitPanelView {
                     != labonair_theme::PaneLayout::Comfortable,
                 |el| el.bg(c.sidebar),
             )
-            .text_color(c.sidebar_fg);
+            .text_color(c.sidebar_fg)
+            .children(labonair_ui_kit::render_probe::enter("scm_panel", cx));
         let confirmation = self.render_confirmation(window, cx);
 
         if !self.is_repo {

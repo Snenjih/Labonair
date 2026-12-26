@@ -170,6 +170,7 @@ impl EventEmitter<DismissEvent> for ModalLayer {}
 
 impl Render for ModalLayer {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let probe = labonair_ui_kit::render_probe::enter("modal_layer", cx);
         let Some(presented) = &self.current else {
             return div().into_any_element();
         };
@@ -203,6 +204,7 @@ impl Render for ModalLayer {
                 }),
             )
             .child(panel)
+            .children(probe)
             .into_any_element()
     }
 }

@@ -477,6 +477,7 @@ impl Render for Workspace {
                 }),
             );
 
+        let probe = labonair_ui_kit::render_probe::enter("workspace", cx);
         div()
             .track_focus(&self.focus_handle)
             .key_context("Workspace")
@@ -497,6 +498,7 @@ impl Render for Workspace {
             .children(space_picker)
             .children(space_actions_menu)
             .children(trust_prompt)
+            .children(probe)
     }
 }
 

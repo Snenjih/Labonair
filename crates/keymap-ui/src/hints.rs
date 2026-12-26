@@ -33,6 +33,7 @@ impl KeySequenceHints {
 
 impl Render for KeySequenceHints {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let probe = labonair_ui_kit::render_probe::enter("key_hints", cx);
         let enabled = WorkspaceSettings::try_get(cx)
             .is_none_or(|settings| settings.show_key_sequence_hints());
         let Some((typed, continuations)) = enabled
@@ -77,10 +78,15 @@ impl Render for KeySequenceHints {
                     .child(SharedString::from(format!("+{hidden} more"))),
             );
         }
-        div().absolute().right(px(12.0)).bottom(px(36.0)).child(
-            dialog_surface("key-sequence-hints", palette)
-                .p(px(12.0))
-                .child(card),
-        )
+        div()
+            .absolute()
+            .right(px(12.0))
+            .bottom(px(36.0))
+            .child(
+                dialog_surface("key-sequence-hints", palette)
+                    .p(px(12.0))
+                    .child(card),
+            )
+            .children(probe)
     }
 }

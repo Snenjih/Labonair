@@ -471,6 +471,7 @@ impl Render for GitGraphView {
             tracing::trace_span!(target: "labonair::perf", "render", view = "git_graph_panel")
                 .entered();
         let c = self.colors(cx);
+        let probe = labonair_ui_kit::render_probe::enter("git_graph_panel", cx);
         div()
             .track_focus(&self.focus)
             .flex()
@@ -494,6 +495,7 @@ impl Render for GitGraphView {
             )
             .children(self.render_commit_menu(c, cx))
             .children(self.render_branch_prompt(c, cx))
+            .children(probe)
     }
 }
 
