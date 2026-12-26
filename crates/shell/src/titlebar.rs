@@ -220,6 +220,19 @@ impl Titlebar {
     }
 }
 
+impl Titlebar {
+    /// The strip as mounted in the top or bottom tab chrome: cached at its fixed
+    /// size (ADR 0025).
+    pub(crate) fn mounted(entity: Entity<Self>) -> gpui::AnyView {
+        gpui::AnyView::from(entity).cached(
+            gpui::StyleRefinement::default()
+                .w_full()
+                .h(px(HEADER_H))
+                .flex_shrink_0(),
+        )
+    }
+}
+
 impl EventEmitter<TitlebarEvent> for Titlebar {}
 
 fn emit_titlebar_event(view: &Entity<Titlebar>, event: TitlebarEvent, cx: &mut App) {

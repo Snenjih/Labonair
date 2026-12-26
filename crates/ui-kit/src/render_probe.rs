@@ -30,6 +30,12 @@ const TINT_ALPHA: f32 = 0.22;
 struct ZoneStats {
     recent: VecDeque<Instant>,
     total: u64,
+    /// The numbers the label currently shows.
+    shown: (usize, u64),
+    /// The label refresh dirties its zone (GPUI dirties every ancestor of a
+    /// notifying view); the next `enter` of that zone is that echo, not a render
+    /// of its own.
+    echo_pending: bool,
 }
 
 impl ZoneStats {
@@ -52,6 +58,25 @@ impl ZoneStats {
     fn per_second(&mut self, now: Instant) -> usize {
         self.prune(now);
         self.recent.len()
+    }
+
+    /// Records a render unless it is the echo of a label refresh.
+    fn enter(&mut self, now: Instant) {
+        if std::mem::take(&mut self.echo_pending) {
+            return;
+        }
+        self.record(now);
+    }
+
+    /// The numbers to show if they differ from the shown ones; marks the echo.
+    fn refresh(&mut self, now: Instant) -> bool {
+        let current = (self.per_second(now), self.total);
+        if current == self.shown {
+            return false;
+        }
+        self.shown = current;
+        self.echo_pending = true;
+        true
     }
 }
 
@@ -85,11 +110,17 @@ pub fn set_enabled(enabled: bool, cx: &mut App) {
     let ticker = cx.spawn(async move |cx| loop {
         cx.background_executor().timer(LABEL_REFRESH).await;
         let alive = cx.update(|cx| {
-            let labels: Vec<_> = cx
-                .try_global::<RenderProbe>()
-                .map(|probe| probe.labels.values().cloned().collect())
-                .unwrap_or_default();
-            for label in labels {
+            let now = Instant::now();
+            if !cx.has_global::<RenderProbe>() {
+                return;
+            }
+            let RenderProbe { zones, labels, .. } = cx.global_mut::<RenderProbe>();
+            let changed: Vec<_> = zones
+                .iter_mut()
+                .filter_map(|(zone, stats)| stats.refresh(now).then_some(*zone))
+                .filter_map(|zone| labels.get(zone).cloned())
+                .collect();
+            for label in changed {
                 label.update(cx, |_, cx| cx.notify());
             }
         });
@@ -124,7 +155,7 @@ pub fn enter(zone: &'static str, cx: &mut App) -> Option<AnyElement> {
         .zones
         .entry(zone)
         .or_default()
-        .record(Instant::now());
+        .enter(Instant::now());
     Some(label.into_any_element())
 }
 
@@ -136,16 +167,11 @@ struct ZoneLabel {
 
 impl Render for ZoneLabel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let now = Instant::now();
-        let (per_second, total) = if cx.has_global::<RenderProbe>() {
-            cx.global_mut::<RenderProbe>()
-                .zones
-                .get_mut(self.zone)
-                .map(|stats| (stats.per_second(now), stats.total))
-                .unwrap_or_default()
-        } else {
-            (0, 0)
-        };
+        let (per_second, total) = cx
+            .try_global::<RenderProbe>()
+            .and_then(|probe| probe.zones.get(self.zone))
+            .map(|stats| stats.shown)
+            .unwrap_or_default();
         let text_color = cx
             .try_global::<GlobalActiveTheme>()
             .map(|active| Palette::from_theme(&active.0).fg);
@@ -194,6 +220,19 @@ mod tests {
         assert_eq!(stats.per_second(start + Duration::from_millis(1500)), 1);
         assert_eq!(stats.per_second(start + Duration::from_secs(5)), 0);
         assert_eq!(stats.total, 3);
+    }
+
+    #[test]
+    fn a_label_refresh_echo_is_not_counted_as_a_render() {
+        let start = Instant::now();
+        let mut stats = ZoneStats::default();
+        stats.enter(start);
+        assert!(stats.refresh(start));
+        stats.enter(start);
+        assert_eq!(stats.total, 1);
+        assert!(!stats.refresh(start));
+        stats.enter(start);
+        assert_eq!(stats.total, 2);
     }
 
     #[test]
