@@ -397,16 +397,9 @@ impl SftpView {
                     .on_mouse_down(
                         MouseButton::Right,
                         cx.listener(move |this, ev: &MouseDownEvent, _w, cx| {
-                            // Right-click on empty space → menu anchored to the
-                            // directory itself (new file / new folder only).
-                            let path = match bhandler_side {
-                                Side::Local => this.local.path.clone(),
-                                Side::Remote => this.remote.path.clone(),
-                            };
                             this.menu = Some(Menu {
                                 side: bhandler_side,
-                                path,
-                                is_dir: true,
+                                paths: Vec::new(),
                                 pos: ev.position,
                             });
                             cx.notify();

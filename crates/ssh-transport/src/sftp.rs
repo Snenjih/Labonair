@@ -280,6 +280,29 @@ pub async fn sftp_calculate_size(
     Ok(stdout.split_whitespace().next().unwrap_or("?").to_string())
 }
 
+/// Run `cp -R -- '<from>' '<to>'` on the remote server. `-n` keeps an
+/// existing target from being overwritten if the caller's listing was stale.
+pub async fn sftp_copy(
+    session_id: String,
+    from: String,
+    to: String,
+    state: &SshState,
+    events: EventBus,
+) -> Result<(), LabonairError> {
+    let out = run_remote(
+        state,
+        &events,
+        &session_id,
+        format!("cp -R -n -- {} {}", shell::quote(&from), shell::quote(&to)),
+    )
+    .await?;
+    if out.exit_code != 0 {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        return Err(LabonairError::Internal(stderr.trim().to_string()));
+    }
+    Ok(())
+}
+
 /// Execute `chown owner:group '<path>'` on the remote server.
 pub async fn sftp_chown(
     session_id: String,

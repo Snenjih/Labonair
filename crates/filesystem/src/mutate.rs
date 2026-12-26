@@ -101,6 +101,28 @@ pub fn copy_into_sync(src_paths: &[String], dest_dir: &str) -> Result<Vec<String
     Ok(results)
 }
 
+/// Copies a file or directory to the exact path `to`. Refuses to overwrite.
+pub fn copy_to_sync(from: &str, to: &str) -> Result<(), String> {
+    let from_p = super::paths::expand_home(from)?;
+    let to_p = super::paths::expand_home(to)?;
+    if !from_p.exists() {
+        return Err(format!("not found: {}", from_p.display()));
+    }
+    if to_p.exists() {
+        return Err(format!("already exists: {}", to_p.display()));
+    }
+    if from_p.is_dir() {
+        if to_p.starts_with(&from_p) {
+            return Err("cannot copy a folder into itself".to_string());
+        }
+        copy_dir_recursive(&from_p, &to_p)
+    } else {
+        std::fs::copy(&from_p, &to_p)
+            .map(|_| ())
+            .map_err(|e| format!("copy failed: {e}"))
+    }
+}
+
 /// Deletes a file or directory (recursively for dirs).
 pub fn delete_sync(path: &str) -> Result<(), String> {
     let p = super::paths::expand_home(path)?;
@@ -332,5 +354,19 @@ mod tests {
     #[test]
     fn delete_missing_is_err_not_panic() {
         assert!(delete_sync("/tmp/labonair-mutate-nope-xyz-123").is_err());
+    }
+
+    #[test]
+    fn copy_to_copies_trees_and_refuses_existing_or_self_targets() {
+        let dir = scratch_dir("copy-to");
+        let src = dir.join("a");
+        std::fs::create_dir_all(src.join("sub")).unwrap();
+        std::fs::write(src.join("sub/f"), "x").unwrap();
+        let dest = dir.join("b");
+        copy_to_sync(src.to_str().unwrap(), dest.to_str().unwrap()).unwrap();
+        assert_eq!(std::fs::read_to_string(dest.join("sub/f")).unwrap(), "x");
+        assert!(copy_to_sync(src.to_str().unwrap(), dest.to_str().unwrap()).is_err());
+        let inside = src.join("sub/c");
+        assert!(copy_to_sync(src.to_str().unwrap(), inside.to_str().unwrap()).is_err());
     }
 }

@@ -4,6 +4,8 @@
 //! The browser view.
 
 mod browser_prefs;
+mod clip_ops;
+mod clipboard;
 mod command_ops;
 mod connection;
 mod context_menu;
@@ -154,6 +156,8 @@ pub struct SftpView {
     /// Relative (`13d ago`) vs absolute timestamps in the list.
     relative_times: bool,
     menu: Option<Menu>,
+    /// Items marked by Copy or Cut, pasted into the active pane.
+    clip: Option<clipboard::FileClip>,
     perm: Option<PermDialog>,
     confirm_delete: Option<PendingDelete>,
     props: Option<PropsDialog>,
@@ -279,6 +283,7 @@ impl SftpView {
             show_up_folder: s.show_up_folder,
             relative_times: s.relative_times,
             menu: None,
+            clip: None,
             perm: None,
             confirm_delete: None,
             props: None,

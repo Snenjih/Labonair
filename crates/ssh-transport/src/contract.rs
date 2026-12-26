@@ -481,6 +481,21 @@ impl SshRemoteCommandService for SshRemoteServiceAdapter {
                 .map_err(|error| error.to_string())
         })
     }
+
+    fn copy<'a>(
+        &'a self,
+        session_id: SshSessionId,
+        from: String,
+        to: String,
+    ) -> BoxFuture<'a, Result<(), String>> {
+        let state = self.state.clone();
+        let events = self.events.clone();
+        Box::pin(async move {
+            remote::sftp_copy(session_id.into(), from, to, &state, events)
+                .await
+                .map_err(|error| error.to_string())
+        })
+    }
 }
 
 impl SshRemoteFileService for SshRemoteServiceAdapter {

@@ -441,6 +441,15 @@ mod tests {
         ) -> SshFuture<'a, Result<String, String>> {
             Box::pin(async { Ok(String::new()) })
         }
+
+        fn copy<'a>(
+            &'a self,
+            _session_id: SshSessionId,
+            _from: String,
+            _to: String,
+        ) -> SshFuture<'a, Result<(), String>> {
+            Box::pin(async { Ok(()) })
+        }
     }
 
     impl SftpSessionService for TestAdapters {

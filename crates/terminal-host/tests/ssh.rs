@@ -311,6 +311,15 @@ impl SshRemoteCommandService for Fake {
     ) -> BoxFuture<'a, Result<String, String>> {
         Box::pin(async move { Ok(format!("size of {path}")) })
     }
+
+    fn copy<'a>(
+        &'a self,
+        _: SshSessionId,
+        _: String,
+        _: String,
+    ) -> BoxFuture<'a, Result<(), String>> {
+        Box::pin(async { Ok(()) })
+    }
 }
 
 impl SshRemoteFileService for Fake {

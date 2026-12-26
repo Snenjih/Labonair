@@ -257,6 +257,15 @@ pub trait SshRemoteCommandService: Send + Sync {
         session_id: SshSessionId,
         path: String,
     ) -> BoxFuture<'a, Result<String, String>>;
+
+    /// Recursive server-side copy of `from` to the not-yet-existing `to`
+    /// (SFTP itself has no copy operation).
+    fn copy<'a>(
+        &'a self,
+        session_id: SshSessionId,
+        from: String,
+        to: String,
+    ) -> BoxFuture<'a, Result<(), String>>;
 }
 
 /// Outcome of uploading an edited remote file.

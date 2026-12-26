@@ -451,6 +451,14 @@ impl ssh::SshRemoteCommandService for Inert {
     ) -> ssh::BoxFuture<'a, Result<String, String>> {
         unavailable()
     }
+    fn copy<'a>(
+        &'a self,
+        _: ssh::SshSessionId,
+        _: String,
+        _: String,
+    ) -> ssh::BoxFuture<'a, Result<(), String>> {
+        unavailable()
+    }
 }
 
 /// Answers each remote-edit upload with the next scripted outcome.

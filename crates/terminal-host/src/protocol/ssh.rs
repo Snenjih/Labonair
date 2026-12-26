@@ -332,6 +332,11 @@ pub enum RpcCall {
         session_id: String,
         path: String,
     },
+    SshCopy {
+        session_id: String,
+        from: String,
+        to: String,
+    },
 
     // SshRemoteFileService (local paths are on the daemon's machine, i.e.
     // the app's: same user, same filesystem)
