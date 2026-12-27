@@ -181,6 +181,7 @@ impl Render for ZoneLabel {
             .top_0()
             .left_0()
             .size_full()
+            .overflow_hidden()
             .flex()
             .items_center()
             .justify_center()
@@ -191,8 +192,29 @@ impl Render for ZoneLabel {
             .hover(|style| style.opacity(0.0))
             .child(
                 div()
+                    .max_w_full()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .overflow_hidden()
                     .px(px(6.0))
-                    .child(format!("{} · {per_second}/s · {total}", self.zone)),
+                    .child(
+                        div()
+                            .w_full()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .child(self.zone),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .child(format!("{per_second}/s · {total}")),
+                    ),
             )
     }
 }
