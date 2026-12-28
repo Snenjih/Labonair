@@ -19,6 +19,7 @@ use gpui::{
     Window,
 };
 
+use crate::chrome::row_shape;
 use labonair_ui_kit::{svg_artwork, Density, IconName, Palette, Tooltip};
 
 /// The staging state of a file or an aggregate (section / directory).
@@ -260,7 +261,7 @@ impl IntoElement for GitChangeRow {
             }),
         };
 
-        let mut row = div()
+        let mut row = row_shape(div(), &c)
             .id(self.id.clone())
             .group(self.id.clone())
             .relative()
@@ -270,6 +271,7 @@ impl IntoElement for GitChangeRow {
             .h(d.tree_row_height())
             .pl(px(inset))
             .pr(px(BASE_INSET))
+            .overflow_hidden()
             .gap(d.row_inner_gap())
             .text_size(c.text(13.0))
             .text_color(c.fg)
@@ -294,12 +296,19 @@ impl IntoElement for GitChangeRow {
                     .min_w_0()
                     .flex()
                     .items_baseline()
-                    .gap(px(4.0))
+                    .gap(px(6.0))
                     .overflow_hidden()
-                    .whitespace_nowrap()
-                    .child(self.label)
+                    .child(div().min_w_0().flex_shrink().truncate().child(self.label))
                     .when_some(self.secondary, |x, sec| {
-                        x.child(div().text_size(c.text(11.0)).text_color(c.muted).child(sec))
+                        x.child(
+                            div()
+                                .min_w_0()
+                                .flex_shrink()
+                                .truncate()
+                                .text_size(c.text(11.0))
+                                .text_color(c.muted)
+                                .child(sec),
+                        )
                     }),
             )
             .children(actions)

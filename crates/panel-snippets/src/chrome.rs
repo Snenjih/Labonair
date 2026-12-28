@@ -139,12 +139,8 @@ impl Render for SnippetsView {
             .flex()
             .flex_col()
             .size_full()
-            // Framed docks: the card supplies the (glass) surface; Compact paints it.
-            .when(
-                self.theme.read(cx).metrics().pane_layout
-                    != labonair_theme::PaneLayout::Comfortable,
-                |el| el.bg(c.sidebar),
-            )
+            // Framed docks: the card supplies the (glass) surface; flush paints it.
+            .when_some(c.dock_surface(), |el, fill| el.bg(fill))
             .text_color(c.sidebar_fg)
             .child(header)
             .when_some(search_bar, |d, sb| d.child(div().p(px(6.0)).child(sb)))

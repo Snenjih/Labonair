@@ -728,7 +728,7 @@ fn staged_and_unstaged_sources_show_only_their_hunks(cx: &mut TestAppContext) {
         draw(cx, &h.view, 1200.0);
         h.view.read_with(cx, |v, _| {
             assert!(v.supports_staging());
-            assert_eq!(v.header_title(), title);
+            assert_eq!(v.title_parts().plain(), title);
             assert_eq!(v.empty_label(), empty);
             assert!(v
                 .doc
@@ -896,7 +896,7 @@ fn solo_file_diff_toggles_between_full_file_and_changes(cx: &mut TestAppContext)
     assert_eq!(shown, 32);
     assert_eq!(expand_rows, 0);
     assert_eq!(
-        h.view.read_with(cx, |v, _| v.header_title()),
+        h.view.read_with(cx, |v, _| v.title_parts().plain()),
         "Changes: src/lib.rs"
     );
 
@@ -981,7 +981,7 @@ fn text_source_diffs_two_strings_read_only(cx: &mut TestAppContext) {
     h.view.read_with(cx, |v, _| {
         assert!(!v.supports_staging() || v.doc.files[0].hunks[0].stage == HunkStage::ReadOnly);
         assert_eq!(v.doc.totals(), (1, 1));
-        assert_eq!(v.header_title(), "Clipboard \u{2194} Selection");
+        assert_eq!(v.title_parts().plain(), "Clipboard \u{2194} Selection");
     });
 }
 
@@ -997,7 +997,7 @@ fn since_source_loads_against_a_base_and_can_switch_it(cx: &mut TestAppContext) 
     wait_until(cx, |cx| h.view.read_with(cx, |v, _| !v.doc.is_empty()));
     draw(cx, &h.view, 1200.0);
     h.view.read_with(cx, |v, _| {
-        assert_eq!(v.header_title(), "Changes since main");
+        assert_eq!(v.title_parts().plain(), "Changes since main");
         assert!(!v.supports_staging());
         assert_eq!(v.doc.files[0].hunks[0].stage, HunkStage::ReadOnly);
     });
@@ -1010,7 +1010,7 @@ fn since_source_loads_against_a_base_and_can_switch_it(cx: &mut TestAppContext) 
             .any(|c| c == "diff_since develop")
     });
     assert_eq!(
-        h.view.read_with(cx, |v, _| v.header_title()),
+        h.view.read_with(cx, |v, _| v.title_parts().plain()),
         "Changes since develop"
     );
 }

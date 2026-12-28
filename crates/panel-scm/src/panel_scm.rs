@@ -20,6 +20,7 @@
 mod branches;
 mod change_list;
 mod change_list_view;
+mod chrome;
 pub mod command_provider;
 mod commit;
 mod commit_mode;
@@ -29,6 +30,7 @@ mod footer;
 pub mod git_change_row;
 pub mod git_text;
 mod history;
+mod history_row;
 mod menus;
 mod operations;
 mod problems;
@@ -40,17 +42,19 @@ mod tags;
 
 use crate::change_list::{bucketize, flatten_git, flatten_git_tree, Buckets, Section, Sections};
 use crate::change_list_view::git_list_element;
+use crate::chrome::WidthClass;
 use crate::commit_mode::RepoOperation;
-use crate::history::PanelMode;
+use crate::history::{CommitLog, PanelMode};
 use crate::refresh::POLL_INTERVAL;
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    div, px, uniform_list, App, Context, Entity, FocusHandle, Focusable, InteractiveElement,
-    IntoElement, ParentElement, Pixels, Point, Render, SharedString, Styled, Window,
+    canvas, div, px, uniform_list, App, Context, Entity, FocusHandle, Focusable,
+    InteractiveElement, IntoElement, ParentElement, Pixels, Point, Render, SharedString, Styled,
+    Window,
 };
 use labonair_activity_ui::{try_activity_center, ActivityDraft, ActivityKind};
 use labonair_commands::DecisionSender;
-use labonair_git::{CommitInfo, GitService, WorkspaceGitState};
+use labonair_git::{GitService, WorkspaceGitState};
 use labonair_theme::store::ThemeStore;
 use labonair_ui_kit::{
     segmented_control, ConfirmPrompt, InputState, Palette, SegmentSize, SegmentVariant,
@@ -149,6 +153,8 @@ pub struct GitPanelView {
     target_gen: u64,
     last_target: Option<(Option<String>, Option<String>, Option<String>)>,
     refreshing: bool,
+    /// Horizontal room measured from the panel's own bounds.
+    width_class: WidthClass,
     op_in_progress: bool,
     /// Identity of the repo-wide op in flight (progress / disable derivation).
     repo_op: RepoOperation,
@@ -187,7 +193,7 @@ pub struct GitPanelView {
     commit_expanded: bool,
 
     // ── history mode ──
-    history: Vec<CommitInfo>,
+    history: CommitLog,
     history_loading: bool,
     /// Last `git log` failure, shown in place of the list.
     history_error: Option<String>,
@@ -280,6 +286,7 @@ impl GitPanelView {
             target_gen: 0,
             last_target: None,
             refreshing: false,
+            width_class: WidthClass::default(),
             op_in_progress: false,
             repo_op: RepoOperation::Idle,
             mode: PanelMode::Changes,
@@ -298,7 +305,7 @@ impl GitPanelView {
             commit_error: None,
             amend: false,
             commit_expanded: false,
-            history: Vec::new(),
+            history: CommitLog::default(),
             history_loading: false,
             history_error: None,
             history_selected: None,
@@ -330,6 +337,33 @@ impl GitPanelView {
     }
 }
 
+impl GitPanelView {
+    /// Zero-cost canvas that reports the panel width; the class only changes
+    /// (and re-renders) when a threshold is crossed.
+    fn width_probe(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let view = cx.entity();
+        let current = self.width_class;
+        canvas(
+            move |bounds, window, cx| {
+                let class = WidthClass::from_width(bounds.size.width.into());
+                if class == current {
+                    return;
+                }
+                let view = view.clone();
+                window.defer(cx, move |_window, cx| {
+                    view.update(cx, |this, cx| {
+                        this.width_class = class;
+                        cx.notify();
+                    });
+                });
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .size_full()
+    }
+}
+
 impl Render for GitPanelView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let _span =
@@ -345,13 +379,11 @@ impl Render for GitPanelView {
             .flex()
             .flex_col()
             .size_full()
-            // Framed docks: the card supplies the (glass) surface; Compact paints it.
-            .when(
-                self.theme.read(cx).metrics().pane_layout
-                    != labonair_theme::PaneLayout::Comfortable,
-                |el| el.bg(c.sidebar),
-            )
-            .text_color(c.sidebar_fg);
+            .relative()
+            // Framed docks: the card supplies the (glass) surface; flush paints it.
+            .when_some(c.dock_surface(), |el, fill| el.bg(fill))
+            .text_color(c.sidebar_fg)
+            .child(self.width_probe(cx));
         let confirmation = self.render_confirmation(window, cx);
 
         if !self.is_repo {
@@ -438,6 +470,7 @@ impl Render for GitPanelView {
         };
         let row_h = c.density_tokens().tree_row_height();
         let view = cx.entity();
+        let width = self.width_class;
         let list = uniform_list("git-file-list", entries.len(), move |range, _win, cx| {
             let _span = tracing::trace_span!(
                 target: "labonair::perf",
@@ -447,7 +480,7 @@ impl Render for GitPanelView {
             )
             .entered();
             range
-                .map(|i| git_list_element(&entries[i], c, modified, row_h, &view, cx))
+                .map(|i| git_list_element(&entries[i], c, modified, row_h, width, &view, cx))
                 .collect::<Vec<_>>()
         })
         .flex_1()
