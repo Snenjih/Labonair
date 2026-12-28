@@ -141,7 +141,7 @@ jobs:
 
       - name: Create release
         if: github.ref_type == 'tag'
-        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
+        uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5 # v3.1.1
         with:
           prerelease: ${{ contains(github.ref_name, '-') || startsWith(needs.build.outputs.version, '0.') }}
           body_path: notes/notes.md
