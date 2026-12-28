@@ -142,7 +142,7 @@ impl SftpView {
         }
     }
 
-    fn after_remote_op(
+    pub(super) fn after_remote_op(
         &mut self,
         jh: tokio::task::JoinHandle<Result<(), String>>,
         side: Side,

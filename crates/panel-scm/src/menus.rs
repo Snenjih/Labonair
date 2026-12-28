@@ -32,50 +32,66 @@ impl GitPanelView {
     ) -> gpui::AnyElement {
         let has_unstaged = !buckets.unstaged.is_empty() || !buckets.untracked.is_empty();
 
-        let view_diff = icon_button_builder("git-view-diff", c, IconName::Diff)
-            .size(ButtonSize::Xs)
-            .label("View Diff")
+        let narrow = self.width_class.is_narrow();
+        let view_diff = {
+            let button = icon_button_builder("git-view-diff", c, IconName::Diff)
+                .size(if narrow {
+                    ButtonSize::IconXs
+                } else {
+                    ButtonSize::Xs
+                })
+                .tooltip("View Diff");
+            if narrow {
+                button
+            } else {
+                button.label("View Diff")
+            }
             .render()
-            .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| this.emit_project_diff(None, cx)));
+            .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| this.emit_project_diff(None, cx)))
+        };
 
         let view_options = icon_button_builder("git-view-options", c, IconName::Settings)
             .size(ButtonSize::IconXs)
+            .tooltip("View options")
             .render()
             .on_click(cx.listener(|this, ev: &ClickEvent, _w, cx| {
                 this.panel_menu = Some((PanelMenu::ViewOptions, ev.position()));
                 cx.notify();
             }));
 
-        let stage_label = if has_unstaged {
-            "Stage All"
+        let (stage_id, stage_label, stage_icon) = if has_unstaged {
+            ("git-stage-all", "Stage All", IconName::CheckDouble)
         } else {
-            "Unstage All"
+            ("git-unstage-all", "Unstage All", IconName::Dash)
         };
-        let stage_action = if has_unstaged {
-            self.tool_btn_as(
-                ButtonVariant::Subtle,
-                "git-stage-all",
-                stage_label,
-                c,
-                cx,
-                |this, _w, cx| command_provider::dispatch_stage_all(cx, this.host_id.as_deref()),
-            )
-        } else {
-            self.tool_btn_as(
-                ButtonVariant::Subtle,
-                "git-unstage-all",
-                stage_label,
-                c,
-                cx,
-                |this, _w, cx| {
-                    this.dispatch_git_command(command_provider::UNSTAGE_ALL, Value::Null, cx)
-                },
-            )
+        let stage_button = {
+            let button = icon_button_builder(stage_id, c, stage_icon)
+                .variant(ButtonVariant::Subtle)
+                .size(if narrow {
+                    ButtonSize::IconXs
+                } else {
+                    ButtonSize::Xs
+                })
+                .tooltip(stage_label);
+            if narrow {
+                button
+            } else {
+                button.label(stage_label)
+            }
+            .render()
+            .on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
+                if has_unstaged {
+                    command_provider::dispatch_stage_all(cx, this.host_id.as_deref());
+                } else {
+                    this.dispatch_git_command(command_provider::UNSTAGE_ALL, Value::Null, cx);
+                }
+            }))
         };
 
         let stage_menu = icon_button_builder("git-stage-menu", c, IconName::ChevronDown)
             .variant(ButtonVariant::Subtle)
             .size(ButtonSize::IconXs)
+            .tooltip("More actions")
             .render()
             .on_click(cx.listener(|this, ev: &ClickEvent, _w, cx| {
                 this.panel_menu = Some((PanelMenu::Overflow, ev.position()));
@@ -85,13 +101,14 @@ impl GitPanelView {
         div()
             .flex()
             .items_center()
-            .gap(px(4.0))
+            .gap(px(2.0))
             .h(px(32.0))
-            .px(px(8.0))
+            .px(px(6.0))
+            .min_w_0()
             .child(view_diff)
             .child(div().flex_1())
             .child(view_options)
-            .child(stage_action)
+            .child(stage_button)
             .child(stage_menu)
             .into_any_element()
     }

@@ -35,7 +35,7 @@ const ALLOWED: &[(&str, usize)] = &[
     ("settings-ui/src/panes/generic/body.rs", 1),
     ("panel-git-graph/src/rows.rs", 1),
     ("panel-scm/src/git_change_row.rs", 1),
-    ("panel-scm/src/history.rs", 1),
+    ("panel-scm/src/history_row.rs", 1),
     ("panel-scm/src/project_diff/row.rs", 2),
     ("sftp-ui/src/view/list_view.rs", 1),
     ("sftp-ui/src/view/pane_layout.rs", 1),

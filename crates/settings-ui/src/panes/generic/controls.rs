@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Snenjih
 
-//! Tile, text, SFTP-column and font-list controls with their write paths.
+//! Tile, text, ordered-choice and font-list controls with their write paths.
 
 use super::*;
 
@@ -146,43 +146,44 @@ impl SettingsView {
         }
     }
 
-    /// Ordered visible-column editor for the SFTP browser
-    /// (`FieldControl::SftpColumns`). Each column gets a checkbox
-    /// (visible/hidden) and up/down reorder buttons; the stored value is a
-    /// JSON array of column tokens in display order.
-    pub(super) fn render_sftp_columns_control(
+    /// Ordered multi-choice editor (`FieldControl::OrderedChoices`). Each
+    /// option gets a checkbox (shown/hidden) and up/down reorder buttons; the
+    /// stored value is a JSON array of option tokens in display order.
+    pub(super) fn render_ordered_choices_control(
         &self,
         json_path: &'static str,
+        spec: &'static OrderedChoices,
         value: Option<Value>,
         disabled: bool,
         c: &Palette,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
-        let visible = sftp_visible_columns(value.as_ref());
+        let visible = ordered_tokens(value.as_ref(), spec);
 
-        // Rows: the visible columns in order, then the hidden ones.
+        // Rows: the shown options in order, then the hidden ones.
         let mut ordered = visible.clone();
-        for col in SftpColumn::ALL {
-            if !ordered.contains(&col) {
-                ordered.push(col);
+        for (token, _) in spec.options {
+            if !ordered.contains(token) {
+                ordered.push(token);
             }
         }
 
         let mut stack = v_stack().gap(px(2.0));
-        for col in ordered {
-            let vis_pos = visible.iter().position(|x| *x == col);
+        for token in ordered {
+            let label = spec.label_of(token);
+            let vis_pos = visible.iter().position(|x| *x == token);
             let is_visible = vis_pos.is_some();
             let can_up = vis_pos.is_some_and(|i| i > 0);
             let can_down = vis_pos.is_some_and(|i| i + 1 < visible.len());
 
             let arrow = |icon: IconName, id: &str, enabled: bool, delta: i32| {
                 let tooltip = SharedString::from(format!(
-                    "Move {} column {}",
-                    col.label(),
+                    "Move {} {}",
+                    label,
                     if delta < 0 { "up" } else { "down" }
                 ));
                 let enabled = enabled && !disabled;
-                let button_id = SharedString::from(format!("{id}-{}", col.token()));
+                let button_id = SharedString::from(format!("{id}-{json_path}-{token}"));
                 let mut button = icon_button_builder(button_id, *c, icon)
                     .variant(ButtonVariant::Subtle)
                     .size(ButtonSize::IconXs)
@@ -193,7 +194,7 @@ impl SettingsView {
                     button
                         .render()
                         .on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
-                            this.sftp_columns_move(json_path, col, delta, cx);
+                            this.ordered_choices_move(json_path, spec, token, delta, cx);
                         }))
                 } else {
                     button.render()
@@ -206,21 +207,21 @@ impl SettingsView {
                     .items_center()
                     .child(
                         checkbox(
-                            SharedString::from(format!("sftpcol-{}", col.token())),
+                            SharedString::from(format!("choice-{json_path}-{token}")),
                             *c,
                             is_visible,
                         )
-                        .label(col.label())
+                        .label(label)
                         .disabled(disabled)
                         .on_click(cx.listener(
                             move |this, checked: &bool, _w, cx| {
-                                this.sftp_columns_toggle(json_path, col, *checked, cx);
+                                this.ordered_choices_toggle(json_path, spec, token, *checked, cx);
                             },
                         )),
                     )
                     .child(div().flex_1())
-                    .child(arrow(IconName::ArrowUp, "sftpcol-up", can_up, -1))
-                    .child(arrow(IconName::ArrowDown, "sftpcol-down", can_down, 1)),
+                    .child(arrow(IconName::ArrowUp, "choice-up", can_up, -1))
+                    .child(arrow(IconName::ArrowDown, "choice-down", can_down, 1)),
             );
         }
         v_stack()
@@ -231,9 +232,7 @@ impl SettingsView {
                 div()
                     .text_size(labonair_ui_kit::ui_text(cx, 10.5))
                     .text_color(c.muted)
-                    .child(
-                        "Order also adjusts by dragging the column headers in the SFTP browser.",
-                    ),
+                    .child(spec.note),
             )
             .into_any_element()
     }
@@ -448,55 +447,65 @@ impl SettingsView {
         }
     }
 
-    pub(super) fn sftp_columns_write(
+    fn ordered_choices_write(
         &mut self,
         json_path: &'static str,
-        cols: &[SftpColumn],
+        tokens: &[&'static str],
         cx: &mut Context<Self>,
     ) {
         let arr = Value::Array(
-            cols.iter()
-                .map(|col| Value::String(col.token().to_string()))
+            tokens
+                .iter()
+                .map(|token| Value::String((*token).to_string()))
                 .collect(),
         );
         self.set_field_value(json_path, arr, cx);
     }
 
-    pub(super) fn sftp_columns_toggle(
+    fn ordered_choices_current(
         &mut self,
         json_path: &'static str,
-        col: SftpColumn,
+        spec: &'static OrderedChoices,
+        cx: &mut Context<Self>,
+    ) -> Vec<&'static str> {
+        let field = self.field_by_path(json_path).copied();
+        let cur = field.and_then(|f| self.field_value(&f, cx));
+        ordered_tokens(cur.as_ref(), spec)
+    }
+
+    pub(super) fn ordered_choices_toggle(
+        &mut self,
+        json_path: &'static str,
+        spec: &'static OrderedChoices,
+        token: &'static str,
         checked: bool,
         cx: &mut Context<Self>,
     ) {
-        let field = self.field_by_path(json_path).copied();
-        let cur = field.and_then(|f| self.field_value(&f, cx));
-        let mut cols = sftp_visible_columns(cur.as_ref());
-        cols.retain(|x| *x != col);
+        let mut tokens = self.ordered_choices_current(json_path, spec, cx);
+        tokens.retain(|x| *x != token);
         if checked {
-            cols.push(col);
+            tokens.push(token);
         }
-        self.sftp_columns_write(json_path, &cols, cx);
+        self.ordered_choices_write(json_path, &tokens, cx);
     }
 
-    pub(super) fn sftp_columns_move(
+    pub(super) fn ordered_choices_move(
         &mut self,
         json_path: &'static str,
-        col: SftpColumn,
+        spec: &'static OrderedChoices,
+        token: &'static str,
         delta: i32,
         cx: &mut Context<Self>,
     ) {
-        let field = self.field_by_path(json_path).copied();
-        let cur = field.and_then(|f| self.field_value(&f, cx));
-        let mut cols = sftp_visible_columns(cur.as_ref());
-        let Some(i) = cols.iter().position(|x| *x == col) else {
+        let mut tokens = self.ordered_choices_current(json_path, spec, cx);
+        let Some(i) = tokens.iter().position(|x| *x == token) else {
             return;
         };
         let j = i as i32 + delta;
-        if j < 0 || j as usize >= cols.len() {
+        if j < 0 || j as usize >= tokens.len() {
             return;
         }
-        cols.swap(i, j as usize);
-        self.sftp_columns_write(json_path, &cols, cx);
+        tokens.swap(i, j as usize);
+        self.ordered_choices_write(json_path, &tokens, cx);
     }
 }

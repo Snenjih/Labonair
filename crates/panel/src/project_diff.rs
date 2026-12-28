@@ -69,8 +69,6 @@ pub enum DiffSource {
         base: String,
         /// Branch whose changes are shown.
         head: String,
-        /// Description for the tab title / header.
-        subject: String,
     },
 }
 

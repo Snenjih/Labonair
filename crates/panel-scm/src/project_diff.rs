@@ -31,7 +31,7 @@ mod source;
 use row::{diff_stat, render_file_header, render_row};
 use source::{
     branch_choices, load_working_tree, read_only_inputs, same_repository_context, same_source,
-    stage_failure,
+    stage_failure, title_parts, TitleParts,
 };
 
 use std::collections::{HashMap, HashSet};
@@ -569,7 +569,7 @@ impl ProjectDiffView {
                     let text = git.stash_diff(root, hash, session).await?;
                     Ok(read_only_inputs(&text))
                 }
-                DiffSource::Branch { base, head, .. } => {
+                DiffSource::Branch { base, head } => {
                     let text = git.branch_diff(root, base, head, session).await?;
                     Ok(read_only_inputs(&text))
                 }
@@ -812,24 +812,8 @@ impl ProjectDiffView {
         }
     }
 
-    fn header_title(&self) -> String {
-        match &self.source {
-            DiffSource::Commit { hash, subject } | DiffSource::Stash { hash, subject } => {
-                let short: String = hash.chars().take(7).collect();
-                if subject.is_empty() {
-                    short
-                } else {
-                    format!("{short}  {subject}")
-                }
-            }
-            DiffSource::Branch { subject, .. } => subject.clone(),
-            DiffSource::WorkingTree => "Uncommitted Changes".to_string(),
-            DiffSource::Staged => "Staged Changes".to_string(),
-            DiffSource::Unstaged => "Unstaged Changes".to_string(),
-            DiffSource::File { path } => format!("Changes: {path}"),
-            DiffSource::Text { title, .. } => title.clone(),
-            DiffSource::Since { base } => format!("Changes since {base}"),
-        }
+    fn title_parts(&self) -> TitleParts {
+        title_parts(&self.source)
     }
 
     fn empty_label(&self) -> &'static str {
@@ -927,6 +911,46 @@ mod tests {
     }
 
     #[test]
+    fn header_title_names_the_commit_stash_or_branches() {
+        let commit = title_parts(&DiffSource::Commit {
+            hash: "0123456789abcdef".into(),
+            subject: "fix: thing".into(),
+        });
+        assert_eq!(
+            commit,
+            TitleParts::Revision {
+                kind: "Commit",
+                short: "0123456".into(),
+                subject: "fix: thing".into(),
+            }
+        );
+        assert_eq!(commit.plain(), "Commit 0123456  fix: thing");
+
+        let stash = title_parts(&DiffSource::Stash {
+            hash: "fedcba9876543210".into(),
+            subject: String::new(),
+        });
+        assert_eq!(stash.plain(), "Stash fedcba9");
+
+        let branch = title_parts(&DiffSource::Branch {
+            base: "main".into(),
+            head: "feat/x".into(),
+        });
+        assert_eq!(
+            branch,
+            TitleParts::Branches {
+                base: "main".into(),
+                head: "feat/x".into()
+            }
+        );
+        assert_eq!(branch.plain(), "Branch main \u{2192} feat/x");
+        assert_eq!(
+            title_parts(&DiffSource::WorkingTree).plain(),
+            "Uncommitted Changes"
+        );
+    }
+
+    #[test]
     fn source_identity_includes_kind_and_hash() {
         let commit = DiffSource::Commit {
             hash: "abc".into(),
@@ -947,12 +971,10 @@ mod tests {
         let branch = DiffSource::Branch {
             base: "main".into(),
             head: "feature".into(),
-            subject: "main → feature".into(),
         };
         let same_branch = DiffSource::Branch {
             base: "main".into(),
             head: "feature".into(),
-            subject: "updated subject".into(),
         };
 
         assert!(same_source(&commit, &same_commit));

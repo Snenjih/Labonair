@@ -4,6 +4,7 @@
 //! Tag creation, deletion, pushing and the tag section.
 
 use crate::branches::picker_empty;
+use crate::chrome::form_block;
 use crate::operations::notify_git_err;
 use crate::{Field, GitPanelView};
 use gpui::{
@@ -155,16 +156,10 @@ impl GitPanelView {
 
         if self.new_tag_open {
             wrap = wrap.child(
-                div()
+                form_block(div(), &c)
                     .flex()
                     .flex_col()
                     .gap(px(4.0))
-                    .m(px(6.0))
-                    .p(px(6.0))
-                    .rounded_sm()
-                    .border_1()
-                    .border_color(c.sidebar_border)
-                    .bg(c.sidebar)
                     .child(self.text_field(
                         "git-tag-name",
                         Field::TagName,

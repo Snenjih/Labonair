@@ -212,20 +212,18 @@ pub(super) fn sftp_row_element(
     let on_right_click = {
         let v = view.clone();
         let path = entry.path.clone();
-        let is_dir = entry.is_dir;
         move |ev: &MouseDownEvent, _w: &mut Window, cx: &mut App| {
             if is_up {
                 return;
             }
             v.update(cx, |this, cx| {
-                let pane = this.pane(side);
-                pane.selected.clear();
-                pane.selected.insert(path.clone());
-                pane.anchor = Some(path.clone());
+                if !this.pane(side).selected.contains(&path) {
+                    this.pane(side).select_only(&path);
+                }
+                let paths = this.selection_paths(side);
                 this.menu = Some(Menu {
                     side,
-                    path: path.clone(),
-                    is_dir,
+                    paths,
                     pos: ev.position,
                 });
                 cx.notify();

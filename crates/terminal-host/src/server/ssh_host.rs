@@ -1334,6 +1334,16 @@ async fn dispatch(
                 .chown(sid(session_id), path, owner, group)
                 .await,
         ),
+        RpcCall::SshCopy {
+            session_id,
+            from,
+            to,
+        } => unit(
+            services
+                .remote_command
+                .copy(sid(session_id), from, to)
+                .await,
+        ),
         RpcCall::SshCalculateSize { session_id, path } => services
             .remote_command
             .calculate_size(sid(session_id), path)

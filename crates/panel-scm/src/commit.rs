@@ -4,6 +4,7 @@
 //! Commit composer, adaptive commit mode and the commit action.
 
 use crate::change_list::bucketize;
+use crate::chrome::action_variant;
 use crate::command_provider;
 use crate::commit_mode::{derive_commit_mode, derive_disabled_reason, CommitMode, DisabledReason};
 use crate::{GitPanelView, PanelMenu};
@@ -14,7 +15,7 @@ use gpui::{
 };
 use labonair_ui_kit::{
     button_disabled, checkbox, icon_button_builder, text_area_surface, text_input, ButtonSize,
-    ButtonVariant, IconName, InputEvent, InputState, Palette, TextFieldState,
+    IconName, InputEvent, InputState, Palette, TextFieldState,
 };
 
 impl GitPanelView {
@@ -152,91 +153,137 @@ impl GitPanelView {
                 .into_any_element(),
         };
 
-        let commit_label = SharedString::from(mode.label());
-        let mut commit_btn = if disabled_desc.is_some() {
-            button_disabled("git-commit-btn", c, ButtonVariant::Outlined, ButtonSize::Sm)
+        let narrow = self.width_class.is_narrow();
+        let commit_label = SharedString::from(if narrow {
+            mode.short_label()
         } else {
-            labonair_ui_kit::button("git-commit-btn", c, ButtonVariant::Outlined, ButtonSize::Sm)
+            mode.label()
+        });
+        let mut commit_btn = if disabled_desc.is_some() {
+            button_disabled("git-commit-btn", c, action_variant(&c), ButtonSize::Xs)
+        } else {
+            labonair_ui_kit::button("git-commit-btn", c, action_variant(&c), ButtonSize::Xs)
         }
-        .child(commit_label);
+        .min_w_0()
+        .child(div().min_w_0().truncate().child(commit_label));
         if let Some(desc) = disabled_desc {
             // The shared disabled builder removes focus and pointer affordance.
             let desc = SharedString::from(desc);
             commit_btn = commit_btn
                 .tooltip(move |w, cx| labonair_ui_kit::Tooltip::new(desc.clone()).build(w, cx));
         } else {
-            commit_btn = commit_btn.on_click(cx.listener(|this, _: &ClickEvent, w, cx| {
-                let msg = this.commit_text(cx);
-                this.do_commit(msg, w, cx);
-            }));
+            let full = SharedString::from(mode.label());
+            commit_btn = commit_btn
+                .tooltip(move |w, cx| labonair_ui_kit::Tooltip::new(full.clone()).build(w, cx))
+                .on_click(cx.listener(|this, _: &ClickEvent, w, cx| {
+                    let msg = this.commit_text(cx);
+                    this.do_commit(msg, w, cx);
+                }));
         }
 
         let commit_menu = icon_button_builder("git-commit-menu", c, IconName::ChevronDown)
-            .variant(ButtonVariant::Outlined)
+            .variant(action_variant(&c))
             .size(ButtonSize::IconXs)
             .tooltip("Commit options")
             .render()
+            .flex_none()
             .on_click(cx.listener(|this, ev: &ClickEvent, _w, cx| {
                 this.panel_menu = Some((PanelMenu::Commit, ev.position()));
                 cx.notify();
             }));
 
+        let focus_state = if self.commit_input_focused {
+            TextFieldState::Focused
+        } else {
+            TextFieldState::Normal
+        };
+        let message_box: gpui::AnyElement = if c.is_framed() {
+            div()
+                .flex()
+                .px(px(8.0))
+                .child(text_area_surface(
+                    "git-commit-box",
+                    c,
+                    focus_state,
+                    input_el,
+                ))
+                .into_any_element()
+        } else {
+            div()
+                .id("git-commit-box")
+                .flex()
+                .items_start()
+                .min_h(px(72.0))
+                .px(px(12.0))
+                .py(px(8.0))
+                .bg(c.field_bg)
+                .border_t_1()
+                .border_color(if self.commit_input_focused {
+                    c.field_ring
+                } else {
+                    c.sidebar_border
+                })
+                .child(input_el)
+                .into_any_element()
+        };
+
         div()
             .flex()
             .flex_col()
-            .border_t_1()
-            .border_color(c.sidebar_border)
-            .bg(c.sidebar)
+            .when_some(c.dock_surface(), |d, fill| d.bg(fill))
+            .when(c.is_framed(), |d| {
+                d.border_t_1().border_color(c.sidebar_border).pt(px(8.0))
+            })
             .min_h(if self.commit_expanded {
-                px(220.0)
+                px(200.0)
             } else {
-                px(150.0)
+                px(120.0)
             })
             .gap(px(2.0))
-            .child(text_area_surface(
-                "git-commit-box",
-                c,
-                if self.commit_input_focused {
-                    TextFieldState::Focused
-                } else {
-                    TextFieldState::Normal
-                },
-                input_el,
-            ))
+            .child(message_box)
             .when(over_title, |d| {
-                d.child(div().text_size(c.text(10.0)).text_color(c.warning).child(
-                    SharedString::from(format!(
-                        "Title is {title_len} chars (recommended \u{2264} 72)"
-                    )),
-                ))
+                d.child(
+                    div()
+                        .px(px(12.0))
+                        .text_size(c.text(10.0))
+                        .text_color(c.warning)
+                        .child(SharedString::from(format!(
+                            "Title is {title_len} chars (recommended \u{2264} 72)"
+                        ))),
+                )
             })
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap(px(4.0))
-                    .h(px(38.0))
+                    .h(px(34.0))
                     .px(px(8.0))
                     .child(
-                        checkbox("git-amend", c, self.amend)
-                            .label("Amend")
-                            .on_click(cx.listener(|this, _: &bool, _w, cx| {
-                                this.amend = !this.amend;
-                                cx.notify();
-                            })),
+                        div().flex_none().child(
+                            checkbox("git-amend", c, self.amend)
+                                .label("Amend")
+                                .on_click(cx.listener(|this, _: &bool, _w, cx| {
+                                    this.amend = !this.amend;
+                                    cx.notify();
+                                })),
+                        ),
                     )
                     .child(div().flex_1())
-                    .child(
-                        icon_button_builder("git-commit-expand", c, IconName::Maximize)
-                            .size(ButtonSize::IconXs)
-                            .selected(self.commit_expanded)
-                            .tooltip("Expand message")
-                            .render()
-                            .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
-                                this.commit_expanded = !this.commit_expanded;
-                                cx.notify();
-                            })),
-                    )
+                    .when(!narrow, |row| {
+                        row.child(
+                            icon_button_builder("git-commit-expand", c, IconName::Maximize)
+                                .size(ButtonSize::IconXs)
+                                .selected(self.commit_expanded)
+                                .tooltip("Expand message")
+                                .render()
+                                .flex_none()
+                                .on_click(cx.listener(|this, _: &ClickEvent, _w, cx| {
+                                    this.commit_expanded = !this.commit_expanded;
+                                    cx.notify();
+                                })),
+                        )
+                    })
                     .child(commit_btn)
                     .child(commit_menu),
             )

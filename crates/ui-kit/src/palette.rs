@@ -20,6 +20,7 @@ use gpui::{px, BoxShadow, Hsla, Pixels};
 use labonair_theme_tokens::{RadiusScale, ShadowStack, VibrancyLayer};
 
 use crate::animation::MotionPrefs;
+use crate::pane_bar::PaneLayoutStyle;
 use crate::theme::UiTheme;
 
 /// The five shadow tiers of a theme as `Copy` stacks.
@@ -157,6 +158,9 @@ pub struct Palette {
     /// Motion tokens: the active [`crate::animation::MotionLevel`], the theme durations and
     /// easing curves (see [`crate::animation`]).
     pub motion: MotionPrefs,
+    /// The `appearance.paneLayout` choice: whether surfaces inside a dock or
+    /// pane are rounded cards (comfortable) or flush and hairline-separated.
+    pub pane_layout: PaneLayoutStyle,
 }
 
 impl Palette {
@@ -262,7 +266,29 @@ impl Palette {
             ui_font_scale: metrics.typography.ui.size / 16.0,
             ui_text_scale: metrics.typography.ui.size / crate::UI_TEXT_REFERENCE_SIZE,
             motion: MotionPrefs::from_theme(theme),
+            pane_layout: match metrics.pane_layout {
+                labonair_theme_tokens::PaneLayout::Comfortable => PaneLayoutStyle::Comfortable,
+                labonair_theme_tokens::PaneLayout::Compact => PaneLayoutStyle::Compact,
+            },
         }
+    }
+
+    /// The fill a dock panel paints under its content: none when the dock is a
+    /// card (the card supplies the glass surface), the sidebar fill when flush.
+    pub fn dock_surface(&self) -> Option<Hsla> {
+        self.flush_fill(self.sidebar)
+    }
+
+    /// `fill` when surfaces sit flush, `None` when a card already paints the
+    /// surface underneath.
+    pub fn flush_fill(&self, fill: Hsla) -> Option<Hsla> {
+        (!self.is_framed()).then_some(fill)
+    }
+
+    /// Whether surfaces draw their own rounded card chrome (comfortable) or
+    /// sit flush and hairline-separated (compact).
+    pub fn is_framed(&self) -> bool {
+        self.pane_layout.is_framed()
     }
 
     /// The floating-layer shadow (`shadows.popover`): menus, dropdowns,
@@ -318,6 +344,31 @@ mod tests {
         fn theme(&self) -> &Theme {
             &self.0
         }
+    }
+
+    struct FlushTheme(Theme);
+    impl UiTheme for FlushTheme {
+        fn theme(&self) -> &Theme {
+            &self.0
+        }
+        fn metrics(&self) -> labonair_theme_tokens::ThemeMetrics {
+            labonair_theme_tokens::ThemeMetrics {
+                pane_layout: labonair_theme_tokens::PaneLayout::Compact,
+                ..Default::default()
+            }
+        }
+    }
+
+    #[test]
+    fn palette_carries_the_pane_layout() {
+        let cards = Palette::from_theme(&TestTheme(Theme::dark()));
+        assert_eq!(cards.pane_layout, PaneLayoutStyle::Comfortable);
+        assert!(cards.is_framed());
+        let flush = Palette::from_theme(&FlushTheme(Theme::dark()));
+        assert_eq!(flush.pane_layout, PaneLayoutStyle::Compact);
+        assert!(!flush.is_framed());
+        assert_eq!(cards.dock_surface(), None);
+        assert_eq!(flush.dock_surface(), Some(flush.sidebar));
     }
 
     struct GlassTheme(Theme);

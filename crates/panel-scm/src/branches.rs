@@ -3,6 +3,7 @@
 
 //! Branch picker, new-branch form and branch operations.
 
+use crate::chrome::form_block;
 use crate::command_provider;
 use crate::footer::section_label;
 use crate::git_text::{filter_branches, resolve_default_from_ref};
@@ -148,7 +149,7 @@ impl GitPanelView {
             .overflow_y_scroll()
             .border_t_1()
             .border_color(c.sidebar_border)
-            .bg(c.card);
+            .when_some(c.dock_surface(), |body, fill| body.bg(fill));
 
         // Filter + New Branch.
         body = body.child(
@@ -251,16 +252,10 @@ impl GitPanelView {
     }
 
     fn render_new_branch_form(&self, c: Palette, cx: &mut Context<Self>) -> gpui::AnyElement {
-        div()
+        form_block(div(), &c)
             .flex()
             .flex_col()
             .gap(px(4.0))
-            .m(px(6.0))
-            .p(px(6.0))
-            .rounded_sm()
-            .border_1()
-            .border_color(c.sidebar_border)
-            .bg(c.sidebar)
             .child(self.text_field(
                 "git-nb-name",
                 Field::NewBranchName,

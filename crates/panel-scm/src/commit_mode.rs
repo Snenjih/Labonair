@@ -25,6 +25,17 @@ impl CommitMode {
     }
 }
 
+impl CommitMode {
+    /// Label for a narrow panel; the full label moves to the tooltip.
+    pub(crate) fn short_label(self) -> &'static str {
+        match self {
+            CommitMode::CommitStaged => "Commit",
+            CommitMode::CommitTracked => "Commit All",
+            CommitMode::Amend => "Amend",
+        }
+    }
+}
+
 /// A repository-wide async operation currently in flight. Its identity is used
 /// to show progress and disable the affected action without freezing the panel.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]

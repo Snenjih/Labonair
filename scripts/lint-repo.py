@@ -446,6 +446,17 @@ def local_color_structs():
                 yield f"{path}:{n}: local `struct Colors`; read the ui-kit `Palette` and derive extra tokens from it"
 
 
+@rule("R33", "dock panels read the pane layout through the ui-kit `Palette` (`is_framed`, `dock_surface`), not `metrics().pane_layout`")
+def panel_layout_reads():
+    for f in files(".rs"):
+        path = rel(f)
+        if not path.startswith("crates/panel"):
+            continue
+        for n, line in enumerate(f.read_text(encoding="utf8").splitlines(), 1):
+            if ".pane_" + "layout" in line and "metrics()" in line:
+                yield f"{path}:{n}: read `Palette::is_framed` / `dock_surface` instead of the metrics"
+
+
 def samples():
     """`{rule: [(path, text)]}`; each entry alone must be reported. Joined strings
     keep the samples themselves from tripping the guards on this file."""
@@ -498,6 +509,7 @@ def samples():
         "R30": [("crates/app/src/main.rs", "x\n" * (APP_SRC_LINES + 1))],
         "R31": [("crates/x/src/a.rs", SETTINGS_REF + "get();\n")],
         "R32": code("struct Colors {", "pub(crate) struct Colors {"),
+        "R33": [("crates/panel-x/src/a.rs", "theme.metrics()." + "pane_layout == X\n")],
         "R23": [("crates/x/src/a.rs", "modal_overlay(\"d\");\nButtonVariant::TintedError\n")],
     }
 
