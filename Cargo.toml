@@ -106,7 +106,7 @@ gpui = "0.2.2"
 # gpui-component — shared primitive/component library (Button, Input, Select,
 # Dropdown, Dialog, Tooltip, Switch, Badge, ContextMenu, Lucide icons). Pinned
 # to the release that targets gpui 0.2.2 (matches the `gpui` line above).
-gpui-component = "0.5.1"
+gpui-component = "0.13.0"
 
 # Terminal
 alacritty_terminal = "0.24"
