@@ -15,20 +15,19 @@ use std::collections::HashSet;
 
 use crate::view::*;
 use labonair_settings::SettingsSurfaceMode;
-use labonair_settings_content::file_manager::{default_sftp_columns, SftpColumn};
 use labonair_ui_kit::icon_button_builder;
 
-/// Parse a stored `sftpColumns` JSON value into an ordered, de-duplicated
-/// column list, falling back to the shipped default when absent/unparseable.
-fn sftp_visible_columns(value: Option<&Value>) -> Vec<SftpColumn> {
+/// The tokens of a stored `OrderedChoices` value: known options only, in
+/// stored order, without repeats; `spec.default` when absent or not a list.
+fn ordered_tokens(value: Option<&Value>, spec: &OrderedChoices) -> Vec<&'static str> {
     let Some(arr) = value.and_then(|v| v.as_array()) else {
-        return default_sftp_columns();
+        return spec.default.to_vec();
     };
     let mut out = Vec::new();
     for tok in arr.iter().filter_map(|t| t.as_str()) {
-        if let Some(col) = SftpColumn::from_token(tok) {
-            if !out.contains(&col) {
-                out.push(col);
+        if let Some((token, _)) = spec.options.iter().find(|(t, _)| *t == tok) {
+            if !out.contains(token) {
+                out.push(*token);
             }
         }
     }
@@ -622,8 +621,8 @@ impl SettingsView {
                 }
             }
             FieldControl::Text => self.render_text_control(json_path, value, field_disabled, c, cx),
-            FieldControl::SftpColumns => {
-                self.render_sftp_columns_control(json_path, value, field_disabled, c, cx)
+            FieldControl::OrderedChoices(spec) => {
+                self.render_ordered_choices_control(json_path, spec, value, field_disabled, c, cx)
             }
             FieldControl::FontFamilyList => {
                 control_below = true;

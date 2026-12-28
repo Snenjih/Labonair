@@ -642,6 +642,23 @@ impl SshRemoteCommandService for DaemonServices {
             .map_err(plain)
         })
     }
+
+    fn copy<'a>(
+        &'a self,
+        session_id: SshSessionId,
+        from: String,
+        to: String,
+    ) -> BoxFuture<'a, Result<(), String>> {
+        Box::pin(async move {
+            self.unit(RpcCall::SshCopy {
+                session_id: session_id.as_str().to_string(),
+                from,
+                to,
+            })
+            .await
+            .map_err(plain)
+        })
+    }
 }
 
 impl SshRemoteFileService for DaemonServices {

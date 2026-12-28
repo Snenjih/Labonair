@@ -4,6 +4,8 @@
 //! The browser view.
 
 mod browser_prefs;
+mod clip_ops;
+mod clipboard;
 mod command_ops;
 mod connection;
 mod context_menu;
@@ -20,6 +22,7 @@ mod pane;
 mod pane_layout;
 mod pane_view;
 mod paths;
+mod quick_actions;
 mod rows;
 mod selection;
 
@@ -41,7 +44,7 @@ use labonair_activity_ui::{try_activity_center, ActivityDraft, ActivityKind};
 use labonair_commands::DecisionSender;
 use labonair_commands_core::{CommandId, Decision};
 use labonair_filesystem::{mutate, tree};
-use labonair_settings::{SettingsStore, SftpColumn, SftpPaneLayout};
+use labonair_settings::{SettingsStore, SftpColumn, SftpPaneLayout, SftpQuickAction};
 use labonair_sftp::{SftpBrowserService, SftpSessionHandle, SftpSessionService};
 use labonair_ssh::{SshConnectionService, SshRemoteCommandService};
 use labonair_theme::store::ThemeStore;
@@ -147,6 +150,8 @@ pub struct SftpView {
     /// rather than on every `on_drag_move` frame (each settings write is a
     /// synchronous file read+patch+rename on the UI thread).
     resizing: Option<ResizeKind>,
+    /// Toolbar buttons of each pane, in display order.
+    quick_actions: Vec<SftpQuickAction>,
     /// Alternating row background.
     zebra: bool,
     /// Show the synthetic `..` row at the top of non-root directories.
@@ -154,6 +159,8 @@ pub struct SftpView {
     /// Relative (`13d ago`) vs absolute timestamps in the list.
     relative_times: bool,
     menu: Option<Menu>,
+    /// Items marked by Copy or Cut, pasted into the active pane.
+    clip: Option<clipboard::FileClip>,
     perm: Option<PermDialog>,
     confirm_delete: Option<PendingDelete>,
     props: Option<PropsDialog>,
@@ -275,10 +282,12 @@ impl SftpView {
             split_ratio: s.split_ratio,
             pane_layout: s.pane_layout,
             resizing: None,
+            quick_actions: s.quick_actions,
             zebra: s.zebra,
             show_up_folder: s.show_up_folder,
             relative_times: s.relative_times,
             menu: None,
+            clip: None,
             perm: None,
             confirm_delete: None,
             props: None,

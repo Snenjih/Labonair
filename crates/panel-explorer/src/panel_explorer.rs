@@ -55,7 +55,7 @@ use gpui::{
     SharedString, StatefulInteractiveElement, Styled, Task, UniformListScrollHandle, Window,
 };
 
-use labonair_settings::{ExplorerSettings, Settings as _};
+use labonair_settings::{ExplorerQuickAction, ExplorerSettings, Settings as _};
 use notify::{RecommendedWatcher, RecursiveMode};
 use notify_debouncer_mini::{new_debouncer, Debouncer};
 

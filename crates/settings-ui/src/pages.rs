@@ -182,6 +182,12 @@ pub(crate) fn pages(surfaces: &[SettingsSurface]) -> Vec<SettingsPage> {
             FILE_GROUPS,
             vec![
                 sub_page(
+                    "Customize Quick Actions",
+                    "quick-actions",
+                    "Choose and order the toolbar buttons of the Explorer and the SFTP panes.",
+                    FILE_QUICK_ACTIONS,
+                ),
+                sub_page(
                     "Explorer",
                     "explorer",
                     "Tree guides, sticky ancestors, auto-reveal and Git decorations.",
@@ -739,6 +745,7 @@ const FILE_GROUPS: &[Group] = &[
     (
         "Browsing",
         &[
+            ">quick-actions",
             "file_manager.explorerShowHiddenByDefault",
             "editor.imageViewerUnit",
             ">explorer",
@@ -753,6 +760,11 @@ const FILE_GROUPS: &[Group] = &[
         "Project Search",
         paths!("editor": "searchOnType", "searchIncludeIgnored"),
     ),
+];
+
+const FILE_QUICK_ACTIONS: &[Group] = &[
+    ("Explorer", paths!("file_manager": "explorerQuickActions")),
+    ("SFTP Browser", paths!("file_manager": "sftpQuickActions")),
 ];
 
 const FILE_EXPLORER: &[Group] = &[

@@ -81,15 +81,6 @@ impl Render for ExplorerView {
                             .whitespace_nowrap()
                             .child(SharedString::from(root_name)),
                     ),
-            )
-            .child(
-                icon_button_builder("search", c, IconName::MagnifyingGlass)
-                    .size(ButtonSize::IconXs)
-                    .tooltip("Search")
-                    .render()
-                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                        this.toggle_search(window, cx)
-                    })),
             );
         if let Some(follows) = self.host.follows(cx) {
             toolbar =
@@ -109,69 +100,12 @@ impl Render for ExplorerView {
                 );
         }
 
+        let quick_actions = Self::settings(cx).quick_actions();
         if show_inline_actions {
-            let nf_root = root.clone();
-            let nd_root = root.clone();
-            let rf_root = root.clone();
-            let show_hidden = self.model.show_hidden;
-            toolbar = toolbar
-                .child(
-                    icon_button_builder("explorer-new-file", c, IconName::File)
-                        .size(ButtonSize::IconXs)
-                        .tooltip("New File")
-                        .render()
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
-                            this.dispatch_command(
-                                command_provider::NEW_FILE,
-                                serde_json::json!({"dir": path_argument(&nf_root)}),
-                                cx,
-                            )
-                        })),
-                )
-                .child(
-                    icon_button_builder("explorer-new-folder", c, IconName::Folder)
-                        .size(ButtonSize::IconXs)
-                        .tooltip("New Folder")
-                        .render()
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
-                            this.dispatch_command(
-                                command_provider::NEW_FOLDER,
-                                serde_json::json!({"dir": path_argument(&nd_root)}),
-                                cx,
-                            )
-                        })),
-                )
-                .child(
-                    icon_button_builder("explorer-refresh", c, IconName::RotateCw)
-                        .size(ButtonSize::IconXs)
-                        .tooltip("Refresh")
-                        .render()
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
-                            this.dispatch_command(
-                                command_provider::REFRESH,
-                                serde_json::json!({"root": path_argument(&rf_root)}),
-                                cx,
-                            )
-                        })),
-                )
-                .child(
-                    icon_button_builder(
-                        "explorer-toggle-hidden",
-                        c,
-                        if show_hidden {
-                            IconName::EyeOff
-                        } else {
-                            IconName::Eye
-                        },
-                    )
-                    .size(ButtonSize::IconXs)
-                    .tooltip("Toggle Hidden Files")
-                    .render()
-                    .on_click(cx.listener(
-                        move |this, _: &ClickEvent, _window, cx| this.toggle_show_hidden(cx),
-                    )),
-                );
-        } else {
+            for action in quick_actions {
+                toolbar = toolbar.child(self.quick_action_button(action, &root, c, cx));
+            }
+        } else if !quick_actions.is_empty() {
             toolbar = toolbar.child(
                 icon_button_builder("explorer-overflow", c, IconName::Ellipsis)
                     .size(ButtonSize::IconXs)

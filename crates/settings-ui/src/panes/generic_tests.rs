@@ -44,31 +44,25 @@ fn slider_readouts_format_by_kind() {
     assert_eq!(slider_readout(1.5, false, None), "1.50");
 }
 
+const CHOICES: OrderedChoices = OrderedChoices {
+    options: &[("a", "A"), ("b", "B"), ("c", "C")],
+    default: &["a", "b"],
+    note: "",
+};
+
 #[test]
-fn sftp_column_values_are_filtered_and_deduplicated_in_order() {
-    let value = Value::Array(
-        ["modified", "unknown", "size", "modified", "permissions"]
-            .into_iter()
-            .map(|token| Value::String(token.to_owned()))
-            .collect(),
-    );
-    assert_eq!(
-        sftp_visible_columns(Some(&value)),
-        [
-            SftpColumn::Modified,
-            SftpColumn::Size,
-            SftpColumn::Permissions
-        ]
-    );
+fn ordered_choice_values_are_filtered_and_deduplicated_in_order() {
+    let value = serde_json::json!(["c", "unknown", "a", "c", 3]);
+    assert_eq!(ordered_tokens(Some(&value), &CHOICES), ["c", "a"]);
+    assert!(ordered_tokens(Some(&serde_json::json!([])), &CHOICES).is_empty());
 }
 
 #[test]
-fn invalid_or_missing_sftp_column_values_use_the_default() {
-    let expected = default_sftp_columns();
-    assert_eq!(sftp_visible_columns(None), expected);
+fn invalid_or_missing_ordered_choice_values_use_the_default() {
+    assert_eq!(ordered_tokens(None, &CHOICES), ["a", "b"]);
     assert_eq!(
-        sftp_visible_columns(Some(&Value::String("invalid".to_owned()))),
-        expected
+        ordered_tokens(Some(&Value::String("invalid".to_owned())), &CHOICES),
+        ["a", "b"]
     );
 }
 

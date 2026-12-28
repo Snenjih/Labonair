@@ -3,6 +3,7 @@
 
 //! Active pane, location, directory navigation, keyboard list movement and sorting.
 
+use super::clipboard::ClipMode;
 use super::drag_ghost::*;
 use super::pane_layout;
 use super::rows::*;
@@ -207,24 +208,30 @@ impl SftpView {
             self.connect(cx);
             return;
         }
+        let mods = ev.keystroke.modifiers;
+        if mods.platform && !mods.alt && !mods.control {
+            match (ev.keystroke.key.as_str(), mods.shift) {
+                ("c", false) => self.clip_selection(side, ClipMode::Copy, cx),
+                ("x", false) => self.clip_selection(side, ClipMode::Cut, cx),
+                ("v", false) => self.paste(side, cx),
+                ("d", false) => self.duplicate_selection(side, cx),
+                ("a", false) => self.select_all(side, cx),
+                ("backspace", false) => self.delete_selection(side, cx),
+                ("n", true) => self.start_edit(side, EditKind::NewDir, cx),
+                ("up", false) => self.go_up(side, cx),
+                ("down", false) => self.activate_selected(side, cx),
+                _ => return,
+            }
+            cx.stop_propagation();
+            return;
+        }
         match ev.keystroke.key.as_str() {
             "up" => self.move_list_selection(side, -1, cx),
             "down" => self.move_list_selection(side, 1, cx),
             "enter" => self.activate_selected(side, cx),
             "backspace" => self.go_up(side, cx),
             "f2" => self.start_edit(side, EditKind::Rename, cx),
-            "delete" => {
-                let pane = self.pane(side);
-                let paths = pane.selected.iter().cloned().collect::<Vec<_>>();
-                if paths.is_empty() {
-                    return;
-                }
-                self.dispatch_sftp_command(
-                    command_provider::DELETE,
-                    json!({ "side": side_key(side), "paths": paths }),
-                    cx,
-                );
-            }
+            "delete" => self.delete_selection(side, cx),
             "tab" => {
                 let next = pane_layout::tab_target(self.pane_layout, side);
                 self.set_active_pane(next, cx);
@@ -234,6 +241,18 @@ impl SftpView {
             _ => return,
         }
         cx.stop_propagation();
+    }
+
+    pub(crate) fn delete_selection(&mut self, side: Side, cx: &mut Context<Self>) {
+        let paths = self.selection_paths(side);
+        if paths.is_empty() {
+            return;
+        }
+        self.dispatch_sftp_command(
+            command_provider::DELETE,
+            json!({ "side": side_key(side), "paths": paths }),
+            cx,
+        );
     }
 
     pub(crate) fn toggle_hidden(&mut self, side: Side, cx: &mut Context<Self>) {

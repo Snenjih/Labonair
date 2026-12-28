@@ -6,7 +6,6 @@
 use super::drag_ghost::*;
 use super::pane_layout;
 use super::rows::*;
-use crate::command_provider;
 use crate::view::browser_prefs::split_ratio_from_drag;
 use crate::view::connection::Conn;
 use crate::view::context_menu::Menu;
@@ -19,10 +18,7 @@ use gpui::{
     MouseButton, MouseDownEvent, MouseUpEvent, ParentElement, Render, SharedString,
     StatefulInteractiveElement, Styled, Window,
 };
-use labonair_ui_kit::{
-    button, caret, icon_button_builder, ButtonSize, ButtonVariant, IconName, Palette,
-};
-use serde_json::{json, Value};
+use labonair_ui_kit::{button, caret, ButtonSize, ButtonVariant, IconName, Palette};
 
 /// The ui-kit [`Palette`] plus the translucent fills the panes derive from it.
 #[derive(Clone, Copy)]
@@ -215,131 +211,88 @@ impl SftpView {
 
         let is_active = self.active_pane == side;
 
-        let header = div()
+        let folder_name = path_segments(&pane.path)
+            .pop()
+            .map_or_else(|| "/".to_string(), |(name, _)| name);
+        let pill = || {
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .flex_none()
+                .gap_1()
+                .px_1()
+                .h(px(28.0))
+                .rounded_full()
+                .bg(c.palette.muted_bg.opacity(0.55))
+                .border_1()
+                .border_color(c.palette.line_subtle)
+        };
+        let actions = self.quick_action_buttons(side, c, cx);
+        let toolbar = div()
             .flex()
             .flex_row()
             .items_center()
             .gap_2()
             .px_3()
-            .h(px(24.0))
+            .h(px(44.0))
             .bg(c.palette.sidebar)
             .border_t_2()
+            .border_b_1()
             .border_color(if is_active {
                 c.palette.primary
             } else {
                 gpui::transparent_black()
             })
-            .child(
-                div()
-                    .text_size(labonair_ui_kit::ui_text(cx, 10.5))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(if is_active {
-                        c.palette.fg
-                    } else {
-                        c.palette.muted
-                    })
-                    .child(label),
-            )
-            .child(
-                div()
-                    .text_size(labonair_ui_kit::ui_text(cx, 10.5))
-                    .text_color(c.palette.muted)
-                    .child(SharedString::from(count_label)),
-            );
-
-        // Row 2: up · path · search · refresh · hidden · (remote) term.
-        let mut toolbar = div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap_1()
-            .px_2()
-            .h(px(30.0))
-            .bg(c.palette.card)
-            .border_t_1()
-            .border_b_1()
-            .border_color(c.palette.line_subtle)
-            .child(self.tool_btn(
+            .child(pill().child(self.tool_btn(
                 side,
                 "up",
                 IconName::ArrowUp.svg(c.palette.muted),
                 c,
                 cx,
                 |this, side, cx| this.go_up(side, cx),
-            ))
-            .child(self.render_path_bar(side, pane, c, cx))
+            )))
             .child(
-                icon_button_builder(
-                    match side {
-                        Side::Local => "sftp-local-search",
-                        Side::Remote => "sftp-remote-search",
-                    },
-                    c.palette,
-                    IconName::MagnifyingGlass,
-                )
-                .size(ButtonSize::IconXs)
-                .selected(pane.search_open)
-                .render()
-                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                    this.toggle_search(side, cx);
-                    if this.pane(side).search_open {
-                        window.focus(&this.edit_focus);
-                    }
-                })),
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_none()
+                    .w(px(132.0))
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .whitespace_nowrap()
+                            .text_size(labonair_ui_kit::ui_text(cx, 13.0))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(if is_active {
+                                c.palette.fg
+                            } else {
+                                c.palette.muted
+                            })
+                            .child(SharedString::from(folder_name)),
+                    )
+                    .child(
+                        div()
+                            .whitespace_nowrap()
+                            .text_size(labonair_ui_kit::ui_text(cx, 10.0))
+                            .text_color(c.palette.muted)
+                            .child(SharedString::from(format!(
+                                "{label} \u{00b7} {count_label}"
+                            ))),
+                    ),
             )
-            .child(self.tool_btn(
-                side,
-                "reload",
-                IconName::RotateCw.svg(c.palette.muted),
-                c,
-                cx,
-                |this, side, cx| {
-                    this.set_active_pane(side, cx);
-                    this.dispatch_sftp_command(command_provider::REFRESH, Value::Null, cx)
-                },
-            ))
             .child(
-                icon_button_builder(
-                    match side {
-                        Side::Local => "sftp-local-hidden",
-                        Side::Remote => "sftp-remote-hidden",
-                    },
-                    c.palette,
-                    if pane.show_hidden {
-                        IconName::Eye
-                    } else {
-                        IconName::EyeOff
-                    },
-                )
-                .size(ButtonSize::IconXs)
-                .selected(pane.show_hidden)
-                .render()
-                .on_click(
-                    cx.listener(move |this, _: &ClickEvent, _w, cx| this.toggle_hidden(side, cx)),
-                ),
-            );
-        if side == Side::Remote {
-            let hid = self.host_id.clone();
-            toolbar = toolbar.child(
-                button(
-                    "sftp-remote-term",
-                    c.palette,
-                    ButtonVariant::Subtle,
-                    ButtonSize::Xs,
-                )
-                .child(IconName::Terminal.svg(c.palette.muted).size(px(13.0)))
-                .child("Term")
-                .on_click(cx.listener(move |this, _: &ClickEvent, _w, cx| {
-                    let id = this.commands.new_ssh;
-                    (this.commands.dispatch_app)(id, json!({ "host": hid.clone() }), cx);
-                })),
-            );
-        }
+                pill()
+                    .flex_1()
+                    .min_w_0()
+                    .px_2()
+                    .child(self.render_path_bar(side, pane, c, cx)),
+            )
+            .when(!actions.is_empty(), |d| d.child(pill().children(actions)));
 
         let toolbar = div()
             .flex()
             .flex_col()
-            .child(header)
             .child(toolbar)
             .when(pane.search_open, |d| {
                 d.child(self.render_search_row(side, pane, c, window, cx))
@@ -397,16 +350,9 @@ impl SftpView {
                     .on_mouse_down(
                         MouseButton::Right,
                         cx.listener(move |this, ev: &MouseDownEvent, _w, cx| {
-                            // Right-click on empty space → menu anchored to the
-                            // directory itself (new file / new folder only).
-                            let path = match bhandler_side {
-                                Side::Local => this.local.path.clone(),
-                                Side::Remote => this.remote.path.clone(),
-                            };
                             this.menu = Some(Menu {
                                 side: bhandler_side,
-                                path,
-                                is_dir: true,
+                                paths: Vec::new(),
                                 pos: ev.position,
                             });
                             cx.notify();
@@ -560,31 +506,6 @@ impl SftpView {
                 .items_center()
                 .gap(px(2.0))
                 .child(crumbs)
-                .child(
-                    icon_button_builder(
-                        match side {
-                            Side::Local => "sftp-local-path-edit",
-                            Side::Remote => "sftp-remote-path-edit",
-                        },
-                        c.palette,
-                        IconName::Pencil,
-                    )
-                    .size(ButtonSize::IconXxs)
-                    .tooltip("Edit path")
-                    .render()
-                    .on_click(cx.listener(
-                        move |this, _: &ClickEvent, window, cx| {
-                            let p = match side {
-                                Side::Local => &mut this.local,
-                                Side::Remote => &mut this.remote,
-                            };
-                            p.path_buffer = p.path.clone();
-                            p.path_editing = true;
-                            window.focus(&this.edit_focus);
-                            cx.notify();
-                        },
-                    )),
-                )
                 .into_any_element()
         }
     }
