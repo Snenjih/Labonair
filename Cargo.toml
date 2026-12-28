@@ -109,7 +109,7 @@ gpui = "0.2.2"
 gpui-component = "0.5.1"
 
 # Terminal
-alacritty_terminal = "0.24"
+alacritty_terminal = "0.26"
 vte = "0.13"
 
 # Async
