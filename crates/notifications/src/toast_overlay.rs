@@ -126,6 +126,7 @@ fn toast_card(
 
 impl Render for NotificationToastOverlay {
     fn render(&mut self, _window: &mut gpui::Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let probe = labonair_ui_kit::render_probe::enter("toasts", cx);
         let notifications = self.center.read(cx).toast_snapshots();
         if notifications.is_empty() {
             return div().into_any_element();
@@ -165,6 +166,7 @@ impl Render for NotificationToastOverlay {
                         .map(|snapshot| toast_card(snapshot, self.center.clone(), palette)),
                 ),
             )
+            .children(probe)
             .into_any_element()
     }
 }

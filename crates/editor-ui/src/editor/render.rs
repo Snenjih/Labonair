@@ -35,6 +35,7 @@ impl EditorView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let probe = labonair_ui_kit::render_probe::enter("editor", cx);
         let bg = frame.bg;
         let ui_palette = frame.ui_palette;
         let BufferSurface {
@@ -95,5 +96,6 @@ impl EditorView {
             .children(self.render_character_palette(window, cx))
             .children(self.render_git_discard_confirmation(cx))
             .on_scroll_wheel(cx.listener(Self::on_editor_scroll_wheel))
+            .children(probe)
     }
 }

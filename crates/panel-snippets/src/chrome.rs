@@ -131,6 +131,7 @@ impl Render for SnippetsView {
         let host_picker = self.render_host_picker(c, cx);
         let log_drawer = self.render_log_drawer(c, cx);
 
+        let probe = labonair_ui_kit::render_probe::enter("snippets_panel", cx);
         div()
             .key_context("SnippetsPanel")
             .track_focus(&self.focus)
@@ -150,6 +151,7 @@ impl Render for SnippetsView {
             .children(host_picker)
             .children(self.render_snippet_menu(cx))
             .children(self.render_confirmation(window, cx))
+            .children(probe)
     }
 }
 

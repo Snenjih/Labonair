@@ -383,7 +383,8 @@ impl Render for GitPanelView {
             // Framed docks: the card supplies the (glass) surface; flush paints it.
             .when_some(c.dock_surface(), |el, fill| el.bg(fill))
             .text_color(c.sidebar_fg)
-            .child(self.width_probe(cx));
+            .child(self.width_probe(cx))
+            .children(labonair_ui_kit::render_probe::enter("scm_panel", cx));
         let confirmation = self.render_confirmation(window, cx);
 
         if !self.is_repo {

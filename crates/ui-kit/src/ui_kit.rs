@@ -68,6 +68,7 @@ mod popup_presence;
 mod position_picker;
 mod presence;
 mod preview_tile;
+pub mod render_probe;
 mod search_field;
 mod segmented;
 mod select;

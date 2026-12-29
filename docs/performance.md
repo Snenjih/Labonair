@@ -33,6 +33,10 @@ Use `cargo run --release -p labonair` (or the packaged bundle, see [`testing.md`
 | Large-list scroll | Explorer on a 5k-entry dir, SFTP on a large remote dir, Git-Graph on a 5k-commit repo; flick-scroll and look for dropped frames. |
 | Git status cadence | `RUST_LOG=labonair=debug`; one `git_get_workspace_state` per interval, no pile-up. |
 
+### Render overlay
+
+The palette command `Toggle: Render Overlay` (`view::ToggleRenderOverlay`, no default binding) tints every probed view and shows `zone · renders/s · total` centered; the tint disappears under the pointer. It is off at every start and has no setting ([ADR 0024](adr/0024-render-probe.md)). Use it to read the "Expected renders" table below live, without a log capture.
+
 ### Render-path tracing
 
 The render path is instrumented through the opt-in `labonair::perf` tracing target (normal runs do not enable it):

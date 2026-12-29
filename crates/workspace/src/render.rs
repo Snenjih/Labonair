@@ -218,9 +218,12 @@ impl Workspace {
             && ThemeSettings::try_get(cx).is_some_and(|s| s.sidebar_style() == "integrated");
         let (size, zoomed, body) = {
             let dock = self.docks.dock(pos);
-            let body: Option<gpui::AnyElement> = dock
-                .active_panel()
-                .map(|handle| handle.to_any().into_any_element());
+            let body: Option<gpui::AnyElement> = dock.active_panel().map(|handle| {
+                handle
+                    .to_any()
+                    .cached(gpui::StyleRefinement::default().size_full())
+                    .into_any_element()
+            });
             (f32::from(dock.size()), dock.is_zoomed(), body)
         };
 
@@ -477,6 +480,7 @@ impl Render for Workspace {
                 }),
             );
 
+        let probe = labonair_ui_kit::render_probe::enter("workspace", cx);
         div()
             .track_focus(&self.focus_handle)
             .key_context("Workspace")
@@ -497,6 +501,7 @@ impl Render for Workspace {
             .children(space_picker)
             .children(space_actions_menu)
             .children(trust_prompt)
+            .children(probe)
     }
 }
 

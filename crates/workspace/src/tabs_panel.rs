@@ -55,11 +55,14 @@ impl Render for TabsPanel {
         let body = self
             .workspace
             .update(cx, |workspace, cx| workspace.render_tab_list_vertical(cx));
+        let probe = labonair_ui_kit::render_probe::enter("tabs_panel", cx);
         div()
             .track_focus(&self.focus_handle)
             .key_context("TabsPanel")
+            .relative()
             .size_full()
             .child(body)
+            .children(probe)
     }
 }
 

@@ -120,8 +120,22 @@ impl AppShell {
         cx.observe(&theme, |_, _, cx| cx.notify()).detach();
         if cx.has_global::<labonair_settings::SettingsStore>() {
             // Tab chrome settings change which root edge owns the strip.
-            cx.observe_global::<labonair_settings::SettingsStore>(|_, cx| cx.notify())
+            cx.observe_global::<labonair_settings::SettingsStore>(|_, cx| {
+                cx.notify();
+                cx.refresh_windows();
+            })
+            .detach();
+        }
+        // Cached views cannot track globals (ADR 0025).
+        if cx.has_global::<labonair_commands::Commands>() {
+            cx.observe_global::<labonair_commands::Commands>(|_, cx| cx.refresh_windows())
                 .detach();
+        }
+        if cx.has_global::<labonair_theme::GlobalActiveTheme>() {
+            cx.observe_global::<labonair_theme::GlobalActiveTheme>(|_, cx| {
+                cx.refresh_windows();
+            })
+            .detach();
         }
         bridge_background_to_theme(&theme, &background, cx);
 
@@ -238,9 +252,10 @@ impl Render for AppShell {
         let tabs_chrome_layout = ThemeSettings::try_get(cx)
             .map(|settings| settings.tabs_chrome_layout())
             .unwrap_or(TabsChromeLayout::Top);
-        let titlebar = (tabs_chrome_layout == TabsChromeLayout::Top).then(|| self.titlebar.clone());
-        let bottom_tabbar =
-            (tabs_chrome_layout == TabsChromeLayout::Bottom).then(|| self.titlebar.clone());
+        let titlebar = (tabs_chrome_layout == TabsChromeLayout::Top)
+            .then(|| Titlebar::mounted(self.titlebar.clone()));
+        let bottom_tabbar = (tabs_chrome_layout == TabsChromeLayout::Bottom)
+            .then(|| Titlebar::mounted(self.titlebar.clone()));
         let can_split = self.workspace.read(cx).active_can_split(cx);
         let has_split = self.workspace.read(cx).active_has_split(cx);
 
@@ -268,7 +283,9 @@ impl Render for AppShell {
                     .child(self.workspace.clone()),
             )
             .children(bottom_tabbar)
-            .when(show_statusbar, |d| d.child(self.status_bar.clone()))
+            .when(show_statusbar, |d| {
+                d.child(StatusBar::mounted(self.status_bar.clone()))
+            })
             .child(self.notification_toasts.clone())
             .child(self.key_sequence_hints.clone())
             .child(self.modal_layer.clone())

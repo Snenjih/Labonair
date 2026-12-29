@@ -111,6 +111,7 @@ impl Render for SftpView {
         let remote = pane_layout::shows(layout, Side::Remote)
             .then(|| self.render_pane(Side::Remote, c, window, cx));
 
+        let probe = labonair_ui_kit::render_probe::enter("sftp", cx);
         let mut root = div()
             .id("sftp")
             .relative()
@@ -177,7 +178,7 @@ impl Render for SftpView {
         if let Some(pending) = self.confirm_delete.as_ref() {
             root = root.child(self.render_delete_confirm(pending, c, cx));
         }
-        root
+        root.children(probe)
     }
 }
 

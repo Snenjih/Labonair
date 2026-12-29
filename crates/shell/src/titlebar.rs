@@ -99,7 +99,11 @@ impl Titlebar {
     ///
     /// The menu only publishes typed navigation intent. Feature behavior stays
     /// in the owning surface and is wired by `bootstrap`.
-    fn render_account_menu(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_account_menu(
+        &mut self,
+        probe: Option<gpui::AnyElement>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let c = Palette::from_theme(self.theme.read(cx));
         let open = self.menu_open;
         let anchor = self.menu_anchor;
@@ -212,6 +216,20 @@ impl Titlebar {
                     ),
             )
             .children(menu.map(|(items, dismiss)| popover_menu(anchor, c, dismiss, items)))
+            .children(probe)
+    }
+}
+
+impl Titlebar {
+    /// The strip as mounted in the top or bottom tab chrome: cached at its fixed
+    /// size (ADR 0025).
+    pub(crate) fn mounted(entity: Entity<Self>) -> gpui::AnyView {
+        gpui::AnyView::from(entity).cached(
+            gpui::StyleRefinement::default()
+                .w_full()
+                .h(px(HEADER_H))
+                .flex_shrink_0(),
+        )
     }
 }
 
@@ -226,7 +244,12 @@ fn emit_titlebar_event(view: &Entity<Titlebar>, event: TitlebarEvent, cx: &mut A
 }
 
 impl Titlebar {
-    fn render_horizontal_bar(&mut self, at_top: bool, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_horizontal_bar(
+        &mut self,
+        at_top: bool,
+        probe: Option<gpui::AnyElement>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let (toolbar, border, floating) = {
             let theme = self.theme.read(cx);
             (
@@ -253,7 +276,8 @@ impl Titlebar {
                 bar.bg(toolbar).border_b_1().border_color(border)
             })
             .child(div().flex_1().min_w_0().child(tabs))
-            .child(self.render_account_menu(cx));
+            .child(self.render_account_menu(None, cx))
+            .children(probe);
         if at_top {
             crate::window_drag::region(bar, self.drag_latch.clone())
         } else {
@@ -266,13 +290,18 @@ impl Render for Titlebar {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let _span =
             tracing::trace_span!(target: "labonair::perf", "render", view = "titlebar").entered();
+        let probe = labonair_ui_kit::render_probe::enter("titlebar", cx);
         match ThemeSettings::try_get(cx)
             .map(|settings| settings.tabs_chrome_layout())
             .unwrap_or(TabsChromeLayout::Top)
         {
-            TabsChromeLayout::Sidebar => self.render_account_menu(cx).into_any_element(),
-            TabsChromeLayout::Top => self.render_horizontal_bar(true, cx).into_any_element(),
-            TabsChromeLayout::Bottom => self.render_horizontal_bar(false, cx).into_any_element(),
+            TabsChromeLayout::Sidebar => self.render_account_menu(probe, cx).into_any_element(),
+            TabsChromeLayout::Top => self
+                .render_horizontal_bar(true, probe, cx)
+                .into_any_element(),
+            TabsChromeLayout::Bottom => self
+                .render_horizontal_bar(false, probe, cx)
+                .into_any_element(),
         }
     }
 }

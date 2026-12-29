@@ -1186,6 +1186,7 @@ impl Render for TerminalView {
         .absolute()
         .size_full();
 
+        let probe = labonair_ui_kit::render_probe::enter("terminal", cx);
         let terminal = div()
             .id("terminal")
             .track_focus(&self.focus_handle)
@@ -1448,7 +1449,8 @@ impl Render for TerminalView {
                     .filter(|status| status.attached_count > 1)
                     .map(|status| self.render_shared_host_status(status, cx)),
             )
-            .children(self.menu.map(|pos| self.render_menu(pos, cx)));
+            .children(self.menu.map(|pos| self.render_menu(pos, cx)))
+            .children(probe);
         div()
             .flex()
             .flex_col()

@@ -361,6 +361,19 @@ impl StatusBar {
     }
 }
 
+impl StatusBar {
+    /// The bar as mounted at the window bottom: cached at its fixed height
+    /// (ADR 0025).
+    pub fn mounted(entity: Entity<Self>) -> gpui::AnyView {
+        gpui::AnyView::from(entity).cached(
+            gpui::StyleRefinement::default()
+                .w_full()
+                .h(px(STATUS_H))
+                .flex_shrink_0(),
+        )
+    }
+}
+
 impl Render for StatusBar {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let _span =
@@ -378,6 +391,7 @@ impl Render for StatusBar {
         };
         let left = self.cluster(StatusSide::Left, cx);
         let right = self.cluster(StatusSide::Right, cx);
+        let probe = labonair_ui_kit::render_probe::enter("status_bar", cx);
 
         div()
             .track_focus(&self.focus)
@@ -415,5 +429,6 @@ impl Render for StatusBar {
                     .gap_1()
                     .children(right),
             )
+            .children(probe)
     }
 }
