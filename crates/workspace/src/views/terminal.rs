@@ -27,6 +27,7 @@
 //! bracketed-paste support.
 
 use std::time::{Duration, Instant};
+use std::{collections::HashMap, sync::Arc};
 
 /// How long a terminal grid size must stay unchanged before the PTY is resized.
 const RESIZE_DEBOUNCE: Duration = Duration::from_millis(120);
@@ -56,11 +57,11 @@ enum Preview {
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    canvas, div, px, App, ClickEvent, ClipboardItem, Context, Entity, EventEmitter, FocusHandle,
-    Focusable, Hsla, InteractiveElement, IntoElement, KeyDownEvent, Keystroke, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Render,
-    ScrollDelta, ScrollWheelEvent, SharedString, Size, StatefulInteractiveElement, Styled, Task,
-    Window,
+    canvas, div, img, px, App, ClickEvent, ClipboardItem, Context, Entity, EventEmitter,
+    FocusHandle, Focusable, Hsla, Image, ImageFormat, InteractiveElement, IntoElement,
+    KeyDownEvent, Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit,
+    ParentElement, Pixels, Point, Render, ScrollDelta, ScrollWheelEvent, SharedString, Size,
+    StatefulInteractiveElement, Styled, StyledImage, Task, Window,
 };
 use labonair_terminal::scrollback;
 use labonair_terminal::{
@@ -119,6 +120,7 @@ pub struct TerminalView {
     /// Handle to this tab's session in the registry.
     handle: SessionHandle,
     activity: TerminalActivity,
+    image_cache: HashMap<u32, (Arc<Vec<u8>>, Arc<Image>)>,
     /// Grid size last pushed to the engine, to avoid redundant resizes.
     grid: (usize, usize),
     /// A grid change waiting out [`RESIZE_DEBOUNCE`]: target size + when it
@@ -332,6 +334,7 @@ impl TerminalView {
             focus_handle,
             handle,
             activity,
+            image_cache: HashMap::new(),
             grid: (80, 24),
             resize_pending: None,
             resized: false,
@@ -1004,6 +1007,7 @@ impl Render for TerminalView {
                     cells: Vec::new(),
                     selection: Vec::new(),
                     search: Vec::new(),
+                    images: Vec::new(),
                 });
 
         // Background image overlay (only when the target is Terminal-only;
@@ -1019,19 +1023,26 @@ impl Render for TerminalView {
 
         let cell = |x: usize, y: usize| (px(x as f32 * cell_w), px(y as f32 * cell_h));
 
-        let run_elements = runs.into_iter().map(|run: StyledRun| {
+        let run_background_elements = runs.iter().map(|run: &StyledRun| {
             let (left, top) = cell(run.start_col, run.line);
-            let text_color = to_hsla(run_text_color(&run.style, min_contrast), 1.0);
-            // When the terminal is translucent, cells that keep the default
-            // background paint nothing so the wallpaper / desktop shows through.
             let paint_bg = !(translucent && run.style.bg == default_bg);
-            let mut el = div()
+            div()
                 .absolute()
                 .left(left)
                 .top(top)
                 .w(px(run.width() as f32 * cell_w))
                 .h(px(cell_h))
                 .when(paint_bg, |el| el.bg(to_hsla(run.style.bg, 1.0)))
+        });
+        let run_text_elements = runs.iter().map(|run: &StyledRun| {
+            let (left, top) = cell(run.start_col, run.line);
+            let text_color = to_hsla(run_text_color(&run.style, min_contrast), 1.0);
+            let mut el = div()
+                .absolute()
+                .left(left)
+                .top(top)
+                .w(px(run.width() as f32 * cell_w))
+                .h(px(cell_h))
                 .text_color(text_color)
                 .text_size(px(font_px))
                 .line_height(px(cell_h))
@@ -1050,8 +1061,61 @@ impl Render for TerminalView {
             if run.style.strikeout {
                 el = el.line_through();
             }
-            el.child(SharedString::from(run.text))
+            el.child(SharedString::from(run.text.clone()))
         });
+
+        let image_placements: Vec<_> = screen
+            .images
+            .iter()
+            .map(|placement| {
+                let image = match self.image_cache.get(&placement.id) {
+                    Some((bytes, image)) if Arc::ptr_eq(bytes, &placement.png) => Arc::clone(image),
+                    _ => {
+                        let image = Arc::new(Image::from_bytes(
+                            ImageFormat::Png,
+                            placement.png.as_ref().clone(),
+                        ));
+                        self.image_cache.insert(
+                            placement.id,
+                            (Arc::clone(&placement.png), Arc::clone(&image)),
+                        );
+                        image
+                    }
+                };
+                (placement, image)
+            })
+            .collect();
+        self.image_cache
+            .retain(|id, _| screen.images.iter().any(|placement| placement.id == *id));
+        let render_image =
+            |(placement, image): (&labonair_terminal::ImagePlacement, Arc<Image>)| {
+                let (left, top) = cell(placement.column, placement.line);
+                div()
+                    .absolute()
+                    .left(left)
+                    .top(top)
+                    .w(px(placement.columns as f32 * cell_w))
+                    .h(px(placement.lines as f32 * cell_h))
+                    .overflow_hidden()
+                    .child(
+                        img(image)
+                            .absolute()
+                            .top(px(-(placement.clip_top as f32) * cell_h))
+                            .w(px(placement.render_columns as f32 * cell_w))
+                            .h(px(placement.render_lines as f32 * cell_h))
+                            .object_fit(ObjectFit::Fill),
+                    )
+            };
+        let mut image_placements = image_placements;
+        image_placements.sort_by_key(|(placement, _)| placement.z);
+        let background_image_elements = image_placements
+            .iter()
+            .filter(|(placement, _)| placement.z <= 0)
+            .map(|(placement, image)| render_image((placement, Arc::clone(image))));
+        let foreground_image_elements = image_placements
+            .iter()
+            .filter(|(placement, _)| placement.z > 0)
+            .map(|(placement, image)| render_image((placement, Arc::clone(image))));
 
         let selection_color = to_hsla(colors.selection, colors.selection_alpha.clamp(0.0, 1.0));
         let selection_elements = screen.selection.clone().into_iter().map(move |span| {
@@ -1421,7 +1485,10 @@ impl Render for TerminalView {
                 this.send_input(text.as_bytes());
             }))
             .children(background_layer)
-            .children(run_elements)
+            .children(run_background_elements)
+            .children(background_image_elements)
+            .children(run_text_elements)
+            .children(foreground_image_elements)
             .children(search_elements)
             .children(selection_elements)
             .children(cursor_element)

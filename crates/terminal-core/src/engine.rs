@@ -25,6 +25,7 @@ use alacritty_terminal::term::search::{RegexIter, RegexSearch};
 use alacritty_terminal::term::{Config, Term, TermMode};
 use alacritty_terminal::vte::ansi::{Color as AnsiColor, CursorShape, NamedColor, Processor, Rgb};
 
+use crate::kitty_graphics::{ImagePlacement, KittyGraphics, PlacementContext};
 use crate::notification::{RateLimiter, TerminalNotification};
 use crate::resume_protocol::{parse_resume_report, ResumeParseResult, ResumeReport};
 use crate::TerminalColors;
@@ -272,6 +273,8 @@ pub struct RenderableScreen {
     /// Inactive search matches (the active one is in `selection`), split per
     /// visible row. Drawn with a distinct "find" highlight.
     pub search: Vec<SelectionSpan>,
+    /// Kitty graphics placements that intersect the visible viewport.
+    pub images: Vec<ImagePlacement>,
 }
 
 impl RenderableScreen {
@@ -584,6 +587,7 @@ pub struct TerminalEmulator {
     /// Shadow state `alacritty_terminal` keeps private (scroll region, tab
     /// stops), mirrored from the byte stream so [`Self::snapshot`] can emit it.
     tracker: snapshot::StateTracker,
+    kitty_graphics: KittyGraphics,
     /// Cursor style the config implies; a different live style was set by the
     /// program (DECSCUSR) and must be part of a snapshot.
     default_cursor_style: alacritty_terminal::vte::ansi::CursorStyle,
@@ -725,6 +729,7 @@ impl TerminalEmulator {
             metadata: SessionMetadata::default(),
             search: SearchState::default(),
             tracker: snapshot::StateTracker::new(dimensions.columns, dimensions.screen_lines),
+            kitty_graphics: KittyGraphics::default(),
             default_cursor_style,
             force_cursor_style,
         }
@@ -817,6 +822,28 @@ impl TerminalEmulator {
                 self.tracker.tab_op(op, column);
             }
             self.parser.advance(&mut self.term, byte);
+            let cursor = self.term.grid().cursor.point;
+            if let Some(response) = self.kitty_graphics.feed_byte(
+                byte,
+                PlacementContext {
+                    cursor: (cursor.column.0, cursor.line.0.max(0) as usize),
+                    cell_pixels: (self.dimensions.cell_width, self.dimensions.cell_height),
+                    columns: self.dimensions.columns,
+                    lines: self.dimensions.screen_lines,
+                    history_size: self.term.grid().history_size(),
+                    display_offset: self.term.grid().display_offset(),
+                },
+            ) {
+                if let Ok(mut output) = self.pty_out.lock() {
+                    output.extend_from_slice(&response);
+                }
+                let advance = self.kitty_graphics.take_cursor_advance();
+                if advance > 0 {
+                    for byte in format!("\x1b[{}B", advance).bytes() {
+                        self.parser.advance(&mut self.term, byte);
+                    }
+                }
+            }
         }
         self.answer_color_requests();
         if !self.search.query.is_empty() {
@@ -1263,6 +1290,12 @@ impl TerminalEmulator {
             cells,
             selection,
             search,
+            images: self.kitty_graphics.visible(
+                self.dimensions.columns,
+                self.dimensions.screen_lines,
+                self.term.grid().history_size(),
+                display_offset,
+            ),
         }
     }
 

@@ -8,12 +8,14 @@
 //! on it. The app-facing crate `labonair-terminal` re-exports everything here.
 //!
 //! * [`palette`] — engine color model ([`TerminalColors`]).
+//! * [`kitty_graphics`] — Kitty Graphics Protocol image placements.
 //! * [`engine`] — render-free VTE emulation core.
 //! * [`session`] — local PTY-backed terminal sessions + the remote-feed seam.
 //! * [`scrollback`] — compressed scrollback persistence.
 //! * [`shell_integration`] — OSC 7 / OSC 133 rc-file bootstrap.
 
 pub mod engine;
+mod kitty_graphics;
 pub mod notification;
 pub mod palette;
 pub mod resume_protocol;
@@ -29,6 +31,7 @@ pub use engine::{
     RenderableScreen, SelectionSpan, SessionMetadata, SnapshotOptions, TermDimensions,
     TerminalEmulator, TerminalEvent, DEFAULT_SCROLLBACK_LINES,
 };
+pub use kitty_graphics::ImagePlacement;
 pub use notification::TerminalNotification;
 pub use palette::{ansi_self_test, TerminalColors};
 pub use session::{

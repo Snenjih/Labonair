@@ -4660,6 +4660,7 @@ dependencies = [
  "base64",
  "flate2",
  "getrandom 0.4.3",
+ "image",
  "labonair-terminal-integration",
  "labonair-util",
  "libc",
