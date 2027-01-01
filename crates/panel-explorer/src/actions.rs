@@ -748,17 +748,21 @@ impl ExplorerView {
         let field = cx.new(|cx| InputState::new(window, cx).default_value(initial));
         let view = cx.entity();
         window
-            .subscribe(&field, cx, move |_, ev: &InputEvent, window, cx| {
-                if matches!(ev, InputEvent::PressEnter { .. }) {
-                    view.update(cx, |this, cx| {
-                        this.commit_edit(cx);
-                        window.focus(&this.focus);
-                    });
-                }
+            .subscribe(&field, cx, move |_, ev: &InputEvent, window, cx| match ev {
+                InputEvent::PressEnter { .. } => view.update(cx, |this, cx| {
+                    this.commit_edit(cx);
+                    window.focus(&this.focus);
+                }),
+                InputEvent::Blur => view.update(cx, |this, cx| this.on_edit_blur(cx)),
+                _ => {}
             })
             .detach();
         field.update(cx, |state, cx| state.focus(window, cx));
         self.edit_field = Some(field);
+    }
+
+    pub(super) fn on_edit_blur(&mut self, cx: &mut Context<Self>) {
+        self.commit_edit(cx);
     }
 
     pub(super) fn begin_create(

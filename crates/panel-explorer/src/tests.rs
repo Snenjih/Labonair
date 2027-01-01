@@ -764,7 +764,7 @@ fn remote_create_rename_delete_reach_the_transport(cx: &mut gpui::TestAppContext
             });
             v.model.edit_mode = EditMode::Create;
             v.edit_buffer = "new".into();
-            v.commit_edit(cx);
+            v.on_edit_blur(cx);
         });
     });
     settle(cx);
@@ -772,7 +772,7 @@ fn remote_create_rename_delete_reach_the_transport(cx: &mut gpui::TestAppContext
         view.update(cx, |v, cx| {
             v.model.edit_mode = EditMode::Rename(PathBuf::from("/srv/a"));
             v.edit_buffer = "b".into();
-            v.commit_edit(cx);
+            v.on_edit_blur(cx);
         });
     });
     settle(cx);
@@ -880,7 +880,7 @@ fn empty_create_and_unchanged_rename_exit_inline_edit(cx: &mut gpui::TestAppCont
             });
             v.model.edit_mode = EditMode::Create;
             v.edit_buffer.clear();
-            v.commit_edit(cx);
+            v.on_edit_blur(cx);
 
             assert!(matches!(&v.model.edit_mode, EditMode::None));
             assert!(v.model.pending_create.is_none());
@@ -888,7 +888,7 @@ fn empty_create_and_unchanged_rename_exit_inline_edit(cx: &mut gpui::TestAppCont
 
             v.model.edit_mode = EditMode::Rename(PathBuf::from("/srv/a"));
             v.edit_buffer = "a".into();
-            v.commit_edit(cx);
+            v.on_edit_blur(cx);
 
             assert!(matches!(&v.model.edit_mode, EditMode::None));
             assert!(v.model.pending_create.is_none());
@@ -899,6 +899,42 @@ fn empty_create_and_unchanged_rename_exit_inline_edit(cx: &mut gpui::TestAppCont
 
     settle(cx);
     assert!(remote.ops.lock().unwrap().is_empty());
+}
+
+#[gpui::test]
+fn inline_edit_blur_commits_typed_create_and_rename(cx: &mut gpui::TestAppContext) {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let remote = Arc::new(FakeRemote::default());
+    let view = remote_view(cx, remote.clone(), &rt);
+
+    cx.update(|cx| {
+        view.update(cx, |v, cx| {
+            v.model.pending_create = Some(PendingCreate {
+                parent: PathBuf::from("/srv"),
+                is_dir: false,
+            });
+            v.model.edit_mode = EditMode::Create;
+            v.edit_buffer = "notes.txt".into();
+            v.on_edit_blur(cx);
+        });
+    });
+    settle(cx);
+    cx.update(|cx| {
+        view.update(cx, |v, cx| {
+            v.model.edit_mode = EditMode::Rename(PathBuf::from("/srv/a"));
+            v.edit_buffer = "journal.txt".into();
+            v.on_edit_blur(cx);
+        });
+    });
+
+    settle(cx);
+    assert_eq!(
+        *remote.ops.lock().unwrap(),
+        vec![
+            "create /srv/notes.txt false",
+            "rename /srv/a /srv/journal.txt"
+        ]
+    );
 }
 
 #[gpui::test]
