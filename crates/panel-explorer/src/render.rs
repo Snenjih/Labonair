@@ -22,7 +22,7 @@ impl Render for ExplorerView {
 
         let Some(root) = self.model.root.clone() else {
             return div()
-                .flex_1()
+                .size_full()
                 .flex()
                 .items_center()
                 .justify_center()
@@ -265,6 +265,9 @@ impl Render for ExplorerView {
 
         let list = div()
             .id("explorer-list")
+            .when(cfg!(test), |list| {
+                list.debug_selector(|| "explorer-list".to_string())
+            })
             .flex_1()
             .flex()
             .flex_col()
@@ -294,7 +297,7 @@ impl Render for ExplorerView {
             .id("explorer")
             .track_focus(&self.focus)
             .relative()
-            .flex_1()
+            .size_full()
             .flex()
             .flex_col()
             .text_color(c.fg)
