@@ -54,7 +54,6 @@ pub(crate) const RULES: &[Rule] = &[
         &["appearance.paneHighlight"],
         On,
     ),
-    // These options only affect the horizontal tab bar.
     (
         &["appearance.tabFillSpace", "appearance.showTabBarBackground"],
         &["appearance.tabsLocation"],
