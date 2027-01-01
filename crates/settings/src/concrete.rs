@@ -193,6 +193,11 @@ impl ThemeSettings {
         self.0.tab_fill_space.unwrap_or_default()
     }
 
+    /// Show the background and border behind the horizontal tab strip.
+    pub fn show_tab_bar_background(&self) -> bool {
+        self.0.show_tab_bar_background.unwrap_or_default()
+    }
+
     /// `"round"` | `"soft"`.
     pub fn tab_shape(&self) -> &str {
         self.0.tab_shape.as_deref().unwrap_or_default()

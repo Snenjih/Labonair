@@ -25,6 +25,17 @@ fn theme_settings_metric_accessors() {
 }
 
 #[test]
+fn theme_settings_show_tab_bar_background_defaults_on_and_can_be_hidden() {
+    let defaults = ThemeSettings::from_settings(&SettingsContent::default());
+    assert!(defaults.show_tab_bar_background());
+
+    let mut content = SettingsContent::default();
+    content.appearance.show_tab_bar_background = Some(false);
+    let settings = ThemeSettings::from_settings(&content);
+    assert!(!settings.show_tab_bar_background());
+}
+
+#[test]
 fn terminal_settings_reads_terminal_area_with_defaults_fallback() {
     let mut content = SettingsContent::default();
     content.terminal.terminal_opacity = Some(42);

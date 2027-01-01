@@ -195,6 +195,7 @@ fn tabbar(compact: bool, c: Palette, cx: &App) -> Div {
     let (history, buttons) = WorkspaceSettings::try_get(cx).map_or((false, true), |s| {
         (s.show_nav_history_buttons(), s.show_tab_bar_buttons())
     });
+    let look = tab_look(cx);
     div()
         .flex()
         .items_center()
@@ -208,13 +209,18 @@ fn tabbar(compact: bool, c: Palette, cx: &App) -> Div {
             bar.child(spaces_trigger(c, Some(SPACE_NAME.into())))
         })
         .child(
-            horizontal_strip("preview-tabbar-strip", c, tab_look(cx).fills(false, false))
-                .overflow_hidden()
-                .children(
-                    TABBAR
-                        .iter()
-                        .map(|sample| tab(sample, TabLayout::Horizontal, compact, c, cx)),
-                ),
+            horizontal_strip(
+                "preview-tabbar-strip",
+                c,
+                look.fills(false, false),
+                look.shows_background(!TABBAR.is_empty()),
+            )
+            .overflow_hidden()
+            .children(
+                TABBAR
+                    .iter()
+                    .map(|sample| tab(sample, TabLayout::Horizontal, compact, c, cx)),
+            ),
         )
         .when(buttons, |bar| bar.child(new_tab_button(c)))
 }

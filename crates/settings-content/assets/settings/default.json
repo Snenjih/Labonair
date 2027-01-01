@@ -64,6 +64,7 @@
     "tabBarPosition": "top",
     "tabIconCount": 3,
     "tabFillSpace": false,
+    "showTabBarBackground": true,
     "tabShape": "round",
     "dimInactivePanes": false,
     // Space around every pane's content in pixels, scaled with the UI density

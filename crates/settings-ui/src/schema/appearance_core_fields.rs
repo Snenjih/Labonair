@@ -131,6 +131,13 @@ pub(super) fn fields() -> Vec<AnyField> {
             "Tabs share the whole tab strip equally. Off sizes each tab to its title, up to a maximum."
         ),
         field!(
+            appearance.show_tab_bar_background,
+            "showTabBarBackground",
+            Switch,
+            "Show tab bar background",
+            "Show the background behind horizontal tabs. The empty strip background is hidden when Fill available space is off."
+        ),
+        field!(
             appearance.tab_shape,
             "tabShape",
             Segmented(&[("round", "Round"), ("soft", "Soft")]),
@@ -152,4 +159,25 @@ pub(super) fn fields() -> Vec<AnyField> {
             "Show the bottom status bar. Zen Mode toggles it."
         ),
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::Value;
+
+    #[test]
+    fn tab_bar_background_is_a_switch() {
+        let field = fields()
+            .into_iter()
+            .find(|field| field.json_path == "appearance.showTabBarBackground")
+            .expect("tab bar background setting");
+        assert!(matches!(field.control, FieldControl::Switch));
+
+        let mut content = SettingsContent::defaults();
+        assert_eq!((field.get)(&content), Some(Value::Bool(true)));
+        assert!((field.set)(&mut content, Value::Bool(false)));
+        assert_eq!((field.get)(&content), Some(Value::Bool(false)));
+        assert!(!(field.set)(&mut content, Value::String("off".into())));
+    }
 }
