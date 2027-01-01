@@ -1393,6 +1393,20 @@ mod tests {
     }
 
     #[test]
+    fn kitty_png_reaches_the_rendered_screen() {
+        use base64::Engine as _;
+        use image::ImageEncoder as _;
+        let mut png = Vec::new();
+        image::codecs::png::PngEncoder::new(&mut png)
+            .write_image(&[255, 0, 0, 255], 1, 1, image::ExtendedColorType::Rgba8)
+            .unwrap();
+        let data = base64::engine::general_purpose::STANDARD.encode(png);
+        let (mut emu, _rx) = emulator(80, 24);
+        emu.feed(format!("\x1b_Ga=T,f=100,q=2;{data}\x1b\\").as_bytes());
+        assert_eq!(emu.render().images.len(), 1);
+    }
+
+    #[test]
     fn osc_color_queries_are_answered_from_the_palette() {
         let (mut emu, _rx) = emulator(80, 24);
         let colors = TerminalColors::xterm_default();

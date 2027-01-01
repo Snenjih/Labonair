@@ -206,6 +206,23 @@ impl KittyGraphics {
         let requested_id = number(&values, b'i').unwrap_or(0);
         let mut response = Vec::new();
 
+        let direct = values.get(&b't').is_none_or(|medium| medium == b"d");
+        if !direct && matches!(action, b'q' | b't' | b'T') {
+            self.upload = None;
+            if quiet < 2 {
+                let id = if requested_id != 0 {
+                    format!("i={requested_id}")
+                } else {
+                    String::new()
+                };
+                response.extend_from_slice(
+                    format!("\x1b_G{id};ENOTSUPPORTED:only direct transmission is supported\x1b\\")
+                        .as_bytes(),
+                );
+            }
+            return Some(response);
+        }
+
         if action == b'q' {
             if quiet == 0 {
                 let id = (requested_id != 0).then(|| format!("i={requested_id};"));
@@ -552,6 +569,16 @@ mod tests {
             (7, 2, 3)
         );
         assert_eq!((visible[0].columns, visible[0].lines), (2, 3));
+    }
+
+    #[test]
+    fn file_transmission_is_rejected_so_clients_fall_back_to_direct() {
+        let mut graphics = KittyGraphics::default();
+        let reply = feed(&mut graphics, &kitty("a=q,t=t,f=100,i=31", b"L3RtcC94"));
+        let reply = String::from_utf8(reply.expect("reply")).unwrap();
+        assert!(reply.contains("ENOTSUPPORTED"), "{reply}");
+        feed(&mut graphics, &kitty("a=T,t=f,f=100,i=32", b"L3RtcC94"));
+        assert!(graphics.visible(80, 24, 0, 0).is_empty());
     }
 
     #[test]
