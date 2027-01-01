@@ -538,6 +538,7 @@ fn snapshot_honours_the_scrollback_limit() {
     assert!(a.history_len() > 300);
     let opts = SnapshotOptions {
         max_scrollback_lines: 100,
+        ..SnapshotOptions::default()
     };
     let snapshot = a.snapshot(&opts);
     let mut b = emu(40, 12);
@@ -550,6 +551,7 @@ fn snapshot_honours_the_scrollback_limit() {
         .starts_with(&format!("line {:03}", 500 - 100 - 11)));
     let none = a.snapshot(&SnapshotOptions {
         max_scrollback_lines: 0,
+        ..SnapshotOptions::default()
     });
     let mut c = emu(40, 12);
     c.feed(&none);
@@ -1044,6 +1046,7 @@ fn snapshot_bench_10k_lines_at_200_columns() {
 
     let opts = SnapshotOptions {
         max_scrollback_lines: 20_000,
+        ..SnapshotOptions::default()
     };
     let mut best = std::time::Duration::MAX;
     let mut size = 0;

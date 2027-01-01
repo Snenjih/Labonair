@@ -28,17 +28,19 @@ An unknown frame type byte is `ProtocolError::UnknownFrameType`.
 | Kind | Byte | Direction | Meaning |
 |---|---|---|---|
 | `Output` | 0x01 | daemon to client | Live PTY output |
-| `Snapshot` | 0x03 | daemon to client | Emulator state as escape sequences, sent right after `Attached` |
+| `Snapshot` | 0x03 | daemon to client | Emulator state as escape sequences, including Kitty image bytes and visible placements, sent right after `Attached` |
 | `Resync` | 0x04 | daemon to client | Client fell behind and output was dropped: reset emulator, feed snapshot, continue with `Output` |
 | `SequencedInput` | 0x05 | client to daemon | Input (including hosted SSH sessions): 16-byte attachment id + little-endian u64 sequence number + bytes; acknowledged by `InputAck` / `InputRejected` |
 
 New frame kinds raise `API_REVISION`.
 
+Kitty graphics in snapshots support direct PNG, RGB and RGBA data, chunked transfers, identified placements and deletion. The terminal does not open paths or shared-memory names from Kitty commands. Image storage is capped at 8 MiB per session so replay data stays bounded for the host frame limit.
+
 ## 2. API revision and compatibility
 
 | Constant | Value | Meaning |
 |---|---|---|
-| `API_REVISION` | 19 | Revision this build speaks. Equal revisions are compatible, any other pair is not (ADR 0006) |
+| `API_REVISION` | 20 | Revision this build speaks. Equal revisions are compatible, any other pair is not (ADR 0006) |
 | `MAX_SCROLLBACK_LINES` | 200 000 | Per-session scrollback cap (ADR 0006) |
 
 Raise `API_REVISION` for every change of a message, a wire type or its meaning. `scripts/lint-repo.py` (rule R24) compares a hash of `protocol.rs`, `resume_protocol.rs`, `tree_intent.rs` and the wire types of `labonair-workspace-storage`, `labonair-ssh` and `labonair-transfers` with `crates/terminal-host/api-revision.lock`; after a reviewed change run `python3 -I scripts/lint-repo.py --update-api-lock` (it refuses while `API_REVISION` is unchanged; `--no-wire-change` records that the edit touched no message, wire type or meaning). `Hello` and `HelloAck` stay readable by every revision: all their fields are optional on the wire.

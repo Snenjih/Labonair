@@ -13,6 +13,7 @@ labonair-terminal-integration = { path = "../terminal-integration" }
 alacritty_terminal = { workspace = true }
 base64 = "0.22"
 flate2 = "1"
+image = { workspace = true }
 portable-pty = { workspace = true }
 getrandom = { workspace = true }
 serde = { workspace = true }

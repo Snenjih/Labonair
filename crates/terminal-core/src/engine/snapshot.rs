@@ -82,12 +82,15 @@ pub struct SnapshotOptions {
     /// How many of the newest scrollback rows to include (0 = none). The
     /// default mirrors the `detachedScrollbackLines` setting.
     pub max_scrollback_lines: usize,
+    /// Maximum total serialized size, including Kitty image state.
+    pub max_snapshot_bytes: usize,
 }
 
 impl Default for SnapshotOptions {
     fn default() -> Self {
         Self {
             max_scrollback_lines: 5000,
+            max_snapshot_bytes: 32 * 1024 * 1024,
         }
     }
 }
@@ -1021,6 +1024,29 @@ impl TerminalEmulator {
             screen_lines,
         );
         self.leave_primary(stash);
+        let images = self.kitty_graphics.snapshot_bytes(
+            columns,
+            screen_lines,
+            self.term.grid().history_size(),
+            opts.max_snapshot_bytes
+                .saturating_sub(out.len())
+                .saturating_sub(512),
+        );
+        if !images.is_empty() {
+            out.extend_from_slice(b"\x1b[0m");
+            out.extend_from_slice(&images);
+            let mut writer = Writer {
+                out: &mut out,
+                cur: Style::DEFAULT,
+                columns,
+            };
+            place_cursor(
+                &mut writer,
+                self.term.grid(),
+                &self.term.grid().cursor,
+                columns,
+            );
+        }
         out
     }
 

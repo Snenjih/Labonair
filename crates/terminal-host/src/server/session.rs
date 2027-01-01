@@ -4,6 +4,7 @@
 //! A hosted terminal session: its byte source, attachments, persistence and lifecycle.
 
 use super::*;
+use crate::protocol::MAX_FRAME_LEN;
 
 #[derive(Clone)]
 pub(super) struct AttachmentTarget {
@@ -119,6 +120,7 @@ impl Session {
     pub(super) fn snapshot_opts(&self) -> SnapshotOptions {
         SnapshotOptions {
             max_scrollback_lines: self.scrollback_lines,
+            max_snapshot_bytes: MAX_FRAME_LEN,
         }
     }
 

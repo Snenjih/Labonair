@@ -33,7 +33,7 @@ use tokio::io::{AsyncRead, AsyncReadExt};
 
 /// Revision of the app <-> host API. Raise it for every change of a message,
 /// a wire type or their meaning; `scripts/lint-repo.py` enforces the review.
-pub const API_REVISION: u32 = 19;
+pub const API_REVISION: u32 = 20;
 
 /// Largest accepted frame payload. Bigger frames are a protocol error.
 pub const MAX_FRAME_LEN: usize = 32 * 1024 * 1024;
