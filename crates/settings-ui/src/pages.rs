@@ -577,6 +577,7 @@ const APPEARANCE_CUSTOMIZE_TABS: &[Group] = &[
         &[
             "appearance.tabShape",
             "appearance.tabFillSpace",
+            "appearance.showTabBarBackground",
             "workspace.showTabBarButtons",
         ],
     ),

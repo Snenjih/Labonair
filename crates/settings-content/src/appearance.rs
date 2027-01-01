@@ -188,6 +188,8 @@ pub struct AppearanceContent {
     pub tab_icon_count: Option<u32>,
     /// Tabs share the whole strip equally instead of sizing to their title.
     pub tab_fill_space: Option<bool>,
+    /// Show the background and border behind the horizontal tab strip.
+    pub show_tab_bar_background: Option<bool>,
     /// `"round"` | `"soft"` — corner shape of tabs.
     pub tab_shape: Option<String>,
     /// Darken inactive panes so the active one stands out.
@@ -231,6 +233,7 @@ impl AppearanceContent {
             tab_bar_position: Some(TabBarPosition::Top),
             tab_icon_count: Some(3),
             tab_fill_space: Some(false),
+            show_tab_bar_background: Some(true),
             tab_shape: Some("round".to_string()),
             dim_inactive_panes: Some(false),
             pane_padding_x: Some(-1),
@@ -255,6 +258,20 @@ mod tests {
         let serialized = serde_json::to_value(parsed).expect("tab bar position serializes");
         assert_eq!(serialized["tabBarPosition"], "bottom");
         assert!(serde_json::from_str::<AppearanceContent>(r#"{"tabBarPosition":"left"}"#).is_err());
+    }
+
+    #[test]
+    fn tab_bar_background_defaults_visible_and_round_trips() {
+        assert_eq!(
+            AppearanceContent::defaults().show_tab_bar_background,
+            Some(true)
+        );
+
+        let parsed: AppearanceContent = serde_json::from_str(r#"{"showTabBarBackground":false}"#)
+            .expect("tab bar background setting parses");
+        assert_eq!(parsed.show_tab_bar_background, Some(false));
+        let serialized = serde_json::to_value(parsed).expect("tab bar background serializes");
+        assert_eq!(serialized["showTabBarBackground"], false);
     }
 
     #[test]

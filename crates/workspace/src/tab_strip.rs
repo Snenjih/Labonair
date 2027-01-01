@@ -10,9 +10,9 @@
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    div, point, px, App, AppContext, Context, Div, DragMoveEvent, Hsla, InteractiveElement,
-    IntoElement, MouseButton, MouseDownEvent, ParentElement, ScrollHandle, SharedString, Stateful,
-    StatefulInteractiveElement, Styled,
+    div, point, px, transparent_black, App, AppContext, Context, Div, DragMoveEvent, Hsla,
+    InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement, ScrollHandle,
+    SharedString, Stateful, StatefulInteractiveElement, Styled,
 };
 use labonair_commands_core::{CommandId, CommandTarget};
 use labonair_settings::{Settings as _, TabsChromeLayout, ThemeSettings, WorkspaceSettings};
@@ -150,6 +150,7 @@ pub(crate) struct TabLook {
     shape: TabShape,
     icon_count: usize,
     fill_space: bool,
+    show_background: bool,
 }
 
 /// Defaults apply before settings load.
@@ -167,6 +168,7 @@ pub(crate) fn tab_look(cx: &App) -> TabLook {
         shape,
         icon_count: settings.map_or(3, ThemeSettings::tab_icon_count),
         fill_space: settings.is_some_and(ThemeSettings::tab_fill_space),
+        show_background: settings.is_none_or(ThemeSettings::show_tab_bar_background),
     }
 }
 
@@ -174,6 +176,10 @@ impl TabLook {
     /// Fill mode splits the horizontal strip between unpinned tabs.
     pub(crate) fn fills(self, sidebar: bool, pinned: bool) -> bool {
         self.fill_space && !sidebar && !pinned
+    }
+
+    pub(crate) fn shows_background(self, has_tabs: bool) -> bool {
+        self.show_background && (has_tabs || self.fill_space)
     }
 }
 
@@ -235,11 +241,21 @@ pub(crate) fn size_tab_block(
 }
 
 /// The horizontal strip; it shrinks and scrolls, unlike the kit default.
-pub(crate) fn horizontal_strip(id: &'static str, c: Palette, fill: bool) -> Stateful<Div> {
+pub(crate) fn horizontal_strip(
+    id: &'static str,
+    c: Palette,
+    fill: bool,
+    show_background: bool,
+) -> Stateful<Div> {
     floating_tab_strip(id, c, TabLayout::Horizontal)
         .flex_shrink()
         .min_w_0()
         .when(fill, |strip| strip.flex_1())
+        .when(!show_background, |strip| {
+            strip
+                .bg(transparent_black())
+                .border_color(transparent_black())
+        })
 }
 
 pub(crate) fn vertical_strip(id: &'static str, c: Palette, compact: bool) -> Stateful<Div> {
@@ -865,7 +881,9 @@ impl Workspace {
             }),
         );
 
-        let fill_tabs = tab_look(cx).fill_space;
+        let look = tab_look(cx);
+        let fill_tabs = look.fill_space;
+        let show_background = look.shows_background(!tabs.is_empty());
         div()
             .flex()
             .items_center()
@@ -886,7 +904,7 @@ impl Workspace {
             .when(show_nav_history_buttons, |bar| bar.child(history.h_full()))
             .when(show_tab_bar_buttons, |bar| bar.child(spaces_trigger))
             .child(
-                horizontal_strip("tab-strip", c, fill_tabs)
+                horizontal_strip("tab-strip", c, fill_tabs, show_background)
                     .overflow_x_scroll()
                     .track_scroll(&self.tab_strip.scroll_h)
                     .on_drag_move(cx.listener(
@@ -982,6 +1000,23 @@ mod tests {
             ),
             point(px(700.0), px(580.0))
         );
+    }
+
+    #[test]
+    fn tab_bar_background_obeys_visibility_and_empty_fill_rules() {
+        let look = |show_background, fill_space| TabLook {
+            density: TabDensity::Comfortable,
+            shape: TabShape::Round,
+            icon_count: 3,
+            fill_space,
+            show_background,
+        };
+
+        assert!(!look(true, false).shows_background(false));
+        assert!(look(true, true).shows_background(false));
+        assert!(look(true, false).shows_background(true));
+        assert!(!look(false, true).shows_background(false));
+        assert!(!look(false, false).shows_background(true));
     }
 
     #[test]

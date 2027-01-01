@@ -54,9 +54,9 @@ pub(crate) const RULES: &[Rule] = &[
         &["appearance.paneHighlight"],
         On,
     ),
-    // The tab fill option only exists for the horizontal tab bar.
+    // These options only affect the horizontal tab bar.
     (
-        &["appearance.tabFillSpace"],
+        &["appearance.tabFillSpace", "appearance.showTabBarBackground"],
         &["appearance.tabsLocation"],
         Not("sidebar"),
     ),
@@ -324,6 +324,7 @@ mod tests {
         content.appearance.tabs_location = Some("sidebar".to_string());
         let sidebar = lookup(content.clone());
         assert!(hidden_by("appearance.tabBarPosition", &sidebar).is_some());
+        assert!(hidden_by("appearance.showTabBarBackground", &sidebar).is_some());
         assert_eq!(
             reveal("appearance.tabBarPosition", &sidebar),
             "appearance.tabsLocation"
