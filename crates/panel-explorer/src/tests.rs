@@ -1017,3 +1017,35 @@ fn flatten_offers_no_drag_when_the_root_cannot_move_files() {
         ExplorerRowData::Entry { drag: None, .. }
     ));
 }
+
+struct DockMount(Entity<ExplorerView>);
+
+impl Render for DockMount {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().size_full().child(
+            gpui::AnyView::from(self.0.clone())
+                .cached(gpui::StyleRefinement::default().size_full()),
+        )
+    }
+}
+
+#[gpui::test]
+fn cached_dock_mount_gives_the_row_list_height(cx: &mut gpui::TestAppContext) {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let view = remote_view(cx, Arc::new(FakeRemote::default()), &rt);
+    view.update(cx, |v, _| {
+        v.model.set_node(
+            PathBuf::from("/srv"),
+            loaded(&[("sub", true), ("a.txt", false)]),
+        );
+    });
+    let (_, cx) = cx.add_window_view(|_, _| DockMount(view));
+    let list = cx
+        .debug_bounds("explorer-list")
+        .expect("the row list should be rendered");
+    assert!(
+        f32::from(list.size.height) > 100.0,
+        "row list collapsed to {:?}",
+        list.size
+    );
+}
